@@ -8,6 +8,7 @@ import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js"
 import { ATTACHMENT_TOOL_NAME, AttachmentReadSchema } from "./attachment-tools/contract.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
+import { ProtectedError } from "./errors.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
@@ -203,7 +204,7 @@ test("native journal routing refuses unsupported, older or replaced media before
   }
 });
 
-test("native Main Send uses a restored spare and refills the empty slot after settlement", async (t) => {
+test("fresh and reopened Sends claim separate workers and join only their own in-progress open", async (t) => {
   const bootGeneration = randomUUID();
   const sdkSessionId = randomUUID();
   const leaseId = randomUUID();
@@ -213,11 +214,10 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   const operations: string[] = [];
   const emptyJobs = new Set<string>();
   const emptyOpenStarted = Promise.withResolvers<void>();
-  const settleSuperseded = Promise.withResolvers<void>();
+  const finishEmptyOpen = Promise.withResolvers<void>();
   const finishRestoreOpen = Promise.withResolvers<void>();
-  let supersededWorkspace: string | undefined;
-  let supersededClosing = false;
-  let supersededSettled = false;
+  let firstEmptyJob: string | undefined;
+  const timingNotes: string[] = [];
   const data = Buffer.from("abc");
   const digest = createHash("sha256").update(data).digest("hex");
   const fixtureFiles = [
@@ -236,14 +236,9 @@ test("native Main Send uses a restored spare and refills the empty slot after se
         if (!request.journal || !("restore" in request.journal) || !request.journal.restore) {
           assert.ok(request.journal);
           emptyJobs.add(request.jobId);
-          supersededWorkspace ??= request.workspaceId;
+          firstEmptyJob ??= request.jobId;
           return { accepted: true };
         }
-        assert.equal(
-          supersededSettled,
-          true,
-          "Settle the empty spare before starting its replacement.",
-        );
         assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
         return { accepted: true };
       case "native.journal.restore":
@@ -251,13 +246,13 @@ test("native Main Send uses a restored spare and refills the empty slot after se
         operations.push(request.name);
         return { nextOffset: 3, complete: true };
       case "native.claim":
-        operations.push("claimed");
+        operations.push(emptyJobs.has(request.jobId) ? "claimed fresh" : "claimed restored");
         return { claimed: true };
       case "native.exchange":
         if (emptyJobs.has(request.jobId)) {
-          if (request.workspaceId === supersededWorkspace) {
+          if (request.frame?.type === "open" && request.jobId === firstEmptyJob) {
             emptyOpenStarted.resolve();
-            return { admitted: true, frame: null };
+            await finishEmptyOpen.promise;
           }
           return {
             admitted: true,
@@ -307,18 +302,13 @@ test("native Main Send uses a restored spare and refills the empty slot after se
         operations.push("manifest");
         return { leaseId, sdkSessionId, files: fixtureFiles };
       case "workspace.close":
-        if (request.workspaceId === supersededWorkspace) {
-          supersededClosing = true;
-          await settleSuperseded.promise;
-          supersededSettled = true;
-        }
         return { closing: true, settled: true };
       default:
         return undefined;
     }
   });
   t.after(async () => {
-    settleSuperseded.resolve();
+    finishEmptyOpen.resolve();
     finishRestoreOpen.resolve();
     await broker.shutdown();
   });
@@ -443,10 +433,17 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   } satisfies NonNullable<Parameters<typeof broker.requestHot>[6]>;
   broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal, true);
   await setImmediate();
-  assert.equal(supersededClosing, true, "Do not wait for the stale SDK open to become ready.");
-  assert.equal(operations.length, 0, "Do not start a second spare before close settles.");
-  settleSuperseded.resolve();
-  await setImmediate();
+  assert.ok(operations.includes("prepared"), "Opening history must not wait for the fresh worker.");
+  const freshClaim = broker.takeReadyHot(
+    { ...scope, sessionId: randomUUID() },
+    "binding",
+    "another-model",
+    github,
+    undefined,
+    undefined,
+    undefined,
+    (name) => timingNotes.push(name),
+  );
   const firstClaim = broker.takeReadyHot(
     scope,
     "binding",
@@ -454,14 +451,27 @@ test("native Main Send uses a restored spare and refills the empty slot after se
     github,
     undefined,
     generation,
+    undefined,
+    (name) => timingNotes.push(name),
   );
   assert.deepEqual(
     await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, randomUUID()),
     { outcome: "binding-mismatch" },
   );
+  assert.equal(emptyJobs.size, 1);
+  finishEmptyOpen.resolve();
+  const fresh = await freshClaim;
+  assert.equal(fresh.outcome, "ready");
+  assert.ok(fresh.session.freshJournal);
+  assert.equal(fresh.session.restoredJournal, undefined);
+  assert.equal(await fresh.session.claim(scope), true);
+  await fresh.session.close();
+  assert.ok(timingNotes.includes("new_worker_starting"));
+  assert.ok(!timingNotes.includes("exact_worker_starting"));
   finishRestoreOpen.resolve();
   const hot = await firstClaim;
   assert.equal(hot.outcome, "ready", "A different journal must not displace the waiting Send.");
+  assert.ok(timingNotes.includes("exact_worker_starting"));
   const { session } = hot;
   try {
     assert.ok(session.restoredJournal);
@@ -485,12 +495,13 @@ test("native Main Send uses a restored spare and refills the empty slot after se
       },
     });
     assert.deepEqual(answer, { type: "complete", text: "Synthetic reply." });
-    assert.equal(emptyJobs.size, 1, "The replacement must not compete with the restored Send.");
+    assert.equal(emptyJobs.size, 2, "Refill the fresh slot without waiting for the restored Send.");
     assert.deepEqual(operations, [
       "events.jsonl",
       "workspace.yaml",
       "prepared",
-      "claimed",
+      "claimed fresh",
+      "claimed restored",
       "model completed",
       "closed SDK",
       "worker settled",
@@ -501,7 +512,16 @@ test("native Main Send uses a restored spare and refills the empty slot after se
     await session.close();
   }
   await setImmediate();
-  const next = await broker.takeReadyHot(scope, "binding", "fixture", github);
+  const next = await broker.takeReadyHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    undefined,
+    (name) => assert.notEqual(name, "new_worker_starting"),
+  );
   assert.equal(next.outcome, "ready");
   try {
     assert.equal(emptyJobs.size, 2);
@@ -513,7 +533,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   }
 });
 
-test("an exact restore can replace a cancelled warm open that allocated no workspace", async (t) => {
+test("a new history hint can replace a cancelled history open that allocated no workspace", async (t) => {
   const bootGeneration = randomUUID();
   const { scope } = invocation();
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
@@ -545,16 +565,10 @@ test("an exact restore can replace a cancelled warm open that allocated no works
     refuse.resolve();
     await broker.shutdown();
   });
-  broker.requestHot(
-    scope,
-    "binding",
-    "fixture",
-    github,
-    undefined,
-    undefined,
-    { generation: null },
-    true,
-  );
+  broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, {
+    generation: randomUUID(),
+    withRestore: (open) => open(async () => assert.fail("The worker refused stale capacity.")),
+  });
   const staleId = await dispatched.promise;
   broker.requestHot(
     scope,
@@ -582,259 +596,6 @@ test("an exact restore can replace a cancelled warm open that allocated no works
   );
   assert.notEqual(openedIds[1], staleId);
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
-});
-
-test("a prepared account spare binds the selected journal in its existing workspace", async (t) => {
-  for (const revoked of [false, true]) {
-    await t.test(
-      revoked ? "revoked browser cannot bind" : "current browser restores once",
-      async (subtest) => {
-        subtest.mock.timers.enable({ apis: ["setTimeout"] });
-        const bootGeneration = randomUUID();
-        const sdkSessionId = randomUUID();
-        const generation = randomUUID();
-        const scope = invocation().scope;
-        const github = { kind: "member-oauth" as const, token: "gho_fixture" };
-        const accountPrepared = Promise.withResolvers<void>();
-        let unboundPolls = 0;
-        let revalidations = 0;
-        let startRevalidations = -1;
-        let polledRevalidations = -1;
-        const data = Buffer.from("synthetic journal");
-        const manifest = {
-          bytes: data.length,
-          sha256: createHash("sha256").update(data).digest("hex"),
-        };
-        const { broker, calls, errors } = fixture(async (request) => {
-          switch (request.op) {
-            case "readiness.native":
-              return { ready: true, bootGeneration, warmAdmission: true };
-            case "readiness.nativeJournal":
-              return {
-                ready: true,
-                bootGeneration,
-                journalRouting: true,
-              };
-            case "native.start":
-              if (startRevalidations === -1) {
-                startRevalidations = revalidations;
-              }
-              return { accepted: true };
-            case "native.journal.bind":
-              return { bound: true };
-            case "native.journal.restore":
-              return { nextOffset: request.chunk.totalBytes, complete: true };
-            case "native.exchange":
-              if (request.frame === null && unboundPolls++ === 0) {
-                polledRevalidations = revalidations;
-              }
-              if (request.frame?.type === "prepareAccount") {
-                accountPrepared.resolve();
-                return { admitted: true, frame: { type: "accountPrepared" } };
-              }
-              return {
-                admitted: true,
-                frame:
-                  request.frame?.type === "open"
-                    ? { type: "ready", prepareSdk: true, retainedState: true }
-                    : null,
-              };
-            case "native.claim":
-              return { claimed: true };
-            default:
-              return undefined;
-          }
-        });
-        subtest.after(() => broker.shutdown());
-        broker.requestHot(
-          {
-            ...scope,
-            async revalidate() {
-              revalidations++;
-              await scope.revalidate();
-            },
-          },
-          "account",
-          "fixture",
-          github,
-          undefined,
-          undefined,
-          { generation: null },
-          true,
-          "account",
-        );
-        await accountPrepared.promise;
-        assert.equal(
-          polledRevalidations,
-          startRevalidations,
-          "The empty startup poll must not repeat the start check.",
-        );
-        assert.ok(!calls.some(({ op }) => op === "native.journal.bind" || op === "native.claim"));
-        const revokedError = new Error("Browser authority was revoked.");
-        broker.requestHot(
-          {
-            ...scope,
-            async revalidate() {
-              if (revoked) {
-                throw revokedError;
-              }
-            },
-          },
-          "browser",
-          "fixture",
-          github,
-          undefined,
-          undefined,
-          {
-            generation,
-            withRestore: (open) =>
-              open(async (worker, _, reservedLeaseId) => {
-                assert.ok(reservedLeaseId);
-                return {
-                  leaseId: reservedLeaseId,
-                  sdkSessionId,
-                  lease: {
-                    ...worker,
-                    leaseId: reservedLeaseId,
-                    profileId: scope.memberId,
-                    chatId: scope.sessionId,
-                    lifecycleRevision: randomUUID(),
-                    expected: { generation, sdkSessionId },
-                  },
-                  restore: {
-                    files: [
-                      { name: "events.jsonl", ...manifest },
-                      { name: "workspace.yaml", ...manifest },
-                    ],
-                    async read() {
-                      return { data, totalBytes: data.length, eof: true };
-                    },
-                  },
-                };
-              }),
-          },
-          true,
-          "account",
-        );
-        const notes = new Map<string, number>();
-        const marks: string[] = [];
-        const hot = await broker.takeReadyHot(
-          scope,
-          "browser",
-          "another-model",
-          github,
-          undefined,
-          generation,
-          "account",
-          (name, value) => notes.set(name, value),
-          (step) => marks.push(step),
-        );
-        assert.deepEqual(marks, ["nativeHotLookupPending"]);
-        if (revoked) {
-          assert.equal(hot.outcome, "no-lease");
-          assert.deepEqual(errors, [revokedError]);
-          assert.ok(!calls.some(({ op }) => op === "native.journal.bind" || op === "native.claim"));
-          assert.ok(calls.some(({ op }) => op === "workspace.close"));
-          return;
-        }
-        assert.equal(hot.outcome, "ready", errors.map((error) => String(error)).join("\n"));
-        const workspace = notes.get("nativeWarmStartToWorkspaceMs");
-        const nativeStart = notes.get("nativeWarmStartToNativeStartMs");
-        const worker = notes.get("nativeWarmStartToWorkerReadyMs");
-        const prepared = notes.get("nativeWarmStartToAccountPreparedMs");
-        const lookup = notes.get("nativeWarmStartToLookupMs");
-        const bound = notes.get("nativeWarmStartToBindMs");
-        const ready = notes.get("nativeWarmStartToReadyMs");
-        assert.ok(prepared !== undefined && lookup !== undefined);
-        assert.ok(bound !== undefined && ready !== undefined);
-        assert.ok(workspace !== undefined && nativeStart !== undefined && worker !== undefined);
-        assert.ok(workspace <= nativeStart && nativeStart <= worker && worker <= prepared);
-        assert.ok(prepared <= bound && bound <= ready && lookup <= ready);
-        try {
-          assert.equal(await hot.session.claim(scope), true);
-          assert.deepEqual(errors, []);
-          const start = calls.find((call) => call.op === "native.start");
-          const bind = calls.find((call) => call.op === "native.journal.bind");
-          assert.ok(start?.journal && bind);
-          assert.deepEqual(start.journal, { leaseId: bind.leaseId });
-          assert.equal(start.workspaceId, bind.workspaceId);
-          assert.equal(start.jobId, bind.jobId);
-          assert.equal(bind.sessionId, sdkSessionId);
-          assert.equal(hot.session.restoredJournal?.restoredLease.leaseId, bind.leaseId);
-          assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
-          const phases = calls.flatMap((call) => {
-            if (call.op === "native.exchange" && call.frame) {
-              return [call.frame.type];
-            }
-            return call.op.startsWith("native.journal.") || call.op === "native.claim"
-              ? [call.op]
-              : [];
-          });
-          assert.deepEqual(phases, [
-            "prepareAccount",
-            "native.journal.bind",
-            "native.journal.restore",
-            "native.journal.restore",
-            "open",
-            "native.claim",
-          ]);
-          for (let index = 0; index < 2; index++) {
-            await setImmediate();
-            const beforeHint = calls.filter(({ op }) => op === "native.start").length;
-            assert.equal(beforeHint, index + 2, "Refill before the previous turn closes.");
-            const draft = { ...scope, sessionId: randomUUID() };
-            broker.requestHot(
-              draft,
-              "browser",
-              "fixture",
-              github,
-              undefined,
-              undefined,
-              { generation: null },
-              undefined,
-              "account",
-            );
-            await setImmediate();
-            const lookupMarks: string[] = [];
-            const next = await broker.takeReadyHot(
-              draft,
-              "browser",
-              "fixture",
-              github,
-              undefined,
-              undefined,
-              "account",
-              undefined,
-              (step) => lookupMarks.push(step),
-            );
-            assert.equal(next.outcome, "ready");
-            assert.deepEqual(lookupMarks, [], "The fresh Send must not join worker preparation.");
-            assert.equal(calls.filter(({ op }) => op === "native.start").length, beforeHint);
-            if (index === 0) {
-              await hot.session.close();
-            }
-            assert.equal(await next.session.claim(draft), true);
-            await next.session.close();
-          }
-          await setImmediate();
-          const beforeExpiry = calls.filter(({ op }) => op === "native.start").length;
-          broker.observeHotActivity(scope.memberId);
-          subtest.mock.timers.tick(600_000);
-          await setImmediate();
-          assert.equal(calls.filter(({ op }) => op === "native.start").length, beforeExpiry + 1);
-          subtest.mock.timers.tick(600_000);
-          await setImmediate();
-          assert.equal(
-            calls.filter(({ op }) => op === "native.start").length,
-            beforeExpiry + 1,
-            "Without more activity, the next expiry must not renew the spare.",
-          );
-        } finally {
-          await hot.session.close();
-        }
-      },
-    );
-  }
 });
 
 test("Main journal resume refusal names the SDK reopen failure and retires the workspace", async () => {
@@ -1675,6 +1436,77 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
       assert.equal(afterRefusal.outcome, "ready", "Refill after refused custody settles.");
       await afterRefusal.session.close();
     }
+  }
+});
+
+test("a revoked warm browser does not block a current browser or admit a revoked Send", async (t) => {
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_fixture" } as const;
+  const rejected = new ProtectedError(401, "unauthorized", "Sign in again.");
+  for (const currentRevoked of [false, true]) {
+    await t.test(currentRevoked ? "revoked Send" : "current Send", async (subtest) => {
+      let stale = false;
+      const { broker, calls } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true, warmAdmission: true };
+          case "native.start":
+            return { accepted: true };
+          case "native.exchange":
+            return {
+              admitted: true,
+              frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+            };
+          default:
+            return undefined;
+        }
+      });
+      subtest.after(() => broker.shutdown());
+      broker.requestHot(
+        {
+          ...scope,
+          async revalidate() {
+            if (stale) {
+              throw rejected;
+            }
+          },
+        },
+        "old-browser",
+        "fixture",
+        github,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "account",
+      );
+      const hot = await broker.takeReadyHot(
+        scope,
+        "new-browser",
+        "fixture",
+        github,
+        undefined,
+        undefined,
+        "account",
+      );
+      assert.equal(hot.outcome, "ready");
+      stale = true;
+      const currentError = new ProtectedError(401, "unauthorized", "New browser revoked.");
+      const claim = hot.session.claim({
+        ...scope,
+        async revalidate() {
+          if (currentRevoked) {
+            throw currentError;
+          }
+        },
+      });
+      if (currentRevoked) {
+        await assert.rejects(claim, (error) => error === currentError);
+      } else {
+        assert.equal(await claim, false, "A valid Send can take the foreground path.");
+      }
+      assert.ok(!calls.some(({ op }) => op === "native.claim"));
+    });
   }
 });
 

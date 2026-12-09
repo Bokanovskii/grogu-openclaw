@@ -34,22 +34,13 @@ class NativeJournalTransfer:
         for path in (root, state):
             path.mkdir(mode=0o700)
             os.chown(path, UID, GID)
-        self.session_id = None
-        self.phase = "unbound"
         self.restored = {}
         self.sealed = {}
-        if "sessionId" in journal:
-            self.bind(journal["leaseId"], journal["sessionId"], journal["restore"])
-
-    def bind(self, lease_id, session_id, restore):
-        if self.phase != "unbound" or lease_id != self.lease_id:
-            raise Refused("not-ready")
-        session_id = handle(session_id)
-        path = self.root / "session-state" / session_id
+        self.session_id = handle(journal["sessionId"])
+        path = state / self.session_id
         path.mkdir(mode=0o700)
         os.chown(path, UID, GID)
-        self.session_id = session_id
-        self.phase = "restore" if restore else "waiting"
+        self.phase = "restore" if journal["restore"] else "waiting"
 
     def _admit(self, request, phase):
         if self.phase != phase or request["leaseId"] != self.lease_id:

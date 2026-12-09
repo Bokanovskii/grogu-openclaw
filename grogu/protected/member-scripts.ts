@@ -39,6 +39,7 @@ import {
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
 import {
+  isRevokedNativeWarmAuthority,
   NativeSdkCacheMiss,
   openMemberWorkerNativeSession,
   retryNativeWorkerCapacity,
@@ -147,7 +148,6 @@ type NativeJournalFence = { bootGeneration: string; workspaceId: string; jobId: 
 type PrepareNativeJournal = (
   worker: NativeJournalFence,
   readWorkerFence: () => NativeJournalFence,
-  reservedLeaseId?: string,
 ) => Promise<
   Omit<NativeJournalOptions, "jobId"> & {
     sdkSessionId?: string;
@@ -163,11 +163,6 @@ type WarmNativeJournal =
         signal: AbortSignal,
       ): Promise<T>;
     };
-type WarmSelection = {
-  model: string;
-  journal: WarmNativeJournal;
-  authority: Pick<NativeInvocation, "assertCurrent" | "revalidate">;
-};
 type HotMissReason =
   | "host-busy"
   | "unavailable"
@@ -182,8 +177,6 @@ const HOT_LEASE_MS = 600_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
-  bind?: (key: string, selection: WarmSelection) => void;
-  unboundAccountKey?: string;
   waitingClaims: number;
   startedAt: number;
   renewAtExpiry?: true;
@@ -191,7 +184,6 @@ type HotLease = {
   journalGeneration?: string;
   accountCurrent(): boolean;
   refill(): void;
-  refillEmpty(): void;
   retire(cancelPreparation?: boolean): void;
   disarm(): void;
   session?: NativeSession;
@@ -218,21 +210,10 @@ function hotLeaseKey(
     .digest("hex");
 }
 
-function matchesStartupHotLease(
-  lease: HotLease,
-  startupBinding: string | undefined,
-  model: string,
-  github: NativeOpening["github"],
-  traceSdk?: true,
-  journalGeneration?: string,
-) {
-  return (
-    startupBinding !== undefined &&
-    !traceSdk &&
-    journalGeneration === undefined &&
-    lease.key === hotLeaseKey(startupBinding, model, github)
-  );
-}
+const hotSlot = (memberId: string, journalGeneration?: string) =>
+  createHash("sha256")
+    .update(JSON.stringify([memberId, journalGeneration === undefined ? "fresh" : "history"]))
+    .digest("hex");
 function invalid(): never {
   throw new ProtectedError(422, "script_invalid", "Invalid temporary script request.");
 }
@@ -274,35 +255,35 @@ export function createProtectedScriptBroker(options: {
     }
   >();
   const warming = new Map<string, Promise<void>>();
-  let capacityRelease: { epoch: number; failedWarmMember?: string } = { epoch: 0 };
+  let capacityRelease: { epoch: number; failedWarmSlot?: string } = { epoch: 0 };
   let previousDistinctReleaseEpoch = 0;
   let lastUsableReleaseEpoch = 0;
-  const capacityEpochFor = (memberId: string, reason: "capacity" | "not-ready") =>
+  const capacityEpochFor = (slot: string, reason: "capacity" | "not-ready") =>
     reason === "not-ready"
       ? lastUsableReleaseEpoch
-      : capacityRelease.failedWarmMember === memberId
+      : capacityRelease.failedWarmSlot === slot
         ? previousDistinctReleaseEpoch
         : capacityRelease.epoch;
   let warmReadinessFailure: MemberWorkerConnectionLost | MemberWorkerFailure | undefined;
   let foregroundNativeOpens = 0;
-  function hasWarmScope(memberId: string) {
-    return [...scopes].some((scope) => scope.warm && scope.invocation.memberId === memberId);
+  function hasWarmScope(slot: string) {
+    return [...scopes].some((scope) => scope.warm === slot);
   }
   function drainDeferredHot() {
     if (foregroundNativeOpens || testAdmission) {
       return;
     }
     const now = performance.now();
-    for (const memberId of deferredHot.keys()) {
-      const hint = deferredHot.get(memberId);
+    for (const slot of deferredHot.keys()) {
+      const hint = deferredHot.get(slot);
       if (!hint || (hint.expires !== undefined && now >= hint.expires)) {
-        deferredHot.delete(memberId);
+        deferredHot.delete(slot);
       } else if (
-        (!hint.waiting || hint.waiting.epoch < capacityEpochFor(memberId, hint.waiting.reason)) &&
-        !warming.has(memberId) &&
-        !hasWarmScope(memberId)
+        (!hint.waiting || hint.waiting.epoch < capacityEpochFor(slot, hint.waiting.reason)) &&
+        !warming.has(slot) &&
+        !hasWarmScope(slot)
       ) {
-        deferredHot.delete(memberId);
+        deferredHot.delete(slot);
         hint.start();
       }
     }
@@ -1397,13 +1378,12 @@ export function createProtectedScriptBroker(options: {
       scopes.delete(scope);
       if (capacityReleased) {
         // A failed preparation can release capacity for others, but must not wake itself.
-        const failedWarmMember =
-          scope.warm && !scope.warmPrepared ? scope.invocation.memberId : undefined;
-        if (capacityRelease.failedWarmMember !== failedWarmMember) {
+        const failedWarmSlot = !scope.warmPrepared ? scope.warm : undefined;
+        if (capacityRelease.failedWarmSlot !== failedWarmSlot) {
           previousDistinctReleaseEpoch = capacityRelease.epoch;
         }
-        capacityRelease = { epoch: capacityRelease.epoch + 1, failedWarmMember };
-        if (!failedWarmMember) {
+        capacityRelease = { epoch: capacityRelease.epoch + 1, failedWarmSlot };
+        if (!failedWarmSlot) {
           lastUsableReleaseEpoch = capacityRelease.epoch;
         }
       }
@@ -1613,8 +1593,9 @@ export function createProtectedScriptBroker(options: {
       return openSession(invocation);
     },
     canPrimeHot(memberId: string, journalGeneration?: string) {
-      const queued = deferredHot.get(memberId);
-      const lease = hotLeases.get(memberId);
+      const target = hotSlot(memberId, journalGeneration);
+      const queued = deferredHot.get(target);
+      const lease = hotLeases.get(target);
       return (
         !closed &&
         !failure &&
@@ -1622,16 +1603,15 @@ export function createProtectedScriptBroker(options: {
         Boolean(options.control) &&
         (lease
           ? journalGeneration !== undefined &&
-            lease.prime === true &&
             lease.waitingClaims === 0 &&
             lease.journalGeneration !== journalGeneration
-          : !warming.has(memberId)) &&
+          : !warming.has(target)) &&
         (!queued || (queued.expires !== undefined && queued.expires <= performance.now()))
       );
     },
     observeHotActivity(memberId: string) {
-      const lease = hotLeases.get(memberId);
-      if (lease?.unboundAccountKey) {
+      const lease = hotLeases.get(hotSlot(memberId));
+      if (lease) {
         lease.renewAtExpiry = true;
       }
     },
@@ -1646,15 +1626,21 @@ export function createProtectedScriptBroker(options: {
       prime?: true,
       startupBinding?: string,
     ): void {
-      const target = invocation.memberId;
-      if (!prime) {
-        broker.observeHotActivity(target);
-      }
       const journalGeneration = journal?.generation ?? undefined;
-      if (prime && !broker.canPrimeHot(target, journalGeneration)) {
+      const target = hotSlot(invocation.memberId, journalGeneration);
+      if (!prime) {
+        broker.observeHotActivity(invocation.memberId);
+      }
+      if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration)) {
         return;
       }
-      const key = hotLeaseKey(binding, model, github, traceSdk, journalGeneration);
+      const key = hotLeaseKey(
+        journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
+        model,
+        github,
+        traceSdk,
+        journalGeneration,
+      );
       const missKey = JSON.stringify([target, key]);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
@@ -1677,53 +1663,22 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       const existing = hotLeases.get(target);
-      const unboundAccountKey =
-        startupBinding && github && !sparky && !traceSdk
-          ? hotLeaseKey(startupBinding, model, github)
-          : undefined;
-      if (
-        existing?.bind &&
-        journal &&
-        (!prime || journalGeneration !== undefined) &&
-        unboundAccountKey === existing.unboundAccountKey &&
-        existing.accountCurrent()
-      ) {
-        existing.bind(key, { model, journal, authority: invocation });
-        if (!prime) {
-          existing.prime = undefined;
-        }
-        deferredHot.delete(target);
-        return;
-      }
-      const sameKey = existing?.key === key;
-      const compatible =
-        existing &&
-        (sameKey ||
-          matchesStartupHotLease(
-            existing,
-            startupBinding,
-            model,
-            github,
-            traceSdk,
-            journalGeneration,
-          ));
+      const compatible = existing?.key === key ? existing : undefined;
       if (compatible) {
-        if (existing.accountCurrent()) {
+        if (compatible.accountCurrent()) {
           if (!prime) {
-            existing.prime = undefined;
+            compatible.prime = undefined;
           }
-          if (sameKey) {
-            deferredHot.delete(target);
-          }
+          deferredHot.delete(target);
           return;
         }
-        existing.retire();
+        compatible.retire();
       }
       if (!compatible && existing?.waitingClaims) {
         noteMiss("host-busy");
         return;
       }
-      const refill = (queuedPrime?: true, queuedJournal = journal) =>
+      const refill = (queuedPrime?: true) =>
         broker.requestHot(
           invocation,
           binding,
@@ -1731,7 +1686,7 @@ export function createProtectedScriptBroker(options: {
           github,
           traceSdk,
           sparky,
-          queuedJournal,
+          journal,
           queuedPrime,
           startupBinding,
         );
@@ -1754,8 +1709,8 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       if (foregroundNativeOpens) {
-        if (existing?.prime) {
-          existing.retire(journalGeneration !== undefined);
+        if (journalGeneration !== undefined || existing?.prime) {
+          existing?.retire(journalGeneration !== undefined);
         }
         defer();
         return;
@@ -1796,26 +1751,21 @@ export function createProtectedScriptBroker(options: {
             invocation.assertCurrent();
             return true;
           } catch (error) {
-            if (
-              error instanceof ProtectedError &&
-              error.code === "model_account_reconnect_required"
-            ) {
+            if (isRevokedNativeWarmAuthority(error)) {
               return false;
             }
             throw error;
           }
         },
         refill: () => refill(lease.prime),
-        refillEmpty: () => refill(true, journal && { generation: null }),
         disarm: () => clearTimeout(timer),
         retire(cancelPreparation) {
           lease.disarm();
           if (hotLeases.get(target) === lease) {
             hotLeases.delete(target);
           }
-          // An exact journal takes priority over an unclaimed spare. Its replacement
-          // can start only after the old workspace's close confirms settlement.
-          if (lease.session || lease.unboundAccountKey || cancelPreparation) {
+          // Replace a worker only after the old workspace confirms settlement.
+          if (lease.session || cancelPreparation) {
             lifetime.abort();
           }
         },
@@ -1827,7 +1777,7 @@ export function createProtectedScriptBroker(options: {
         if (lease.renewAtExpiry && !deferredHot.has(target)) {
           deferredHot.set(target, {
             key,
-            start: lease.refillEmpty,
+            start: lease.refill,
             expires: performance.now() + HOT_MISS_MS,
           });
         }
@@ -1838,33 +1788,6 @@ export function createProtectedScriptBroker(options: {
       lastHotClaim.delete(target);
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
-      let idleBeforeSelectionMs = 0;
-      let selectChat: ((signal: AbortSignal) => Promise<WarmSelection>) | undefined;
-      if (unboundAccountKey && journal) {
-        const selection = Promise.withResolvers<WarmSelection>();
-        lease.unboundAccountKey = unboundAccountKey;
-        lease.bind = (boundKey, selected) => {
-          lease.bind = undefined;
-          lease.key = boundKey;
-          lease.journalGeneration = selected.journal.generation ?? undefined;
-          selection.resolve(selected);
-        };
-        if (!prime || journal.generation !== null) {
-          lease.bind(key, { model, journal, authority: invocation });
-        }
-        selectChat = async (signal) => {
-          const preparedAt = performance.now();
-          const selected = await racePromiseWithAbortSignal(
-            selection.promise,
-            signal,
-            (aborted) => aborted.reason,
-          );
-          idleBeforeSelectionMs = performance.now() - preparedAt;
-          return selected;
-        };
-        timer = setTimeout(expire, HOT_LEASE_MS);
-        timer.unref();
-      }
       const openSpare = (prepareJournal?: PrepareNativeJournal) =>
         broker.openNativeCopilot(
           { ...invocation, signal: lifetime.signal },
@@ -1885,19 +1808,14 @@ export function createProtectedScriptBroker(options: {
               setupNotes.push(["nativeWarmStartToNativeStartMs", performance.now() - started]);
             } else if (step === "nativeWorkerReady") {
               setupNotes.push(["nativeWarmStartToWorkerReadyMs", performance.now() - started]);
-            } else if (step === "nativeWarmAccountPrepared") {
-              setupNotes.push(["nativeWarmStartToAccountPreparedMs", performance.now() - started]);
-            } else if (step === "nativeWarmJournalBound") {
-              setupNotes.push(["nativeWarmStartToBindMs", performance.now() - started]);
             }
           },
-          randomUUID(),
+          target,
           (...note) => setupNotes.push(note),
           prepareJournal,
-          selectChat,
         );
       const prepareSpare = () =>
-        !journal || selectChat
+        !journal
           ? openSpare()
           : journal.generation === null
             ? openSpare(async () => ({ leaseId: randomUUID() }))
@@ -1909,7 +1827,7 @@ export function createProtectedScriptBroker(options: {
           if (hotLeases.get(target) === lease) {
             const readyMs = performance.now() - started;
             setupNotes.push(["nativeWarmStartToReadyMs", readyMs]);
-            setupNotes.push(["nativeWarmPreparationMs", readyMs - idleBeforeSelectionMs]);
+            setupNotes.push(["nativeWarmPreparationMs", readyMs]);
             lease.setupNotes = setupNotes;
             lease.session = session;
             lease.disarm();
@@ -1975,8 +1893,14 @@ export function createProtectedScriptBroker(options: {
       | { outcome: "binding-mismatch" }
       | { outcome: "ready"; session: NativeSession }
     > {
-      const target = invocation.memberId;
-      const key = hotLeaseKey(binding, model, github, traceSdk, journalGeneration);
+      const target = hotSlot(invocation.memberId, journalGeneration);
+      const key = hotLeaseKey(
+        journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
+        model,
+        github,
+        traceSdk,
+        journalGeneration,
+      );
       const lease = hotLeases.get(target);
       const noLease = () => {
         const missKey = JSON.stringify([target, key]);
@@ -1998,28 +1922,7 @@ export function createProtectedScriptBroker(options: {
       if (!lease) {
         return noLease();
       }
-      if (
-        lease.bind &&
-        journalGeneration === undefined &&
-        startupBinding !== undefined &&
-        !traceSdk &&
-        lease.unboundAccountKey === hotLeaseKey(startupBinding, model, github) &&
-        lease.accountCurrent()
-      ) {
-        lease.bind(key, { model, journal: { generation: null }, authority: invocation });
-      }
-      if (
-        lease.key !== key &&
-        !matchesStartupHotLease(lease, startupBinding, model, github, traceSdk, journalGeneration)
-      ) {
-        if (
-          lease.waitingClaims === 0 &&
-          journalGeneration !== undefined &&
-          lease.journalGeneration !== undefined &&
-          lease.journalGeneration !== journalGeneration
-        ) {
-          lease.retire();
-        }
+      if (lease.key !== key) {
         return { outcome: "binding-mismatch" };
       }
       if (!lease.accountCurrent()) {
@@ -2030,6 +1933,7 @@ export function createProtectedScriptBroker(options: {
       noteSetup?.("nativeWarmStartToLookupMs", performance.now() - lease.startedAt);
       if (!lease.session && preparation) {
         markLookup?.("nativeHotLookupPending");
+        const waitStarted = performance.now();
         // Join the existing open rather than racing it with a second workspace.
         lease.waitingClaims++;
         try {
@@ -2040,6 +1944,10 @@ export function createProtectedScriptBroker(options: {
           );
         } finally {
           lease.waitingClaims--;
+          noteSetup?.(
+            journalGeneration === undefined ? "new_worker_starting" : "exact_worker_starting",
+            performance.now() - waitStarted,
+          );
         }
         invocation.signal.throwIfAborted();
         invocation.assertCurrent();
@@ -2062,12 +1970,6 @@ export function createProtectedScriptBroker(options: {
           noteSetup(...entry);
         }
       }
-      const refillEmptyIfIdle = () => {
-        if (!hotLeases.has(target) && !deferredHot.get(target)) {
-          lease.refillEmpty();
-        }
-      };
-      let refillAtClose = false;
       return {
         outcome: "ready",
         session: {
@@ -2077,22 +1979,17 @@ export function createProtectedScriptBroker(options: {
             if (claimed && !hotLeases.has(target)) {
               lastHotClaim.set(target, performance.now());
             }
-            if (journalGeneration === undefined || lease.unboundAccountKey) {
-              if (claimed) {
-                drainDeferredHot();
-              }
-              refillEmptyIfIdle();
-            } else {
-              refillAtClose = claimed;
+            if (claimed) {
+              drainDeferredHot();
+            }
+            if (
+              journalGeneration === undefined &&
+              !hotLeases.has(target) &&
+              !deferredHot.has(target)
+            ) {
+              lease.refill();
             }
             return claimed;
-          },
-          async close() {
-            await session.close();
-            if (refillAtClose) {
-              refillAtClose = false;
-              refillEmptyIfIdle();
-            }
           },
         },
       };
@@ -2105,7 +2002,6 @@ export function createProtectedScriptBroker(options: {
       warm?: string,
       noteSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["noteSetup"],
       prepareJournal?: PrepareNativeJournal,
-      selectChat?: (signal: AbortSignal) => Promise<WarmSelection>,
     ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
@@ -2153,7 +2049,7 @@ export function createProtectedScriptBroker(options: {
           unavailable();
         }
         const { sdkCache, ...frame } = opening;
-        if (prepareJournal || selectChat) {
+        if (prepareJournal) {
           if (sdkCache || frame.traceSdk || !native.bootGeneration) {
             throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
           }
@@ -2214,65 +2110,6 @@ export function createProtectedScriptBroker(options: {
         let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
         let restoredJournal: NativeSession["restoredJournal"];
         let freshJournal: NativeSession["freshJournal"];
-        const unboundJournal =
-          selectChat && native.bootGeneration
-            ? (() => {
-                const bootGeneration = native.bootGeneration;
-                const jobId = randomUUID();
-                const leaseId = randomUUID();
-                const fence = () => {
-                  owned(scope);
-                  return { bootGeneration, workspaceId: scope.workspaceId, jobId };
-                };
-                const journalAdmission: NonNullable<
-                  Parameters<typeof openMemberWorkerNativeSession>[0]["unboundJournal"]
-                > = {
-                  jobId,
-                  leaseId,
-                  async bind(bindingSignal, install) {
-                    const {
-                      model,
-                      journal: selectedJournal,
-                      authority: selectionAuthority,
-                    } = await selectChat(bindingSignal);
-                    await selectionAuthority.revalidate();
-                    bindingSignal.throwIfAborted();
-                    const worker = fence();
-                    if (selectedJournal.generation === null) {
-                      freshJournal = { worker, readWorkerFence: fence, preparedLeaseId: leaseId };
-                      await install({
-                        jobId,
-                        leaseId,
-                        model,
-                        sessionId: frame.sessionId,
-                        selectionAuthority,
-                      });
-                      return;
-                    }
-                    await selectedJournal.withRestore(async (prepareRestore) => {
-                      const restored = await prepareRestore(worker, fence, leaseId);
-                      if (!restored.restore || !restored.sdkSessionId || !restored.lease) {
-                        throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
-                      }
-                      restoredJournal = {
-                        worker,
-                        readWorkerFence: fence,
-                        restoredLease: restored.lease,
-                      };
-                      await install({
-                        jobId,
-                        leaseId: restored.leaseId,
-                        model,
-                        sessionId: restored.sdkSessionId,
-                        restore: restored.restore,
-                        selectionAuthority,
-                      });
-                    }, bindingSignal);
-                  },
-                };
-                return journalAdmission;
-              })()
-            : undefined;
         if (prepareJournal && native.bootGeneration) {
           const bootGeneration = native.bootGeneration;
           const jobId = randomUUID();
@@ -2312,9 +2149,8 @@ export function createProtectedScriptBroker(options: {
           },
           relayContextTiers: native.contextTiers === true,
           warm: warm ? true : undefined,
-          residentAdmission: journal || unboundJournal ? undefined : native.residentAdmission,
+          residentAdmission: journal ? undefined : native.residentAdmission,
           journal,
-          unboundJournal,
           sparky,
           markSetup,
           onStartAccepted:

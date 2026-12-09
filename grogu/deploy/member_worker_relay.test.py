@@ -701,11 +701,10 @@ class FramingTest(unittest.TestCase):
 
     def test_warm_journal_claims_fresh_or_restored_state_once(self):
         for restore in (False, True):
-            for unbound in (False, True):
-                with self.subTest(restore=restore, unbound=unbound):
-                    self._assert_warm_journal_claim(restore, unbound)
+            with self.subTest(restore=restore):
+                self._assert_warm_journal_claim(restore)
 
-    def _assert_warm_journal_claim(self, restore, unbound):
+    def _assert_warm_journal_claim(self, restore):
         with tempfile.TemporaryDirectory() as temp, \
                 patch.object(files_module, "UID", os.getuid()), \
                 patch.object(files_module, "GID", os.getgid()), \
@@ -725,40 +724,18 @@ class FramingTest(unittest.TestCase):
             scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
             journal = {"sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": restore}
             self.assertTrue(relay.dispatch(request(
-                "native.start", **scope, journal={"leaseId": TRANSFER_ID} if unbound else journal,
+                "native.start", **scope, journal=journal,
             ))["accepted"])
             self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
             job = workspace.job
             job.state = "running"
             channel = MagicMock(side_effect=[
-                *([{"type": "accountPrepared"}] if unbound else []),
                 {"type": "ready", "prepareSdk": True, "retainedState": True},
                 None,
             ])
             job.native_channel = SimpleNamespace(admitted=True, exchange=channel)
             opening = {"type": "open", "sessionId": WORKSPACE_ID, "model": "gpt-6-luna",
                        "github": None, "sparky": None, "prepareSdk": True}
-            if unbound:
-                opening["journalRestore"] = restore
-                opening["github"] = {"kind": "member-oauth", "token": "gho_fixture"}
-                bind = request("native.journal.bind", **scope, **journal)
-                self.assertEqual(relay.dispatch(bind)["error"], "not-ready")
-                preparation = request("native.exchange", **scope, frame={
-                    "type": "prepareAccount", "github": opening["github"],
-                })
-                self.assertEqual(relay.dispatch(preparation)["frame"], {"type": "accountPrepared"})
-                self.assertEqual(relay.dispatch(preparation)["error"], "not-ready")
-                self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
-                self.assertEqual(relay.dispatch({**bind, "leaseId": WORKSPACE_ID})["error"],
-                                 "not-ready")
-                self.assertTrue(relay.dispatch(bind)["bound"])
-                self.assertEqual(relay.dispatch(bind)["error"], "not-ready")
-                self.assertEqual(relay.dispatch(request("native.exchange", **scope, frame={
-                    **opening, "journalRestore": not restore,
-                }))["error"], "not-ready")
-                if restore:
-                    self.assertEqual(relay.dispatch(request("native.exchange", **scope,
-                                                            frame=opening))["error"], "not-ready")
             for name in ("events.jsonl", "workspace.yaml"):
                 chunk = {"data": "YWJj", "totalBytes": 3, "eof": True}
                 restore_request = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
@@ -770,9 +747,8 @@ class FramingTest(unittest.TestCase):
                     self.assertEqual(restored["nextOffset"], 3)
                 else:
                     self.assertEqual(restored["error"], "not-ready")
-            if not unbound:
-                self.assertTrue(job.journal_ready.is_set())
-                job.journal.begin()
+            self.assertTrue(job.journal_ready.is_set())
+            job.journal.begin()
             turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna", "prompt": "fixture",
                     "tools": [], "clientTurnId": TRANSFER_ID}
             if not restore:
@@ -972,21 +948,26 @@ class FramingTest(unittest.TestCase):
                                    memory_admission=policy)
         foreground_id = "44444444-4444-4444-8444-444444444444"
         second_member = "55555555-5555-4555-8555-555555555555"
+        another_workspace = "66666666-6666-4666-8666-666666666666"
         first = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False)
         second = SimpleNamespace(identity=TRANSFER_ID, job=None, closing=False)
+        another = SimpleNamespace(identity=another_workspace, job=None, closing=False)
         foreground = SimpleNamespace(identity=foreground_id, job=None, closing=False)
         opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
                           priority="warm")
         second_hint = {**opening, "workspaceId": TRANSFER_ID}
         send = request("workspace.open", workspaceId=foreground_id, memberKey=REQUEST_ID)
-        with (patch.object(relay_module, "Workspace", side_effect=[first, second, foreground]),
+        with (patch.object(relay_module, "Workspace", side_effect=[first, second, another, foreground]),
               patch.object(threading.Thread, "start") as cleanup):
             self.assertTrue(relay.dispatch(opening)["opened"])
-            self.assertEqual(relay.dispatch(second_hint)["error"], "capacity")
-            self.assertEqual(relay.dispatch({**second_hint, "memberKey": second_member}).get("opened"), True)
+            self.assertTrue(relay.dispatch(second_hint)["opened"])
+            third_hint = {**opening, "workspaceId": another_workspace}
+            self.assertEqual(relay.dispatch(third_hint)["error"], "capacity")
+            self.assertTrue(relay.dispatch({**third_hint, "memberKey": second_member})["opened"])
             self.assertTrue(relay.dispatch(send)["opened"])
             self.assertFalse(first.closing)
             self.assertFalse(second.closing)
+            self.assertFalse(another.closing)
             cleanup.assert_not_called()
 
     def test_foreground_open_keeps_constructing_spare_when_capacity_allows(self):
@@ -996,17 +977,19 @@ class FramingTest(unittest.TestCase):
                        priority="warm")
         send = request("workspace.open", workspaceId=TRANSFER_ID, memberKey=REQUEST_ID)
         next_warm = {**warm, "workspaceId": REQUEST_ID}
+        overflow = {**warm, "workspaceId": "44444444-4444-4444-8444-444444444444"}
 
         def workspace(identity, _):
             if identity == WORKSPACE_ID:
                 self.assertTrue(relay.dispatch(send)["opened"])
-                self.assertEqual(relay.dispatch(next_warm)["error"], "capacity")
+                self.assertTrue(relay.dispatch(next_warm)["opened"])
+                self.assertEqual(relay.dispatch(overflow)["error"], "capacity")
             return SimpleNamespace(identity=identity, job=None, closing=False)
 
         with (patch.object(relay_module, "Workspace", side_effect=workspace),
               patch.object(threading.Thread, "start")):
             self.assertTrue(relay.dispatch(warm)["opened"])
-            self.assertEqual(relay.dispatch(next_warm)["error"], "capacity")
+            self.assertEqual(relay.dispatch(overflow)["error"], "capacity")
 
     def test_foreground_open_waits_for_reclaimed_workspace_on_the_same_exchange(self):
         teardown_started = threading.Event()

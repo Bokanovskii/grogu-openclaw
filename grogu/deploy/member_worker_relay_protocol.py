@@ -70,7 +70,6 @@ FIELDS = {
     "native.start": {"workspaceId", "jobId"},
     "native.claim": {"workspaceId", "jobId"},
     "native.exchange": {"workspaceId", "jobId", "frame"},
-    "native.journal.bind": {"workspaceId", "jobId", "leaseId", "sessionId", "restore"},
     "native.journal.restore": {"workspaceId", "jobId", "leaseId", "name", "offset", "chunk"},
     "native.journal.read": {"workspaceId", "jobId", "leaseId", "name", "offset", "limit"},
     "native.journal.manifest": {"workspaceId", "jobId", "leaseId"},
@@ -179,12 +178,11 @@ def validate_request(value):
     if op == "native.start" and "journal" in value:
         journal = value["journal"]
         if ("sdkCache" in value or "traceSdk" in value or not isinstance(journal, dict)
-                or set(journal) not in ({"leaseId"}, {"sessionId", "leaseId", "restore"})):
+                or set(journal) != {"sessionId", "leaseId", "restore"}):
             raise Refused("invalid-request")
-        if "sessionId" in journal:
-            handle(journal["sessionId"])
-            if type(journal["restore"]) is not bool:
-                raise Refused("invalid-request")
+        handle(journal["sessionId"])
+        if type(journal["restore"]) is not bool:
+            raise Refused("invalid-request")
         handle(journal["leaseId"])
         optional.add("journal")
     if op == "owner.start" and "scriptTools" in value:
@@ -236,10 +234,6 @@ def validate_request(value):
         integer(value["limit"], 1, CHUNK_BYTES)
     if "data" in value:
         decode_chunk(value["data"])
-    if op == "native.journal.bind":
-        handle(value["sessionId"])
-        if type(value["restore"]) is not bool:
-            raise Refused("invalid-request")
     if op in ("native.journal.restore", "native.journal.read"):
         if value["name"] not in ("events.jsonl", "workspace.yaml"):
             raise Refused("invalid_path")
@@ -286,7 +280,6 @@ def validate_request(value):
             if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
                 raise Refused("invalid-request")
             fields = {
-                "prepareAccount": {"github"},
                 "open": {"sessionId", "model", "github", "sparky"},
                 "turn": {"turnId", "model", "prompt", "tools"},
                 "imageChunk": {"turnId", "mimeType", "data", "last"},
@@ -324,10 +317,7 @@ def validate_request(value):
                             or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", selection["reasoningEffort"])):
                         raise Refused("invalid-request")
                     github = selection["github"]
-            if frame["type"] == "prepareAccount" or (
-                    frame["type"] == "continueSettledTurn" and frame.get("selection") is not None):
-                if frame["type"] == "prepareAccount":
-                    github = frame.get("github")
+            if frame["type"] == "continueSettledTurn" and frame.get("selection") is not None:
                 if not isinstance(github, dict) or set(github) != {"kind", "token"}:
                     raise Refused("invalid-request")
                 kind, token = github["kind"], github["token"]
@@ -338,9 +328,7 @@ def validate_request(value):
                 if not pattern or not re.fullmatch(pattern, token):
                     raise Refused("invalid-request")
             if frame["type"] == "open":
-                optional = {"prepareSdk", "historyOnly", "historyCompaction", "journalRestore"}
-                if "journalRestore" in frame and type(frame["journalRestore"]) is not bool:
-                    raise Refused("invalid-request")
+                optional = {"prepareSdk", "historyOnly", "historyCompaction"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
                     raise Refused("invalid-request")
                 compaction = "historyCompaction" in frame

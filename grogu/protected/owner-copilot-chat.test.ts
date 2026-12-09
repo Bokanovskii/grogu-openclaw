@@ -419,14 +419,14 @@ async function prepareNativeTurns(
   const turnsOnClaimedJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
-  const firstPreparedAccount = Promise.withResolvers<void>();
+  const firstPreparedOpen = Promise.withResolvers<void>();
+  const firstPreparedRestore = Promise.withResolvers<void>();
   const journalJobs = new Map<
     string,
     {
-      journal: BoundJournal | { leaseId: string; sessionId?: never; restore?: never };
+      journal: BoundJournal;
       files: Record<"events.jsonl" | "workspace.yaml", Buffer>;
       closed: boolean;
-      accountPrepared?: true;
       forkSessionId?: string;
       input?: { frame: WorkerTurn; messageId: string };
     }
@@ -455,6 +455,7 @@ async function prepareNativeTurns(
               ...base,
               ready: true,
               bootGeneration,
+              memoryAdmission: true,
               warmAdmission: true,
               contextTiers: true,
             };
@@ -465,33 +466,18 @@ async function prepareNativeTurns(
             assert.equal(request.expectedBootGeneration, bootGeneration);
             assert.ok(request.journal);
             const journal = request.journal;
+            assert.ok("sessionId" in journal);
             journalJobs.set(request.jobId, {
               journal,
               files: {
                 "events.jsonl": Buffer.alloc(0),
-                "workspace.yaml":
-                  "sessionId" in journal && !journal.restore
-                    ? Buffer.from("fixture: true\n")
-                    : Buffer.alloc(0),
+                "workspace.yaml": !journal.restore
+                  ? Buffer.from("fixture: true\n")
+                  : Buffer.alloc(0),
               },
               closed: false,
             });
             return { ...base, accepted: true };
-          }
-          case "native.journal.bind": {
-            const job = journalJobs.get(request.jobId);
-            assert.ok(job?.accountPrepared);
-            assert.equal(job.journal.leaseId, request.leaseId);
-            assert.equal(job.journal.sessionId, undefined);
-            job.journal = {
-              sessionId: request.sessionId,
-              leaseId: request.leaseId,
-              restore: request.restore,
-            };
-            if (!request.restore) {
-              job.files["workspace.yaml"] = Buffer.from("fixture: true\n");
-            }
-            return { ...base, bound: true };
           }
           case "native.claim":
             assert.ok(journalJobs.has(request.jobId));
@@ -578,13 +564,6 @@ async function prepareNativeTurns(
             const job = journalJobs.get(request.jobId);
             assert.ok(job);
             const received = request.frame;
-            if (received?.type === "prepareAccount") {
-              assert.equal(job.journal.sessionId, undefined);
-              assert.equal(job.accountPrepared, undefined);
-              job.accountPrepared = true;
-              firstPreparedAccount.resolve();
-              return { ...base, admitted: true, frame: { type: "accountPrepared" } };
-            }
             if (received?.type === "close") {
               job.closed = true;
               return { ...base, admitted: true, frame: null };
@@ -769,6 +748,9 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "open") {
                 assert.equal(frame.sessionId, job.journal.sessionId);
+                if (frame.prepareSdk) {
+                  (job.journal.restore ? firstPreparedRestore : firstPreparedOpen).resolve();
+                }
                 if (
                   frame.github?.kind === "delegated-copilot" &&
                   frame.github.token === "github_pat_syntheticOwner"
@@ -1648,6 +1630,7 @@ async function prepareNativeTurns(
   assert.ok(warm);
   const warmedTargets: string[] = [];
   const claimedRequests = new Set<string>();
+  const joinedRequests = new Set<string>();
   let failure: unknown;
   fixture.useCanonicalTurns({
     ...turns,
@@ -1664,6 +1647,9 @@ async function prepareNativeTurns(
         const result = await turns.run({
           ...turn,
           markStep(step) {
+            if (step === "nativeHotLookupPending" && turn.input.requestId) {
+              joinedRequests.add(turn.input.requestId);
+            }
             if (step === "nativeHotClaimed") {
               assert.equal(turn.automationContextAccess, undefined);
               assert.ok(turn.input.requestId);
@@ -1708,7 +1694,7 @@ async function prepareNativeTurns(
         "The disabled startup warm path must not prime this fixture.",
       );
       await ok(await call("admin", "/me", {}, warmCaps));
-      await firstPreparedAccount.promise;
+      await firstPreparedOpen.promise;
       const freshId = randomUUID();
       await ok(
         await call(
@@ -1742,9 +1728,20 @@ async function prepareNativeTurns(
       assert.equal(fresh.status, 200, freshStream);
       assert.match(freshStream, /"type":"done"/u);
       assert.ok(claimedRequests.has(freshId), "Fresh Send must claim its prepared worker.");
+      assert.ok(!joinedRequests.has(freshId), "Fresh Send must find the spare already ready.");
       assert.ok(turnsOnClaimedJobs.has(freshId), "Fresh Send must use the claimed job.");
       const chatId = warmedTargets.at(-1);
       assert.ok(chatId);
+      await ok(
+        await call(
+          "admin",
+          "/account/model-defaults",
+          { method: "PUT", body: { chat: { provider: "github-copilot", id: copilotModel } } },
+          `${warmCaps},model-defaults-v1`,
+        ),
+      );
+      await ok(await call("admin", `/chats/${chatId}`, {}, warmCaps));
+      await firstPreparedRestore.promise;
       const { chat: side } = await ok(
         await call(
           "admin",

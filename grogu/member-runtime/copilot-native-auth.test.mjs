@@ -2743,7 +2743,7 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
               return catalog.promise;
             },
           },
-          mcp: { list },
+          tools: { initializeAndValidate: list },
         },
       }));
       const directory = await mkdtemp(join(tmpdir(), "native-warm-journal-"));
@@ -2808,7 +2808,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
     "Qualify the new SDK's first-turn preparation before updating this version pin.",
   );
   const model = "gpt-6-luna";
-  const prep = ["session.model.list", "session.mcp.list", "session.tools.initializeAndValidate"];
+  const prep = ["session.model.list", "session.tools.initializeAndValidate"];
   for (const resume of [false, true]) {
     await t.test(resume ? "reopened" : "fresh", async (subtest) => {
       const directory = await mkdtemp(join(tmpdir(), "native-warm-send-"));
@@ -2844,8 +2844,6 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
           switch (method) {
             case "session.model.list":
               return { list: [{ id: model }] };
-            case "session.mcp.list":
-              return { servers: [] };
             case "session.tools.initializeAndValidate":
               return {};
             case "session.model.switchTo":
@@ -2917,23 +2915,16 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         await stages[0].started.promise;
         assert.deepEqual(
           calls,
-          prep.slice(0, 2).map((method) => ({ method, at: 0 })),
+          prep.map((method) => ({ method, at: 0 })),
         );
         clock = 500;
         stages[1].finish.resolve();
-        await stages[2].started.promise;
-        clock = 1000;
-        stages[2].finish.resolve();
-        clock = 1500;
+        clock = 600;
         stages[0].finish.resolve();
-        assert.deepEqual(
-          calls,
-          prep.map((method, index) => ({ method, at: index < 2 ? 0 : 500 })),
-        );
         const ready = await readiness;
         assert.equal(ready.prepareSdk, true);
-        assert.equal(ready.openTiming?.guestOpenMs, 1500);
-        assert.equal(ready.openTiming?.modelCatalogMs, 1500);
+        assert.equal(ready.openTiming?.guestOpenMs, 600);
+        assert.equal(ready.openTiming?.modelCatalogMs, 600);
         const config = resume
           ? reopen.mock.calls[0].arguments[1]
           : create.mock.calls[0].arguments[0];
@@ -2989,79 +2980,6 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         await worker;
       }
     });
-  }
-});
-
-test("an account-prepared worker opens exactly one journal with the prepared account", async (t) => {
-  const model = "gpt-6-luna";
-  const github = { kind: "member-oauth", token: "gho_syntheticfixture" };
-  const opening = {
-    type: "open",
-    sessionId: randomUUID(),
-    model,
-    github,
-    sparky: null,
-    prepareSdk: true,
-    journalRestore: true,
-  };
-  for (const mismatch of [false, true]) {
-    await t.test(
-      mismatch ? "refuses another account" : "restores the selected journal",
-      async (subtest) => {
-        const directory = await mkdtemp(join(tmpdir(), "native-account-prepared-"));
-        subtest.after(() => rm(directory, { recursive: true, force: true }));
-        subtest.mock.method(CopilotClient.prototype, "start", async () => {});
-        subtest.mock.method(CopilotClient.prototype, "stop", async () => {});
-        const list = subtest.mock.method(CopilotClient.prototype, "listModels", async () => [
-          { id: model },
-        ]);
-        const reopen = subtest.mock.method(
-          CopilotClient.prototype,
-          "resumeSession",
-          async (id, config) => {
-            assert.equal(id, opening.sessionId);
-            assert.equal(config.configDirectory, directory);
-            assert.equal(config.mcp, undefined);
-            return {
-              disconnect: async () => {},
-              rpc: {
-                model: { list: async () => ({ list: [{ id: model }] }) },
-                mcp: { list: async () => ({ servers: [] }) },
-                tools: { initializeAndValidate: async () => ({}) },
-                sessions: { save: async () => ({}) },
-              },
-            };
-          },
-        );
-        subtest.mock.method(CopilotClient.prototype, "createSession", async () =>
-          assert.fail("Account preparation must not create an SDK session."),
-        );
-        subtest.mock.getter(CopilotClient.prototype, "rpc", () => ({
-          sessions: { save: async () => ({}) },
-        }));
-        const { send, receive, worker } = await nativeSocketFixture(subtest, {
-          retainedState: { directory, journal: true, unbound: true },
-        });
-        const completed = worker.then(
-          () => ({ closed: true }),
-          (error) => ({ error }),
-        );
-        send({ type: "prepareAccount", github });
-        assert.deepEqual(await Promise.race([receive(), completed]), { type: "accountPrepared" });
-        assert.equal(list.mock.callCount(), 1);
-        assert.equal(reopen.mock.callCount(), 0);
-        send(mismatch ? { ...opening, github: { ...github, token: "gho_otherfixture" } } : opening);
-        if (mismatch) {
-          await assert.rejects(worker, /Invalid native session admission/);
-          assert.equal(reopen.mock.callCount(), 0);
-        } else {
-          assert.equal((await Promise.race([receive(), completed])).type, "ready");
-          assert.equal(reopen.mock.callCount(), 1);
-          send({ type: "close" });
-          await worker;
-        }
-      },
-    );
   }
 });
 

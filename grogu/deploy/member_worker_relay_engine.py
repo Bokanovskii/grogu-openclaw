@@ -639,8 +639,7 @@ class Job:
 
         try:
             browser = self.request.get("language") == "browser"
-            unbound_journal = self.journal is not None and "sessionId" not in self.request["journal"]
-            if self.journal is not None and not unbound_journal:
+            if self.journal is not None:
                 if not self.journal_ready.wait(max(0, self.started + EXECUTION_SECONDS - time.monotonic())):
                     raise Refused("not-ready")
                 with self.lock:
@@ -683,8 +682,7 @@ class Job:
                     args += ["--mount", f"type=bind,src={path},dst=/run/grogu-copilot-state",
                              "--env=GROGU_NATIVE_SDK_CACHE=" + ("seed" if seed else "resume")]
                 if self.journal is not None:
-                    mode = ("unbound" if unbound_journal
-                            else "resume" if self.request["journal"]["restore"] else "seed")
+                    mode = "resume" if self.request["journal"]["restore"] else "seed"
                     args += ["--mount", f"type=bind,src={self.journal.root},dst=/run/grogu-copilot-state",
                              "--env=GROGU_NATIVE_SDK_JOURNAL=" + mode]
             if self.owner_turn:

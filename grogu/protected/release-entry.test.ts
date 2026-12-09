@@ -20,6 +20,7 @@ import {
   createProtectedRuntimeDisclosureTransport,
   readProtectedEntryDisclosure,
 } from "./deployment-control.js";
+import { protectedListenerReadyHeader } from "./maintenance.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer, type OnProtectedResponseSettled } from "./server.js";
 
@@ -330,6 +331,7 @@ void test("stable status survives runtime shutdown and clears only on verified r
       return Response.json({ forwarded: true });
     },
   });
+
   const request = (route: string, method = "GET") =>
     new Request(`https://synthetic.example${route}`, { method });
   const status = async () =>
@@ -350,6 +352,32 @@ void test("stable status survives runtime shutdown and clears only on verified r
   await entry.control("ready");
   assert.deepEqual(await status(), { status: "ready" });
   assert.equal((await entry.fetch(request("/api/protected/v1/chats", "POST"))).status, 200);
+});
+
+void test("worker outage changes public health without blocking release maintenance control", async () => {
+  let guestReady = false;
+  const entry = createProtectedReleaseEntry({
+    origin: "https://synthetic.example",
+    runtimeUrl: "http://127.0.0.1:19791",
+    initialMaintenance: true,
+    fetch: async () =>
+      Response.json(
+        { ready: guestReady },
+        { status: guestReady ? 200 : 503, headers: { [protectedListenerReadyHeader]: "true" } },
+      ),
+  });
+  const health = () => entry.fetch(new Request("https://synthetic.example/healthz"));
+  const status = () =>
+    entry.fetch(new Request("https://synthetic.example/api/protected/v1/service-status"));
+  assert.deepEqual(await entry.control("probe"), { maintenance: true, runtime: "ready" });
+  assert.deepEqual(await (await status()).json(), { status: "maintenance" });
+  await entry.control("ready");
+  assert.deepEqual(await entry.control("status"), { status: "ready" });
+  assert.equal((await health()).status, 503);
+  assert.deepEqual(await (await status()).json(), { status: "unavailable" });
+  guestReady = true;
+  assert.equal((await health()).status, 200);
+  assert.deepEqual(await (await status()).json(), { status: "ready" });
 });
 
 void test("proxy preserves request authority, query, downloads and accepted stream bytes", async () => {

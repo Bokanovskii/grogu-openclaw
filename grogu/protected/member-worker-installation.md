@@ -122,14 +122,19 @@ their fixed memory limits. During contention the guest can apply a soft limit
 to the heaviest eligible workspace and clears it after pressure recovers, even
 if no new workspace opens.
 
-The launcher logs the previous guest's death receipt at its next boot. The guest
-keeps one root-owned record with the service exit status, the last sampled
-protocol stage, and up to four memory samples taken five seconds apart. Each
-sample contains `MemAvailable` (KiB), memory PSI `some avg10` (hundredths of a
+When systemd runs `ExecStopPost`, the guest reports the exit code or signal and
+the last sampled stage as `GROGU_WORKER_EXIT`. This includes clean stops. The
+root-owned `/var/lib/grogu-worker-death/last-exit` keeps the latest completed exit
+across the next boot. The launcher still reports a previous unexpected death
+at boot. It does not report a previous clean stop as a death.
+
+The guest record includes up to four memory samples, five seconds apart. Each
+sample includes `MemAvailable` (KiB), memory PSI `some avg10` (hundredths of a
 percent), and the aggregate cgroup's `oom` and `oom_kill` counters. An unclean
-receipt without an exit status does not prove OOM. A kernel panic marker can
-also appear in the launcher log during the failed boot. No request or output
-text is retained.
+receipt without an exit status does not prove OOM. The launcher can also report
+a kernel panic during the failed boot. Guest close labels distinguish bad framing,
+bad JSON, and value errors. Host reconnect logs name the failed handshake stage.
+Neither log includes request data or exception text.
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.

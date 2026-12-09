@@ -775,8 +775,8 @@ class Service:
             self.report_close({
                 "truncated_frame": "eof",
                 "transport_timeout": "timeout",
-                "invalid_frame": "invalid-frame",
-                "invalid_json": "invalid-frame",
+                "invalid_frame": "bad-framing",
+                "invalid_json": "bad-json",
                 "not-ready": "not-ready",
             }.get(error.code, "refused"))
         except TimeoutError:
@@ -784,7 +784,7 @@ class Service:
         except OSError:
             self.report_close("io")
         except ValueError:
-            self.report_close("invalid-frame")
+            self.report_close("value-error")
         finally:
             self.slots.release()
 

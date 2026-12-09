@@ -27,12 +27,6 @@ if __name__ == "__main__":
         sys.exit("Trusted guest source custody is unavailable.")
     sys.path.insert(0, str(library))
 
-from member_worker_resources import (
-    CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS,
-    MEMBER_FILES_TAG, MEMBER_FILES_MOUNT,
-    install_aggregate, create_leaf, container_args, job_policy, docker,
-)
-
 BASE_DIGEST = "sha256:cd04f18ea6639206fcecf4c148bde909cd08098e1d0569117c2af59242059558"
 BASE_REF = "docker.io/library/ubuntu@" + BASE_DIGEST
 MEDIA = Path("/mnt/grogu-inputs")
@@ -64,9 +58,23 @@ DEATH_DIR = Path("/var/lib/grogu-worker-death")
 DEATH_STAGES = "boot|ready|workspace-open|dispatch|reply"
 DEATH_SAMPLE = r"[0-9]{1,12}(?:,[0-9]{1,12}){3}"
 DEATH_RECORD = re.compile(
-    rf"(running|exit|signal|oom-kill|unclean):([0-9]{{1,3}}):({DEATH_STAGES}):"
+    rf"(running|clean-exit|clean-signal|exit|signal|oom-kill|unclean):([0-9]{{1,3}}):({DEATH_STAGES}):"
     rf"(-|{DEATH_SAMPLE}(?:;{DEATH_SAMPLE}){{0,3}})"
 )
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def require_root_path(path, directory=False, mode=None):
+    info = path.lstat()
+    require(path.resolve() == path and info.st_uid == 0
+            and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            and (directory or info.st_nlink == 1) and not info.st_mode & 0o022
+            and (mode is None or stat.S_IMODE(info.st_mode) == mode),
+            "Trusted guest path custody is unavailable.")
 
 
 class DeathReceipt:
@@ -85,14 +93,15 @@ class DeathReceipt:
         match = DEATH_RECORD.fullmatch(raw.decode("ascii", errors="replace"))
         return match.groups() if match else None
 
-    def write(self, reason, code, stage, samples):
-        temporary = self.path.with_suffix(".next")
+    def write(self, reason, code, stage, samples, *, path=None):
+        path = self.path if path is None else path
+        temporary = path.with_suffix(".next")
         with temporary.open("w", encoding="ascii") as stream:
             stream.write(f"{reason}:{code}:{stage}:{samples}")
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(self.path)
-        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        temporary.replace(path)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
         finally:
@@ -100,7 +109,7 @@ class DeathReceipt:
 
     def report_previous(self):
         previous = self.read()
-        if previous is None or previous[:2] == ("exit", "0"):
+        if previous is None or previous[0].startswith("clean-") or previous[:2] == ("exit", "0"):
             return
         reason, code, stage, samples = previous
         if reason == "running":
@@ -133,25 +142,70 @@ class DeathReceipt:
             self.sample()
             stop.wait(5)
 
-    def terminate(self, environment):
-        previous = self.read()
-        stage, samples = previous[2:] if previous else ("boot", "-")
+    @classmethod
+    def terminate(cls, directory, environment):
+        receipt = None
+        previous = None
+        try:
+            receipt = cls(directory)
+            previous = receipt.read()
+        except (OSError, ValueError):
+            pass  # A failed start can leave no state directory or sample.
+        stage, samples = previous[2:] if previous and previous[0] == "running" else ("boot", "-")
         result = environment.get("SERVICE_RESULT")
         status = environment.get("EXIT_STATUS", "")
         exit_code = environment.get("EXIT_CODE")
-        code = int(status) if re.fullmatch(r"[0-9]{1,3}", status) else 0
-        if not code and exit_code in ("killed", "dumped"):
+        numeric_status = re.fullmatch(r"[0-9]{1,3}", status)
+        code = int(status) if numeric_status else 0
+        if not numeric_status and exit_code in ("killed", "dumped"):
             value = getattr(signal, f"SIG{status}", None)
-            code = int(value) if isinstance(value, signal.Signals) else 0
+            realtime = re.fullmatch(r"RT(MIN\+|MAX-)([0-9]{1,2})", status)
+            if realtime and hasattr(signal, "SIGRTMIN"):
+                amount = int(realtime[2])
+                value = signal.SIGRTMIN + amount if realtime[1] == "MIN+" else signal.SIGRTMAX - amount
+                code = value if signal.SIGRTMIN <= value <= signal.SIGRTMAX else 0
+            elif isinstance(value, signal.Signals):
+                code = int(value)
         if result == "oom-kill":
             reason = "oom-kill"
         elif exit_code in ("killed", "dumped"):
             reason = "signal"
-        elif exit_code == "exited" and re.fullmatch(r"[0-9]{1,3}", status):
+        elif exit_code == "exited" and numeric_status:
             reason = "exit"
         else:
             reason = "unclean"
-        self.write(reason, code, stage, samples)
+        if result == "success" and reason in ("exit", "signal"):
+            reason = f"clean-{reason}"
+        line = f"GROGU_WORKER_EXIT:{reason}:{code}:{stage}"
+        print(line, flush=True)
+        try:
+            with open("/dev/console", "w", encoding="ascii") as output:
+                print(line, file=output)
+        except OSError:
+            print("Guest service exit could not reach the native console.", file=sys.stderr)
+        # The running sample overwrites last on startup, not the last completed exit.
+        if receipt is not None:
+            try:
+                receipt.write(reason, code, stage, samples, path=receipt.path.with_name("last-exit"))
+                receipt.write(reason, code, stage, samples)
+                return
+            except OSError:
+                pass
+        print("Guest service exit receipt could not be saved.", file=sys.stderr)
+
+
+# StopPost must still record the exit if importing the worker runtime failed.
+if __name__ == "__main__" and globals().get("OPERATION") == "service" \
+        and sys.argv[1:] == ["--record-service-exit"]:
+    DeathReceipt.terminate(DEATH_DIR, os.environ)
+    sys.exit(0)
+
+
+from member_worker_resources import (
+    CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS,
+    MEMBER_FILES_TAG, MEMBER_FILES_MOUNT,
+    install_aggregate, create_leaf, container_args, job_policy, docker,
+)
 
 
 def stream_sha(stream):
@@ -164,11 +218,6 @@ def stream_sha(stream):
 def sha(path):
     with path.open("rb") as stream:
         return stream_sha(stream)
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def require_service_space(import_bytes=0):
@@ -298,15 +347,6 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
                     while chunk := source.read(CHUNK_LIMIT):
                         output.write(chunk)
                 path.chmod(0o755 if entry.mode & 0o111 else 0o644)
-
-
-def require_root_path(path, directory=False, mode=None):
-    info = path.lstat()
-    require(path.resolve() == path and info.st_uid == 0
-            and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
-            and (directory or info.st_nlink == 1) and not info.st_mode & 0o022
-            and (mode is None or stat.S_IMODE(info.st_mode) == mode),
-            "Trusted guest path custody is unavailable.")
 
 
 def frame(connection, content):
@@ -1497,6 +1537,7 @@ def service():
     try:
         death = DeathReceipt(DEATH_DIR)
         death.report_previous()
+        death.write("running", 0, "boot", "-")
     except (OSError, ValueError):
         print("Guest death receipt is unavailable.", file=sys.stderr)
         death = None
@@ -1576,9 +1617,6 @@ def main():
 
 if __name__ == "__main__":
     if OPERATION == "service":
-        if sys.argv[1:] == ["--record-service-exit"]:
-            DeathReceipt(DEATH_DIR).terminate(os.environ)
-        else:
-            service()
+        service()
     else:
         main()

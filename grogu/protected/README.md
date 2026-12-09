@@ -732,12 +732,22 @@ The tunnel, Access policy, hostname, and personal Grogu Gateway stay unchanged.
 `ProtectedServiceStatusSchema`, `ProtectedServiceStatus`, and
 `isProtectedServiceStatus` from its existing `protected` entry.
 
-`ready` means global recovery has finished and the runtime can accept chat.
+`ready` means global recovery finished and any configured guest worker passed a recent readiness check.
 Each member's automations and Main inbox remain unavailable until that
 member's startup recovery finishes. Member startup does not block chat.
 `maintenance` means that the deployment owner closed admission.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.
+
+`GET /healthz` uses the same readiness check. The runtime samples the guest without
+waiting for a health request. Each sample has a five-second limit, and the
+runtime waits ten seconds before the next sample. The runtime logs one alert
+when failed samples span at least 30 seconds, then waits for recovery before
+it can alert again. Deployments without a configured worker check only listener
+readiness. Release controls still check listener readiness, independent of the
+guest and of the personal Grogu Gateway.
+When deploying this readiness change, update the stable release entry before the
+runtime. The older entry cannot tell guest readiness from listener readiness.
 
 The runtime emits `protected.scheduler-workload` after scheduler startup. The
 receipt gives the number of admitted members and an anonymous workload for each
@@ -6481,7 +6491,7 @@ delete the row; remove it from People if the credential is retired. To revoke th
 the service token or its Access policy, or run `test-client none` and restart.
 For owner-driven revocation, stop the listener before invoking
 `revoke-profile PROFILE_ID` and restart after it succeeds; the canonical denial
-survives the restart. `GET /healthz` reports listener readiness without user data.
+survives the restart. `GET /healthz` reports service readiness without user data.
 
 ### Run owner journeys without a browser sign-in
 

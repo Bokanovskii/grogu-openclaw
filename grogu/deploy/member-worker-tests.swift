@@ -30,17 +30,81 @@ precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])
 precondition(relayConsole.consume(Data("GROGU_WORKER_CLOSE:eof\n".utf8), uptime: 59).isEmpty)
 precondition(relayConsole.consume(Data("GROGU_WORKER_CLOSE:eof\n".utf8), uptime: 60) == ["GROGU_WORKER_CLOSE:eof"])
+precondition(
+  relayConsole.consume(Data("GROGU_WORKER_CLOSE:bad-framing\nGROGU_WORKER_CLOSE:bad-json\nGROGU_WORKER_CLOSE:value-error\n".utf8), uptime: 60)
+    == ["GROGU_WORKER_CLOSE:bad-framing", "GROGU_WORKER_CLOSE:bad-json", "GROGU_WORKER_CLOSE:value-error"])
+precondition(
+  relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))
+    == ["GROGU_WORKER_EXIT:clean-exit:0:ready", "GROGU_WORKER_EXIT:signal:9:reply"])
 
 do {
   var sockets: [Int32] = [0, 0]
   precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
-  defer { close(sockets[0]) }
-  close(sockets[1])
-  var reconnected = false
-  let frame = prepareGuestDispatch({
-    try FramedSocket(sockets[0], seconds: 1).readFrame()
-  }, reconnect: { reconnected = true })
-  precondition(frame == nil && reconnected, "Pre-dispatch EOF must refuse the request for reconnect.")
+  defer {
+    close(sockets[0])
+    close(sockets[1])
+  }
+  var stages: [GuestHandshakeStage] = []
+  let frame = prepareGuestDispatch({ stage in
+    let socket = try FramedSocket(sockets[0], seconds: 1)
+    precondition(shutdown(sockets[1], SHUT_WR) == 0)
+    stage = .read
+    return try socket.readFrame()
+  }, reconnect: { stages.append($0) })
+  precondition(frame == nil && stages == [.eof], "Pre-dispatch EOF must refuse the request for reconnect.")
+  let proof: Data? = prepareGuestDispatch({ stage in
+    stage = .validate
+    throw WorkerError.refused("Private synthetic detail.")
+  }, reconnect: { stages.append($0) })
+  precondition(proof == nil && stages == [.eof, .validate])
+}
+
+do {
+  let identity = "11111111-1111-4111-8111-111111111111"
+  for op in ["readiness", "workspace.open", "readiness.owner"] {
+    var object = ["version": workerVersion, "requestId": identity, "op": op]
+    if op == "workspace.open" {
+      object["workspaceId"] = identity
+      object["memberKey"] = identity
+    }
+    let request = try ControlRequest(JSONSerialization.data(withJSONObject: object))
+    for reply in [nil, Data("{}".utf8)] {
+      var sockets: [Int32] = [0, 0]
+      precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+      defer {
+        close(sockets[0])
+        close(sockets[1])
+      }
+      let guest = try FramedSocket(sockets[0], seconds: 1)
+      let peer = try FramedSocket(sockets[1], seconds: 1)
+      let outcome = request.exchangeWithGuest(
+        write: guest.writeFrame,
+        read: {
+          let sent = try peer.readFrame()
+          precondition(sent == request.bytes)
+          if let reply {
+            try peer.writeFrame(reply)
+            return try guest.readFrame()
+          }
+          return try FramedSocket(sockets[0], seconds: 0).readFrame()
+        },
+        toClient: -1, bootGeneration: identity
+      ) { _ in
+        fatalError("An invalid or missing reply reached admission.")
+      }
+      switch outcome {
+      case .refuseClient:
+        precondition(op == "readiness", "Work or admission lost its VM teardown.")
+      case .finishVM(let error):
+        precondition(op != "readiness", "Plain readiness tried to stop the VM.")
+        let expected = reply == nil
+          ? "Private control deadline expired." : "Guest response binding differs."
+        precondition(error.localizedDescription == expected)
+      case .settled:
+        fatalError("An invalid or missing reply did not trigger a failure.")
+      }
+    }
+  }
 }
 
 var diskWarnings = GuestDiskWarnings()

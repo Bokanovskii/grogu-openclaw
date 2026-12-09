@@ -3843,7 +3843,10 @@ void test("Main recovers at the private chat limit without blocking other member
 });
 
 void test("protected chat persists a reply before member automation startup", async (t) => {
-  const { app, call, chats, id, ok } = await createSharingFixture(t);
+  const probe = Promise.withResolvers<void>();
+  const { app, call, chats, id, ok } = await createSharingFixture(t, undefined, undefined, {
+    probeGuestReadiness: () => probe.promise,
+  });
   const owner = { profileId: id("owner"), assertCurrent() {} };
   assert.equal(
     (await chats.list(owner)).some((chat) => chat.main),
@@ -3852,6 +3855,8 @@ void test("protected chat persists a reply before member automation startup", as
   const globalRecovery = Promise.withResolvers<void>();
   const startMembers = Promise.withResolvers<void>();
   const health = () => app.fetch(new Request("https://alcove.example/healthz"));
+  const status = async () =>
+    (await app.fetch(new Request("https://alcove.example/api/protected/v1/service-status"))).json();
   assert.equal((await health()).status, 503);
   const scheduler = app.startAutomations(
     () => {},
@@ -3864,7 +3869,12 @@ void test("protected chat persists a reply before member automation startup", as
   );
   try {
     await Promise.race([globalRecovery.promise, scheduler]);
+    assert.equal((await health()).status, 503);
+    assert.deepEqual(await status(), { status: "unavailable" });
+    probe.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal((await health()).status, 200);
+    assert.deepEqual(await status(), { status: "ready" });
     await ok(await call("owner", "/me", {}, ""));
     assert.equal(
       (await chats.list(owner)).some((chat) => chat.main),
@@ -3893,6 +3903,7 @@ void test("protected chat persists a reply before member automation startup", as
       ["Chat before scheduler", "Synthetic reply to Chat before scheduler"],
     );
   } finally {
+    probe.resolve();
     startMembers.resolve();
     await scheduler;
   }

@@ -17,6 +17,7 @@ import {
 import {
   isProtectedMaintenanceControl,
   isProtectedUserMutation,
+  protectedListenerReadyHeader,
   protectedMaintenanceResponse,
 } from "./maintenance.js";
 import type { OnProtectedResponseSettled } from "./server.js";
@@ -147,7 +148,11 @@ export function createProtectedReleaseEntry(options: {
   let stopped = false;
   let admissionLifetime = new AbortController();
   let reportedUnavailable = false;
-  const runtimeReady = async (generation?: string, leaseSignal?: AbortSignal) => {
+  const runtimeReady = async (
+    scope: "public" | "listener",
+    generation?: string,
+    leaseSignal?: AbortSignal,
+  ) => {
     try {
       const timeout = AbortSignal.timeout(5_000);
       const response = await options.fetch(`${options.runtimeUrl}/healthz`, {
@@ -155,14 +160,17 @@ export function createProtectedReleaseEntry(options: {
         redirect: "manual",
       });
       const body: unknown = await response.json();
+      const listener = response.headers.get(protectedListenerReadyHeader);
       const ready =
-        response.status === 200 &&
         (generation === undefined ||
           response.headers.get(runtimeDisclosureHeader) === generation) &&
-        typeof body === "object" &&
-        body !== null &&
-        "ready" in body &&
-        body.ready === true;
+        (scope === "listener" && listener !== null
+          ? (response.status === 200 || response.status === 503) && listener === "true"
+          : response.status === 200 &&
+            typeof body === "object" &&
+            body !== null &&
+            "ready" in body &&
+            body.ready === true);
       if (ready) {
         reportedUnavailable = false;
       }
@@ -175,8 +183,8 @@ export function createProtectedReleaseEntry(options: {
       return false;
     }
   };
-  const status = async () => ({
-    status: maintenance ? "maintenance" : (await runtimeReady()) ? "ready" : "unavailable",
+  const status = async (scope: "public" | "listener") => ({
+    status: maintenance ? "maintenance" : (await runtimeReady(scope)) ? "ready" : "unavailable",
   });
   return {
     async control(action: string) {
@@ -191,7 +199,7 @@ export function createProtectedReleaseEntry(options: {
         return { status: "maintenance" };
       }
       if (action === "ready") {
-        if (!(await runtimeReady())) {
+        if (!(await runtimeReady("listener"))) {
           throw new Error("The runtime is not ready. Maintenance remains active.");
         }
         if (maintenance) {
@@ -201,11 +209,11 @@ export function createProtectedReleaseEntry(options: {
         return { status: "ready" };
       }
       if (action === "status") {
-        return status();
+        return status("listener");
       }
       if (action === "probe") {
         // Reports runtime readiness without clearing maintenance, so a release can settle first.
-        return { maintenance, runtime: (await runtimeReady()) ? "ready" : "unavailable" };
+        return { maintenance, runtime: (await runtimeReady("listener")) ? "ready" : "unavailable" };
       }
       throw new Error("Unknown release entry operation.");
     },
@@ -222,7 +230,7 @@ export function createProtectedReleaseEntry(options: {
       const signal = AbortSignal.any([connection, admissionLifetime.signal]);
       const assertRuntimeGeneration = async () => {
         signal.throwIfAborted();
-        if (!(await runtimeReady(generation, signal))) {
+        if (!(await runtimeReady("listener", generation, signal))) {
           throw new Error("The runtime generation could not confirm public disclosure admission.");
         }
         signal.throwIfAborted();
@@ -239,12 +247,12 @@ export function createProtectedReleaseEntry(options: {
     async fetch(request: Request, onSettled?: OnProtectedResponseSettled): Promise<Response> {
       const path = new URL(request.url).pathname;
       if (path === "/api/protected/v1/service-status" && request.method === "GET") {
-        return Response.json(await status(), {
+        return Response.json(await status("public"), {
           headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
         });
       }
       if (path === "/healthz" && request.method === "GET") {
-        const ready = !maintenance && (await runtimeReady());
+        const ready = !maintenance && (await runtimeReady("public"));
         return Response.json(
           { ready },
           {

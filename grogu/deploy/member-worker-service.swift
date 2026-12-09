@@ -289,6 +289,12 @@ func nativeDirectMembers(_ group: gid_t) -> [String] {
 }
 
 struct ControlRequest {
+  enum GuestExchange {
+    case settled(delivered: Bool)
+    case refuseClient
+    case finishVM(Error)
+  }
+
   private static let copilotEventLimit = 32
   private static let copilotTextBytes = 512
   private static let readinessOps: Set<String> = [
@@ -831,6 +837,31 @@ struct ControlRequest {
     }
   }
 
+  func exchangeWithGuest(
+    write: (Data) throws -> Void,
+    read: () throws -> Data,
+    toClient client: Int32,
+    bootGeneration: String,
+    onValidated: (Bool) throws -> Void
+  ) -> GuestExchange {
+    do {
+      // Any part of the member frame can cross the transport once its write starts.
+      try write(bytes)
+      let response: Data
+      do {
+        response = try read()
+      } catch FramedSocket.EndOfStream.beforeFrame where isOptionalReadiness {
+        // Older guest relays close on unknown operations.
+        response = try notReady()
+      }
+      return .settled(delivered: try forwardResponse(
+        response, toClient: client, bootGeneration: bootGeneration, onValidated: onValidated))
+    } catch {
+      // Plain readiness neither dispatches work nor changes admission.
+      return op == "readiness" ? .refuseClient : .finishVM(error)
+    }
+  }
+
   @discardableResult
   func validateResponse(_ bytes: Data) throws -> Bool {
     let result = try privateJSONObject(bytes)
@@ -1326,13 +1357,31 @@ struct WorkerBalloon {
   }
 }
 
-func prepareGuestDispatch<T>(_ prepare: () throws -> T, reconnect: () -> Void) -> T? {
+enum GuestHandshakeStage: String {
+  case socket = "handshake-socket"
+  case clockSend = "handshake-clock-send"
+  case write = "handshake-write"
+  case read = "handshake-read"
+  case eof = "handshake-eof"
+  case clockReceive = "handshake-clock-receive"
+  case validate = "handshake-validate"
+  case notReady = "handshake-not-ready"
+  case custody = "handshake-custody"
+}
+
+func prepareGuestDispatch<T>(
+  _ prepare: (inout GuestHandshakeStage) throws -> T,
+  reconnect: (GuestHandshakeStage) -> Void
+) -> T? {
+  var stage = GuestHandshakeStage.socket
   do {
-    return try prepare()
+    return try prepare(&stage)
+  } catch FramedSocket.EndOfStream.beforeFrame where stage == .read {
+    reconnect(.eof)
   } catch {
-    reconnect()
-    return nil
+    reconnect(stage)
   }
+  return nil
 }
 
 // Only this owner touches VM state. Socket I/O runs off the main queue.
@@ -1655,64 +1704,69 @@ final class WorkerService: VMOwner {
           return
         }
         DispatchQueue.global().async {
-          guard let (guest, proof) = prepareGuestDispatch({
+          guard let (guest, proof) = prepareGuestDispatch({ stage in
             let guest = try FramedSocket(connection.fileDescriptor, seconds: 5)
+            stage = .clockSend
             let sent = try HostClockSample.capture()
+            stage = .write
             try guest.writeFrame(boot.request(sent))
+            stage = .read
             let ready = try guest.readFrame(maximum: bootFrameLimit)
+            stage = .clockReceive
             let received = try HostClockSample.capture()
+            stage = .validate
             let proof = try boot.validate(ready, sent: sent, received: received)
+            stage = .notReady
             guard case .ready(true) = proof.result else {
               throw WorkerError.refused("Guest lost admitted boot readiness.")
             }
+            stage = .custody
             try require(DispatchQueue.main.sync {
               !self.finishing && !self.starting && self.startup.admitted
                 && DispatchTime.now().uptimeNanoseconds < proof.expiresAt
             }, "Worker boot custody was revoked.")
             return (guest, proof)
-          }, reconnect: {
+          }, reconnect: { stage in
             DispatchQueue.main.async {
-              self.reconnect(request, client: client, stage: "handshake")
+              self.reconnect(request, client: client, stage: stage.rawValue)
             }
           }) else { return }
-          do {
-            // Any part of the member frame can cross the transport once its write starts.
-            try guest.writeFrame(request.bytes)
-            let response: Data
-            do {
-              response = try guest.readFrame()
-            } catch FramedSocket.EndOfStream.beforeFrame where request.isOptionalReadiness {
-              // Older guest relays close on unknown operations. Only this read-only
-              // probe can translate clean EOF to a request-bound refusal.
-              response = try request.notReady()
-            }
-            let delivered = try request.forwardResponse(
-              response, toClient: client, bootGeneration: boot.bootId
-            ) { accepted in
-              try DispatchQueue.main.sync {
-                try require(
-                  !self.finishing && !self.starting && self.startup.admitted
-                    && self.startup.bootId == boot.bootId,
-                  "Worker boot custody was revoked before reply.")
-                if request.isOptionalReadiness || request.requiresOrchestrationAdmission
-                  || request.requiresOwnerAdmission
-                {
-                  try require(DispatchTime.now().uptimeNanoseconds < proof.expiresAt,
-                              "Worker boot custody was revoked before reply.")
-                }
-                try require(
-                  !request.requiresOwnerAdmission || self.ownerAdmitted,
-                  "Owner worker admission was revoked before reply.")
-                if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
-                if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
-                if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
+          let exchange = request.exchangeWithGuest(
+            write: guest.writeFrame, read: { try guest.readFrame() },
+            toClient: client, bootGeneration: boot.bootId
+          ) { accepted in
+            try DispatchQueue.main.sync {
+              try require(
+                !self.finishing && !self.starting && self.startup.admitted
+                  && self.startup.bootId == boot.bootId,
+                "Worker boot custody was revoked before reply.")
+              if request.isOptionalReadiness || request.requiresOrchestrationAdmission
+                || request.requiresOwnerAdmission
+              {
+                try require(DispatchTime.now().uptimeNanoseconds < proof.expiresAt,
+                            "Worker boot custody was revoked before reply.")
               }
+              try require(
+                !request.requiresOwnerAdmission || self.ownerAdmitted,
+                "Owner worker admission was revoked before reply.")
+              if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
+              if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
+              if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
             }
+          }
+          switch exchange {
+          case .settled(let delivered):
             if !delivered {
               workerLog.notice("Settled guest reply could not be delivered to its host client.")
             }
             DispatchQueue.main.async { self.complete(client) }
-          } catch {
+          case .refuseClient:
+            DispatchQueue.main.async {
+              guard !self.finishing else { return }
+              self.guests.removeValue(forKey: client)?.close()
+              self.refuseUnavailable(request, client: client)
+            }
+          case .finishVM(let error):
             // Never replay a possibly executed job. Destroy the VM on uncertain settlement.
             let reason = error.localizedDescription
             DispatchQueue.main.async {

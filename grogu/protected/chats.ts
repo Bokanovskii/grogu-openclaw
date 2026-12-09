@@ -1010,6 +1010,46 @@ export function createProtectedChats(options: {
   };
   const list = async (authority: ProtectedChatAuthority) =>
     (await ownedEntries(authority)).map(summary);
+  const countMainAlertJournal = async (
+    authority: ProtectedChatAuthority,
+    chatId: string,
+    journal: StoredSdkJournal,
+  ) => {
+    const alerts = new Set(
+      (journal.importedIdentities ?? []).flatMap(([id, item]) =>
+        item.role === "assistant" && !item.native && item.automationAlert ? [id] : [],
+      ),
+    );
+    if (!alerts.size) {
+      return { entryCount: 0, alertCount: 0 };
+    }
+    const files = await createAuthorizedUserFiles({
+      usersRoot: options.usersRoot,
+      profileId: authority.profileId,
+      assertCurrent: authority.assertCurrent,
+      maxBytes: options.maxFileBytes,
+      encryption: options.encryption,
+    });
+    try {
+      let entryCount = 0;
+      let alertCount = 0;
+      for await (const { event } of readCommittedSdkJournalRecords({ chatId, journal, files })) {
+        entryCount++;
+        if (
+          isRecord(event) &&
+          event.type === "assistant.message" &&
+          typeof event.id === "string" &&
+          alerts.delete(event.id)
+        ) {
+          alertCount++;
+        }
+      }
+      authority.assertCurrent();
+      return { entryCount, alertCount };
+    } finally {
+      files.dispose();
+    }
+  };
   const assertChatCountAvailable = (authority: ProtectedChatAuthority, owned: SessionEntry[]) => {
     const limit = options.maxChatsPerUser;
     if (!authority.isOwner && owned.filter(chargesChatBudget).length >= limit) {
@@ -2884,6 +2924,150 @@ export function createProtectedChats(options: {
       return (entry.protectedSdkJournal.importedIdentities ?? []).flatMap(([, item]) =>
         item.runId === runId ? (item.creationIntents ?? []) : [],
       );
+    },
+    async inspectMainAlertJournal(authority: ProtectedChatAuthority) {
+      const chatId = protectedConversationId(authority.profileId, "main");
+      const entry = await readEntry(authority, chatId).catch((error: unknown) => {
+        if (error instanceof ProtectedError && error.status === 404) {
+          return undefined;
+        }
+        throw error;
+      });
+      if (
+        !entry ||
+        !isExactProtectedMainChat(entry, authority.profileId) ||
+        !entry.lifecycleRevision ||
+        entry.archivedAt !== undefined
+      ) {
+        return undefined;
+      }
+      const journal = entry.protectedSdkJournal;
+      const retirement = entry.protectedMainAlertJournalRetirement;
+      const generation = retirement ?? journal?.generation;
+      if (!generation) {
+        return undefined;
+      }
+      const counts =
+        !retirement && journal
+          ? await countMainAlertJournal(authority, chatId, journal)
+          : undefined;
+      if (counts && counts.alertCount === 0) {
+        return undefined;
+      }
+      return {
+        profileId: authority.profileId,
+        chatId,
+        lifecycleRevision: entry.lifecycleRevision,
+        generation,
+        ...(counts ?? { pendingRetirement: true as const }),
+      };
+    },
+    async resetMainAlertJournal(
+      authority: ProtectedChatAuthority & { revalidate(): Promise<void> },
+      input: { chatId: string; lifecycleRevision: string; generation: string },
+      files: Pick<AuthorizedUserFiles, "remove">,
+    ) {
+      const { chatId, lifecycleRevision, generation } = input;
+      const target = scope(authority, chatId);
+      if (chatId !== protectedConversationId(authority.profileId, "main") || !validId(generation)) {
+        return missing();
+      }
+      return runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [chatId, target.sessionKey],
+        run: async () => {
+          const conflict = () =>
+            new ProtectedError(
+              409,
+              "main_history_changed",
+              "Main changed. Run the inventory again.",
+            );
+          const entry = await readEntry(authority, chatId);
+          if (
+            !isExactProtectedMainChat(entry, authority.profileId) ||
+            entry.lifecycleRevision !== lifecycleRevision ||
+            entry.archivedAt !== undefined
+          ) {
+            throw conflict();
+          }
+          const journal = entry.protectedSdkJournal;
+          const retirement = entry.protectedMainAlertJournalRetirement;
+          let detached = false;
+          if (retirement !== undefined) {
+            if (retirement !== generation || journal?.generation === generation) {
+              throw conflict();
+            }
+          } else if (journal) {
+            if (
+              journal.generation !== generation ||
+              journal.lifecycleRevision !== lifecycleRevision ||
+              !(await countMainAlertJournal(authority, chatId, journal)).alertCount
+            ) {
+              throw conflict();
+            }
+            await assertEmptyJournalSource(authority, entry);
+            await authority.revalidate();
+            let committed = false;
+            await patchSessionEntryCore(
+              target,
+              (candidate) => {
+                const current = check(authority, chatId, candidate);
+                if (
+                  current.lifecycleRevision !== lifecycleRevision ||
+                  current.protectedSdkJournal?.generation !== generation
+                ) {
+                  throw conflict();
+                }
+                return {
+                  protectedSdkJournal: undefined,
+                  protectedSdkJournalPending: true,
+                  protectedMainAlertJournalRetirement: generation,
+                  protectedLatestTurn: undefined,
+                  updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+                };
+              },
+              {
+                requireWriteSuccess: true,
+                workerGuard: { assertCurrent: authority.assertCurrent },
+                onCommitted: (current) => {
+                  committed =
+                    current.protectedSdkJournal === undefined &&
+                    current.protectedSdkJournalPending === true;
+                },
+              },
+            );
+            if (!committed) {
+              throw conflict();
+            }
+            sdkProjection.clear({ profileId: authority.profileId, chatId });
+            detached = true;
+          } else if (entry.protectedSdkJournalPending) {
+            return "already-reset" as const;
+          } else {
+            throw conflict();
+          }
+          // Retire only after the new pointer is confirmed. The same plan can finish cleanup.
+          await authority.revalidate();
+          await retireSdkJournalGeneration(files, chatId, { generation });
+          authority.assertCurrent();
+          await patchSessionEntryCore(
+            target,
+            (candidate) => {
+              const current = check(authority, chatId, candidate);
+              if (
+                current.lifecycleRevision !== lifecycleRevision ||
+                current.protectedSdkJournal?.generation === generation ||
+                current.protectedMainAlertJournalRetirement !== generation
+              ) {
+                throw conflict();
+              }
+              return { protectedMainAlertJournalRetirement: undefined };
+            },
+            { requireWriteSuccess: true, workerGuard: { assertCurrent: authority.assertCurrent } },
+          );
+          return detached ? ("reset" as const) : ("already-reset" as const);
+        },
+      });
     },
     async appendConversationMessage(
       authority: ProtectedChatAuthority,

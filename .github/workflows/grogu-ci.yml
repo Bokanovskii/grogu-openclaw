@@ -20,6 +20,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Fast hermetic gate for every pull request: Send-path invariants, base tools and the
+  # release preflight guards, plus typecheck and lint scoped to the pull request's files.
+  send-path:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "26.12.1"
+      - name: Install dependencies
+        run: |
+          npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
+          pnpm install --frozen-lockfile
+          npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional
+      - name: Send-path invariants and hermetic tool guards
+        run: |
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
+            --test-concurrency=1 --test-timeout=90000 \
+            grogu/member-runtime/send-path-invariants.test.mjs grogu/protected/agents.test.ts
+          bash grogu/deploy/protected-backend-preflight.sh "$(git rev-parse HEAD)"
+      - name: Scoped typecheck and lint of changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mapfile -t changed < <(git diff --name-only --diff-filter=d "$BASE_SHA"...HEAD -- \
+            '*.ts' '*.mts' '*.mjs' '*.js' '*.tsx')
+          if [[ ${#changed[@]} -eq 0 ]]; then
+            echo "No changed source files."
+            exit 0
+          fi
+          node_modules/.bin/oxlint "${changed[@]}"
+          typed=()
+          for file in "${changed[@]}"; do
+            [[ $file == grogu/* && $file =~ \.(ts|mts)$ ]] && typed+=("$file")
+          done
+          if [[ ${#typed[@]} -gt 0 ]]; then
+            node -e '
+              require("fs").writeFileSync(".artifacts-pr-tsconfig.json", JSON.stringify({
+                extends: "./grogu/tsconfig.json",
+                compilerOptions: { rootDir: "." },
+                include: ["src/**/*.d.ts"],
+                files: process.argv.slice(1),
+                exclude: [],
+              }));
+            ' "${typed[@]}"
+            node scripts/run-tsgo.mjs -p .artifacts-pr-tsconfig.json --noEmit
+          fi
   offline:
     if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04

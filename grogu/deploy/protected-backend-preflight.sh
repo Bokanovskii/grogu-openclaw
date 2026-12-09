@@ -47,12 +47,14 @@ run_guard() {
 require_candidate
 (
   cd -- "$checkout"
-  run_guard 'fresh and reopened warm workers|cold, refused, and cancelled|account-prepared worker' \
+  run_guard 'fresh and reopened warm workers|cold, refused, and cancelled' \
     grogu/member-runtime/copilot-native-auth.test.mjs
+  run_guard 'a warm-claimed new chat Send|a warm-claimed reopened chat Send|base tools stay present and undeferred' \
+    grogu/member-runtime/send-path-invariants.test.mjs --import ./scripts/tsx.mjs
   # Automation orchestration: GitHub MCP web_search, eager base tools and a scheduled run.
   run_guard 'register the host catalog with GitHub MCP web_search|base tools are never deferred behind tool search|a scheduled run searches, fetches, updates a topic and saves its result' \
     grogu/member-runtime/copilot-native-auth.test.mjs
-  run_guard 'native Main Send uses a restored spare|new focus hint prepares a lease|interactive spare claims reuse' \
+  run_guard 'fresh and reopened Sends claim separate workers|new focus hint prepares a lease|interactive spare claims reuse' \
     grogu/protected/member-scripts.test.ts \
     --experimental-test-module-mocks --import ./scripts/tsx.mjs
 )

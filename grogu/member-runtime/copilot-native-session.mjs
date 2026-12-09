@@ -493,7 +493,8 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
             diagnostic,
           )
         ? "unavailable"
-        : /(?:permission denied|not authorized|tool (?:was )?(?:denied|rejected))/iu.test(
+        : httpStatus === 401 ||
+            /(?:permission denied|not authorized|authentication required|tool (?:was )?(?:denied|rejected))/iu.test(
               diagnostic,
             )
           ? "permission_denied"
@@ -505,11 +506,11 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
               ? "interrupted"
               : Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599
                 ? "http_error"
-                : !diagnostic
-                  ? "unknown"
-                  : typeof data.error?.message === "string"
-                    ? "exception"
-                    : "error_result";
+                : typeof data.error?.message === "string" && diagnostic
+                  ? "exception"
+                  : data.result != null
+                    ? "error_result"
+                    : "unknown";
   const properties = parameters?.properties;
   const candidate =
     reason === "invalid_arguments"

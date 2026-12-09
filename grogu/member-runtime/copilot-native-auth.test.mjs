@@ -2666,8 +2666,14 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = loader;
         args = { name: "automations" };
       }
-    } else if (userText.includes("Any business award seats")) {
+    } else if (userText.includes("Best flights to France")) {
       if (!result) {
+        assert.match(loader.description, /travel\/award-flights: Load for flight recommendations/u);
+        assert.match(loader.description, /unqualified flight requests/u);
+        assert.match(
+          JSON.stringify(input.messages.filter(({ role }) => role === "system")),
+          /before answering or searching the web/u,
+        );
         next = loader;
         args = { name: "travel", skill: "award-flights" };
       } else if (seesAwardSkill && providerReady) {
@@ -2711,7 +2717,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         assert.equal(seesAwardSkill, true);
         assert.equal(calls.length, rereadCatalogCalls);
       }
-    } else if (userText.includes("Continue award lookup")) {
+    } else if (userText.includes("Continue award lookup") || userText.includes("Seattle")) {
       if (!result) {
         assert.doesNotMatch(userText, /Award flights and points/u);
         if (compactionCalls && !checkedCompactedRequest) {
@@ -2871,7 +2877,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     providerReady = false;
     assert.match(
       await session.send({
-        prompt: "Any business award seats from JFK to London?",
+        prompt: "Best flights to France",
         signal,
         openSeats,
         onPluginLoad,
@@ -2885,10 +2891,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       searchTool = nextTool;
       assert.match(
         await session.send({
-          prompt:
-            nextTool === "get_flights"
-              ? "Any business award seats from JFK to London?"
-              : "Continue award lookup",
+          prompt: nextTool === "get_flights" ? "Best flights to France" : "Seattle",
           signal,
           openSeats,
           onPluginLoad,

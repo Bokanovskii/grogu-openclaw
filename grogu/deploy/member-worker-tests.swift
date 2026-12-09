@@ -107,6 +107,18 @@ do {
   }
 }
 
+do {
+  var sockets: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+  defer { for fd in sockets { close(fd) } }
+  let sender = try FramedSocket(sockets[0], seconds: 1)
+  let receiver = try FramedSocket(sockets[1], seconds: 1)
+  let payload = Data("member-frame".utf8)
+  let prefix = try sender.startFrame(byteCount: payload.count)
+  try sender.finishFrame(payload, prefixWritten: prefix)
+  try require(try receiver.readFrame() == payload, "The admitted frame was not sent exactly once.")
+}
+
 var diskWarnings = GuestDiskWarnings()
 let mib = 1024 * 1024
 precondition(diskWarnings.sample(freeBytes: 1024 * mib).due.isEmpty)
@@ -1361,8 +1373,49 @@ precondition(startup.admitted)
 coldWorker.vmStartPending = false
 precondition(coldWorker.starting)
 coldWorker.startup = startup
-precondition(!coldWorker.starting)
+precondition(coldWorker.startup.admitted && coldWorker.starting)
 _ = try startup.exchange(control: true)
+
+var resumed = startup
+let resumeSent = HostClockSample(
+  unixNs: freshSent.unixNs + 2_000_000_000, monotonicNs: freshSent.monotonicNs + 2_000_000_000)
+let readyAfterResume = HostClockSample(
+  unixNs: resumeSent.unixNs + 500_000_000, monotonicNs: resumeSent.monotonicNs + 500_000_000)
+let resumeRead = HostClockSample(
+  unixNs: readyAfterResume.unixNs + 100, monotonicNs: readyAfterResume.monotonicNs + 100)
+for pause in [false, true] {
+  // A host sleep also suspends host uptime; a VM-only pause does not.
+  let slept = pause ? UInt64(0) : 2_000_000_000
+  let sent = HostClockSample(
+    unixNs: readyAfterResume.unixNs, monotonicNs: readyAfterResume.monotonicNs - slept)
+  let received = HostClockSample(unixNs: resumeRead.unixNs, monotonicNs: resumeRead.monotonicNs - slept)
+  let stale = bootReadyReply.merging(["readbackUnixTimeNs": freshSent.unixNs + 500_000_000]) { _, new in new }
+  expectRefusal { _ = try readyExchange.validate(json(stale), sent: sent, received: received) }
+}
+precondition(resumed.refreshClock(now: resumeSent.monotonicNs) && !resumed.admitted)
+expectRefusal { _ = try resumed.exchange(control: true) }
+let resumedClock = try resumed.exchange()
+let resumedClockAck = HostClockSample(unixNs: resumeSent.unixNs + 100, monotonicNs: resumeSent.monotonicNs + 100)
+let resumedClockProof = try resumedClock.validate(
+  json(clockReply.merging(
+    ["sampledUnixTimeNs": resumeSent.unixNs, "readbackUnixTimeNs": resumeSent.unixNs + 50]
+  ) { _, new in new }), sent: resumeSent, received: resumedClockAck)
+let resumedClockToken = try resumed.begin(now: resumeSent.monotonicNs)
+try require(
+  try resumed.accept(resumedClockProof, token: resumedClockToken, now: resumedClockAck.monotonicNs),
+  "The resumed clock proof was not accepted.")
+let resumedReady = try resumed.exchange()
+let resumedReadyReply = bootReadyReply.merging(
+  ["sampledUnixTimeNs": resumeSent.unixNs, "readbackUnixTimeNs": readyAfterResume.unixNs]
+) { _, new in new }
+let resumedReadyProof = try resumedReady.validate(json(resumedReadyReply), sent: readyAfterResume, received: resumeRead)
+let resumedReadyToken = try resumed.begin(now: readyAfterResume.monotonicNs)
+try require(
+  try resumed.accept(resumedReadyProof, token: resumedReadyToken, now: resumeRead.monotonicNs),
+  "The unchanged readiness guard did not admit the refreshed guest.")
+precondition(resumed.admitted && resumed.bootId == startup.bootId)
+precondition(resumed.refreshClock(now: resumeRead.monotonicNs) && !resumed.admitted)
+
 var unqualifiedPair: [Int32] = [0, 0]
 precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &unqualifiedPair) == 0)
 let proofStart = try ControlRequest(

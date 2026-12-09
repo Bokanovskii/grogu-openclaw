@@ -1297,8 +1297,14 @@ class GuestBoot:
                 return {**request, "ready": False, "failure": self.failure,
                         "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": time.time_ns()}
             if op == "clock":
-                require(self.phase == "hello" and self.boot_id is not None, "Guest clock was already consumed.")
-                self.phase = "clock-consumed"
+                initial = self.phase == "hello"
+                require(initial or (self.phase in ("initializing", "ready")
+                                   and request["sampledUnixTimeNs"] > self.sample),
+                        "Guest clock was already consumed or the sample is stale.")
+                if not initial and self.phase == "ready":
+                    require(self.live(self.boot_id, self.guest_id), "Guest engine custody is unavailable.")
+                if initial:
+                    self.phase = "clock-consumed"
                 self.sample = request["sampledUnixTimeNs"]
                 try:
                     time.clock_settime_ns(time.CLOCK_REALTIME, self.sample)
@@ -1308,7 +1314,8 @@ class GuestBoot:
                 except (OSError, OverflowError, ValueError):
                     self.phase = "failed"
                     raise
-                self.phase = "clock-ack"
+                if initial:
+                    self.phase = "clock-ack"
                 return {**request, "readbackUnixTimeNs": readback}
             require(op == "ready" and self.phase in ("initializing", "ready"),
                     "Guest clock acknowledgement is incomplete.")
@@ -1346,6 +1353,8 @@ class GuestBoot:
         if request["op"] != "clock":
             return
         with self.lock:
+            if self.phase in ("initializing", "ready"):
+                return
             require(self.phase == "clock-ack" and request["bootId"] == self.boot_id
                     and request["guestBootId"] == self.guest_id
                     and request["sampledUnixTimeNs"] == self.sample

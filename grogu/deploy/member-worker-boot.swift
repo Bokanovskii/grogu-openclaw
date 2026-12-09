@@ -373,7 +373,8 @@ struct BootExchange {
 struct WorkerStartup {
   enum Phase: String { case hello, clock, ready, admitted, closed }
   let bootId = UUID().uuidString.lowercased()
-  let deadline: UInt64
+  private(set) var deadline: UInt64
+  private(set) var hasAdmitted = false
   private(set) var phase = Phase.hello
   private(set) var generation: UInt64 = 0
   private var guestBootId: String?
@@ -381,6 +382,15 @@ struct WorkerStartup {
   var admitted: Bool { phase == .admitted }
 
   init(now: UInt64) { deadline = now + 600_000_000_000 }
+
+  mutating func refreshClock(now: UInt64) -> Bool {
+    guard phase == .ready || phase == .admitted else { return false }
+    if phase == .admitted { deadline = now + 10_000_000_000 }
+    generation += 1
+    clock = nil
+    phase = .clock
+    return true
+  }
 
   mutating func begin(now: UInt64) throws -> UInt64 {
     try require(now < deadline && phase != .closed && !admitted, "Worker startup expired.")
@@ -420,7 +430,11 @@ struct WorkerStartup {
     switch (phase, proof.result) {
     case (.hello, .hello(let identity)): guestBootId = identity; phase = .clock
     case (.clock, .clock(let proof)): clock = proof; phase = .ready
-    case (.ready, .ready(let ready)): if ready { phase = .admitted }
+    case (.ready, .ready(let ready)):
+      if ready {
+        phase = .admitted
+        hasAdmitted = true
+      }
     default: throw WorkerError.refused("Unexpected startup proof phase.")
     }
     return true
@@ -461,7 +475,12 @@ struct ProofClockConsole {
 
 extension WorkerService {
   func probeBoot() {
-    guard !finishing && starting else { return }
+    guard !finishing && !startup.admitted && !bootProbePending else { return }
+    if DispatchTime.now().uptimeNanoseconds >= startup.deadline {
+      finishBootTimeout()
+      return
+    }
+    guard clockTransportAvailable else { return }
     #if MEMBER_WORKER_TEST
     if let proofClockReady, !proofClockReady() {
       if DispatchTime.now().uptimeNanoseconds < startup.deadline { retryBoot() }
@@ -474,11 +493,13 @@ extension WorkerService {
       guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
         throw WorkerError.refused("Guest boot transport is absent.")
       }
+      bootProbePending = true
       var connected = false
       DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
         if self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
           && !connected && !self.finishing
         {
+          self.bootProbePending = false
           self.startup.retire(token)
           self.retryBoot()
         }
@@ -493,6 +514,7 @@ extension WorkerService {
         }
         switch result {
         case .failure:
+          self.bootProbePending = false
           self.startup.retire(token)
           self.retryBoot()
         case .success(let connection):
@@ -510,6 +532,7 @@ extension WorkerService {
                 guard !self.finishing,
                   self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
                 else { return }
+                self.bootProbePending = false
                 self.bootConnection = nil
                 self.acceptBoot(proof, token: token)
               }
@@ -524,6 +547,13 @@ extension WorkerService {
                 if !self.finishing,
                   self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
                 {
+                  if exchange.op == "ready" && !self.clockTransportAvailable {
+                    self.startup.retire(token)
+                    connection.close()
+                    self.bootConnection = nil
+                    self.bootProbePending = false
+                    return
+                  }
                   #if MEMBER_WORKER_TEST
                   if self.proofConsole != nil {
                     FileHandle.standardError.write(
@@ -547,7 +577,10 @@ extension WorkerService {
   }
 
   func retryBoot() {
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { self.probeBoot() }
+    let generation = startup.generation
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
+      if self.startup.generation == generation { self.probeBoot() }
+    }
   }
 
   func acceptBoot(_ proof: BootProof, token: UInt64) {
@@ -555,13 +588,16 @@ extension WorkerService {
       startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
     else { return }
     do {
+      let wasAdmitted = startup.hasAdmitted
       let accepted = try startup.accept(proof, token: token, now: DispatchTime.now().uptimeNanoseconds)
       if accepted, case .hello = proof.result { _ = rootCheck.seal() }
-      if starting {
+      if clockRefreshRequested && startup.phase == .ready {
+        refreshGuestClock()
+      } else if !startup.admitted {
         retryBoot()
       } else {
         if let maintenance = proof.maintenance { recordMaintenance(maintenance) }
-        scheduleMaintenanceProbe()
+        if !wasAdmitted { scheduleMaintenanceProbe() }
       }
     } catch { finish(code: 70, message: "Guest boot proof changed phase or expired.") }
   }

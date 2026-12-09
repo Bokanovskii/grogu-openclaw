@@ -667,6 +667,36 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(setter.call_count, 1)
             self.assertIsNone(boot.thread)
 
+    def test_guest_resync_uses_a_new_sample_without_restarting_bootstrap(self):
+        hello = {"version": "member-worker-boot-v1", "op": "hello",
+                 "bootId": "11111111-1111-4111-8111-111111111111"}
+        epoch = 1796000000000000000
+        with patch.object(control.os, "geteuid", return_value=0), \
+                patch.object(control.time, "clock_settime_ns") as setter, \
+                patch.object(control.time, "time_ns", return_value=epoch), \
+                patch.object(control.threading, "Thread") as thread:
+            boot = control.GuestBoot({})
+            ack = boot.reply(hello)
+            clock = {**hello, "op": "clock", "guestBootId": ack["guestBootId"],
+                     "sampledUnixTimeNs": epoch}
+            boot.reply(clock)
+            boot.reply_sent(clock)
+            refreshed = {**clock, "sampledUnixTimeNs": epoch + 2_000_000_000}
+            with patch.object(control.time, "time_ns", return_value=epoch + 2_000_000_050):
+                self.assertEqual(boot.reply(refreshed)["readbackUnixTimeNs"], epoch + 2_000_000_050)
+                boot.reply_sent(refreshed)
+                ready = boot.reply({**hello, "op": "ready", "guestBootId": ack["guestBootId"],
+                                    "control": False})
+            self.assertFalse(ready["ready"])
+            self.assertEqual(ready["sampledUnixTimeNs"], refreshed["sampledUnixTimeNs"])
+            self.assertEqual(setter.call_count, 2)
+            setter.assert_called_with(control.time.CLOCK_REALTIME, refreshed["sampledUnixTimeNs"])
+            thread.assert_called_once()
+            for replay in (clock, refreshed):
+                with self.assertRaisesRegex(ValueError, "sample is stale"):
+                    boot.reply(replay)
+            self.assertEqual(setter.call_count, 2)
+
     def test_production_composition_refuses_absent_admission_before_outputs(self):
         sources = {name: "pass\n" for name in prepare.RELAY_FILES}
         for admission in (None, {}, {

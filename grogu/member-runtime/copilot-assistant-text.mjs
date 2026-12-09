@@ -1,13 +1,39 @@
 const continuation = /^\s*(?:\.{3}|…)\s*(?=[\p{L}\p{N}])/u;
 const partialPrefix = /^\s*(?:(?:\.{1,2})|(?:\.{3}|…)\s*)?$/u;
 const maxContinuationPrefix = 32;
+const maxOverlap = 256;
+const word = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:['’-][\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*)*/gu;
+const wordContinuation = /^[\p{L}\p{N}\p{M}_'’-]/u;
 
-function splitAssistantBoundary(previous, next) {
+function splitAssistantBoundary(previous, next, pending = false) {
   const marker = continuation.exec(next);
-  return marker &&
-    marker[0].length <= maxContinuationPrefix &&
-    previous &&
-    !/[.!?…]$/u.test(previous.trimEnd())
+  const continued = Boolean(
+    marker && marker[0].length <= maxContinuationPrefix && previous && !/[.!?…]$/u.test(previous),
+  );
+  if (pending && next.length <= maxContinuationPrefix && partialPrefix.test(next)) {
+    return undefined;
+  }
+  const unmarked =
+    marker && marker[0].length <= maxContinuationPrefix ? next.slice(marker[0].length) : next;
+  const leading = /^\s*/u.exec(unmarked)[0].length;
+  const body = leading <= maxContinuationPrefix ? unmarked.slice(leading) : unmarked;
+  // Keep an extra character to distinguish a whole word from a clipped suffix.
+  const tail = previous.slice(-maxOverlap - 1);
+  const words = [...tail.matchAll(word)];
+  for (let index = 0; index + 2 < words.length; index++) {
+    const start = words[index].index;
+    if (start === 0 && previous.length > maxOverlap) {
+      continue;
+    }
+    const overlap = tail.slice(start);
+    if (pending && overlap.startsWith(body) && body.length <= overlap.length) {
+      return undefined;
+    }
+    if (body.startsWith(overlap) && !wordContinuation.test(body.slice(overlap.length))) {
+      return { separator: "", text: body.slice(overlap.length), continuation: true };
+    }
+  }
+  return continued
     ? { separator: " ", text: next.slice(marker[0].length), continuation: true }
     : { separator: "\n\n", text: next, continuation: false };
 }
@@ -16,7 +42,7 @@ export function joinCopilotAssistantText(previous, next) {
   if (!previous) {
     return next;
   }
-  const boundary = splitAssistantBoundary(previous, next);
+  const boundary = splitAssistantBoundary(previous.trimEnd(), next);
   return `${boundary.continuation ? previous.trimEnd() : previous}${boundary.separator}${boundary.text}`;
 }
 
@@ -32,12 +58,11 @@ export function createCopilotAssistantStream() {
     const visible = block.trimEnd();
     trailing = block.slice(visible.length);
     if (visible) {
-      lastText = visible.at(-1);
+      lastText = (lastText + visible).slice(-maxOverlap - 1);
     }
     return visible;
   };
-  const flushBoundary = () => {
-    const boundary = splitAssistantBoundary(lastText, prefix);
+  const flushBoundary = (boundary = splitAssistantBoundary(lastText, prefix)) => {
     if (boundary.continuation) {
       trailing = "";
     }
@@ -63,9 +88,8 @@ export function createCopilotAssistantStream() {
         return output + append(delta);
       }
       prefix += delta;
-      return prefix.length <= maxContinuationPrefix && partialPrefix.test(prefix)
-        ? output
-        : output + flushBoundary();
+      const boundary = splitAssistantBoundary(lastText, prefix, true);
+      return boundary ? output + flushBoundary(boundary) : output;
     },
     finish() {
       const output = joining ? flushBoundary() : "";

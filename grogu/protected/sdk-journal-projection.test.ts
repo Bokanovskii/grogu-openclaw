@@ -65,6 +65,48 @@ test("continues an interrupted sentence without splitting normal answer paragrap
   }
 });
 
+test("joins only a whole-word overlap at an SDK message boundary", async () => {
+  const prefix = "I can show you four useful local resources";
+  for (const [next, expected] of [
+    ["... four useful local resources to try.", `${prefix} to try.`],
+    ["four useful local resources to try.", `${prefix} to try.`],
+    ["four useful local resources.", `${prefix}.`],
+    ["four useful local resources", prefix],
+    ["useful local resources near you.", `${prefix} near you.`],
+    ["four useful local resources_token.", `${prefix}\n\nfour useful local resources_token.`],
+    [
+      "... four useful local resourceship examples.",
+      `${prefix} four useful local resourceship examples.`,
+    ],
+    ["local resources may help.", `${prefix}\n\nlocal resources may help.`],
+    ["... and compare the options.", `${prefix} and compare the options.`],
+    ["Here are more options.", `${prefix}\n\nHere are more options.`],
+  ] as const) {
+    const result = await project([
+      {
+        type: "user.message",
+        id: "user",
+        data: { messageId: "u", clientTurnId: "r", content: "Help?" },
+      },
+      ...[prefix, next].map((content, index) => ({
+        type: "assistant.message",
+        id: `answer-${index}`,
+        data: { originatingMessageId: "u", content },
+      })),
+    ]);
+    assert.equal(result.messages[1]?.text, expected);
+    for (const pieces of [[next], [...next]]) {
+      const stream = createCopilotAssistantStream();
+      assert.equal(
+        stream.push("a", prefix) +
+          pieces.map((part) => stream.push("b", part)).join("") +
+          stream.finish(),
+        expected,
+      );
+    }
+  }
+});
+
 test("the first SDK checkpoint keeps the saved input without a failed reply", async () => {
   const limit = {
     type: "session.error",

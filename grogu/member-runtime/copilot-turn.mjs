@@ -504,7 +504,14 @@ async function sendTurn(
       if (event.agentId) {
         return;
       }
-      if (event.type === "assistant.message" && !event.checkpoint && event.data.content?.trim()) {
+      // Matches the host journal projection's reply rule (sdk-journal-projection.ts).
+      if (
+        event.type === "assistant.message" &&
+        !event.checkpoint &&
+        !event.ephemeral &&
+        !event.data.fusion &&
+        event.data.content?.trim()
+      ) {
         lastReplyText = event.data.content;
       }
       if (continueFirstMessage && !event.checkpoint) {
@@ -634,7 +641,8 @@ async function sendTurn(
     onDelta?.(tail);
   }
   const text = lastReplyText ?? outcome.message?.data.content;
-  if (text === undefined) {
+  // The journal projects no reply for a blank turn, so a native turn must fail instead.
+  if (text === undefined || (native && !text.trim())) {
     const error = new Error("Copilot did not return an assistant response.");
     throw native ? new NativeCopilotRequestFailure("no_response", null, false, error) : error;
   }

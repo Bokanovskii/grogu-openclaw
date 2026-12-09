@@ -755,6 +755,74 @@ test("a failed native start does not disable later turns after workspace settlem
   }
 });
 
+test("a foreground start keeps admission priority without blocking warm SDK preparation", async (t) => {
+  const { scope } = invocation();
+  const binding = "fixture-binding";
+  const model = "fixture";
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  const starting = Promise.withResolvers<void>();
+  const admit = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  let foregroundId: string | undefined;
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, memoryAdmission: true, warmAdmission: true };
+      case "workspace.open":
+        if (request.priority !== "warm") {
+          foregroundId = request.workspaceId;
+        }
+        return { opened: true };
+      case "native.start":
+        if (request.workspaceId === foregroundId) {
+          starting.resolve();
+          await admit.promise;
+        }
+        return { accepted: true };
+      case "native.exchange":
+        if (request.workspaceId === foregroundId) {
+          await ready.promise;
+        }
+        return {
+          admitted: true,
+          frame:
+            request.frame?.type === "open"
+              ? { type: "ready", ...(request.workspaceId !== foregroundId && { prepareSdk: true }) }
+              : null,
+        };
+      default:
+        return undefined;
+    }
+  });
+  const foreground = broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model,
+    github,
+    sparky: null,
+  });
+  t.after(async () => {
+    admit.resolve();
+    ready.resolve();
+    await (await foreground).close();
+    await broker.shutdown();
+  });
+  await starting.promise;
+  broker.requestHot(scope, binding, model, github);
+  await setImmediate();
+  const warmOpened = () => calls.some((r) => r.op === "workspace.open" && r.priority === "warm");
+  assert.equal(warmOpened(), false, "Do not overtake foreground worker admission.");
+  admit.resolve();
+  await setImmediate();
+  const spare = await broker.takeReadyHot(scope, binding, model, github);
+  assert.equal(
+    spare.outcome,
+    "ready",
+    "An admitted foreground job no longer blocks warm preparation.",
+  );
+  await spare.session.close();
+});
+
 test("a new focus hint prepares a lease after the worker recovers without a foreground open", async (t) => {
   const { scope } = invocation();
   const binding = "fixture-binding";

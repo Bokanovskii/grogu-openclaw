@@ -1986,9 +1986,18 @@ export function createProtectedScriptBroker(options: {
       if (!control || closed || failure || testAdmission) {
         unavailable();
       }
-      if (!warm) {
+      let awaitingForegroundAdmission = !warm;
+      if (awaitingForegroundAdmission) {
         foregroundNativeOpens++;
       }
+      const releaseForegroundAdmission = () => {
+        if (awaitingForegroundAdmission) {
+          awaitingForegroundAdmission = false;
+          if (--foregroundNativeOpens === 0) {
+            drainDeferredHot();
+          }
+        }
+      };
       try {
         const { assertCurrent, signal } = invocation;
         if (!warm) {
@@ -2123,6 +2132,10 @@ export function createProtectedScriptBroker(options: {
           journal,
           sparky,
           markSetup,
+          onStartAccepted:
+            awaitingForegroundAdmission && native.memoryAdmission && native.warmAdmission
+              ? releaseForegroundAdmission
+              : undefined,
           noteSetup,
           workspaceId: scope.workspaceId,
           authority: { ...invocation, signal: scope.lifetime.signal },
@@ -2241,9 +2254,7 @@ export function createProtectedScriptBroker(options: {
           },
         };
       } finally {
-        if (!warm && --foregroundNativeOpens === 0) {
-          drainDeferredHot();
-        }
+        releaseForegroundAdmission();
       }
     },
     async supportsOwnerScheduled(

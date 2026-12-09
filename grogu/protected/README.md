@@ -221,8 +221,10 @@ trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries
 once in the background if the spare is still pending and no foreground open
 is active.
-The broker does not start new speculative preparation while a foreground
-native workspace is starting. If speculative traffic helps fill the control
+The broker keeps new speculative preparation behind foreground worker admission.
+With guest memory and warm admission, it can start after the foreground worker
+accepts the start, without waiting for its SDK to open.
+If speculative traffic helps fill the control
 connection budget, foreground requests can wait briefly for a slot rather than
 failing a running turn on its next exchange.
 An exact saved-chat hint can cancel an incompatible unclaimed spare during

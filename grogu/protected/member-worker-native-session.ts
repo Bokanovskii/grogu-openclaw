@@ -211,6 +211,7 @@ export async function openMemberWorkerNativeSession(options: {
   };
   authority: Authority;
   markSetup?: ProtectedTurnTimer["at"];
+  onStartAccepted?: () => void;
   noteSetup?: ProtectedTurnTimer["note"];
   settleWorkspace(): Promise<void>;
   onCleanupError(error: unknown): void;
@@ -486,6 +487,7 @@ export async function openMemberWorkerNativeSession(options: {
       await retryNativeWorkerCapacity(start, startSignal);
     }
     options.markSetup?.("nativeStartAccepted");
+    options.onStartAccepted?.();
     if (journal?.restore) {
       const transfer = bindSdkJournalWorkerTransfer({
         workspaceId,

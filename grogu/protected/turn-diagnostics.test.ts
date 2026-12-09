@@ -45,8 +45,12 @@ void test("a Sparky rate limit stays specific without a model request receipt", 
       "get_flights rejected the request details.",
     );
     assert.equal(
+      toolTurnIssue("research_topics", undefined, undefined, "error_result").summary,
+      "research_topics returned an error.",
+    );
+    assert.equal(
       toolTurnIssue("get_flights").summary,
-      "get_flights could not finish; no reason was reported.",
+      "get_flights failed without a specific error.",
     );
   });
 });

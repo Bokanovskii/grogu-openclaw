@@ -3045,6 +3045,23 @@ test("native web and Playwright activity crosses the socket without host wrapper
           },
         });
       }
+      // The runtime rejects a call missing a required argument before the handler runs.
+      emit({
+        type: "tool.execution_start",
+        data: { toolCallId: "rejected-missing", toolName: "custom_fixture", arguments: {} },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "rejected-missing",
+          success: false,
+          error: { message: "Missing required arguments: fixtureInput" },
+          result: {
+            content:
+              "Invalid input: missing required arguments for tool 'custom_fixture': fixtureInput. Call the tool again with every required argument.",
+          },
+        },
+      });
       for (const [index, [name, args]] of [
         ["browser_click", { element: "Log in", target: "e12" }],
         ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
@@ -3293,6 +3310,21 @@ test("native web and Playwright activity crosses the socket without host wrapper
       },
     });
   }
+  const missingArgument = {
+    type: "activity",
+    turnId,
+    callId: "rejected-missing",
+    name: "custom_fixture",
+  };
+  assert.deepEqual((await receiveActivity("running")).event, {
+    ...missingArgument,
+    status: "running",
+  });
+  assert.deepEqual((await receiveActivity("failed")).event, {
+    ...missingArgument,
+    status: "failed",
+    toolFailure: { errorClass: "other", reason: "invalid_arguments", field: "fixtureInput" },
+  });
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],
     ["browser_navigate", "example.test"],

@@ -31,6 +31,7 @@ const toolFailureFields = {
     "interrupted",
     "http_error",
     "result_too_large",
+    "error_result",
     "exception",
     "unknown",
   ]),

@@ -28,7 +28,7 @@ export function declareMemberMemoryTool(name: MemberToolName, options: MemoryToo
     name,
     description:
       name === "memory_search"
-        ? "Before answering questions about prior work or preferences, search this member's private memory by keywords. Results do not include chat transcripts."
+        ? "Before answering questions about prior work or preferences, search this member's private memory. Put the search keywords in the required `query` argument. Results do not include chat transcripts."
         : name === "memory_get"
           ? "Read a bounded excerpt from this member's private memory."
           : "Save one short, useful and durable personal preference or fact. Do not save chat summaries, travel plans, automation instructions, or run details. Search for an existing memory first.",
@@ -44,6 +44,9 @@ export function declareMemberMemoryTool(name: MemberToolName, options: MemoryToo
             ...contract.parameters,
             properties: {
               ...contract.parameters.properties,
+              ...(name === "memory_search" && {
+                query: { type: "string", minLength: 1, description: "The search keywords." },
+              }),
               corpus: { type: "string", enum: ["memory"] },
             },
           },

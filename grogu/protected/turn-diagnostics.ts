@@ -340,6 +340,9 @@ const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reas
   timeout: "timed out",
   interrupted: "was interrupted",
   result_too_large: "returned more data than could be shown",
+  error_result: "returned an error",
+  http_error: "received an error",
+  exception: "failed with an internal error",
 };
 
 export function toolTurnIssue(
@@ -357,7 +360,7 @@ export function toolTurnIssue(
   const explanation =
     (httpStatus ? (toolHttpExplanations.get(httpStatus) ?? "received an error") : undefined) ??
     (failureReason && toolFailureExplanations[failureReason]) ??
-    "could not finish; no reason was reported";
+    "failed without a specific error";
   return {
     phase: "tool",
     reason: "tool_error",

@@ -79,6 +79,7 @@ import {
   providerTurnIssue,
   retainedSdkFailureSchema,
   sdkFailureClasses,
+  boundedNativeReplyFailure,
   sdkFailureCodes,
   sdkFailureMessages,
   turnErrorIssue,
@@ -255,10 +256,12 @@ export function nativeSendErrorDiagnostic(
   error: unknown,
   event?: NativeSendEvent,
   tool?: string,
+  journal?: ReturnType<typeof journalPublishFailure>,
 ): string {
   const { errorClass, httpStatus, frames, inputError } = describeNativeSendError(error);
   const message =
-    error instanceof MemberWorkerFailure
+    boundedNativeReplyFailure(undefined, journal) ??
+    (error instanceof MemberWorkerFailure
       ? `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`
       : error instanceof ProtectedError
         ? redactSensitiveText(error.message, { mode: "tools" })
@@ -266,7 +269,7 @@ export function nativeSendErrorDiagnostic(
             inputError &&
             safeSessionSendValidation.has(inputError.message)
           ? inputError.message
-          : "Exception message withheld.";
+          : "Exception message withheld.");
   return truncateUtf8Prefix(
     [
       "Native send",
@@ -335,6 +338,7 @@ function retainedNativeSdkFailure(
     provider: selection.provider,
     model: selection.model,
     code:
+      (guestFailure?.reason === "no_response" ? "no_response" : undefined) ??
       sdkFailureCodes.find((known) => (guestDiagnostic?.code ?? ownCode) === known) ??
       sdkFailureCodes.find((known) => publicCode === known) ??
       "sdk_error",
@@ -345,6 +349,7 @@ function retainedNativeSdkFailure(
     ...(status !== undefined && status >= 400 && status <= 599 && { httpStatus: status }),
     frames: hostDiagnostic?.frames ?? [],
     message:
+      boundedNativeReplyFailure(guestFailure?.reason, journal) ??
       sdkFailureMessages.find((known) => (guestDiagnostic?.message ?? ownMessage) === known) ??
       "Exception message withheld.",
     ...(journal && { journal }),
@@ -1801,8 +1806,8 @@ export async function runNativeProtectedTurn(options: {
         turn.nativeTurnFailure?.(
           issue,
           { reason: error.failure.reason, httpStatus: error.failure.status },
-          issue.reason === "sdk_error" && !turn.signal.aborted
-            ? retainedNativeSdkFailure(error, selection, "sdk_error")
+          (issue.reason === "sdk_error" || issue.reason === "no_response") && !turn.signal.aborted
+            ? retainedNativeSdkFailure(error, selection, issue.reason)
             : undefined,
         );
         if (error.failure.reason === "timeout") {
@@ -1862,7 +1867,7 @@ export async function runNativeProtectedTurn(options: {
               );
             }
             turn.nativeErrorDiagnostic?.(
-              nativeSendErrorDiagnostic(error, lastNativeEvent, lastNativeTool),
+              nativeSendErrorDiagnostic(error, lastNativeEvent, lastNativeTool, journalFailure),
             );
           } catch {
             // Diagnostic inspection cannot replace the original send failure.

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { memberToolSchema } from "../plugins/research-topics/schema.js";
 import { invalidToolArgumentField, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
+import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
 
 test("native send diagnostics retain useful metadata without copying input or stack paths", () => {
   const message = "Private prompt text.\n    at spoof (/tmp/dist/http.js:17:42)";
@@ -48,6 +49,19 @@ test("native send diagnostics include only fixed trusted sessions_send input err
     ),
     /: Exception message withheld\.$/u,
   );
+});
+
+test("native send diagnostics name a terminal journal mismatch without copying its cause", () => {
+  const mismatch = new JournalProjectionMismatch("terminal_text");
+  const wrapper = new Error("Synthetic private reply text", { cause: mismatch });
+  const diagnostic = nativeSendErrorDiagnostic(
+    wrapper,
+    "complete",
+    undefined,
+    journalPublishFailure(mismatch),
+  );
+  assert.match(diagnostic, /The SDK final reply did not match the sealed journal\.$/u);
+  assert.doesNotMatch(diagnostic, /Synthetic private reply text|Exception message withheld/u);
 });
 
 test("invalid research arguments name the failing field of the requested action", () => {

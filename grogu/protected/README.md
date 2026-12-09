@@ -6359,6 +6359,14 @@ claiming the run was unobserved. It omits request content, raw errors, and
 model IDs. If evidence export fails, reconcile the reported disposable state
 before running another proof.
 
+In Release's Research, WebKit, timing, and parity drivers, use the same
+`openCandidateProofEvidence` writer in `grogu/deploy/candidate-proof-evidence.mjs`.
+Collect existing bounded receipts under the candidate's own owner grant. Flush
+them before fixture cleanup, then stream those JSONL files into the private
+operator receipt before the managed media lease ends. Keep a settled fixture
+when its expected evidence is missing; a rejected request that never started
+should instead record its refusal and the absence of a run.
+
 The script:
 
 1. Creates a disposable private home with a fresh storage key, runs `maintain.ts

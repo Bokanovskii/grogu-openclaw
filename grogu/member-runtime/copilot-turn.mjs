@@ -34,8 +34,6 @@ const nativeBrowserTools = [
   "type",
   "wait_for",
 ];
-const nativeGithubServer = "github";
-const nativeGithubTool = "web_search";
 const nativeImageTool = "image_generation";
 const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
 const nativeFetchNotFound = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 404\b/u;
@@ -86,8 +84,6 @@ const nativeAssistantToolFilter = [
     "web_fetch",
   ].map((name) => `builtin:${name}`),
   "custom:*",
-  "web_search",
-  `mcp:${nativeGithubServer}-${nativeGithubTool}`,
   ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
 ];
 const travelDirectory = new URL("./travel/", import.meta.url);
@@ -210,7 +206,7 @@ const alcoveIdentity = [
   "You are Alcove, an assistant for everyday work and research.",
   "Answer directly in plain language. Use the tools available in this session when they help.",
   "Load task-specific guidance when needed. Do not claim an action succeeded unless a tool confirms it.",
-  "Use native web search and fetch when available. Use the Playwright browser for navigation and interaction, or to search public pages when native search is unavailable.",
+  "Use web search and native web fetch when available. Use the Playwright browser for navigation and interaction, or to search public pages when web search is unavailable.",
 ].join("\n");
 
 const systemMessage = {
@@ -810,7 +806,7 @@ export async function createNativeCopilotSession({
             configDirectory: retainedState.directory,
           }),
           github: {
-            ...(github ? { token, mcp: { additionalToolsets: [nativeGithubTool] } } : {}),
+            ...(allowCopilotInference && { token }),
             capi: allowCopilotInference
               ? { enabled: true, enableWebSocketResponses: false }
               : { enabled: false },
@@ -917,10 +913,11 @@ export async function createNativeCopilotSession({
                 : { kind: "approve-once" },
           },
         };
+    const sessionConfig = { ...config, mcp: { disabledServers: ["github"] } };
     const sessionStarted = performance.now();
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {
-          ...config,
+          ...sessionConfig,
           inference: {
             ...config.inference,
             // Omission preserves the previous BYOK default, which is invalid with CAPI.
@@ -933,7 +930,7 @@ export async function createNativeCopilotSession({
           continuePendingWork: false,
           allowTranscriptRecovery: false,
         })
-      : await client.createSession({ ...config, sessionId });
+      : await client.createSession({ ...sessionConfig, sessionId });
     sessionSignal.throwIfAborted();
     const openTiming = {
       runtimeStartMs,
@@ -947,7 +944,7 @@ export async function createNativeCopilotSession({
         void stop().catch(() => undefined);
       });
       try {
-        let started = performance.now();
+        const started = performance.now();
         preparationPhase = "model-catalog";
         const { list } = await session.rpc.model.list();
         const modelCatalogMs = Math.round(performance.now() - started);
@@ -955,19 +952,6 @@ export async function createNativeCopilotSession({
         sessionSignal.throwIfAborted();
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
-        }
-        if (github) {
-          preparationPhase = "github-catalog";
-          // This read materializes the session MCP host; tool initialization alone does not.
-          started = performance.now();
-          await session.rpc.mcp.list();
-          preparationTiming.githubMcpMs = Math.round(performance.now() - started);
-          sessionSignal.throwIfAborted();
-          preparationPhase = "github-tools";
-          started = performance.now();
-          await session.rpc.tools.initializeAndValidate();
-          preparationTiming.githubToolsMs = Math.round(performance.now() - started);
-          sessionSignal.throwIfAborted();
         }
       } finally {
         cancelPreparation[Symbol.dispose]();

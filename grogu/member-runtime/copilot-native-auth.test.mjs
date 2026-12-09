@@ -1215,8 +1215,11 @@ test("a journal worker restores imported Main history and truncates only the sel
         model: "sparky/fixture",
         github: null,
         sparky: { model: "fixture" },
+        prepareSdk: true,
       });
-      assert.equal((await resumed.receive()).type, "ready");
+      const ready = await resumed.receive();
+      assert.equal(ready.type, "ready");
+      assert.equal(ready.prepareSdk, true);
       resumed.send({
         type: "turn",
         turnId,
@@ -2213,7 +2216,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("a prepared native open waits for its model and MCP host without sending a turn", async (t) => {
+test("an exact warm journal is ready after model validation without starting MCP or inference", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -2221,30 +2224,25 @@ test("a prepared native open waits for its model and MCP host without sending a 
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "ready", "missing", "mcp-failure", "cancelled"]) {
+  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
     await t.test(mode, async (subtest) => {
       let clock = 0;
       subtest.mock.method(performance, "now", () => clock);
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
-      const mcpStarted = Promise.withResolvers();
-      const mcpReady = Promise.withResolvers();
       subtest.mock.method(CopilotClient.prototype, "start", async () => {});
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {
         catalog.resolve({ list: [{ id: opening.model }] });
-        mcpReady.resolve({ servers: [] });
       });
-      const list = subtest.mock.fn(async () => {
-        mcpStarted.resolve();
-        if (mode === "mcp-failure") {
-          throw new Error("MCP host unavailable.");
-        }
-        return mcpReady.promise;
-      });
-      const initializeAndValidate = subtest.mock.fn(async () => {
-        clock += 35;
-      });
-      subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
+      const list = subtest.mock.fn(async () => assert.fail("Do not wait for MCP discovery."));
+      const initializeAndValidate = subtest.mock.fn(async () =>
+        assert.fail("Do not initialize tools before Send."),
+      );
+      subtest.mock.method(CopilotClient.prototype, "createSession", async () =>
+        assert.fail("Do not replace the restored journal with a new session."),
+      );
+      const resume = subtest.mock.method(CopilotClient.prototype, "resumeSession", async () => ({
+        disconnect: async () => {},
         rpc: {
           model: {
             list() {
@@ -2258,10 +2256,15 @@ test("a prepared native open waits for its model and MCP host without sending a 
         },
         sendAndWait: () => assert.fail("SDK preparation must not send a model request."),
       }));
-      const { send, receive, worker, disconnect } = await nativeSocketFixture(subtest);
+      const directory = await mkdtemp(join(tmpdir(), "native-warm-journal-"));
+      subtest.after(() => rm(directory, { recursive: true, force: true }));
+      const { send, receive, worker, disconnect } = await nativeSocketFixture(subtest, {
+        retainedState: { directory, resume: true, journal: mode === "ready" },
+      });
       if (mode === "cold") {
         send(opening);
         assert.equal((await receive()).prepareSdk, undefined);
+        assert.equal(resume.mock.calls[0].arguments[0], opening.sessionId);
         assert.equal(list.mock.callCount(), 0);
         send({ type: "close" });
         await worker;
@@ -2287,37 +2290,38 @@ test("a prepared native open waits for its model and MCP host without sending a 
         "catalog",
       );
       if (mode === "cancelled") {
-        catalog.resolve({ list: [{ id: opening.model }] });
-        assert.equal(await Promise.race([mcpStarted.promise.then(() => "mcp"), observed]), "mcp");
         disconnect();
         assert.equal((await observed).frame, undefined);
-        assert.equal(initializeAndValidate.mock.callCount(), 0);
-      } else if (mode === "missing" || mode === "mcp-failure") {
-        const model = mode === "missing" ? "different-model" : opening.model;
-        catalog.resolve({ list: [{ id: model }] });
+      } else if (mode === "missing") {
+        catalog.resolve({ list: [{ id: "different-model" }] });
         assert.deepEqual((await observed).frame, {
           type: "prepareFailed",
-          phase: mode === "missing" ? "model-catalog" : "github-catalog",
+          phase: "model-catalog",
         });
         send({ type: "close" });
         await worker;
       } else {
         clock += 70;
         catalog.resolve({ list: [{ id: opening.model }] });
-        assert.equal(await Promise.race([mcpStarted.promise.then(() => "mcp"), observed]), "mcp");
-        clock += 900;
-        mcpReady.resolve({ servers: [] });
         const result = await observed;
+        assert.equal(
+          list.mock.callCount(),
+          0,
+          "Journal readiness must not wait for MCP discovery.",
+        );
         send({ type: "close" });
         await worker;
         assert.ifError(result.error);
         assert.equal(result.frame.prepareSdk, true);
         assert.equal(result.frame.openTiming?.modelCatalogMs, 70);
-        assert.equal(result.frame.openTiming?.githubMcpMs, 900);
-        assert.equal(result.frame.openTiming?.githubToolsMs, 35);
-        assert.equal(result.frame.openTiming?.guestOpenMs, 1_005);
-        assert.equal(initializeAndValidate.mock.callCount(), 1);
+        assert.equal(result.frame.openTiming?.guestOpenMs, 70);
       }
+      assert.equal(resume.mock.callCount(), 1);
+      assert.equal(resume.mock.calls[0].arguments[0], opening.sessionId);
+      assert.equal(resume.mock.calls[0].arguments[1].configDirectory, directory);
+      assert.deepEqual(resume.mock.calls[0].arguments[1].mcp?.disabledServers, ["github"]);
+      assert.equal(list.mock.callCount(), 0);
+      assert.equal(initializeAndValidate.mock.callCount(), 0);
     });
   }
 });
@@ -2447,10 +2451,11 @@ async function checkNativeToolCatalog(t, provider) {
   });
   assert.equal((await receiveWhileRunning()).type, "ready");
   const config = createSession.mock.calls[0].arguments[0];
-  assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
+  assert.equal(config.github.mcp, undefined);
+  assert.deepEqual(config.mcp.disabledServers, ["github"]);
   assert.deepEqual(
     config.tools.availableTools.filter((name) => name.startsWith("mcp:github-")),
-    ["mcp:github-web_search"],
+    [],
   );
   assert.ok(!config.tools.availableTools.includes("mcp:*"));
   assert.equal(config.github.capi.enabled, !isSparky);
@@ -2522,7 +2527,7 @@ async function checkNativeToolCatalog(t, provider) {
 }
 
 for (const provider of ["github-copilot", "sparky"]) {
-  test(`native ${provider} turns register the whole host catalog and the same GitHub toolsets`, (t) =>
+  test(`native ${provider} turns register the host catalog without GitHub MCP`, (t) =>
     checkNativeToolCatalog(t, provider));
 }
 
@@ -3379,9 +3384,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   }
   assert.ok(openTiming.guestOpenMs >= openTiming.runtimeWaitMs);
   assert.ok(openTiming.guestOpenMs >= openTiming.sessionMs);
-  assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
-    "web_search",
-  ]);
+  assert.deepEqual(createSession.mock.calls[0].arguments[0].mcp.disabledServers, ["github"]);
   const turnId = "web-turn";
   send({
     type: "turn",
@@ -3693,23 +3696,6 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   for (const [path, marker] of externalInstructions) {
     await writeFile(join(workspace, path), `---\napplyTo: "**"\n---\n${marker}\n`);
   }
-  const githubFixture = join(browserDir, "github-catalog.mjs");
-  await writeFile(
-    githubFixture,
-    `
-import { createInterface } from "node:readline";
-const tools = ["web_search", "list_issues", "search_code", "get_file_contents", "list_pull_requests"]
-  .map(name => ({ name, description: "Synthetic " + name, inputSchema: { type: "object" } }));
-for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params } = JSON.parse(line);
-  if (id === undefined) continue;
-  const result = method === "initialize"
-    ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "github", version: "fixture" } }
-    : method === "tools/list" ? { tools } : {};
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
-}
-`,
-  );
   let browserStarts = 0;
   t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
     const syntheticCodeSearch = {
@@ -3727,15 +3713,6 @@ for await (const line of createInterface({ input: process.stdin })) {
       setTools([...definitions, syntheticCodeSearch]),
     );
     const startServer = session.rpc.mcp.startServer.bind(session.rpc.mcp);
-    await startServer({
-      serverName: "github",
-      config: {
-        type: "stdio",
-        command: process.execPath,
-        args: [githubFixture],
-        deferTools: "never",
-      },
-    });
     t.mock.method(session.rpc.mcp, "startServer", async (request) => {
       const { config: browser } = request;
       browserStarts++;
@@ -3786,9 +3763,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         parameters: { type: "object", additionalProperties: false },
       },
       {
-        name: "host_fixture_tool",
-        description: "Read a synthetic host value.",
-        parameters: { type: "object", additionalProperties: false },
+        name: "web_search",
+        description: "Search public web pages.",
+        parameters: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+          additionalProperties: false,
+        },
       },
     ],
   });
@@ -3875,8 +3857,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const codingTools =
     /^(?:run_dynamic_workflow|dynamic_workflows_manage|task|write_agent|read_agent|list_agents|sql)$/u;
   assert.ok(!body.tools.some(({ function: tool }) => codingTools.test(tool.name)));
-  assert.ok(body.tools.some(({ function: tool }) => /(^|[-_])web_search$/u.test(tool.name)));
-  const bannedGithubProductTool = /^(?:github[-_](?!web_search$)|semantic_code_search$)/u;
+  const bannedGithubProductTool = /^(?:github[-_]|semantic_code_search$)/u;
   assert.ok(!body.tools.some(({ function: tool }) => bannedGithubProductTool.test(tool.name)));
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");
@@ -3899,16 +3880,32 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.ok(!sentAfterRead.includes(marker), "A file read injected workspace instructions.");
   }
   callTool(afterFileRead.requestId, "host-search", search.function.name, {
-    query: "host_fixture_tool",
+    query: "web_search",
     limit: 1,
   })();
   const hostTool = await readRequest();
+  const webSearch = hostTool.body.tools.find(({ function: tool }) => tool.name === "web_search");
+  assert.ok(webSearch, "SDK tool search must load the turn-bound web search tool.");
+  const query = "synthetic public result";
+  callTool(hostTool.requestId, "public-search", webSearch.function.name, { query })();
+  let searchCall = await receive();
+  while (searchCall.type === "activity" || searchCall.type === "usage") {
+    searchCall = await receive();
+  }
+  assert.equal(searchCall.type, "tool");
+  assert.equal(searchCall.name, "web_search");
+  assert.deepEqual(searchCall.arguments, { query });
+  const searchResult = "https://example.com/synthetic-public-result";
+  send({ type: "toolResult", turnId, callId: searchCall.callId, text: searchResult });
+  const afterSearch = await readRequest();
   assert.ok(
-    hostTool.body.tools.some(({ function: tool }) => tool.name === "host_fixture_tool"),
-    "SDK tool search must also load the turn-bound Grogu tool.",
+    afterSearch.body.messages.some(
+      ({ role, content }) =>
+        role === "tool" && typeof content === "string" && content.includes(searchResult),
+    ),
   );
   assert.equal(browserStarts, 0, "Non-browser tool use must not start Playwright.");
-  callTool(hostTool.requestId, "start-browser", openBrowser.function.name, {})();
+  callTool(afterSearch.requestId, "start-browser", openBrowser.function.name, {})();
   const browser = await readRequest();
   assert.equal(browserStarts, 1);
   const click = browser.body.tools.find(({ function: tool }) =>
@@ -3928,7 +3925,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     time: 2,
   })();
   const beforeNavigate = await readRequest();
-  assert.deepEqual(
+  assert.partialDeepStrictEqual(
     activities.find(({ callId, status }) => callId === "wait-without-page" && status === "failed")
       ?.browserFailure,
     { stage: "wait", error: "no-page", pageState: "no-page", timeoutMs: 2000 },
@@ -4066,14 +4063,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       const firstResponse = response.sdkToolExposure.find(
         ({ phase }) => phase === "first-response",
       );
-      assert.deepEqual(firstResponse?.activatedTools, ["host_fixture_tool"]);
+      assert.deepEqual(firstResponse?.activatedTools, ["web_search"]);
       const profile = firstResponse?.promptProfile;
       assert.ok(profile?.systemTokens > 0);
       assert.equal(profile.customInstructionTokens, 0);
       const grep = profile.tools.find(({ name }) => name === "grep");
       assert.ok(grep?.schemaBytes > 0 && grep.tokens > 0);
       assert.ok(
-        observed("tool-search")?.some(({ name }) => name === "host_fixture_tool"),
+        observed("tool-search")?.some(({ name }) => name === "web_search"),
         "The SDK must report the tool-search catalog after activation.",
       );
       assert.ok(

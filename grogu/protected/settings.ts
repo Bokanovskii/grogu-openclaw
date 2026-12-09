@@ -224,7 +224,8 @@ export function protectedOpenClawConfig(
   const filesPluginPath = fileURLToPath(new URL("./files", import.meta.url));
   const researchPluginPath = fileURLToPath(new URL("../plugins/research-topics", import.meta.url));
   return {
-    tools: { web: { search: { enabled: false } } },
+    // Search results must not be cached across members.
+    tools: { web: { search: { enabled: true, provider: "duckduckgo", cacheTtlMinutes: 0 } } },
     agents: {
       ownership: "explicit",
       // Members cannot finish workspace onboarding; a seeded BOOTSTRAP.md would add a
@@ -245,6 +246,7 @@ export function protectedOpenClawConfig(
         "alcove-browser",
         "alcove-files",
         "alcove-scripts",
+        "duckduckgo",
         "github-copilot",
         "memory-core",
         "research-topics",
@@ -258,6 +260,7 @@ export function protectedOpenClawConfig(
           filesPluginPath,
           fileURLToPath(new URL("./script-tools", import.meta.url)),
           researchPluginPath,
+          path.join(serviceRoot, "extensions", "duckduckgo"),
           path.join(serviceRoot, "extensions", "memory-core"),
           ...(enableMainConnectors
             ? [fileURLToPath(new URL("./main-connector-tools", import.meta.url))]
@@ -270,6 +273,7 @@ export function protectedOpenClawConfig(
         "alcove-browser": { enabled: true },
         "alcove-files": { enabled: true },
         "alcove-scripts": { enabled: true },
+        duckduckgo: { enabled: true },
         "github-copilot": { enabled: true },
         "memory-core": { enabled: true, config: { dreaming: { enabled: false } } },
         "research-topics": { enabled: true, config: { ledgerMode: "member" } },

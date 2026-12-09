@@ -1037,9 +1037,8 @@ async function prepareNativeTurns(
                 }
                 prompts.push(frame.prompt);
                 promptContexts.push(frame.promptContext);
-                assert.ok(
-                  !frame.tools.some(({ name }) => name === "web_search" || name === "exec"),
-                );
+                assert.ok(frame.tools.some(({ name }) => name === "web_search"));
+                assert.ok(!frame.tools.some(({ name }) => name === "exec"));
                 pending.set(request.jobId, {
                   turnId: frame.turnId,
                   step: 0,

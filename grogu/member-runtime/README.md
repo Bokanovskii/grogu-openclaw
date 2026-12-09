@@ -426,8 +426,9 @@ draft pending those gates.
 
 # Native assistant tools
 
-Native Alcove sessions use GitHub MCP for `web_search` only. Repository,
-issue, pull request, code search, Actions, and Spaces tools are not offered.
-The session filter also keeps SDK shell and file tools, host-approved tools, and the pinned
-Playwright catalog. Copilot inference uses the same admitted credential as
-before. The legacy disposable worker accepts only host-defined tools.
+Alcove uses the host's `web_search` tool with DuckDuckGo. The host does not share
+cached results across members. Native sessions disable the SDK's GitHub MCP
+server and keep the admitted Copilot credential for inference.
+The session filter keeps SDK shell and file tools, host-approved tools, and
+the pinned Playwright catalog. The legacy disposable worker accepts only
+host-defined tools.

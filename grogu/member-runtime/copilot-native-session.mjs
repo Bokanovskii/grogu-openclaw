@@ -1591,6 +1591,10 @@ export async function runNativeCopilotSocket(
       turn = accepted;
       const sendMs = sdkTiming?.startSend();
       let sdkSendMs;
+      let firstMessageSaveStartedMs;
+      let firstMessageSavedMs;
+      let firstMessageAcknowledgedMs;
+      let firstMessageContinuationMs;
       let firstPublicDeltaMs;
       let firstPublicTextMs;
       let failureTiming;
@@ -1607,7 +1611,15 @@ export async function runNativeCopilotSocket(
           }
         }
       };
-      const publicationTiming = () => ({ sdkSendMs, firstPublicDeltaMs, firstPublicTextMs });
+      const publicationTiming = () => ({
+        sdkSendMs,
+        firstMessageSaveStartedMs,
+        firstMessageSavedMs,
+        firstMessageAcknowledgedMs,
+        firstMessageContinuationMs,
+        firstPublicDeltaMs,
+        firstPublicTextMs,
+      });
       const readTurnTiming = () =>
         lifetime.signal.aborted
           ? undefined
@@ -1674,8 +1686,10 @@ export async function runNativeCopilotSocket(
                 const canceled = addAbortListener(deadline, () => reject(deadline.reason));
                 accepted.firstMessage = { messageId, resolve };
                 try {
+                  firstMessageSavedMs = sdkTiming?.startSend();
                   writeFrame(socket, { type: "firstMessageSaved", turnId: accepted.id, messageId });
                   await promise;
+                  firstMessageAcknowledgedMs = sdkTiming?.startSend();
                 } finally {
                   accepted.firstMessage = undefined;
                   canceled[Symbol.dispose]();
@@ -1737,7 +1751,11 @@ export async function runNativeCopilotSocket(
                 }
               };
             },
-            ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),
+            ...(sdkTiming && {
+              onSdkSend: () => (sdkSendMs = sdkTiming.startSend()),
+              onFirstMessageSave: () => (firstMessageSaveStartedMs = sdkTiming.startSend()),
+              onContinuation: () => (firstMessageContinuationMs = sdkTiming.startSend()),
+            }),
             onDelta: (text, sdkFirstTextMs) => {
               markPublicDelta(text, true);
               writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });

@@ -579,6 +579,7 @@ export async function openMemberWorkerNativeSession(options: {
       if (prepared.type !== "accountPrepared") {
         throw unexpected();
       }
+      options.markSetup?.("nativeWarmAccountPrepared");
       await unboundJournal.bind(workspaceSignal, async (bound) => {
         startSignal = AbortSignal.any([workspaceSignal, AbortSignal.timeout(30_000)]);
         if (bound.leaseId !== unboundJournal.leaseId || bound.jobId !== jobId) {
@@ -612,6 +613,7 @@ export async function openMemberWorkerNativeSession(options: {
           { bound: Type.Literal(true) },
           await control.exchange(bindRequest, sdkOpenAuthority.assertCurrent, startSignal),
         );
+        options.markSetup?.("nativeWarmJournalBound");
         journal = bound;
         opening = {
           ...opening,

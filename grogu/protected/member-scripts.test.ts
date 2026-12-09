@@ -694,6 +694,8 @@ test("a prepared account spare binds the selected journal in its existing worksp
           true,
           "account",
         );
+        const notes = new Map<string, number>();
+        const marks: string[] = [];
         const hot = await broker.takeReadyHot(
           scope,
           "browser",
@@ -702,7 +704,10 @@ test("a prepared account spare binds the selected journal in its existing worksp
           undefined,
           generation,
           "account",
+          (name, value) => notes.set(name, value),
+          (step) => marks.push(step),
         );
+        assert.deepEqual(marks, ["nativeHotLookupPending"]);
         if (revoked) {
           assert.equal(hot.outcome, "no-lease");
           assert.deepEqual(errors, [revokedError]);
@@ -711,8 +716,19 @@ test("a prepared account spare binds the selected journal in its existing worksp
           return;
         }
         assert.equal(hot.outcome, "ready", errors.map((error) => String(error)).join("\n"));
+        const prepared = notes.get("nativeWarmStartToAccountPreparedMs");
+        const lookup = notes.get("nativeWarmStartToLookupMs");
+        const bound = notes.get("nativeWarmStartToBindMs");
+        const ready = notes.get("nativeWarmStartToReadyMs");
+        assert.ok(prepared !== undefined && lookup !== undefined);
+        assert.ok(bound !== undefined && ready !== undefined);
+        assert.ok(prepared <= bound && bound <= ready && lookup <= ready);
         try {
           assert.equal(await hot.session.claim(scope), true);
+          assert.deepEqual(
+            await broker.takeReadyHot(scope, "browser", "fixture", github, undefined, generation),
+            { outcome: "no-lease", reason: "after-claim" },
+          );
           assert.deepEqual(errors, []);
           const start = calls.find((call) => call.op === "native.start");
           const bind = calls.find((call) => call.op === "native.journal.bind");
@@ -1426,7 +1442,7 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
     (name, value) => setup.set(name, value),
   );
   broker.requestHot(scope, "new-hint", opening.model, github);
-  assert.equal(setup.size, 0, "The open has not reported SDK readiness yet.");
+  assert.equal(setup.get("nativeSdkGuestOpenMs"), undefined, "SDK readiness is still pending.");
   holdWarmPreparation = false;
   finishWarmPreparation.resolve();
   const preparedClaim = await pendingClaim;

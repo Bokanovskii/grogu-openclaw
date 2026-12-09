@@ -141,7 +141,16 @@ export async function createNativeSdkTiming(scratch) {
     async report(
       sendMs,
       bufferedWarm = false,
-      { sdkSendMs, firstPublicDeltaMs, firstPublicTextMs, turnWindow = false } = {},
+      {
+        sdkSendMs,
+        firstMessageSaveStartedMs,
+        firstMessageSavedMs,
+        firstMessageAcknowledgedMs,
+        firstMessageContinuationMs,
+        firstPublicDeltaMs,
+        firstPublicTextMs,
+        turnWindow = false,
+      } = {},
     ) {
       const windowStart = turnWindow ? sendMs : 0;
       const sendOffset = sendMs - windowStart;
@@ -160,6 +169,16 @@ export async function createNativeSdkTiming(scratch) {
               }),
           }),
       };
+      for (const [name, at] of Object.entries({
+        firstMessageSaveStartedMs,
+        firstMessageSavedMs,
+        firstMessageAcknowledgedMs,
+        firstMessageContinuationMs,
+      })) {
+        if (at >= sdkSendMs && at - windowStart <= maxSdkTimingMs) {
+          boundary[name] = at - windowStart;
+        }
+      }
       const noSpans = turnWindow ? { status: "boundaries", ...boundary, spans: [] } : unavailable;
       try {
         if (!(sendMs >= 0 && sendOffset <= maxSdkTimingMs)) {

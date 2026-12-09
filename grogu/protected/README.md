@@ -1114,8 +1114,11 @@ sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
   frontend <full frontend commit> <archive SHA256> < frontend.tar
 ```
 
-For every backend release, run the prepared chat Send guard from a clean
-checkout of the exact archive commit. Use the pinned Node version and install
+For every backend release, run the backend preflight from a clean checkout of
+the exact archive commit. It runs the prepared chat Send guards and a hermetic
+automation orchestration smoke: GitHub MCP `web_search` in the catalog, base
+tools never deferred, and a scheduled run that searches, fetches, updates a
+topic and saves its result. Use the pinned Node version and install
 the checkout's frozen dependencies. Also install the guest test dependencies
 with `npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional`.
 Run the backend publish or paired activation command through the same guard:

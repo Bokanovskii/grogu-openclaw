@@ -27,7 +27,7 @@ run_guard() {
   if ! result=$(node --test-reporter=tap "$@" --test --test-timeout=20000 \
     --test-name-pattern="$pattern" "$file" </dev/null); then
     printf '%s\n' "$result" >&2
-    echo "Prepared chat Send guard failed for $candidate." >&2
+    echo "Backend preflight guard failed for $candidate." >&2
     return 1
   fi
   printf '%s\n' "$result" >&2
@@ -38,7 +38,7 @@ run_guard() {
       /^ok [0-9]+ - / && $0 !~ / # (SKIP|TODO)/ && index($0, selector) { found = 1 }
       END { exit !found }
     ' <<< "$result"; then
-      echo "Prepared chat Send guard did not pass '$selector' for $candidate." >&2
+      echo "Backend preflight guard did not pass '$selector' for $candidate." >&2
       return 1
     fi
   done
@@ -49,12 +49,15 @@ require_candidate
   cd -- "$checkout"
   run_guard 'fresh and reopened warm workers|cold, refused, and cancelled|account-prepared worker' \
     grogu/member-runtime/copilot-native-auth.test.mjs
+  # Automation orchestration: GitHub MCP web_search, eager base tools and a scheduled run.
+  run_guard 'register the host catalog with GitHub MCP web_search|base tools are never deferred behind tool search|a scheduled run searches, fetches, updates a topic and saves its result' \
+    grogu/member-runtime/copilot-native-auth.test.mjs
   run_guard 'native Main Send uses a restored spare|new focus hint prepares a lease|interactive spare claims reuse' \
     grogu/protected/member-scripts.test.ts \
     --experimental-test-module-mocks --import ./scripts/tsx.mjs
 )
 require_candidate
-printf 'Prepared chat Send preflight passed for %s.\n' "$candidate" >&2
+printf 'Backend preflight passed for %s.\n' "$candidate" >&2
 if [[ $# -gt 0 ]]; then
   shift
   exec "$@"

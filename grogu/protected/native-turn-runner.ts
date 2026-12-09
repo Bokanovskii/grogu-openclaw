@@ -83,6 +83,7 @@ export function createNativeProtectedTurns(options: {
     stopScripts: warmBroker.closeTurn,
     mainJournalWorker: { openNativeCopilot: warmBroker.openNativeCopilot },
     canPrimeNativeChatWarm: warmBroker.canPrimeHot,
+    observeNativeChatWarmActivity: warmBroker.observeHotActivity,
     requestNativeChatWarm(
       invocation: Parameters<typeof warmBroker.requestHot>[0],
       binding: string,

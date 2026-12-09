@@ -300,9 +300,9 @@ export async function openMemberWorkerNativeSession(options: {
       }
       await current.revalidate();
     };
-    // An active receive-only exchange sends no user data. Check the live grant
-    // before handling a returned frame, not while the worker has nothing to report.
-    const receiveOnly = active && frame === null;
+    // An empty poll sends no user data. Check the live grant before handling a
+    // returned frame, not while waiting for unbound startup or active output.
+    const receiveOnly = frame === null && (active || (unboundJournal && !journal));
     if (!receiveOnly) {
       await refreshAuthority();
     }

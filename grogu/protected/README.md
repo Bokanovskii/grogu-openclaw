@@ -171,6 +171,12 @@ waiting for its spare takes precedence. Both Send routes can claim a
 compatible spare even if the client did not advertise `chat-warm-v1`. If no
 compatible spare is ready, the cold path still works.
 
+For the member's own Copilot account, claiming a fresh or reopened journal
+starts refilling the unbound slot without waiting for the current turn to
+finish. If the member uses the app before a spare expires, the broker refills
+after the expired workspace closes. Idle spares do not renew indefinitely.
+An immediate Send can still arrive before a new worker is ready.
+
 At listener startup, the host can start an empty Copilot spare for an approved
 member's own server account before that member opens a chat. The member's
 current account and credential must match at Send. Main journal restores,
@@ -3887,6 +3893,9 @@ These are not additive to Send latency: use `nativeHotLookupStarted` to
 `nativeWarmStartToLookupMs`, `nativeWarmStartToAccountPreparedMs`,
 `nativeWarmStartToBindMs`, and `nativeWarmStartToReadyMs` count from when the
 broker starts that spare. They include time spent waiting for a chat selection.
+`nativeWarmStartToWorkspaceMs`, `nativeWarmStartToNativeStartMs`, and
+`nativeWarmStartToWorkerReadyMs` separate workspace allocation, job acceptance,
+and worker admission before account preparation.
 `nativeHotLookupPending` marks a lookup that joined an open in progress.
 `nativeHotMissNoLeaseAfterClaim` marks an empty slot since its last claim.
 The other `nativeHotMiss*` marks describe a mismatch, refusal, or a different
@@ -4051,6 +4060,9 @@ For a fresh journal, `sdkSendMs` precedes the SDK's first-message admission.
 `firstMessageContinuationMs` marks the SDK call that allows inference. On the
 host clock, `nativeFirstMessageCommitStarted` and
 `nativeFirstMessageCommitSettled` bracket the journal read and durable commit.
+`nativeFirstMessageJournalPublishStarted` and
+`nativeFirstMessageJournalPublishSettled` isolate journal publication and
+re-admission within that interval.
 These offsets and span start times share one clock. The SDK's transport
 spans can report HTTP response headers. The pinned SDK does not expose native
 WebSocket handshake or first raw frame timing; missing spans cannot be used to

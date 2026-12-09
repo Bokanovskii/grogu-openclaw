@@ -186,6 +186,7 @@ type HotLease = {
   unboundAccountKey?: string;
   waitingClaims: number;
   startedAt: number;
+  renewAtExpiry?: true;
   prime?: true;
   journalGeneration?: string;
   accountCurrent(): boolean;
@@ -1628,6 +1629,12 @@ export function createProtectedScriptBroker(options: {
         (!queued || (queued.expires !== undefined && queued.expires <= performance.now()))
       );
     },
+    observeHotActivity(memberId: string) {
+      const lease = hotLeases.get(memberId);
+      if (lease?.unboundAccountKey) {
+        lease.renewAtExpiry = true;
+      }
+    },
     requestHot(
       invocation: Omit<NativeInvocation, "signal"> & { shutdownSignal?: AbortSignal },
       binding: string,
@@ -1640,6 +1647,9 @@ export function createProtectedScriptBroker(options: {
       startupBinding?: string,
     ): void {
       const target = invocation.memberId;
+      if (!prime) {
+        broker.observeHotActivity(target);
+      }
       const journalGeneration = journal?.generation ?? undefined;
       if (prime && !broker.canPrimeHot(target, journalGeneration)) {
         return;
@@ -1810,6 +1820,20 @@ export function createProtectedScriptBroker(options: {
           }
         },
       };
+      const expire = () => {
+        if (hotLeases.get(target) !== lease) {
+          return;
+        }
+        if (lease.renewAtExpiry && !deferredHot.has(target)) {
+          deferredHot.set(target, {
+            key,
+            start: lease.refillEmpty,
+            expires: performance.now() + HOT_MISS_MS,
+          });
+        }
+        lease.retire();
+        drainDeferredHot();
+      };
       hotLeases.set(target, lease);
       lastHotClaim.delete(target);
       const started = lease.startedAt;
@@ -1838,7 +1862,7 @@ export function createProtectedScriptBroker(options: {
           idleBeforeSelectionMs = performance.now() - preparedAt;
           return selected;
         };
-        timer = setTimeout(() => lease.retire(), HOT_LEASE_MS);
+        timer = setTimeout(expire, HOT_LEASE_MS);
         timer.unref();
       }
       const openSpare = (prepareJournal?: PrepareNativeJournal) =>
@@ -1855,7 +1879,13 @@ export function createProtectedScriptBroker(options: {
           },
           sparky,
           (step) => {
-            if (step === "nativeWarmAccountPrepared") {
+            if (step === "nativeWorkspaceReady") {
+              setupNotes.push(["nativeWarmStartToWorkspaceMs", performance.now() - started]);
+            } else if (step === "nativeStartAccepted") {
+              setupNotes.push(["nativeWarmStartToNativeStartMs", performance.now() - started]);
+            } else if (step === "nativeWorkerReady") {
+              setupNotes.push(["nativeWarmStartToWorkerReadyMs", performance.now() - started]);
+            } else if (step === "nativeWarmAccountPrepared") {
               setupNotes.push(["nativeWarmStartToAccountPreparedMs", performance.now() - started]);
             } else if (step === "nativeWarmJournalBound") {
               setupNotes.push(["nativeWarmStartToBindMs", performance.now() - started]);
@@ -1883,7 +1913,7 @@ export function createProtectedScriptBroker(options: {
             lease.setupNotes = setupNotes;
             lease.session = session;
             lease.disarm();
-            timer = setTimeout(() => lease.retire(), HOT_LEASE_MS);
+            timer = setTimeout(expire, HOT_LEASE_MS);
             timer.unref();
           } else {
             await session.close();
@@ -2047,7 +2077,7 @@ export function createProtectedScriptBroker(options: {
             if (claimed && !hotLeases.has(target)) {
               lastHotClaim.set(target, performance.now());
             }
-            if (journalGeneration === undefined) {
+            if (journalGeneration === undefined || lease.unboundAccountKey) {
               if (claimed) {
                 drainDeferredHot();
               }

@@ -589,12 +589,17 @@ test("a prepared account spare binds the selected journal in its existing worksp
     await t.test(
       revoked ? "revoked browser cannot bind" : "current browser restores once",
       async (subtest) => {
+        subtest.mock.timers.enable({ apis: ["setTimeout"] });
         const bootGeneration = randomUUID();
         const sdkSessionId = randomUUID();
         const generation = randomUUID();
         const scope = invocation().scope;
         const github = { kind: "member-oauth" as const, token: "gho_fixture" };
         const accountPrepared = Promise.withResolvers<void>();
+        let unboundPolls = 0;
+        let revalidations = 0;
+        let startRevalidations = -1;
+        let polledRevalidations = -1;
         const data = Buffer.from("synthetic journal");
         const manifest = {
           bytes: data.length,
@@ -611,12 +616,18 @@ test("a prepared account spare binds the selected journal in its existing worksp
                 journalRouting: true,
               };
             case "native.start":
+              if (startRevalidations === -1) {
+                startRevalidations = revalidations;
+              }
               return { accepted: true };
             case "native.journal.bind":
               return { bound: true };
             case "native.journal.restore":
               return { nextOffset: request.chunk.totalBytes, complete: true };
             case "native.exchange":
+              if (request.frame === null && unboundPolls++ === 0) {
+                polledRevalidations = revalidations;
+              }
               if (request.frame?.type === "prepareAccount") {
                 accountPrepared.resolve();
                 return { admitted: true, frame: { type: "accountPrepared" } };
@@ -636,7 +647,13 @@ test("a prepared account spare binds the selected journal in its existing worksp
         });
         subtest.after(() => broker.shutdown());
         broker.requestHot(
-          scope,
+          {
+            ...scope,
+            async revalidate() {
+              revalidations++;
+              await scope.revalidate();
+            },
+          },
           "account",
           "fixture",
           github,
@@ -647,6 +664,11 @@ test("a prepared account spare binds the selected journal in its existing worksp
           "account",
         );
         await accountPrepared.promise;
+        assert.equal(
+          polledRevalidations,
+          startRevalidations,
+          "The empty startup poll must not repeat the start check.",
+        );
         assert.ok(!calls.some(({ op }) => op === "native.journal.bind" || op === "native.claim"));
         const revokedError = new Error("Browser authority was revoked.");
         broker.requestHot(
@@ -716,19 +738,20 @@ test("a prepared account spare binds the selected journal in its existing worksp
           return;
         }
         assert.equal(hot.outcome, "ready", errors.map((error) => String(error)).join("\n"));
+        const workspace = notes.get("nativeWarmStartToWorkspaceMs");
+        const nativeStart = notes.get("nativeWarmStartToNativeStartMs");
+        const worker = notes.get("nativeWarmStartToWorkerReadyMs");
         const prepared = notes.get("nativeWarmStartToAccountPreparedMs");
         const lookup = notes.get("nativeWarmStartToLookupMs");
         const bound = notes.get("nativeWarmStartToBindMs");
         const ready = notes.get("nativeWarmStartToReadyMs");
         assert.ok(prepared !== undefined && lookup !== undefined);
         assert.ok(bound !== undefined && ready !== undefined);
+        assert.ok(workspace !== undefined && nativeStart !== undefined && worker !== undefined);
+        assert.ok(workspace <= nativeStart && nativeStart <= worker && worker <= prepared);
         assert.ok(prepared <= bound && bound <= ready && lookup <= ready);
         try {
           assert.equal(await hot.session.claim(scope), true);
-          assert.deepEqual(
-            await broker.takeReadyHot(scope, "browser", "fixture", github, undefined, generation),
-            { outcome: "no-lease", reason: "after-claim" },
-          );
           assert.deepEqual(errors, []);
           const start = calls.find((call) => call.op === "native.start");
           const bind = calls.find((call) => call.op === "native.journal.bind");
@@ -755,6 +778,57 @@ test("a prepared account spare binds the selected journal in its existing worksp
             "open",
             "native.claim",
           ]);
+          for (let index = 0; index < 2; index++) {
+            await setImmediate();
+            const beforeHint = calls.filter(({ op }) => op === "native.start").length;
+            assert.equal(beforeHint, index + 2, "Refill before the previous turn closes.");
+            const draft = { ...scope, sessionId: randomUUID() };
+            broker.requestHot(
+              draft,
+              "browser",
+              "fixture",
+              github,
+              undefined,
+              undefined,
+              { generation: null },
+              undefined,
+              "account",
+            );
+            await setImmediate();
+            const lookupMarks: string[] = [];
+            const next = await broker.takeReadyHot(
+              draft,
+              "browser",
+              "fixture",
+              github,
+              undefined,
+              undefined,
+              "account",
+              undefined,
+              (step) => lookupMarks.push(step),
+            );
+            assert.equal(next.outcome, "ready");
+            assert.deepEqual(lookupMarks, [], "The fresh Send must not join worker preparation.");
+            assert.equal(calls.filter(({ op }) => op === "native.start").length, beforeHint);
+            if (index === 0) {
+              await hot.session.close();
+            }
+            assert.equal(await next.session.claim(draft), true);
+            await next.session.close();
+          }
+          await setImmediate();
+          const beforeExpiry = calls.filter(({ op }) => op === "native.start").length;
+          broker.observeHotActivity(scope.memberId);
+          subtest.mock.timers.tick(600_000);
+          await setImmediate();
+          assert.equal(calls.filter(({ op }) => op === "native.start").length, beforeExpiry + 1);
+          subtest.mock.timers.tick(600_000);
+          await setImmediate();
+          assert.equal(
+            calls.filter(({ op }) => op === "native.start").length,
+            beforeExpiry + 1,
+            "Without more activity, the next expiry must not renew the spare.",
+          );
         } finally {
           await hot.session.close();
         }

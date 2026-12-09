@@ -172,7 +172,7 @@ type HotLease = {
   prime?: true;
   journalGeneration?: string;
   accountCurrent(): boolean;
-  refill(): void;
+  refill(prime?: true): void;
   retire(): void;
   disarm(): void;
   session?: NativeSession;
@@ -1569,15 +1569,20 @@ export function createProtectedScriptBroker(options: {
       }
       return openSession(invocation);
     },
-    canPrimeHot(memberId: string) {
+    canPrimeHot(memberId: string, journalGeneration?: string) {
       const queued = deferredHot.get(memberId);
+      const lease = hotLeases.get(memberId);
       return (
         !closed &&
         !failure &&
         !testAdmission &&
         Boolean(options.control) &&
-        !hotLeases.has(memberId) &&
-        !warming.has(memberId) &&
+        (lease
+          ? journalGeneration !== undefined &&
+            lease.prime === true &&
+            lease.waitingClaims === 0 &&
+            lease.journalGeneration !== journalGeneration
+          : !warming.has(memberId)) &&
         (!queued || (queued.expires !== undefined && queued.expires <= performance.now()))
       );
     },
@@ -1593,10 +1598,10 @@ export function createProtectedScriptBroker(options: {
       startupBinding?: string,
     ): void {
       const target = invocation.memberId;
-      if (prime && !broker.canPrimeHot(target)) {
+      const journalGeneration = journal?.generation ?? undefined;
+      if (prime && !broker.canPrimeHot(target, journalGeneration)) {
         return;
       }
-      const journalGeneration = journal?.generation ?? undefined;
       const key = hotLeaseKey(binding, model, github, traceSdk, journalGeneration);
       const missKey = JSON.stringify([target, key]);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
@@ -1634,8 +1639,10 @@ export function createProtectedScriptBroker(options: {
           ));
       if (compatible) {
         if (existing.accountCurrent()) {
-          if (sameKey) {
+          if (!prime) {
             existing.prime = undefined;
+          }
+          if (sameKey) {
             deferredHot.delete(target);
           }
           return;
@@ -1727,7 +1734,7 @@ export function createProtectedScriptBroker(options: {
             throw error;
           }
         },
-        refill: () => refill(lease.prime),
+        refill: (priority = lease.prime) => refill(priority),
         disarm: () => clearTimeout(timer),
         retire() {
           lease.disarm();
@@ -1904,7 +1911,7 @@ export function createProtectedScriptBroker(options: {
                 drainDeferredHot();
               }
               if (!hotLeases.has(target) && !deferredHot.get(target)) {
-                lease.refill();
+                lease.refill(true);
               }
             }
             return claimed;

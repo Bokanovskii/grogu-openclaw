@@ -1506,6 +1506,7 @@ export async function runNativeProtectedTurn(options: {
     if (admittedJournal.publishFirstMessage) {
       const publishFirstMessage = admittedJournal.publishFirstMessage;
       input.commitFirstMessage = async (sealed, messageId) => {
+        turn.markStep("nativeFirstMessageJournalPublishStarted");
         firstMessageGeneration = await publishFirstMessage(sealed.manifest, sealed.source.read, {
           messageId,
           requestId: journalRequestId,
@@ -1514,6 +1515,7 @@ export async function runNativeProtectedTurn(options: {
           ownerTestSessionHash: turn.ownerTestSessionHash,
           mainPostSequence: turn.mainAutomationLedgerPosts?.through,
         });
+        turn.markStep("nativeFirstMessageJournalPublishSettled");
         await onFirstMessage?.();
         turn.markStep("nativeFirstMessageCommitSettled");
       };

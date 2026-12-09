@@ -405,12 +405,14 @@ async function prepareNativeTurns(
   const claimedJobs = new Set<string>();
   const turnsOnClaimedJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
+  type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
   const journalJobs = new Map<
     string,
     {
-      journal: NonNullable<JournalStart["journal"]>;
+      journal: BoundJournal | { leaseId: string; sessionId?: never; restore?: never };
       files: Record<"events.jsonl" | "workspace.yaml", Buffer>;
       closed: boolean;
+      accountPrepared?: true;
       forkSessionId?: string;
       input?: { frame: WorkerTurn; messageId: string };
     }
@@ -448,17 +450,34 @@ async function prepareNativeTurns(
           case "native.start": {
             assert.equal(request.expectedBootGeneration, bootGeneration);
             assert.ok(request.journal);
+            const journal = request.journal;
             journalJobs.set(request.jobId, {
-              journal: request.journal,
+              journal,
               files: {
                 "events.jsonl": Buffer.alloc(0),
-                "workspace.yaml": request.journal.restore
-                  ? Buffer.alloc(0)
-                  : Buffer.from("fixture: true\n"),
+                "workspace.yaml":
+                  "sessionId" in journal && !journal.restore
+                    ? Buffer.from("fixture: true\n")
+                    : Buffer.alloc(0),
               },
               closed: false,
             });
             return { ...base, accepted: true };
+          }
+          case "native.journal.bind": {
+            const job = journalJobs.get(request.jobId);
+            assert.ok(job?.accountPrepared);
+            assert.equal(job.journal.leaseId, request.leaseId);
+            assert.equal(job.journal.sessionId, undefined);
+            job.journal = {
+              sessionId: request.sessionId,
+              leaseId: request.leaseId,
+              restore: request.restore,
+            };
+            if (!request.restore) {
+              job.files["workspace.yaml"] = Buffer.from("fixture: true\n");
+            }
+            return { ...base, bound: true };
           }
           case "native.claim":
             assert.ok(journalJobs.has(request.jobId));
@@ -480,10 +499,12 @@ async function prepareNativeTurns(
             assert.ok(job?.input || job?.closed);
             assert.equal(request.leaseId, job.journal.leaseId);
             if (request.op === "native.journal.manifest") {
+              const sdkSessionId = job.forkSessionId ?? job.journal.sessionId;
+              assert.ok(sdkSessionId);
               return {
                 ...base,
                 leaseId: job.journal.leaseId,
-                sdkSessionId: job.forkSessionId ?? job.journal.sessionId,
+                sdkSessionId,
                 files: Object.entries(job.files).map(([name, content]) => ({
                   name,
                   bytes: content.length,
@@ -543,6 +564,12 @@ async function prepareNativeTurns(
             const job = journalJobs.get(request.jobId);
             assert.ok(job);
             const received = request.frame;
+            if (received?.type === "prepareAccount") {
+              assert.equal(job.journal.sessionId, undefined);
+              assert.equal(job.accountPrepared, undefined);
+              job.accountPrepared = true;
+              return { ...base, admitted: true, frame: { type: "accountPrepared" } };
+            }
             if (received?.type === "close") {
               job.closed = true;
               return { ...base, admitted: true, frame: null };
@@ -628,6 +655,7 @@ async function prepareNativeTurns(
             }
             const infer = async (frame: NativeSessionFrame | null) => {
               if (frame?.type === "open") {
+                assert.equal(frame.sessionId, job.journal.sessionId);
                 if (
                   frame.github?.kind === "delegated-copilot" &&
                   frame.github.token === "github_pat_syntheticOwner"

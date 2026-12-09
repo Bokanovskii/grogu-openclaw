@@ -13592,6 +13592,9 @@ export function createProtectedHttp(options: {
         }
       }
       function primeChatDefault(id: string, generation?: string) {
+        if (usesNativeChatWarm) {
+          options.turns.observeNativeChatWarmActivity?.(profile.id);
+        }
         const canPrime = () =>
           usesNativeChatWarm && options.turns.canPrimeNativeChatWarm?.(profile.id, generation);
         if (!canPrime()) {

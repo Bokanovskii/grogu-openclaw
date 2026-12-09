@@ -2476,7 +2476,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   const calls = [];
   const timings = [];
   let modelPluginLoads = 0;
-  let searchTool = "find_fixture_awards";
+  let searchTool = "get_flights";
   let providerReady = true;
   const search = {
     origins: ["JFK"],
@@ -2606,6 +2606,9 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = loader;
         args = { name: "travel", skill: "award-flights" };
       } else if (seesAwardSkill && providerReady) {
+        assert.match(toolResult, /seats-aero-find_deals.{1,12}for a deals shortlist/u);
+        assert.match(toolResult, /seats-aero-get_flights.{1,12}for route and date filters/u);
+        assert.match(toolResult, /not fare results/u);
         assert.match(toolResult, /By default, show the shortlist in the chat as a Markdown table/u);
         assert.match(toolResult, /Create an HTML file only if the member asks/u);
         assert.match(toolResult, /Cached Seats\.aero availability/u);
@@ -2813,12 +2816,12 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     assert.equal(timings.at(-1).status, "connector_failed");
     assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
     providerReady = true;
-    for (const nextTool of ["find_fixture_awards", "updated_fixture_awards"]) {
+    for (const nextTool of ["get_flights", "updated_fixture_awards"]) {
       searchTool = nextTool;
       assert.match(
         await session.send({
           prompt:
-            nextTool === "find_fixture_awards"
+            nextTool === "get_flights"
               ? "Any business award seats from JFK to London?"
               : "Continue award lookup",
           signal,
@@ -2838,7 +2841,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     assert.deepEqual(
       calls.filter(({ method }) => method === "tools/call"),
       [
-        { method: "tools/call", name: "find_fixture_awards", args: search },
+        { method: "tools/call", name: "get_flights", args: search },
         { method: "tools/call", name: "updated_fixture_awards", args: search },
       ],
     );

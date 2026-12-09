@@ -36,6 +36,7 @@ export type SeatsAeroCall = {
   credentialMs: number | null;
   responseHeadersMs: number | null;
   responseBytes: number;
+  inlineBytes?: number;
   httpStatus: number | null;
   relayStatus?: number;
   reason?: SeatsAeroRelayFailure;
@@ -228,13 +229,14 @@ function inlineFareResponse(
   contentType: string | undefined,
   upstreamBytes: number,
 ) {
-  if (upstreamBytes <= maxInlineFareBytes) {
-    return body;
-  }
+  const fitsInline = upstreamBytes <= maxInlineFareBytes;
   const message = [...seatsRpcMessages(body, contentType)].find(
     (entry) => "id" in entry && isRecord(entry.result),
   );
   if (!message || !isRecord(message.result)) {
+    if (fitsInline) {
+      return body;
+    }
     throw new UnsafeSeatsAeroResponse();
   }
   const { result } = message;
@@ -267,7 +269,11 @@ function inlineFareResponse(
     });
     return Buffer.from(contentType?.startsWith("text/event-stream") ? `data: ${value}\n\n` : value);
   };
-  if (farePage && result.isError !== true) {
+  if (!farePage || result.isError === true) {
+    if (fitsInline) {
+      return body;
+    }
+  } else {
     const { page: data, key: rowsKey, rows } = farePage;
     // Keep the provider's ranking and exact fare fields. Omit detailed aircraft amenities.
     const compactRows = rows.map((row: unknown) => {
@@ -360,6 +366,7 @@ export async function* relaySeatsAeroMcp(
   let credentialMs: number | null = null;
   let responseHeadersMs: number | null = null;
   let responseBytes = 0;
+  let inlineBytes: number | undefined;
   let response: Response | undefined;
   let sentStatus: number | undefined;
   let reported = false;
@@ -370,6 +377,7 @@ export async function* relaySeatsAeroMcp(
       credentialMs,
       responseHeadersMs,
       responseBytes,
+      ...(inlineBytes !== undefined && { inlineBytes }),
       httpStatus: response?.status ?? null,
       ...(sentStatus !== undefined &&
         response?.status !== sentStatus && { relayStatus: sentStatus }),
@@ -540,6 +548,9 @@ export async function* relaySeatsAeroMcp(
       cancellation[Symbol.dispose]();
       void reader.cancel().catch(() => undefined);
       reader.releaseLock();
+    }
+    if (fareEnvelope) {
+      inlineBytes = tail.length;
     }
     const proof = proofParts && responseBytes > 0 && Buffer.concat(proofParts, responseBytes);
     finish(

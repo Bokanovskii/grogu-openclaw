@@ -403,7 +403,24 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       ],
     },
   })}\n\n`;
+  const duplicateDealPage = {
+    deals: rankedFares.slice(0, 12).map(({ amenities: _amenities, ...row }) => row),
+    total: 12,
+  };
+  const duplicateDealBody = (copies: number) =>
+    `data: ${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        structuredContent: duplicateDealPage,
+        content: Array.from({ length: copies }, () => ({
+          type: "text",
+          text: JSON.stringify(duplicateDealPage),
+        })),
+      },
+    })}\n\n`;
   let largeFares = false;
+  let duplicateDeals: string | undefined;
   let upstreamBody: ReadableStreamDefaultController<Uint8Array> | undefined;
   let unsafe = false;
   const fetchLoopback = globalThis.fetch;
@@ -442,11 +459,12 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
         return new Response(
           largeFares
             ? largeDealBody
-            : `data: ${JSON.stringify({
-                jsonrpc: "2.0",
-                id: 1,
-                result: { content: [{ type: "text", text: "A sample." }] },
-              })}\n\n`,
+            : (duplicateDeals ??
+                `data: ${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  result: { content: [{ type: "text", text: "A sample." }] },
+                })}\n\n`),
           { headers: { "content-type": "text/event-stream" } },
         );
       }
@@ -463,6 +481,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   };
   const proofBodies: string[] = [];
   const sampleFlags: (boolean | undefined)[] = [];
+  let inlineBytes: number | undefined;
   const captureAwardCall = async (name = "get_flights") => {
     let status: number | undefined;
     const chunks: Buffer[] = [];
@@ -478,7 +497,10 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       },
       authority,
       signal,
-      ({ findDealsUsesSample }) => sampleFlags.push(findDealsUsesSample),
+      (call) => {
+        sampleFlags.push(call.findDealsUsesSample);
+        inlineBytes = call.inlineBytes;
+      },
       undefined,
       ({ body }) => proofBodies.push(Buffer.from(body, "base64").toString("utf8")),
     )) {
@@ -499,6 +521,23 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   assert.equal((await captureAwardCall("find_deals")).status, 200);
   assert.deepEqual(proofBodies, [awardBody]);
   assert.equal(sampleFlags.at(-1), true);
+  const smallDuplicate = duplicateDealBody(2);
+  const largeDuplicate = duplicateDealBody(11);
+  assert.ok(Buffer.byteLength(smallDuplicate) < 18 * 1024);
+  assert.ok(Buffer.byteLength(largeDuplicate) > 48_000);
+  for (const upstream of [smallDuplicate, largeDuplicate]) {
+    duplicateDeals = upstream;
+    const duplicateResult = await captureAwardCall("find_deals");
+    assert.equal(duplicateResult.status, 200);
+    assert.ok(duplicateResult.body.length <= 18 * 1024);
+    assert.equal(inlineBytes, duplicateResult.body.length);
+    const normalized = JSON.parse(duplicateResult.body.toString().replace(/^data: /u, "")).result;
+    assert.ok(!("structuredContent" in normalized), "the relay sent the fare page twice");
+    assert.deepEqual(JSON.parse(normalized.content[0].text), duplicateDealPage);
+    assert.equal(normalized.content.length, 2);
+    assert.match(normalized.content[1].text, /missing seat counts are unpublished/u);
+  }
+  duplicateDeals = undefined;
   largeFares = true;
   assert.ok(Buffer.byteLength(largeAwardBody) > 512 * 1024);
   for (const [tool, rowsKey] of [

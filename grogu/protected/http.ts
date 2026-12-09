@@ -1580,21 +1580,33 @@ export function createProtectedHttp(options: {
     revalidate: () => Promise<void>;
     recordGmailProof?: (proof: GmailReadProof) => void;
   }): MainConnectorBindings | undefined => {
+    const capabilities: MainConnectorBindings["capabilities"][number][] = [];
     const readers = new Map<
       MainConnectorToolName,
       (args: MainConnectorArguments, signal: AbortSignal) => Promise<string>
     >();
     const messages = foregroundMessages?.prepareOwnerRead(authority);
     if (messages) {
+      capabilities.push({
+        name: "Apple Messages",
+        access: "read",
+        tools: MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
+      });
       for (const tool of MAIN_CONNECTOR_MESSAGES_TOOL_NAMES) {
         readers.set(tool, (args, signal) => messages.read({ tool, args }, signal));
       }
     }
     const calendar = foregroundCalendar?.prepareOwnerRead(authority);
     if (calendar) {
+      capabilities.push({ name: "Calendar", access: "read", tools: ["calendar_list_events"] });
       readers.set("calendar_list_events", (_args, signal) => calendar.read(undefined, signal));
     }
     if (ownerGmail?.canSearch(authority.profileId)) {
+      capabilities.push({
+        name: "Gmail",
+        access: "read",
+        tools: ["gmail_search_threads", "gmail_read_thread"],
+      });
       const gmail = ownerGmail;
       const readGmail = async (
         signal: AbortSignal,
@@ -1636,6 +1648,7 @@ export function createProtectedHttp(options: {
     }
     return {
       names: MAIN_CONNECTOR_TOOL_NAMES.filter((name) => readers.has(name)),
+      capabilities,
       async read(name, args, toolSignal) {
         const signal = toolSignal ?? authority.signal;
         authority.assertCurrent();

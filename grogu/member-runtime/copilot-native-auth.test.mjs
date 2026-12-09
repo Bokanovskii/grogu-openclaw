@@ -2682,6 +2682,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = loader;
         args = { name: "travel", skill: "award-flights" };
       } else if (seesAwardSkill && providerReady) {
+        assert.match(toolResult, /Loaded plugin skill: Award flights \(read-only\)/u);
         assert.match(toolResult, /seats-aero-find_deals.{1,12}for a deals shortlist/u);
         assert.match(toolResult, /seats-aero-get_flights.{1,12}for route and date filters/u);
         assert.match(toolResult, /not fare results/u);
@@ -2724,6 +2725,10 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       }
     } else if (userText.includes("Continue award lookup") || userText.includes("Seattle")) {
       if (!result) {
+        assert.match(
+          JSON.stringify(input.messages),
+          /Loaded plugin skills: Award flights \(read-only\)/u,
+        );
         assert.doesNotMatch(userText, /Award flights and points/u);
         if (compactionCalls && !checkedCompactedRequest) {
           const context = JSON.stringify(input.messages);

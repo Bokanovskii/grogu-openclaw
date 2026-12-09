@@ -14,7 +14,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
 import type { ProtectedAgentDefinition } from "./agents.js";
-import { MAIN_CONNECTOR_MESSAGES_TOOL_NAMES } from "./main-connector-tools/contract.js";
+import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import type { ProtectedTurn } from "./turns.js";
@@ -70,26 +70,17 @@ export function turnAgentPrompt(
 
 export function turnCapabilityGuidance(
   toolNames: readonly string[],
-  seatsAeroEligible: boolean,
+  capabilities: MainConnectorBindings["capabilities"] = [],
 ): string {
   const tools = new Set(toolNames);
-  const reads = [
-    tools.has("gmail_search_threads") || tools.has("gmail_read_thread") ? "Gmail" : undefined,
-    MAIN_CONNECTOR_MESSAGES_TOOL_NAMES.some((name) => tools.has(name))
-      ? "Apple Messages"
-      : undefined,
-    tools.has("calendar_list_events") ? "the reviewed calendar" : undefined,
-  ].filter(Boolean);
+  const admitted = capabilities.filter((connection) =>
+    connection.tools.some((name) => tools.has(name)),
+  );
   return [
     "When describing what you can help with, use the tools and connection access listed for this turn. Do not assume that a tool means an account is signed in. Do not invent restrictions that the granted tools or approvals do not impose.",
-    ...(reads.length
+    ...(admitted.length
       ? [
-          `Available personal reads: ${reads.join(", ")}. These operations are read-only. If a connection is unavailable, say which one could not be checked.`,
-        ]
-      : []),
-    ...(seatsAeroEligible
-      ? [
-          "Travel can check award fares via Seats.aero when the award-flights skill confirms the connection.",
+          `Available connections: ${admitted.map(({ name, access }) => `${name} (${access === "read" ? "read-only" : "permitted actions"})`).join(", ")}. If a connection is unavailable, say which one could not be checked.`,
         ]
       : []),
   ].join("\n");

@@ -13,13 +13,18 @@ void test("every agent reports only actions a tool result confirmed", () => {
 });
 
 void test("capability guidance names only admitted personal reads and checks sign-in before claiming access", () => {
-  const prompt = turnCapabilityGuidance(["gmail_read_thread", "count_messages"], true);
-  assert.match(prompt, /Available personal reads: Gmail, Apple Messages/u);
-  assert.match(prompt, /read-only/u);
-  assert.match(prompt, /Seats\.aero when the award-flights skill confirms the connection/u);
-  assert.doesNotMatch(prompt, /calendar/u);
-  const unavailable = turnCapabilityGuidance([], false);
-  assert.doesNotMatch(unavailable, /Gmail|Apple Messages|calendar|Seats\.aero/u);
+  const declared = [
+    { name: "Fixture Archive", access: "read", tools: ["gmail_read_thread"] },
+    { name: "Fixture Actions", access: "act", tools: ["count_messages"] },
+    { name: "Fixture Hidden", access: "read", tools: ["calendar_list_events"] },
+  ] as const;
+  const prompt = turnCapabilityGuidance(["gmail_read_thread", "count_messages"], declared);
+  assert.match(
+    prompt,
+    /Available connections: Fixture Archive \(read-only\), Fixture Actions \(permitted actions\)/u,
+  );
+  assert.doesNotMatch(prompt, /Fixture Hidden/u);
+  assert.doesNotMatch(turnCapabilityGuidance([], declared), /Fixture/u);
   const grogu = createProtectedAgentCatalog().get("grogu");
   assert.doesNotMatch(
     grogu?.native.systemPrompt ?? "",

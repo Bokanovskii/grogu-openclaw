@@ -116,6 +116,11 @@ export type MainConnectorReadOutcome =
   | Readonly<{ status: "unavailable"; message: string }>;
 export type MainConnectorBindings = Readonly<{
   names: readonly MainConnectorToolName[];
+  capabilities: readonly {
+    name: string;
+    access: "read" | "act";
+    tools: readonly MainConnectorToolName[];
+  }[];
   read: (
     name: MainConnectorToolName,
     args: MainConnectorArguments,

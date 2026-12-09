@@ -108,8 +108,9 @@ function bundledSkills(plugin) {
         const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text)?.[1];
         const name = /^name:\s*(.+)$/mu.exec(frontmatter ?? "")?.[1]?.trim();
         const description = /^description:\s*(.+)$/mu.exec(frontmatter ?? "")?.[1]?.trim();
-        if (!name || !description) {
-          throw new Error("Bundled plugin skill has no name or description.");
+        const access = /^access:\s*(read|act)\s*$/mu.exec(frontmatter ?? "")?.[1];
+        if (!name || !description || !access) {
+          throw new Error("Bundled plugin skill has no name, description, or capability access.");
         }
         const connectorLine = /^connectors:\s*(.*)$/mu.exec(frontmatter ?? "")?.[1];
         const connector =
@@ -129,7 +130,7 @@ function bundledSkills(plugin) {
           )
           .map((entry) => entry.name)
           .toSorted();
-        return [id, { id, name, description, directory, text, connector, assets }];
+        return [id, { id, name, description, access, directory, text, connector, assets }];
       }),
   );
 }
@@ -149,6 +150,8 @@ for (const plugin of Object.values(nativePlugins)) {
   plugin.skills = bundledSkills(plugin);
 }
 const pluginNames = Object.keys(nativePlugins);
+const skillCapability = ({ name, access }) =>
+  `${name} (${access === "read" ? "read-only" : "permitted actions"})`;
 const pluginCatalog = Object.values(nativePlugins)
   .flatMap((plugin) =>
     [...plugin.skills.values()].map((skill) => `${plugin.name}/${skill.id}: ${skill.description}`),
@@ -1322,6 +1325,7 @@ export async function createNativeCopilotSession({
         const loads = new Map();
         const boundTools = [];
         const activatedHostTools = new Set();
+        const activeCapabilities = new Map();
         const loadPlugin = {
           name: "load_plugin",
           description: `Load the skill matching the current request and preceding turns, even if the member did not name a connector. Call again for a loaded skill's guidance. ${pluginCatalog}`,
@@ -1400,8 +1404,17 @@ export async function createNativeCopilotSession({
                     }
                     if (timing.status === "loaded" && (!plugin.hostTools || timing.toolCount > 0)) {
                       installedSkills.set(key, { plugin: name, skill: selected.id });
+                      activeCapabilities.set(key, skillCapability(selected));
                     }
-                    return [connection, skill, ...assets].filter(Boolean).join("\n\n");
+                    const capability = activeCapabilities.get(key);
+                    return [
+                      capability && `Loaded plugin skill: ${capability}.`,
+                      connection,
+                      skill,
+                      ...assets,
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n");
                   } catch (error) {
                     timing.status = "failed";
                     toolSignal.throwIfAborted();
@@ -1464,6 +1477,14 @@ export async function createNativeCopilotSession({
             continue;
           }
           await Promise.race([setup.promise, loadPlugin.handler({ name, skill }, { signal })]);
+        }
+        if (activeCapabilities.size) {
+          promptContext = [
+            promptContext,
+            `Loaded plugin skills: ${[...activeCapabilities.values()].join(", ")}.`,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
         }
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();

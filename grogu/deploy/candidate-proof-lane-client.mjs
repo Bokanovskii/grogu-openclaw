@@ -86,7 +86,9 @@ export function createCandidateLaneClient({
       if (user?.id !== profile || typeof user.setupRequired !== "boolean") {
         throw new Error("Browser proof setup could not verify the candidate profile.");
       }
-      if (!user.setupRequired) return;
+      if (!user.setupRequired) {
+        return;
+      }
       const saved = await json("/account/name", {
         method: "PUT",
         body: JSON.stringify({ displayName: browserProfileName }),

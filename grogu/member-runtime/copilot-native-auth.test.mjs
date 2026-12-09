@@ -2056,6 +2056,8 @@ test("a prepared native open waits for its model and MCP host without sending a 
   };
   for (const mode of ["cold", "ready", "missing", "mcp-failure", "cancelled"]) {
     await t.test(mode, async (subtest) => {
+      let clock = 0;
+      subtest.mock.method(performance, "now", () => clock);
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
       const mcpStarted = Promise.withResolvers();
@@ -2072,7 +2074,9 @@ test("a prepared native open waits for its model and MCP host without sending a 
         }
         return mcpReady.promise;
       });
-      const initializeAndValidate = subtest.mock.fn(async () => {});
+      const initializeAndValidate = subtest.mock.fn(async () => {
+        clock += 35;
+      });
       subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
         rpc: {
           model: {
@@ -2131,14 +2135,20 @@ test("a prepared native open waits for its model and MCP host without sending a 
         send({ type: "close" });
         await worker;
       } else {
+        clock += 70;
         catalog.resolve({ list: [{ id: opening.model }] });
         assert.equal(await Promise.race([mcpStarted.promise.then(() => "mcp"), observed]), "mcp");
+        clock += 900;
         mcpReady.resolve({ servers: [] });
         const result = await observed;
         send({ type: "close" });
         await worker;
         assert.ifError(result.error);
         assert.equal(result.frame.prepareSdk, true);
+        assert.equal(result.frame.openTiming?.modelCatalogMs, 70);
+        assert.equal(result.frame.openTiming?.githubMcpMs, 900);
+        assert.equal(result.frame.openTiming?.githubToolsMs, 35);
+        assert.equal(result.frame.openTiming?.guestOpenMs, 1_005);
         assert.equal(initializeAndValidate.mock.callCount(), 1);
       }
     });

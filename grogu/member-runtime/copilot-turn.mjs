@@ -935,19 +935,23 @@ export async function createNativeCopilotSession({
         })
       : await client.createSession({ ...config, sessionId });
     sessionSignal.throwIfAborted();
-    onOpenTiming?.({
+    const openTiming = {
       runtimeStartMs,
       runtimeWaitMs,
-      sessionMs: performance.now() - sessionStarted,
-    });
+      sessionMs: Math.round(performance.now() - sessionStarted),
+    };
+    let preparationTiming;
     if (prepareSdk) {
       const cancelPreparation = addAbortListener(sessionSignal, () => {
         // Retiring an unclaimed open also settles its pending SDK RPC.
         void stop().catch(() => undefined);
       });
       try {
+        let started = performance.now();
         preparationPhase = "model-catalog";
         const { list } = await session.rpc.model.list();
+        const modelCatalogMs = Math.round(performance.now() - started);
+        preparationTiming = { modelCatalogMs };
         sessionSignal.throwIfAborted();
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
@@ -955,16 +959,21 @@ export async function createNativeCopilotSession({
         if (github) {
           preparationPhase = "github-catalog";
           // This read materializes the session MCP host; tool initialization alone does not.
+          started = performance.now();
           await session.rpc.mcp.list();
+          preparationTiming.githubMcpMs = Math.round(performance.now() - started);
           sessionSignal.throwIfAborted();
           preparationPhase = "github-tools";
+          started = performance.now();
           await session.rpc.tools.initializeAndValidate();
+          preparationTiming.githubToolsMs = Math.round(performance.now() - started);
           sessionSignal.throwIfAborted();
         }
       } finally {
         cancelPreparation[Symbol.dispose]();
       }
     }
+    onOpenTiming?.({ ...openTiming, ...preparationTiming });
   } catch (error) {
     await stop();
     if (prepareSdk && !sessionSignal.aborted) {

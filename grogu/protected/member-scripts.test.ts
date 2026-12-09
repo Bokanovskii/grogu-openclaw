@@ -877,7 +877,21 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
           }
           return {
             admitted: true,
-            frame: { type: "ready", ...(request.frame.prepareSdk && { prepareSdk: true }) },
+            frame: {
+              type: "ready",
+              ...(request.frame.prepareSdk && {
+                prepareSdk: true,
+                openTiming: {
+                  runtimeStartMs: 120,
+                  runtimeWaitMs: 80,
+                  sessionMs: 400,
+                  guestOpenMs: 1_450,
+                  modelCatalogMs: 45,
+                  githubMcpMs: 900,
+                  githubToolsMs: 25,
+                },
+              }),
+            },
           };
         }
         if (request.frame?.type === "turn") {
@@ -1035,12 +1049,25 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   );
   cancelled.abort();
   await assert.rejects(cancelledClaim, { name: "AbortError" });
-  const pendingClaim = broker.takeReadyHot(scope, "binding", opening.model, github);
+  const setup = new Map<string, number>();
+  const pendingClaim = broker.takeReadyHot(
+    scope,
+    "binding",
+    opening.model,
+    github,
+    undefined,
+    undefined,
+    undefined,
+    (name, value) => setup.set(name, value),
+  );
   broker.requestHot(scope, "new-hint", opening.model, github);
+  assert.equal(setup.size, 0, "The open has not reported SDK readiness yet.");
   holdWarmPreparation = false;
   finishWarmPreparation.resolve();
   const preparedClaim = await pendingClaim;
   assert.equal(preparedClaim.outcome, "ready", "A warm hint must not displace an awaiting Send.");
+  assert.equal(setup.get("nativeSdkGuestOpenMs"), 1_450);
+  assert.equal(setup.get("nativeSdkWarmGithubMcpMs"), 900);
   assert.equal(await preparedClaim.session.claim(scope), true);
   assert.equal(
     calls.slice(beforePending).filter(({ op }) => op === "workspace.open").length,

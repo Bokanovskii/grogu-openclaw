@@ -956,7 +956,7 @@ export async function runNativeCopilotSocket(
             retainedState,
             historyOnly,
             historyCompaction: frame.historyCompaction,
-            onOpenTiming: frame.prepareSdk ? undefined : (timing) => (openTiming = timing),
+            onOpenTiming: (timing) => (openTiming = timing),
           });
         try {
           session = await admit();
@@ -1041,9 +1041,9 @@ export async function runNativeCopilotSocket(
           ...(process.platform === "linux" && { workspacePublication: true }),
           ...(openTiming && {
             openTiming: {
+              ...openTiming,
               runtimeStartMs: Math.round(openTiming.runtimeStartMs),
               runtimeWaitMs: Math.round(openTiming.runtimeWaitMs),
-              sessionMs: Math.round(openTiming.sessionMs),
               guestOpenMs: Math.round(performance.now() - openReceivedAt),
             },
           }),

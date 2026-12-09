@@ -1,6 +1,5 @@
 import { ProtectedError } from "./errors.js";
 
-export const chatPagesCapability = "chat-pages-v1";
 export const maxChatPageLimit = 1000;
 
 export type ChatPageRequest = { limit: number; from?: string; before?: string };

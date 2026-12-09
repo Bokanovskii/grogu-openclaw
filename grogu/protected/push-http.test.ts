@@ -93,7 +93,6 @@ void test("members manage their own push devices and only the owner receives req
     method: "GET" | "POST",
     subject: string,
     data?: object,
-    capabilities = "member-push-v1",
     profile?: string,
   ) =>
     app.fetch(
@@ -102,7 +101,6 @@ void test("members manage their own push devices and only the owner receives req
         headers: {
           origin: "https://alcove.example",
           "x-test-subject": subject,
-          "x-alcove-capabilities": capabilities,
           ...(profile === undefined ? {} : { "x-grogu-profile": profile }),
           ...(data ? { "content-type": "application/json" } : {}),
         },
@@ -122,16 +120,10 @@ void test("members manage their own push devices and only the owner receives req
     keys: { p256dh: "synthetic-member-key", auth: "synthetic-member-auth" },
   };
   const api = "/api/protected/v1";
-  const me = async (subject: string, capabilities?: string) =>
-    (await (await call(`${api}/me`, "GET", subject, undefined, capabilities)).json()).capabilities;
+  const me = async (subject: string) =>
+    (await (await call(`${api}/me`, "GET", subject)).json()).capabilities;
   assert.equal((await me(otherSubject)).push, true);
-  assert.equal((await me(otherSubject, "")).push, undefined);
   assert.equal((await me(developmentSubject)).push, undefined);
-  assert.equal((await call(`${api}/push/key`, "GET", otherSubject, undefined, "")).status, 404);
-  assert.equal(
-    (await call(`${api}/push/subscribe`, "POST", otherSubject, memberSubscription, "")).status,
-    404,
-  );
   for (const [route, method] of [
     ["key", "GET"],
     ["subscribe", "POST"],
@@ -163,18 +155,12 @@ void test("members manage their own push devices and only the owner receives req
   await subscribe(ownerSubject, subscription, "admin/push/subscribe");
   assert.equal(await unsubscribe(otherSubject, subscription.endpoint), false);
 
-  const statusCaps = "member-push-v1,push-status-v1";
   const status = async (subject: string, endpoint: string, route = "push/status") => {
-    const response = await call(`${api}/${route}`, "POST", subject, { endpoint }, statusCaps);
+    const response = await call(`${api}/${route}`, "POST", subject, { endpoint });
     assert.equal(response.status, 200);
     return await response.json();
   };
-  assert.equal((await me(otherSubject, statusCaps)).pushStatus, true);
-  assert.equal((await me(otherSubject)).pushStatus, undefined);
-  assert.equal(
-    (await call(`${api}/push/status`, "POST", otherSubject, memberSubscription)).status,
-    404,
-  );
+  assert.equal((await me(otherSubject)).pushStatus, true);
   assert.deepEqual(await status(otherSubject, memberSubscription.endpoint), { registered: true });
   // Another profile's endpoint and unknown endpoints both read as not registered.
   assert.deepEqual(await status(otherSubject, subscription.endpoint), { registered: false });
@@ -186,13 +172,9 @@ void test("members manage their own push devices and only the owner receives req
   });
   assert.equal(
     (
-      await call(
-        `${api}/admin/push/status`,
-        "POST",
-        otherSubject,
-        { endpoint: memberSubscription.endpoint },
-        statusCaps,
-      )
+      await call(`${api}/admin/push/status`, "POST", otherSubject, {
+        endpoint: memberSubscription.endpoint,
+      })
     ).status,
     403,
   );
@@ -216,24 +198,18 @@ void test("members manage their own push devices and only the owner receives req
     );
     return undefined;
   });
-  const caps = "owner-push-test-v1";
-  const ownerMe = await (await call(`${api}/me`, "GET", ownerSubject, undefined, caps)).json();
+  const ownerMe = await (await call(`${api}/me`, "GET", ownerSubject)).json();
   assert.equal(ownerMe.capabilities.ownerPushTest, true);
-  assert.equal((await me(ownerSubject)).ownerPushTest, undefined);
-  assert.equal((await me(otherSubject, caps)).ownerPushTest, undefined);
-  assert.equal((await me(developmentSubject, caps)).ownerPushTest, undefined);
+  assert.equal((await me(otherSubject)).ownerPushTest, undefined);
+  assert.equal((await me(developmentSubject)).ownerPushTest, undefined);
   const directTest = `${api}/admin/push/test`;
-  assert.equal((await call(directTest, "POST", ownerSubject)).status, 404);
-  assert.equal((await call(directTest, "POST", otherSubject, undefined, caps)).status, 403);
-  assert.equal((await call(directTest, "POST", ownerSubject, undefined, caps)).status, 403);
+  assert.equal((await call(directTest, "POST", otherSubject)).status, 403);
+  assert.equal((await call(directTest, "POST", ownerSubject)).status, 403);
   assert.equal(
-    (await call(directTest, "POST", ownerSubject, undefined, caps, removed.profileId)).status,
+    (await call(directTest, "POST", ownerSubject, undefined, removed.profileId)).status,
     403,
   );
-  assert.equal(
-    (await call(directTest, "POST", ownerSubject, {}, caps, ownerMe.user.id)).status,
-    413,
-  );
+  assert.equal((await call(directTest, "POST", ownerSubject, {}, ownerMe.user.id)).status, 413);
   assert.equal(sendNotification.mock.callCount(), 0);
 
   const expiredEndpoint = "https://web.push.apple.com/expired";
@@ -248,7 +224,7 @@ void test("members manage their own push devices and only the owner receives req
     { ...subscription, endpoint: offlineEndpoint },
     "admin/push/subscribe",
   );
-  const sendTest = () => call(directTest, "POST", ownerSubject, undefined, caps, ownerMe.user.id);
+  const sendTest = () => call(directTest, "POST", ownerSubject, undefined, ownerMe.user.id);
   const responses = await Promise.all([sendTest(), sendTest()]);
   assert.deepEqual(responses.map(({ status }) => status).toSorted(), [200, 429]);
   const result = await responses.find(({ status }) => status === 200)?.json();

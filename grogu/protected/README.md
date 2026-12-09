@@ -86,8 +86,7 @@ The permission belongs to one member and provider, not to an automation.
 Host administrators can access server-held credentials.
 Device-only and visit-only credentials stay separate and are not copied to the server.
 
-Clients negotiate `model-accounts-server-v1` through `X-Alcove-Capabilities`.
-The `/me` response then reports `capabilities.modelAccounts`.
+The `/me` response reports `capabilities.modelAccounts`.
 `GET /model-accounts` returns connection and permission status without credentials.
 Statuses are `not-connected`, `not-permitted`, `ready`, or `reconnect-required`.
 `POST /model-accounts/github-copilot/connect` requires
@@ -98,7 +97,7 @@ It returns account status, never the credential.
 `DELETE /model-accounts/github-copilot` revokes the current permission link.
 
 A member can instead paste a fine-grained GitHub personal access token with the
-Copilot Requests permission. With `model-account-token-v1`, `/me` reports
+Copilot Requests permission. `/me` reports
 `capabilities.modelAccounts.tokens`, and `PUT /model-accounts/github-copilot/token`
 accepts `{"token":"github_pat_..."}`. The server checks
 `api.github.com/copilot_internal/user` (Copilot access and the
@@ -148,7 +147,7 @@ Delegated Copilot inference uses this file, not the owner's personal account.
 The protected v32 migration keeps grant IDs and limits and removes the
 old account binding. An older backend cannot read the migrated database.
 
-Clients that negotiate `chat-warm-v1` and receive `/me.capabilities.chatWarm`
+When `/me` reports `capabilities.chatWarm`, clients
 can `POST /chat-warm` with `chatId` or `draftRequestId` and the same `provider`
 and `model` fields as Send. Send this on composer focus or typing. Use the same
 draft ID as the later first-turn `requestId`. Include `accountGrantId` for a
@@ -178,7 +177,8 @@ saved chat model. A saved Sparky default can also prime an empty Sparky
 session. Opening a saved journal starts a separate worker for that exact
 history; it does not take the empty session. These reads neither use a
 delegated account nor wait for preparation. Both Send routes can claim a
-compatible worker without `chat-warm-v1`.
+compatible worker without a prior `/chat-warm`
+request.
 
 Claiming the empty session starts its replacement without waiting for the
 current turn to finish. If the member uses the app before the spare expires,
@@ -309,9 +309,9 @@ Automations accept personal primary models and one optional
 The catalog reports `capabilities.automations.models: true` independently of connected accounts.
 Sparky remains the default. Existing definitions have no fallback.
 Both models must be available to the member, and `fallbackModel: null` clears a patch.
-Clients negotiate `automations-model-settings-v1` for `capabilities.automations.modelSettings`
-and can set the primary `contextSize`, and the fallback's `thinking` and `contextSize`.
-Send `model-context-v1` to see available context sizes in the automation catalog.
+The catalog reports `capabilities.automations.modelSettings`, and clients
+can set the primary `contextSize`, and the fallback's `thinking` and `contextSize`.
+The automation catalog lists available context sizes.
 Each model uses its own catalog's default (smaller) context size if it offers a choice
 and none is set. `contextSize: null` in a patch restores the primary default.
 Replacing a fallback without `thinking` or `contextSize` restores that model's defaults.
@@ -335,9 +335,8 @@ The runtime's `model.failover` diagnostic records the source model, destination 
 Reload derives the same attribution from the canonical transcript.
 Saved fallback replies carry `answeringModel`, `fallbackReason` and `requestedModel` for every client.
 `requestedModel` names the model that started the turn. Older transcripts can omit it.
-Send `chat-fallback-model-v1` to drop model details from replies without a fallback; older model-account clients keep `answeringModel` there.
+Replies without a fallback omit these model details.
 Private result and lifecycle schemas remain unchanged.
-Older clients receive neither fallback fields nor personal-primary automation records.
 
 The isolated HTTP fixture's server-account scenario exercises two clients and a scheduled run
 with synthetic external endpoints and the canonical runner.
@@ -346,7 +345,7 @@ with synthetic external endpoints and the canonical runner.
 ## Give another member access to a server model
 
 Any admitted member can grant a model from their own server GitHub Copilot account.
-Clients negotiate `model-account-delegation-v1`; `/me` reports `capabilities.modelAccounts.delegation`.
+`/me` reports `capabilities.modelAccounts.delegation`.
 Choose a recipient from the existing `/people` directory.
 This feature does not give members access to the administrator directory.
 
@@ -366,7 +365,7 @@ Only the grantor can use `DELETE /model-accounts/grants/:id`, which permanently 
 ### Set daily limits on delegated models
 
 The configured owner can list all outgoing grants in one request. Use
-`GET /model-accounts/grants?groupBy=recipient` with `model-account-delegation-v1`.
+`GET /model-accounts/grants?groupBy=recipient`.
 The grouped response has no cursor. Without `groupBy`, the existing paginated
 response is unchanged.
 
@@ -404,8 +403,8 @@ across grants for the same member, provider, and model. Uncached input is input
 tokens minus cache-read tokens. The service restores recorded totals on startup.
 Usage from before this feature is not included because it does not identify grants.
 
-Negotiate `delegated-model-limits-v1` to receive `limitReached` and `resetsAt` on
-delegated catalog choices. Personal choices omit these fields. A reached limit
+Delegated catalog choices include `limitReached` and `resetsAt`. Personal
+choices omit these fields. A reached limit
 sets `resetsAt` to the next Pacific midnight in Unix milliseconds. Otherwise,
 `resetsAt` is `null`. The current totals determine picker status.
 
@@ -453,8 +452,6 @@ Replies durably queued before revocation can still reach their authorized destin
 Shared automations still execute once under their owner's explicit source; followers supply no credentials.
 Copies require a source for which the copying member is eligible.
 
-Older clients do not receive grant fields in chat history or delegated automation definitions.
-They keep provider/model attribution and receive an update error when opening an unsupported definition.
 The grant table uses the canonical lazy-additive state schema, protected storage, writer admission, and quota inventory.
 It adds no revoked-row journal, backup, or cleanup scheduler.
 The isolated delegation scenario records a second-client reply and a scheduled fallback in `model-account-delegation-runtime.json`.
@@ -582,7 +579,7 @@ sudo -n -u groguProtected /usr/bin/env -i \
 4. Run `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run member-scripts true`.
 5. Start the runtime with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control start runtime`.
 6. Run `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready` to confirm runtime health and reopen admission.
-7. Through real member authentication, request `/me` with `X-Alcove-Capabilities: member-scripts-v1` and require `capabilities.scripts.reason` to equal `ready`.
+7. Through real member authentication, request `/me` and require `capabilities.scripts.reason` to equal `ready`.
 8. After testing, repeat steps 1 and 2. Run the same `member-scripts` command with the recorded value instead of `true`.
 9. Repeat steps 5 through 7. Require `disabled` for prior `none` or `false`, and `ready` for prior `true`.
 
@@ -606,14 +603,12 @@ Configuration remains outside the release tree, so code updates do not reset
 the setting. Before rollback, restore it with the candidate's configuration
 owner procedure. Older code that predates this setting keeps scripts disabled.
 
-Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
-The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
+The `/me` response includes `capabilities.scripts` with `available` and `reason`.
 The reason is `disabled`, `unavailable`, or `ready`.
 Only `ready` permits the host to bind temporary tools to an admitted turn.
 Main, ordinary chats, automation chats, and scheduled runs use the same script
 broker. Each turn gets its own scratch space and input grants; isolated
 automations still have no member-library or saved-memory access.
-Older clients receive neither this capability nor the optional script activity details.
 
 Cold preparation waits at most 120 seconds for native boot admission. It repeats
 only an authenticated, request-matched `readiness` response with `error: "not-ready"`,
@@ -653,7 +648,7 @@ Text reads use byte positions and strict UTF-8 decoding.
 A page that ends inside a character resumes at that character's first byte.
 Invalid UTF-8 produces an explicit error instead of replacement text.
 Output is inert data, not instructions, HTML, or a durable save receipt.
-Negotiated activity details expose bounded output, actual status, or an error.
+Activity details expose bounded output, actual status, or an error.
 
 The broker admits one active execution per member and two in total.
 An execution acknowledgment is not settlement.
@@ -1443,32 +1438,25 @@ and interrupted replies keep their failure or interruption status.
 `GET /api/protected/v1/artifacts` lists saved widgets, fetched files, and
 generated files for the signed-in member. Send the current profile ID in
 `X-Grogu-Profile`. Each page contains at most 100 entries and an optional
-`nextCursor`. Pass that value as `cursor` to read the next page. Entries sort by
-chat update time, newest first, then chat ID, kind, and artifact ID. The
-`updatedAt` value is the chat update time, not the artifact creation time.
-Concurrent chat changes can change the order between pages.
-
-File entries use `id`, `name`, and `size`. Widget entries use `id` and `title`.
-Both include `kind`, `chatId`, `chatTitle`, `updatedAt`, and `version`. `version`
-is an opaque string. A file mutation changes its version. The legacy widget
-version remains its document ID because widget documents are immutable. Read files through
+`nextCursor`. Pass that value as `cursor` to read the next page. Entries use the
+contract described in
+[Independent files and retained artifacts](#independent-files-and-retained-artifacts).
+Chat messages can still reference files through
 `GET /api/protected/v1/files/:id` and widgets through
 `GET /api/protected/v1/chats/:chatId/widgets/:id`. These routes check chat
 ownership again. File responses are downloads, not HTML pages.
 
 `GET /api/protected/v1/chats/:chatId/artifacts` returns the same page shape for
 one chat. It needs `X-Grogu-Profile`, returns the same 404 as the chat for a
-foreign or missing chat, and also returns 404 for a side chat when the client
-did not negotiate `side-chats-v1`. `GET /shared/chats/:owner/:chat/artifacts`
+foreign or missing chat. `GET /shared/chats/:owner/:chat/artifacts`
 returns entries with `version` too, under the existing shared-chat checks.
 
 ### First message in a new chat
 
-Send `X-Alcove-Capabilities: first-turn-v1`. If `/me` returns
+If `/me` returns
 `capabilities.firstTurn: true`, send the first message to `POST /first-turns`
 with the current `X-Grogu-Profile`. Use the usual turn fields, a required
-UUID v4 `requestId`, and optional `title` and `selectedAgentId`. Attachments
-also require `chat-attachments-v1`.
+UUID v4 `requestId`, and optional `title` and `selectedAgentId`.
 
 Browser clients can include `timeZone` from
 `Intl.DateTimeFormat().resolvedOptions().timeZone` on first turns and on
@@ -1496,17 +1484,14 @@ It removes files only for marked uploads without a saved chat.
 
 ### Independent files and retained artifacts
 
-Clients negotiate `files-v1` and `artifacts-retention-v1` through the existing
-capability header. The negotiated `/me` response reports `capabilities.files`
-and `capabilities.artifactRetention`. Older clients keep their existing list,
-message, stream, and widget response shapes. Clients without a supporting backend
+The `/me` response reports `capabilities.files`
+and `capabilities.artifactRetention`. Clients without a supporting backend
 must show these actions as unavailable.
 
-With `files-v1`, `/artifacts` returns member-owned artifacts with stable IDs,
+`/artifacts` returns member-owned artifacts with stable IDs,
 versions, `chatIds`, and optional source information. Files add `name` and `size`.
 Widgets add `title` and `widgetId`. A file or widget can have no chat reference.
 Pages contain at most 100 entries. Their order uses artifact update time and ID.
-The negotiated capability, not a guessed entry shape, selects this page contract.
 
 The plugin-backed `file` tool supports `list`, `read`, `create`, `update`,
 `rename`, `attach`, `detach`, and `delete`. It accepts no host path, member
@@ -1537,7 +1522,7 @@ Its 256 KiB read limit is a transport bound, not a stored-file ceiling.
 Raw file actions cannot edit widget content.
 The client can use the same actions at `POST /chats/:id/files`.
 Owner `DELETE /artifacts/:id` deletes a file or widget and all its references.
-It requires `files-v1` and `If-Match` with the current artifact metadata version.
+It requires `If-Match` with the current artifact metadata version.
 The immutable widget viewer version does not authorize deletion.
 HTTP requests retain the existing 48,000-byte JSON transport limit.
 Larger requests fail explicitly. The artifact owner has no per-file storage ceiling.
@@ -1546,7 +1531,7 @@ The authenticated owner can read metadata at `/artifacts/:id`, download a file
 at `/artifacts/:id/download`, and view a widget at `/artifacts/:id/widget`.
 These routes do not require a live source chat. Downloads accept `If-Match`,
 return an ETag, and stream version-pinned reads. Widget viewing keeps the existing
-HTML limit and sandbox contract. Saved file references appear in negotiated
+HTML limit and sandbox contract. Saved file references appear in
 messages and `file` stream events. Saving alone does not complete
 a reply. A failed reply publication does not delete a committed file.
 Completed native replies keep their saved file cards when reopened, including
@@ -1564,7 +1549,7 @@ to an unmarked chat or served through shared chat lists, downloads, or widget
 views. A private chat can replace or rename a file only if the file has a
 private source and all of its chat links are private.
 
-With `artifacts-retention-v1`, `GET /chats/:id/delete-preview` returns the
+`GET /chats/:id/delete-preview` returns the
 parent and side-chat versions, an opaque preview version, and affected counts.
 The delete body selects `artifactRetention: "retain"` or `"delete-exclusive"`.
 The exclusive choice requires `expectedPreviewVersion`. It deletes only artifacts
@@ -1597,7 +1582,7 @@ transcript rewrite or model change.
 
 ### Chat attachments
 
-Negotiate `X-Alcove-Capabilities: chat-attachments-v1`. `/me` then includes
+`/me` includes
 `capabilities.attachments`: `maxAttachments`, `maxTotalBytes`, `maxFileBytes`,
 `maxImageBytes`, `maxRequestBytes`, `imageMimeTypes`, and `documentMimeTypes`.
 Limits are decoded bytes except `maxRequestBytes`, which bounds the complete
@@ -1606,7 +1591,7 @@ and 2,844,204 request bytes. Smaller configured file budgets reduce decoded
 limits. These budgets preserve the existing encrypted-file and per-operation
 storage limits; personal Gateway media storage is never used.
 
-The negotiated fixed and account-discovered model lists include
+The fixed and account-discovered model lists include
 `attachments: {inputs, maxImages}`. Input support comes from the configured
 or account-reported model definition. Sparky accepts at most two current
 images; other image-capable models accept up to the ten-item protected ceiling.
@@ -1645,7 +1630,7 @@ include `attachment_invalid`, `attachment_images_unavailable`,
 `request_too_large`, `quota_exceeded` and access errors.
 
 The `start` event echoes `requestId`. After an uncertain response, read
-`GET /chats/:chatId/turns/:requestId` with the negotiated capability and current
+`GET /chats/:chatId/turns/:requestId` with the current
 profile. Its `ProtectedTurnReceiptResponse` contains `requestId` and
 `state: "running" | "saved" | "not-admitted"`, with `runId` while running or
 `messageId` when saved. `409 busy` means admission changed or is still pending;
@@ -1654,9 +1639,8 @@ it is not a definite rejection. Reusing an already saved request ID returns
 unadmitted batch with the same ID, not a new ID. A saved user message is input
 custody, not proof that its assistant finished; use the saved reply status.
 
-Saved negotiated user messages carry `requestId` and ordered
-`attachments: [{id, name, mimeType, size, kind}]`. Older clients receive the
-original text shape without these fields. Files and metadata are encrypted
+Saved user messages carry `requestId` and ordered
+`attachments: [{id, name, mimeType, size, kind}]`. Files and metadata are encrypted
 under the existing member owners and charged to their existing storage budget.
 Images reach the provider as actual image parts. Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
@@ -1793,7 +1777,7 @@ Create one paused automation with an explicitly chosen lowercase UUID v4:
 
 Use the returned catalog for supported agents, models, reasoning, and schedules.
 The normal draft validator applies. Omitted reasoning uses the catalog default.
-Intraday schedules use the same limits as negotiated clients. Create and patch
+Intraday schedules use the same limits as Alcove clients. Create and patch
 also admit the member's own personal models when that member's server GitHub
 Copilot account is `ready`; the helper reads that account's live model list, as
 `GET /automations/catalog` does. Inspection stays offline and lists only Sparky.
@@ -1962,7 +1946,7 @@ The turn stream and own automation run history use the same shape. These summari
 are built from structured events, not tool inputs, tool results, or exception text.
 Chat owners can retrieve the latest 50 retained diagnostics at
 `GET /api/protected/v1/chats/:chatId/turn-diagnostics` without slowing chat opens.
-On owned chat reads, `X-Alcove-Capabilities: latest-turn-issue-v1` adds a
+Owned chat reads include a
 `latestTurnIssue` field next to `chat`. An issue contains its `runId` and
 `failed` or `degraded` outcome, even if no reply was saved. A new turn hides the
 previous issue while it runs. A healthy turn clears the field to `null` before
@@ -2523,7 +2507,7 @@ excerpt must finish before the service records a successful flush. A failed
 excerpt still blocks compaction and reports an error. This does not change the
 saved parent transcript or switch providers.
 
-Clients opt in with `x-alcove-capabilities: memory-v1`; `/me` then reports
+`/me` reports
 `capabilities.memory.review`. To review notes, send `x-grogu-profile` with the
 current profile ID to `GET /api/protected/v1/memory`, then read a listed note at
 `GET /api/protected/v1/memory/:id`. List entries contain `id`, `name`, `bytes`,
@@ -2540,7 +2524,7 @@ not answer the question, Alcove can search the member's other chats for their
 own statements. A time zone is only a search hint. If the area remains unknown,
 Alcove asks where to start rather than choosing an unrelated region.
 
-Clients that support deletion opt in with `memory-v2`. The memory capability
+The memory capability
 also includes `delete`, and note reads include an opaque `revision`. Send that
 revision in `If-Match` to `DELETE /api/protected/v1/memory/:id`. The service
 returns 204 when it removes the selected file. It returns 428
@@ -2574,9 +2558,8 @@ change.
 
 ### Chat sharing
 
-Clients opt in with `x-alcove-capabilities: sharing-v1`; `/me` then reports
-`capabilities.sharing`, which is false for the development identity. Without the
-capability every sharing route returns 404 and `/me` is unchanged. All routes
+`/me` reports
+`capabilities.sharing`, which is false for the development identity. All routes
 require `x-grogu-profile`.
 
 The owner creates or reads a chat's single link with `POST` or `GET
@@ -2618,10 +2601,8 @@ entry each. The tables store only profile, chat, and link ids, and no chat text.
 
 ### Side chats
 
-Clients opt in with `x-alcove-capabilities: side-chats-v1`; `/me` then reports
-`capabilities.sideChats: true`. Without the capability `POST .../side` returns
-404, side chats are left out of `GET /chats`, export, artifacts, and files, and
-chat reads omit `side`.
+`/me` reports
+`capabilities.sideChats: true`.
 
 `POST /api/protected/v1/chats/:parentId/side` requires `x-grogu-profile` and a
 body of `{requestId, title?, selectedAgentId?}`. It reads the parent through the
@@ -2650,12 +2631,12 @@ automation runs never carry this history, because only chats created through
 this route reference a parent.
 
 `DELETE /chats/:parentId` also deletes its side chats and returns 409 `busy`
-while the parent or any side chat has a run. Negotiating clients get 200
-`{deletedSideChats: [ids]}`; others keep 204. Deleting a side chat deletes only
-that chat.
+while the parent or any side chat has a run. It returns 200 with
+`deletedChatIds` listing the parent and its side chats. Deleting a side chat
+deletes only that chat.
 
 `POST /chats/:sideId/side/return` is the only way a side chat reaches its
-parent ("Send to main chat"). It requires `side-chats-v1` and `x-grogu-profile`,
+parent ("Send to main chat"). It requires `x-grogu-profile`,
 and a body of `{requestId, messageIds: [1-3 ids], note?: up to 500 characters}`.
 Each id must be a finished assistant reply of that side chat. The runtime makes
 no model call: it appends one assistant message to the parent, with the optional
@@ -2669,15 +2650,14 @@ deleted. The parent model sees the copied text on its next turn. A replayed
 `requestId` returns the original message; from another side chat it returns 409
 `request_conflict`. A chat that is not a side chat returns 422
 `side_unavailable`, an unfinished or foreign message id returns 422
-`invalid_message`, and a running or changing parent returns 409 `busy`. Clients
-without the capability, and recipients of a shared chat, read the message as
+`invalid_message`, and a running or changing parent returns 409 `busy`.
+Recipients of a shared chat read the message as
 plain parent text without `sideNote` or its widgets.
 
 ### Provider load status
 
-Clients opt in with `x-alcove-capabilities: turn-progress-v1` on the turn request.
-The turn stream then can include `progress` events that tell the member why a reply
-has not started. Without the capability the stream is unchanged. Sparky does not
+The turn stream can include `progress` events that tell the member why a reply
+has not started. Sparky does not
 expose a queue, queue position, or prefill progress, and its cached-token counts
 arrive only when a request ends. So every event reports a state the runtime
 observed, and only a scheduled retry carries a duration:
@@ -2697,13 +2677,12 @@ only these fields, never prompt text.
 
 ### Step durations
 
-Clients opt in with `x-alcove-capabilities: activity-timing-v1`. Activity items in
-the turn stream and in saved chat reads may then include `durationMs`, the whole
+Activity items in
+the turn stream and in saved chat reads can include `durationMs`, the whole
 milliseconds between a tool call's start and its result. The runtime measures each
 call with a monotonic clock within one run. Running, interrupted or unmeasured
 steps, chats saved before this field existed, and failed turns have no
-`durationMs`. Clients show nothing then and never estimate. Without the capability
-the field is removed from both the stream and chat reads.
+`durationMs`. Clients show nothing then and never estimate.
 
 Main-run durations are saved in the run's existing `protectedRunUsage` transcript
 receipt under `activityDurations`, keyed by activity id. Each record holds at most
@@ -2730,8 +2709,7 @@ Native replies replace an unfinished status for the latest script job with the
 worker's terminal receipt after workspace close. The receipt keeps the exit
 code and does not invent a result for an earlier job.
 
-Clients opt in with `x-alcove-capabilities: activity-details-v1`. Main-run
-activity items can then include:
+Main-run activity items in owned chats can include:
 
 - `tool`: a reviewed display name such as "Web search" or "Memory search". It
   appears on running and finished steps. In owned chats, a native tool without
@@ -2761,21 +2739,17 @@ activity items can then include:
   number of results the tool returned and is left out above 1,000. A saved step
   names its file only while the owner still has it: owner reads check each named
   file and drop `file` once it is deleted. The file's id never reaches clients.
-  `file` also needs `activity-files-v1`, because clients that negotiated only
-  `activity-details-v1` validate `detail` strictly.
 
 Every field comes from the run's tool events or its existing transcript. Older
 chats show only the facts they recorded.
 
 Main connector reads show fixed labels in live activity and saved chats:
-"Reading Messages", "Searching Gmail", and "Reading calendar events". With
-step details enabled, `tool` is `Messages`, `Gmail`, or `Calendar`. The connector
-marks a read as `failed` when its structured outcome is `unavailable`. Send
-both `activity-details-v1` and `activity-connector-failure-v1` to receive
-`detail.failure: "unavailable"` on that row. The connector does not distinguish
+"Reading Messages", "Searching Gmail", and "Reading calendar events". In
+step details, `tool` is `Messages`, `Gmail`, or `Calendar`. The connector
+marks a read as `failed` when its structured outcome is `unavailable`. Owners
+receive `detail.failure: "unavailable"` on that row. The connector does not distinguish
 permission failures from timeouts. It never includes arguments, result content,
-or error text. Existing clients still receive only `"interrupted"` as a failure
-detail, and shared recipients receive no failure detail.
+or error text. Shared recipients receive no failure detail.
 
 The native runtime starts Playwright only when the model first needs a browser
 action in that session. The first action takes one extra model request.
@@ -2827,7 +2801,7 @@ Overflow and timeout recovery use the built-in compactor with the run's model
 and credentials. Recovery does not load workspace bootstrap or member memory,
 run configured context engines or compaction providers, or refresh memory.
 
-Clients that send `x-alcove-capabilities: automations-public-v1` can publish
+Members can publish
 isolated definitions and follow published automations. Followers can opt in to
 notifications. Member-context and legacy definitions remain private, including
 when old publication or follow rows exist. Owners can remove legacy
@@ -2846,18 +2820,17 @@ read-only permission and do not publish an automation.
 ## Automation discovery and draft validation
 
 `GET /api/protected/v1/automations/catalog` is authenticated feature discovery.
-It returns the agent catalog (in the `agents-v1` shape when the request asks
-for it, as for `/agents`) filtered to Grogu: automations always run as Grogu,
-so `agents` contains only `grogu` and `defaultAgentId` is `grogu`. The fields
-keep their shape for older clients. It also returns the configured Sparky model and
-its supported reasoning levels/default, and capabilities. `/me` remains
-unchanged for strict older clients. If Sparky or its reasoning catalog is
+It returns the agent catalog (in the same shape as `/agents`) filtered to Grogu:
+automations always run as Grogu, so `agents` contains only `grogu` and
+`defaultAgentId` is `grogu`. It also returns the configured Sparky model and
+its supported reasoning levels/default, and capabilities. If Sparky or its
+reasoning catalog is
 unavailable, the automation catalog route returns 404; older servers also
 return 404, so clients can keep the feature unavailable without breaking sign-in.
 `catalog` and `draftValidation` are true when the model catalog is available.
 `list` and `create` are true only when the protected storage budget is
 configured. Without it, list and write routes return 404. Schedule control and
-Run now require a running scheduler and the negotiated run capability.
+Run now require a running scheduler and open storage admission.
 Sharing and notification capabilities remain false.
 
 `POST /api/protected/v1/automations/drafts/validate` accepts an in-memory draft:
@@ -2912,8 +2885,8 @@ queued or running run return 409 `automation_busy`.
 An accepted run has one minute to enter `running`. If admission times out, run
 history records `failed` with `interrupted` once storage settles. The service
 does not replay a late start.
-Clients that negotiate `automation-runs-v1` can enable scheduling after the
-protected scheduler starts. Other clients cannot enable an automation.
+Clients can enable scheduling after the
+protected scheduler starts.
 The existing per-profile and global storage budgets cover both operations.
 Creation charges the definition's stored UTF-8 bytes and the existing per-entry
 overhead. An edit charges only positive definition growth, so an edit that
@@ -2923,7 +2896,7 @@ writes.
 
 ### Main alerts and reply destinations
 
-Clients negotiate `automation-conversations-v1` and check the individual
+Clients check the individual
 `/me` `capabilities.conversations` flags. A missing or false flag means unavailable,
 even when the package exports that feature's schema. Research, topic outcomes
 and Close are not enabled by the Main/reply implementation alone.
@@ -2940,11 +2913,11 @@ topic reads do not enable managed Research or Close.
 
 Topics with a short label include `shortTitle` in list and detail responses.
 Topic-linked automation alerts carry it as `topicShortTitle` alongside the
-full `topicTitle` for clients that request automation inbox details.
+full `topicTitle`.
 
-A client that also sends `research-topic-detail-v1` sees
+`/me` reports
 `capabilities.conversations.topicDetail: true` when topic storage is available,
-so it can offer topic and outcome detail only on servers that serve it.
+so clients can offer topic and outcome detail only on servers that serve it.
 The same flag enables `GET /research/topics/:id?lane=member|isolated`, which
 returns `{topic}` (`ProtectedResearchTopicDetail`) for one open or
 completion-pending topic in the signed-in member's own lane: title, status,
@@ -2994,11 +2967,10 @@ arrival does not run a model. Owners receive private result text and followers
 only the currently permitted published result. Busy or over-quota Main delivery
 remains unavailable and retries from the inbox, independently per recipient.
 
-Negotiated inbox entries include `main: {chatId,messageId}` only after a native
+Inbox entries include `main: {chatId,messageId}` only after a native
 append receipt. Message `automationAlert` identifies automation, result, native
 run and audience. Push `payload.url` uses
 `/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
-Older clients receive the existing inbox/chat shape without added fields.
 
 Main displays automation posts from the delivery ledger alongside native
 chat turns. Each publication has its own stable post ID, including when a
@@ -3106,13 +3078,12 @@ that admission while the fence drains. Side forks and returns hold the parent
 through their native write. A genuinely unknown native write outcome prevents
 that target from closing admission in the current runtime generation.
 
-The configured human owner can negotiate `personal-connections-settings-v2`.
-`GET /api/protected/v1/me` can return
+For the configured human owner, `GET /api/protected/v1/me` can return
 `capabilities.personalConnectionsSettings: { enabled }`. Discovery does not create
 Main, launch the reader, or contact the model provider.
 
-Send `PUT /api/protected/v1/account/personal-connections` with that capability
-and `x-grogu-profile`. Use `{ "enabled": true }` to turn Seaglass Messages
+Send `PUT /api/protected/v1/account/personal-connections` with
+`x-grogu-profile`. Use `{ "enabled": true }` to turn Seaglass Messages
 consent on or `{ "enabled": false }` to turn it off. The successful response
 returns the same Settings object and is not cacheable. On requires the exact
 existing Main, current owner authority, and the installed reader's
@@ -3126,9 +3097,9 @@ Automation run chats remain read-only. There is no reply binding route.
 
 ### Create and start in one operation
 
-Negotiated `POST /automations/start` accepts `{requestId,draft,start}`.
+`POST /automations/start` accepts `{requestId,draft,start}`.
 An explicit start request sets `start:true`; a draft-only request sets false.
-The existing unnegotiated `POST /automations` still creates a paused draft.
+`POST /automations` still creates a paused draft.
 Supported defaults are resolved by the existing catalog; callers must not
 invent a required location, credential or missing context.
 
@@ -3162,7 +3133,7 @@ Chat turns, including setup, can list and read automations and propose
 changes for the member to review. They cannot save, pause, resume, or run an
 automation. Scheduled runs use their separate run-only tools.
 
-Ordinary and side-chat turns that negotiate `automation-conversations-v1` expose
+Ordinary and side-chat turns expose
 the member-private `research_topics` tool. Isolated automation
 turns receive no private Research binding, except for
 the host-selected lane of managed Research.
@@ -3214,7 +3185,7 @@ In the member lane, Research sees which topics other enabled automations
 follow. It reuses fresh work they already recorded when no other work needs
 attention. It still checks due topics when evidence is missing or stale.
 Paused automations do not cover a topic.
-The negotiated `research` capability requires the Research storage owner and the
+The `research` capability requires the Research storage owner and the
 started automation scheduler.
 
 A member automation also receives a short status for each followed topic that
@@ -3428,7 +3399,7 @@ authoring drafts first. Use the fixed-schedule rollback build that recognizes
 the six nullable columns. Unmodified 2b10 refuses to open the migrated database,
 even when all six columns are empty. Do not remove columns or edit state by hand.
 
-Clients that send `X-Alcove-Capabilities: automation-delete-v1` receive
+The automation catalog reports
 `capabilities.automations.delete: true` when deletion is available.
 `DELETE /api/protected/v1/automations/:id` requires the current version in
 `If-Match`. It returns 428 without a version, 412 for a stale version, and
@@ -3441,7 +3412,7 @@ retiring those follow entries from the followers' storage; a follower's delete
 request returns 404. The member's run chat and authoring chat remain available
 after deletion. The run chat remains read only.
 
-Clients that negotiate `automation-delete-run-chats-v1` also receive
+The catalog also reports
 `capabilities.automations.deleteRunChats: true` when deletion is available.
 `GET /api/protected/v1/automations/:id/delete-preview` returns
 `{ version, runChatCount }` for the signed-in owner. The count includes distinct,
@@ -3450,9 +3421,8 @@ It does not use the bounded run history. A reused run chat counts once.
 Authoring drafts, ordinary chats, and other members' chats are excluded.
 
 To also delete those run chats, send
-`DELETE /api/protected/v1/automations/:id?deleteRunChats=true` with the negotiated
-capability and current `If-Match`. An omitted option or `false` keeps the chats.
-An explicit option without negotiation returns 409 `capability_required`.
+`DELETE /api/protected/v1/automations/:id?deleteRunChats=true` with the
+current `If-Match`. An omitted option or `false` keeps the chats.
 Invalid or repeated option values return 400. The server checks native ownership,
 version, job binding, and active runs before cleanup. Its existing lifecycle lease
 blocks concurrent runs and definition changes throughout cleanup and removal.
@@ -3469,8 +3439,8 @@ This option does not delete authoring drafts or chats from other automations.
 
 Run chats are records of automation runs. Member turns, steering, and stop requests
 return `409 run_chat_read_only`. Automation runs can still write to their
-run chat. Clients that send `X-Alcove-Capabilities: automation-runs-v1`
-receive `automationRun: { automationId }` in run-chat list and detail responses.
+run chat. Run-chat list and detail responses include
+`automationRun: { automationId }`.
 Deleting a run chat does not delete the automation. Its next run recreates the
 chat with the same ID.
 
@@ -3506,12 +3476,12 @@ shared-state worker. A binding ties one native job to the current central owner
 and definition revision. Reads and mutations require an active admission, and
 only owners can edit definitions. Other members see published definitions only
 through the public automation routes above.
-Clients that send `X-Alcove-Capabilities: automation-results-v1` can read
+Owners can read
 existing finished results at `GET /automations/:id/runs` and
 `GET /automations/:id/runs/:runId`. Only owners can read them; foreign and
 unknown records return 404.
 These routes do not start runs or enable scheduling.
-Clients that also negotiate `automation-runs-v1` can enable and pause eligible
+Owners can enable and pause eligible
 automations, start a run with `POST /automations/:id/run`, inspect lifecycle
 history at `GET /automations/:id/run-history`, and read the owner's inbox at
 `GET /automations/inbox`. Manual runs work while paused and leave the schedule
@@ -3599,35 +3569,32 @@ owner's profile. Push is best effort: failures are
 logged, but never discard a saved result or rerun its model. A completed inbox
 delivery is not replayed on restart; its legacy `push:"not-started"` response field
 does not report provider delivery or prove that a phone displayed the notice.
-Clients that send `automation-inbox-read-v1` receive `readAtMs` on their
-inbox entries. `null` means unread. Use `PUT /automations/inbox/:runId/read`
-for one alert or `PUT /automations/inbox/read` with `{ "runIds": [...] }` for
+Inbox entries include `readAtMs`. `null` means unread. Use
+`PUT /automations/inbox/:runId/read` for one alert or `PUT /automations/inbox/read` with `{ "runIds": [...] }` for
 up to 100. Both return `{ readAtMs }` and keep any existing read times. The
 server accepts only entries visible to the signed-in member. Refresh the inbox
 to see receipts from another device.
-Clients that send `automation-inbox-details-v1` receive the automation name
-in the inbox, plus the topic title when recorded on the alert and the post
-text when Main delivery has committed. The same capability adds the recorded
-name and topic title to `message.automationAlert` in Main.
-Every signed-in human member manages their own devices. A client that sends
-`member-push-v1` in `X-Alcove-Capabilities` sees `capabilities.push: true` in
-`/me` and may call `GET /push/key` (`{ publicKey }`), `POST /push/subscribe`
+The inbox includes the automation name, plus the topic title when recorded on
+the alert and the post text when Main delivery has committed. Main's
+`message.automationAlert` also includes the recorded name and topic title.
+Every signed-in human member manages their own devices. For human members,
+`/me` reports `capabilities.push: true`, and the client may call `GET /push/key`
+(`{ publicKey }`), `POST /push/subscribe`
 (`{ endpoint, keys: { p256dh, auth } }` → `{ subscriptionId }`), and
 `POST /push/unsubscribe` (`{ endpoint }` → `{ removed }`). These reuse the
 `ProtectedAdminPush*` schemas and limits and always bind to the caller's
-profile; unsubscribe removes only the caller's own binding. Without the
-capability the routes return 404; development identities get 403
-`push_unavailable`. The owner's `/admin/push/*` routes share the same handler.
+profile; unsubscribe removes only the caller's own binding. Development
+identities get 403 `push_unavailable`. The owner's `/admin/push/*` routes share
+the same handler.
 The browser's `pushManager.getSubscription()` reports this device's state.
-A client that also sends `push-status-v1` sees `capabilities.pushStatus: true`
-and may call `POST /push/status` (or `/admin/push/status` for the owner) with
+`/me` also reports `capabilities.pushStatus: true`, and the client may call
+`POST /push/status` (or `/admin/push/status` for the owner) with
 `{ endpoint }` → `{ registered }`. It is read-only and reports `true` only
 when the server still holds that exact endpoint bound to the caller. Delivery
 prunes endpoints that the push service reports as gone (404/410), so a local
 subscription with `registered: false` needs re-enabling on that device.
-Without `push-status-v1` the status routes return 404.
 
-When the signed-in owner sends `owner-push-test-v1`, `/me` reports
+For the signed-in human owner, `/me` reports
 `capabilities.ownerPushTest: true`. Send a bodyless `POST /admin/push/test` with
 `X-Grogu-Profile` set to the owner's profile ID. The server sends a fixed test
 to each owner device with alerts on. It uses high urgency and a 24-hour
@@ -3668,7 +3635,7 @@ stores the IDs in `researchTopicIds`. An empty list removes all follows. A run
 starts with the IDs and titles of its active followed topics. It can also list
 topics, change its follows, or add a topic. The host saves follow changes after
 a successful run. An isolated automation cannot follow member topics.
-Clients can request the linked IDs with `automation-research-topics-v1`.
+Automation records include the linked IDs.
 Change with Grogu can edit the list. An omitted list keeps the current follows.
 Keep **What to check** in plain language about the goal and decision criteria.
 Save reusable fetch steps and notes on where to resume in the topic brief.
@@ -3717,8 +3684,7 @@ and a time zone advertised by the catalog. The editor offers daily,
 weekdays, and Saturday presets; custom expressions such as `0 8,20 * * *`
 use the same scheduler. Nonexistent spring-forward times are skipped, and
 repeated fall-back times run once at the first occurrence. Cron schedules do
-not support pacing. Enabling still requires `automation-runs-v1` and an
-available scheduler.
+not support pacing. Enabling still requires an available scheduler.
 
 List, detail, create, and patch responses use the full record shape: the draft
 fields above plus `id`, opaque `version`, `enabled`, `state: "active" | "paused"`,
@@ -3742,9 +3708,8 @@ with their supported reasoning levels. The protected service supports only
 Sparky and GitHub Copilot for chat and automation turns.
 A signed-in profile can send its Copilot access token to
 `POST /api/protected/v1/providers/github-copilot/models` to list the chat models
-available to that account. Clients can request the optional account-reported
-`vendor` on models with `X-Alcove-Capabilities: model-vendor-v1`; an absent
-vendor is unknown. Clients can request `model-context-v1` to receive
+available to that account. Models include the optional account-reported
+`vendor`; an absent vendor is unknown. Models include
 `contextSizes` for Copilot models with distinct provider-reported input limits.
 The options include a default and a warning when the longer context can cost more
 or cache pricing is unknown. The shorter budget is the default in either case.
@@ -3787,7 +3752,7 @@ On new and existing chats, the server uses the catalog default only when the
 client omits the level. It never changes effort based on prompt length or tool use.
 When context usage is available, the final stream includes a `usage` event and
 the chat response includes the latest completed reply's usage.
-With `model-context-v1`, usage also includes the effective `contextSize` for a
+Usage also includes the effective `contextSize` for a
 completed turn that selected one. Older replies can omit it.
 Both include optional `inputTokens` and `outputTokens` for the latest completed
 user query. Input includes cached prompt reads and writes. Output is the sum of
@@ -4218,8 +4183,7 @@ Updates drain or interrupt them before the new listener starts.
 Saved terminal model failures appear in the chat as a failed assistant message
 with fixed, classified guidance. Provider error text is never returned.
 
-Clients that send `X-Alcove-Capabilities: chat-pages-v1` can read a long chat
-in pages:
+Clients can read a long chat in pages:
 
 - `?limit=N` returns the newest messages. N is 1 to 1,000.
 - `?limit=N&before=<messageId>` returns the messages before that message.
@@ -4233,7 +4197,7 @@ If an anchor is gone, the newest page returns with `page.reset: true`.
 The client must discard its held pages and must not treat that page as the
 requested Main alert.
 
-Without the capability, or without query keys, the full chat returns without
+Without query keys, the full chat returns without
 `page`. Side chats and automation drafts always return whole because their
 clients count message positions. An unknown query key, both anchors, or an
 invalid limit returns 400 `invalid_request`. The server still reads the whole
@@ -4452,7 +4416,7 @@ Rotate the registration generation when the login or TLS files change.
 The runtime derives issuer, subject, profile, and revision from the configured human owner's admission.
 Only that owner's pinned login can read for the existing native Main.
 The read requires current consent for that admission and native Main lifecycle.
-The runtime does not rebind a login. The negotiated Settings control cannot
+The runtime does not rebind a login. The Settings control cannot
 install or start the native reader.
 The controller must report readiness before a Main turn receives the tool.
 Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
@@ -4959,8 +4923,7 @@ reader's responsible identity is qualified.
 
 An explicitly opted-in `foregroundApproval: "synthetic"` source can exercise
 this contract with synthetic Calendar or Seaglass data. Status-only sources
-and Gmail cannot enable the route. An admitted member sending
-`X-Alcove-Capabilities: personal-connection-read-approval-v1` sees
+and Gmail cannot enable the route. An admitted member sees
 `capabilities.personalConnectionReadApproval: true` on
 `GET /api/protected/v1/me` only for that member's available synthetic source.
 This capability does not mean a given run or tool is eligible.
@@ -4979,11 +4942,11 @@ own typed, reviewed operation source.
 2. Send `POST` to the same URL with `/approval` appended and the closed body
    `{ id, decision: "allow_once" | "deny" }`. A denial returns `204`; an allowed
    read returns up to 32 KiB as `200 text/plain`. Both responses are no-store.
-   Do not send arguments again or retry an answer. Missing negotiation or a
+   Do not send arguments again or retry an answer. An unavailable source or a
    non-owning run is `404`; invalid bodies are `400`; an unavailable, expired
    or consumed operation is denied without leaking provider details.
 
-Both requests need the negotiated header, the current `x-grogu-profile`
+Both requests need the current `x-grogu-profile`
 header, and the same human sign-in session that started the active turn.
 The broker holds one immutable operation in memory per run. It consumes the
 answer before awaiting revalidation and rechecks authority before dispatch
@@ -5019,15 +4982,13 @@ IDs, labels that match after case and Unicode normalization, and labels that
 contain a selected native ID are rejected. The installed runtime does not supply
 this source or register a connector or model tool.
 
-Send `X-Alcove-Capabilities: foreground-calendar-list-v2` on `GET /api/protected/v1/me`
-and every action request. The flag `capabilities.foregroundCalendarList` is `true`
+On `GET /api/protected/v1/me`, the flag `capabilities.foregroundCalendarList` is `true`
 only for the signed-in human owner with a matching, unrevoked source. A host
-source also needs a current verified observation. Without a source and
-negotiation, the flag is absent and the routes return `404` to otherwise
-authorized requests. The v1 standalone capability and
-the separate chat approval capability do not enable these routes.
+source also needs a current verified observation. Without a source, the flag
+is absent and the routes return `404` to otherwise authorized requests. The
+separate chat approval capability does not enable these routes.
 
-With the v2 capability and exact `x-grogu-profile` header, send
+With the exact `x-grogu-profile` header, send
 `GET /api/protected/v1/personal-connections/calendar-events/choices`. The no-store
 response is `{ expiresAt, choices: [{ choiceId, label }] }`. The random choice
 IDs work only for that login and source instance, for up to two minutes.
@@ -5097,9 +5058,8 @@ bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
 ### Standalone recent Messages read (source only)
 
 The installed runtime does not register a source for this read. With a fixture
-source, send `X-Alcove-Capabilities: foreground-recent-messages-v1` on `/me` and
-every read request. Only the admitted human owner receives
-`capabilities.foregroundRecentMessages: true`. If negotiation or eligibility
+source, only the admitted human owner receives
+`capabilities.foregroundRecentMessages: true` on `/me`. If eligibility
 fails, the flag is absent and the routes return `404`.
 
 With the configured `Origin` and the matching `x-grogu-profile`, send
@@ -5163,9 +5123,8 @@ supplies one reviewed label and native chat ID for one connection, owner,
 login, and source generation. Replacing the source invalidates its choices.
 The isolated HTTP fixture uses a synthetic process, not Messages.
 
-Send `X-Alcove-Capabilities: foreground-messages-conversation-v1` on `/me` and
-every action request. Only the bound human login receives
-`capabilities.foregroundMessagesConversation: true`.
+Only the bound human login receives
+`capabilities.foregroundMessagesConversation: true` on `/me`.
 With the required `Origin` and `x-grogu-profile`, use
 `GET /api/protected/v1/personal-connections/messages-conversation/choices`.
 It returns one label and an opaque `choiceId` that expires after two minutes.
@@ -5213,9 +5172,8 @@ does not store Gmail IDs or email content and does not appear in member replies.
 
 The installed protected release uses the owner's admitted Google grant with
 the hosted Gmail MCP endpoint. It never uses the synthetic fixture source.
-Send `X-Alcove-Capabilities: foreground-gmail-search-v1` on `/me` and every search
-request. `/me` advertises `capabilities.foregroundGmailSearch: true` only for
-the verified human owner of the live source. Without negotiation or eligibility,
+`/me` advertises `capabilities.foregroundGmailSearch: true` only for
+the verified human owner of the live source. Without eligibility,
 the flag is absent and the routes return `404` to otherwise authorized requests.
 Require a connected Gmail row before showing the search control.
 Use the input and frame validators from
@@ -5370,11 +5328,11 @@ release and console/TCC setup, and independent continuity proof after release,
 restart, or restore. There are no changes to native permissions or release
 readiness.
 
-The configured owner can negotiate `scheduled-personal-read-failures-v1`
-alongside `automation-runs-v1` on `GET /automations/:id/run-history`. A run chat
+The configured owner sees private personal read failure codes on
+`GET /automations/:id/run-history`. A run chat
 uses its existing `automationRun.automationId` link to that same private
 history. No chat message, transcript, result, notification, or public/follower
-activity is created for a personal read failure. Older clients and admin
+activity is created for a personal read failure. Other members and admin
 inventories see the generic `turn_failed` code.
 
 | Private failure code                     | Suggested run-chat copy                                                                               |
@@ -5752,8 +5710,8 @@ qualification before activation.
 
 The exact Google redirect URI is
 `https://chat.bokanovski.com/api/protected/v1/personal-connections/gmail/callback`.
-Negotiate `owner-gmail-connection-v1` and check `capabilities.ownerGmailConnection`
-on `/me`. Send that capability, the exact service `Origin`, and
+Check `capabilities.ownerGmailConnection`
+on `/me`. Send the exact service `Origin` and
 `x-grogu-profile` with both mutations. `POST /api/protected/v1/personal-connections/gmail`
 returns `{ authorizationUrl, expiresAt }` (Unix milliseconds); open the URL
 in the same browser login. The top-level Google callback needs no client headers:
@@ -5945,9 +5903,8 @@ forensic erasure or proof that Google revoked the grant.
 ### Personal connection status
 
 When an authoritative status reader is installed, an admitted human account
-that sends `X-Alcove-Capabilities: personal-connections-status-v1` sees
-`capabilities.personalConnectionsStatus: true` on `GET /api/protected/v1/me`.
-Send the same capability and the current `x-grogu-profile` on
+sees `capabilities.personalConnectionsStatusV2: true` on `GET /api/protected/v1/me`.
+Send the current `x-grogu-profile` on
 `GET /api/protected/v1/personal-connections/status`. The route checks the
 admitted account again after reading and never selects an account from the URL
 or request body, even for an admin.
@@ -5956,7 +5913,7 @@ The no-store response is `{ connections: [{ id, kind, state }] }`. IDs are
 opaque. Kinds are `seaglass`, `calendar`, and `gmail`; states are `connected`,
 `unavailable`, and `reauthorization_required`. These states, including
 `connected`, come only from the reader, not configuration. An authorized member
-with no rows gets `{ connections: [] }`. Missing negotiation or a missing
+with no rows gets `{ connections: [] }`. A missing
 reader returns `404`; an admitted profile mismatch returns `403`, a lost
 admission returns `401`, and a reader failure returns a generic `503`.
 The ordinary release launch has no status reader. When owner-only host
@@ -5968,12 +5925,8 @@ Its Settings reads stay off. Configuration, another account's health, and a succ
 call are not status evidence. If the source revokes the connection before HTTP
 sends the status, the response omits its row.
 
-For guidance, send `personal-connections-status-v2` on both requests. Use
-`capabilities.personalConnectionsStatusV2: true` from `/me` to discover support.
-If the client sends both versions, v2 takes precedence. A v1-only client still
-receives the original fields. Both versions use the same profile and read checks.
-
-V2 with `owner-gmail-connection-v1` adds the provisioned owner's Gmail row.
+The response uses the v2 shape, which adds guidance and the provisioned owner's
+Gmail row.
 `disconnected` and `reauthorization_required` include
 `nextStep: { kind: "sign_in" }`. A legacy Gmail row can still report
 `nextStep: { kind: "contact_administrator" }`; show that as guidance rather
@@ -6090,20 +6043,11 @@ The runtime archive must include the declared skill assets. The catalog fails
 to load without them. The service owner can add agents through the `agentExtensions` option to
 `createProtectedHttp`. Extension IDs must be unique.
 
-`GET /api/protected/v1/agents` returns the catalog. Its shape depends on the
-`X-Alcove-Capabilities` request header, parsed by `client-capabilities.ts`:
-
-- Without `agents-v1`, the response keeps the exact legacy shape for shipped
-  strict clients: only selectable agents, each with `id`, `name`,
-  `description`, and the legacy tool list.
-- With `agents-v1`, it returns every agent with `selectable`, `examplePrompts`,
-  public skill names and descriptions, and `presentation` (`icon`,
-  `reasoningIndicator`, and `widgetWidth`). Grogu uses the `grogu-eater`
-  reasoning indicator.
-
-Both shapes send `Vary: X-Alcove-Capabilities` and never include instructions
-or skill guidance. The capability header changes only the response shape; it
-grants no access.
+`GET /api/protected/v1/agents` returns the catalog. It lists every agent with
+`selectable`, `examplePrompts`, public skill names and descriptions, and
+`presentation` (`icon`, `reasoningIndicator`, and `widgetWidth`). Grogu uses the
+`grogu-eater` reasoning indicator. The catalog never includes instructions or
+skill guidance.
 
 `POST /api/protected/v1/chats` accepts an optional `selectedAgentId`.
 `PATCH /api/protected/v1/chats/:id/agent` accepts the same field and requires
@@ -6522,8 +6466,8 @@ If you select `sharing-http.test.ts` or run the full suite, build Research Topic
 first with `npm run build --prefix grogu/plugins/research-topics`.
 
 `/me` does not create Main or Research. Open Main through `/conversations/main`
-and use its returned chat ID. Use known chat IDs, not list order. Negotiated
-requests need the caller's own profile ID from `/me`, including foreign-chat
+and use its returned chat ID. Use known chat IDs, not list order.
+Requests need the caller's own profile ID from `/me`, including foreign-chat
 requests that expect `404`. Measure quota fixtures through `/storage/chats`
 without raising the discretionary budgets.
 
@@ -6717,9 +6661,8 @@ Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the existing
 credential helper. Use `node scripts/alcove-owner-test.mjs --origin
 https://chat.bokanovski.com list`, `read CHAT_ID`, or `turn CHAT_ID --provider
 PROVIDER --model MODEL` (prompt on stdin, response stream on stdout). Add
-`--server-account` to use the owner's saved model account, or `--capabilities`
-to set the journey's normal Alcove capability headers, and `--owner-storage` to
-use the owner's own storage. Keep
+`--server-account` to use the owner's saved model account, and `--owner-storage`
+to use the owner's own storage. Keep
 chat output private. The listener logs a `protected-request` event tagged
 `testLane: "owner"` for each request authenticated this way, with `testProfile`
 `true` for the isolated profile and `false` for owner storage, a `protected-turn-started` event for each test-profile turn, and a
@@ -6738,7 +6681,7 @@ The user must sign in with that address and finish setup in the same browser.
 Until that step, the private app denies access even if Cloudflare accepts the
 sign-in.
 
-New clients advertise `access-invites-v1`. An owner receives
+An owner receives
 `capabilities.accessInvites` when the runtime recognizes the fixed helper's
 invite protocol. `GET` and `POST /api/protected/v1/admin/access-invites` list
 and create invites. `DELETE /api/protected/v1/admin/access-invites/:id` revokes
@@ -6768,8 +6711,8 @@ address is only from the unsettled invite, remove that exact entry. Alcove
 observes the removal on its next policy sweep. If the address belongs to an
 independent grant, leave it in place. After revoking the invite, the configured
 owner can send `{"keepPolicyEntry":true}` to
-`POST /api/protected/v1/admin/access-invites/:id/reconcile` with the invite
-capability. This releases the fence without changing Cloudflare.
+`POST /api/protected/v1/admin/access-invites/:id/reconcile`. This releases the
+fence without changing Cloudflare.
 
 ## Accounts and people
 
@@ -6781,9 +6724,8 @@ field for installed clients. Human members must send `false`. Sending `true`
 returns `400 directory_visibility_required` without changing the description.
 These are separate saves. Neither endpoint accepts another person's ID.
 
-Clients that send `model-defaults-v1` get `capabilities.modelDefaults` from `/me`
-and can use `GET` and `PUT /api/protected/v1/account/model-defaults`. The
-response is `{ "chat": ..., "automation": ... }`, each a model reference or
+`/me` reports `capabilities.modelDefaults`, and clients can use `GET` and
+`PUT /api/protected/v1/account/model-defaults`. The response is `{ "chat": ..., "automation": ... }`, each a model reference or
 `null`. A `PUT` changes only the fields it names, and `null` clears one. The
 chat default names a provider, model ID, optional `accountGrantId`, reasoning
 level, and context size. Clients use it to start new chats on any device. The

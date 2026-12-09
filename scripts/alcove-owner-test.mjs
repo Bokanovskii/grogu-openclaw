@@ -14,7 +14,6 @@ const usage = `Usage: node scripts/alcove-owner-test.mjs --origin HTTPS_ORIGIN
   read CHAT_ID                 Read a chat
   turn CHAT_ID --provider ID --model ID   Stream a turn (prompt from stdin)
   --server-account              Use the owner's saved server model account
-  --capabilities LIST          Set X-Alcove-Capabilities for the journey
   --owner-storage              Use the owner's own chats, Main and automations`;
 
 function security(args, input) {
@@ -44,7 +43,6 @@ async function main() {
     allowPositionals: true,
     options: {
       origin: { type: "string" },
-      capabilities: { type: "string" },
       provider: { type: "string" },
       model: { type: "string" },
       "server-account": { type: "boolean" },
@@ -102,12 +100,6 @@ async function main() {
   });
   if (values["owner-storage"]) {
     headers.set("X-Grogu-Owner-Storage", "owner");
-  }
-  const capabilities = [values.capabilities, serverAccount && "model-accounts-server-v1"].filter(
-    Boolean,
-  );
-  if (capabilities.length) {
-    headers.set("X-Alcove-Capabilities", capabilities.join(","));
   }
   const call = (route, init) =>
     alcoveProofFetch(new URL(`/api/protected/v1/${route}`, origin), {

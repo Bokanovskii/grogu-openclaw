@@ -11,10 +11,7 @@ import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import {
-  ProtectedAgentCatalogSchema,
   ProtectedAgentCatalogV1Schema,
-  ProtectedAutomationCatalogSchema,
-  ProtectedAutomationCatalogV1Schema,
   ProtectedAutomationDeletePreviewSchema,
   ProtectedAutomationDraftValidationSchema,
   ProtectedAutomationListResponseSchema,
@@ -30,7 +27,6 @@ import {
   ProtectedMemoryReadResponseSchema,
   ProtectedOwnerAutomationInventoryResponseSchema,
   type ProtectedOwnerAutomationInventoryItem,
-  PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
   type ProtectedModel,
   type ProtectedMessage,
   type ProtectedPeople,
@@ -38,6 +34,7 @@ import {
   type ProtectedTurnRequest,
   ProtectedTurnEventSchema,
 } from "@openclaw/gateway-protocol/protected";
+import { ProtectedIntradayAutomationCatalogSchema } from "@openclaw/gateway-protocol/protected-authoring";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { ProtectedAutomationLifecycleListResponseSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
@@ -464,14 +461,12 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
   registerCleanup(async () => {
     await closeProtectedServer(server, app, stateDir);
   });
-  const capabilities = "automation-runs-v1,automation-results-v1";
   const call = (route: string, init?: RequestInit) =>
     fetch(`${url}/api/protected/v1${route}`, {
       ...init,
       headers: {
         origin,
         "content-type": "application/json",
-        "x-alcove-capabilities": capabilities,
         ...init?.headers,
       },
     });
@@ -508,7 +503,6 @@ void describe("script-backed SDK journal HTTP", () => {
     const { call, requests, refuseSparkyRequests, user } = await getScriptHttpFixture();
     const headers = {
       "x-grogu-profile": user.id,
-      "x-alcove-capabilities": "automation-conversations-v1",
     };
     const main = await call("/conversations/main", { headers, signal: t.signal });
     assert.equal(main.status, 200, await main.clone().text());
@@ -562,7 +556,6 @@ void describe("script-backed SDK journal HTTP", () => {
         method: "POST",
         headers: {
           "x-grogu-profile": user.id,
-          "x-alcove-capabilities": "member-scripts-v1,files-v1",
         },
         body: '{"provider":"sparky","text":"Prove temporary script delivery and save the requested binary output"}',
       });
@@ -600,7 +593,6 @@ void describe("script-backed SDK journal HTTP", () => {
     const download = await call(`/artifacts/${published.file.id}/download`, {
       headers: {
         "x-grogu-profile": user.id,
-        "x-alcove-capabilities": "files-v1",
         "if-match": published.file.version,
       },
     });
@@ -618,9 +610,7 @@ void describe("script-backed SDK journal HTTP", () => {
     const stagedScript = workerCalls.find((request) => request.op === "workspace.write");
     assert.ok(stagedScript?.op === "workspace.write");
     assert.equal(Buffer.from(stagedScript.data, "base64").toString(), "print(6 * 7)");
-    const savedScript = await call(`/chats/${chat.id}`, {
-      headers: { "x-alcove-capabilities": "member-scripts-v1,files-v1" },
-    });
+    const savedScript = await call(`/chats/${chat.id}`);
     const savedScriptChat = (await savedScript.json()).chat;
     assert.equal(Value.Check(ProtectedChatSchema, savedScriptChat), true);
     assert.ok(
@@ -635,23 +625,9 @@ void describe("script-backed SDK journal HTTP", () => {
         ),
       ),
     );
-    const legacyScriptChat = (
-      await (
-        await call(`/chats/${chat.id}`, {
-          headers: { "x-alcove-capabilities": "chat-attachments-v1" },
-        })
-      ).json()
-    ).chat;
-    assert.ok(
-      legacyScriptChat.messages.every(
-        (message: ProtectedMessage) =>
-          message.activity?.every((item) => item.script === undefined) ?? true,
-      ),
-    );
     await captureScriptFixture("stream-history", {
       stream: scriptEvents.filter((event) => event.type !== "reasoning"),
       history: savedScriptChat,
-      legacyHistory: legacyScriptChat,
     });
     return { chat, savedScriptChat, outputEvent };
   }
@@ -962,9 +938,7 @@ void describe("script-backed SDK journal HTTP", () => {
     const result = (await (await call(`/automations/${watched.id}/runs`)).json()).runs.find(
       (row: { runId: string }) => row.runId === run.id,
     );
-    const alertHeaders = {
-      "x-alcove-capabilities": "automation-runs-v1,automation-conversations-v1",
-    };
+    const alertHeaders = {};
     const inbox = await call("/automations/inbox", { headers: alertHeaders });
     assert.equal(inbox.status, 200, await inbox.clone().text());
     const { entries } = await inbox.json();
@@ -1305,11 +1279,9 @@ void test("protected script Stop confirms owned native cleanup before acknowledg
   const responseB = await call("script-b", "/me");
   assert.equal(responseB.status, 200, await responseB.clone().text());
   const b = (await responseB.json()).user;
-  const negotiated = await call("script-a", "/me", {
-    headers: { "x-alcove-capabilities": "profile-v1,member-scripts-v1" },
-  });
-  assert.equal(negotiated.status, 200, await negotiated.clone().text());
-  const me = await negotiated.json();
+  const scriptMe = await call("script-a", "/me");
+  assert.equal(scriptMe.status, 200, await scriptMe.clone().text());
+  const me = await scriptMe.json();
   assert.equal(
     Value.Check(ProtectedMeSchema, me),
     true,
@@ -1321,7 +1293,6 @@ void test("protected script Stop confirms owned native cleanup before acknowledg
     ),
   );
   assert.deepEqual(me.capabilities.scripts, { available: true, reason: "ready" });
-  assert.equal((await (await call("script-a", "/me")).json()).capabilities.scripts, undefined);
   const created = await call("script-a", "/chats", {
     method: "POST",
     headers: { "x-grogu-profile": a.id },
@@ -1399,25 +1370,16 @@ void test("protected responses use neutral service wording", async (t) => {
     },
   });
   t.after(() => app.shutdown());
-  const response = await app.fetch(
-    new Request(`${origin}/api/protected/v1/me`, {
-      headers: { "x-alcove-capabilities": "profile-v1" },
-    }),
-  );
+  const response = await app.fetch(new Request(`${origin}/api/protected/v1/me`));
   assert.equal(response.status, 200);
-  const { user, disclosure } = await response.json();
+  const { user, disclosure, capabilities } = await response.json();
   assert.equal(user.displayName, "");
   assert.equal(user.setupRequired, true);
   assert.equal(
     disclosure,
-    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches.",
+    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches. If you submit a feedback report, it links to the prompt and response, their sources and widgets, files created during that turn, and request metadata. If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads. Report descriptions and full-chat references are encrypted at rest. Reports and detailed per-turn metadata do not expire. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.",
   );
-  const memoryCapability = await app.fetch(
-    new Request(`${origin}/api/protected/v1/me`, {
-      headers: { "x-alcove-capabilities": "profile-v1,memory-v1" },
-    }),
-  );
-  assert.deepEqual((await memoryCapability.json()).capabilities.memory, { review: false });
+  assert.deepEqual(capabilities.memory, { review: false, delete: false });
   const unavailableMemory = await app.fetch(
     new Request(`${origin}/api/protected/v1/memory`, {
       headers: { "x-grogu-profile": user.id },
@@ -1445,6 +1407,50 @@ void test("protected responses use neutral service wording", async (t) => {
       "A file exceeds the file size limit.",
     ],
   );
+});
+
+void test("/me reports capable fields without a capability header", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-capable-me-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const origin = "https://client.example";
+  const expiresAt = Date.now() + 120_000;
+  const app = createProtectedHttp({
+    origin,
+    stateDir,
+    accessIssuer: "https://identity.example",
+    directory: { issuer: "https://identity.example", allowedSubjects: ["synthetic-capable-user"] },
+    usersRoot: await root(stateDir),
+    verifyIdentity: async () => ({
+      issuer: "https://identity.example",
+      subject: "synthetic-capable-user",
+      kind: "human",
+      sessionId: "synthetic-capable-session",
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    maxChatsPerUser: 1,
+    maxFileBytes: 1024,
+    turns: {
+      models: [],
+      async run() {},
+      async steer() {
+        assert.fail("Steering is not used by this fixture.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  const response = await app.fetch(new Request(`${origin}/api/protected/v1/me`));
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(response.headers.get("vary"), null);
+  const me = await response.json();
+  assert.equal(Value.Check(ProtectedMeSchema, me), true);
+  assert.deepEqual(me.capabilities.modelAccounts?.providers, ["github-copilot"]);
+  assert.equal(me.capabilities.files, true);
+  assert.equal(me.capabilities.firstTurn, true);
+  assert.equal(me.capabilities.sideChats, true);
+  assert.equal(me.capabilities.push, true);
 });
 
 void test("member memory review reads only the current member's encrypted notes", async (t) => {
@@ -1503,14 +1509,10 @@ void test("member memory review reads only the current member's encrypted notes"
         headers: { origin, cookie: user, ...headers },
       }),
     );
-  const legacyMe = await (await call("alice", "/me")).json();
-  assert.equal(legacyMe.capabilities.memory, undefined);
-  const meResponse = await call("alice", "/me", {
-    "x-alcove-capabilities": "profile-v1,memory-v1",
-  });
+  const meResponse = await call("alice", "/me");
   assert.equal(meResponse.status, 200, await meResponse.clone().text());
   const me = await meResponse.json();
-  assert.deepEqual(me.capabilities.memory, { review: true });
+  assert.deepEqual(me.capabilities.memory, { review: true, delete: true });
   const bob = (await (await call("bob", "/me")).json()).user;
   const owned = await createAuthorizedUserFiles({
     usersRoot,
@@ -1547,18 +1549,15 @@ void test("member memory review reads only the current member's encrypted notes"
 
   await owned.write("member-memory/memory/other.md", "A different synthetic memory.");
   await owned.write("chats/synthetic/keep.txt", "Keep this chat file.");
-  const v2Headers = { ...aliceHeaders, "x-alcove-capabilities": "memory-v2" };
-  const v2Me = await (await call("alice", "/me", v2Headers)).json();
-  assert.deepEqual(v2Me.capabilities.memory, { review: true, delete: true });
-  const v2Read = await (await call("alice", `/memory/${note.id}`, v2Headers)).json();
-  assert.match(v2Read.revision, /^[A-Za-z0-9_-]{43}$/u);
-  assert.equal((await call("alice", `/memory/${note.id}`, v2Headers, "DELETE")).status, 428);
+  const memoryRead = await (await call("alice", `/memory/${note.id}`, aliceHeaders)).json();
+  assert.match(memoryRead.revision, /^[A-Za-z0-9_-]{43}$/u);
+  assert.equal((await call("alice", `/memory/${note.id}`, aliceHeaders, "DELETE")).status, 428);
   assert.equal(
     (
       await call(
         "alice",
         `/memory/${note.id}`,
-        { ...v2Headers, origin: "https://untrusted.example", "if-match": v2Read.revision },
+        { ...aliceHeaders, origin: "https://untrusted.example", "if-match": memoryRead.revision },
         "DELETE",
       )
     ).status,
@@ -1569,11 +1568,7 @@ void test("member memory review reads only the current member's encrypted notes"
       await call(
         "bob",
         `/memory/${note.id}`,
-        {
-          ...bobHeaders,
-          "x-alcove-capabilities": "memory-v2",
-          "if-match": v2Read.revision,
-        },
+        { ...bobHeaders, "if-match": memoryRead.revision },
         "DELETE",
       )
     ).status,
@@ -1583,18 +1578,18 @@ void test("member memory review reads only the current member's encrypted notes"
   const stale = await call(
     "alice",
     `/memory/${note.id}`,
-    { ...v2Headers, "if-match": v2Read.revision },
+    { ...aliceHeaders, "if-match": memoryRead.revision },
     "DELETE",
   );
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).error.code, "memory_changed");
-  const fresh = await (await call("alice", `/memory/${note.id}`, v2Headers)).json();
+  const fresh = await (await call("alice", `/memory/${note.id}`, aliceHeaders)).json();
   assert.equal(
     (
       await call(
         "alice",
         `/memory/${note.id}`,
-        { ...v2Headers, "if-match": fresh.revision },
+        { ...aliceHeaders, "if-match": fresh.revision },
         "DELETE",
       )
     ).status,
@@ -1606,19 +1601,19 @@ void test("member memory review reads only the current member's encrypted notes"
   );
   assert.equal(await owned.readText("chats/synthetic/keep.txt"), "Keep this chat file.");
   assert.equal(await bobOwned.readText("member-memory/memory/bob.md"), "Bob's synthetic memory.");
-  assert.equal((await call("alice", `/memory/${note.id}`, v2Headers)).status, 404);
+  assert.equal((await call("alice", `/memory/${note.id}`, aliceHeaders)).status, 404);
   await owned.write("member-memory/memory/legacy.md", Buffer.from([0xff]));
-  const updatedList = await (await call("alice", "/memory", v2Headers)).json();
+  const updatedList = await (await call("alice", "/memory", aliceHeaders)).json();
   const legacy = updatedList.notes.find(
     (entry: { name: string }) => entry.name === "memory/legacy.md",
   );
   assert.ok(legacy);
-  const legacyRead = await (await call("alice", `/memory/${legacy.id}`, v2Headers)).json();
+  const legacyRead = await (await call("alice", `/memory/${legacy.id}`, aliceHeaders)).json();
   await owned.write("member-memory/memory/legacy.md", Buffer.from([0xfe]));
   const changedBytes = await call(
     "alice",
     `/memory/${legacy.id}`,
-    { ...v2Headers, "if-match": legacyRead.revision },
+    { ...aliceHeaders, "if-match": legacyRead.revision },
     "DELETE",
   );
   assert.equal(changedBytes.status, 409);
@@ -1925,18 +1920,11 @@ async function exerciseMemberMemoryBoundary(
       assert.equal(response.status, 200, await response.clone().text());
       return (await response.json()).chat.id as string;
     };
-    const turn = async (
-      user: string,
-      profileId: string,
-      id: string,
-      text: string,
-      automationsChat = false,
-    ) => {
+    const turn = async (user: string, profileId: string, id: string, text: string) => {
       const response = await call(user, `/chats/${id}/turns`, {
         method: "POST",
         headers: {
           "x-grogu-profile": profileId,
-          ...(automationsChat ? { "x-alcove-capabilities": "automations-chat-v1" } : {}),
         },
         body: JSON.stringify({ provider: "sparky", text }),
       });
@@ -1967,7 +1955,6 @@ async function exerciseMemberMemoryBoundary(
       await app.startAutomations(() => {});
       const headers = {
         "x-grogu-profile": alice.id,
-        "x-alcove-capabilities": "automation-runs-v1, automation-results-v1",
       };
       const automationCall = (route: string, init?: RequestInit) =>
         call("alice", route, { ...init, headers: mergeRequestHeaders(headers, init?.headers) });
@@ -2138,7 +2125,6 @@ async function exerciseMemberMemoryBoundary(
       assert.ok(seedRun.resultId);
       const publicHeaders = (profileId: string) => ({
         "x-grogu-profile": profileId,
-        "x-alcove-capabilities": "automations-public-v1, automation-results-v1",
       });
       const publicCall = (subject: string, profileId: string, route: string, init?: RequestInit) =>
         call(subject, route, {
@@ -2238,7 +2224,6 @@ async function exerciseMemberMemoryBoundary(
     const automationCatalogResponse = await call("alice", "/automations/catalog", {
       headers: {
         "x-grogu-profile": alice.id,
-        "x-alcove-capabilities": "automations-chat-v1",
       },
     });
     assert.equal(
@@ -2249,7 +2234,7 @@ async function exerciseMemberMemoryBoundary(
     const automationCatalog = await automationCatalogResponse.json();
     assert.equal(automationCatalog.capabilities.automations.chat?.list, true);
     const beforeCombined = requests.length;
-    await turn("alice", alice.id, aliceGrogu, "Remember and inspect my automations", true);
+    await turn("alice", alice.id, aliceGrogu, "Remember and inspect my automations");
     const combinedRequests = requests.slice(beforeCombined);
     const toolSets = combinedRequests.map((request) =>
       (request.tools ?? []).map((tool) => tool.function.name),
@@ -2422,13 +2407,13 @@ void test("deleting another member's chat frees quota for a running turn", async
     method: "DELETE",
     headers: { "if-match": bobChat.version },
   });
-  assert.equal(deleted.status, 204);
+  assert.equal(deleted.status, 200);
   proceed.resolve();
   await written.promise;
   await running.text();
 });
 
-void test("side chats fork their parent, stay hidden without negotiation, and are deleted with it", async (t) => {
+void test("side chats fork their parent and are deleted with it", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-side-chats-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -2478,15 +2463,11 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
     },
   });
   t.after(() => app.shutdown());
-  const negotiated = "side-chats-v1";
-  const call = (user: string, route: string, init?: RequestInit, capabilities = negotiated) => {
+  const call = (user: string, route: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
     headers.set("cookie", user);
     headers.set("content-type", "application/json");
-    if (capabilities) {
-      headers.set("x-alcove-capabilities", capabilities);
-    }
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
   const seed = async (profileId: string, chatId: string, question: string) => {
@@ -2506,10 +2487,6 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   const aliceId = await profileOf("alice");
   const bobId = await profileOf("bob");
   assert.equal((await (await call("alice", "/me")).json()).capabilities.sideChats, true);
-  assert.equal(
-    (await (await call("alice", "/me", {}, "")).json()).capabilities.sideChats,
-    undefined,
-  );
 
   const createChat = async (user: string) => {
     const response = await call(user, "/chats", { method: "POST", body: "{}" });
@@ -2521,20 +2498,18 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
     profileId: string,
     chatId: string,
     body: Record<string, unknown>,
-    capabilities = negotiated,
   ) =>
-    call(
-      user,
-      `/chats/${chatId}/side`,
-      { method: "POST", headers: { "x-grogu-profile": profileId }, body: JSON.stringify(body) },
-      capabilities,
-    );
-  const readChat = async (user: string, chatId: string, capabilities = negotiated) => {
-    const response = await call(user, `/chats/${chatId}`, {}, capabilities);
+    call(user, `/chats/${chatId}/side`, {
+      method: "POST",
+      headers: { "x-grogu-profile": profileId },
+      body: JSON.stringify(body),
+    });
+  const readChat = async (user: string, chatId: string) => {
+    const response = await call(user, `/chats/${chatId}`, {});
     return { status: response.status, chat: (await response.json()).chat };
   };
-  const listed = async (user: string, capabilities = negotiated) =>
-    (await (await call(user, "/chats", {}, capabilities)).json()).chats as {
+  const listed = async (user: string) =>
+    (await (await call(user, "/chats", {})).json()).chats as {
       id: string;
       side?: unknown;
     }[];
@@ -2546,7 +2521,6 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   assert.equal((await empty.json()).error.code, "side_unavailable");
 
   await seed(aliceId, parent.id, "Plan the trip");
-  assert.equal((await startSide("alice", aliceId, parent.id, { requestId }, "")).status, 404);
   assert.equal((await startSide("alice", aliceId, parent.id, {})).status, 400);
   assert.equal((await startSide("alice", bobId, parent.id, { requestId })).status, 403);
   assert.equal((await startSide("bob", bobId, parent.id, { requestId })).status, 404);
@@ -2582,13 +2556,9 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   const read = await readChat("alice", sideChat.id);
   assert.equal(read.chat.side.parentId, parent.id);
   assert.deepEqual(read.chat.messages, []);
-  assert.equal((await readChat("alice", sideChat.id, "")).chat.side, undefined);
-  const mainResponse = await call(
-    "alice",
-    "/conversations/main",
-    { headers: { "x-grogu-profile": aliceId } },
-    "automation-conversations-v1",
-  );
+  const mainResponse = await call("alice", "/conversations/main", {
+    headers: { "x-grogu-profile": aliceId },
+  });
   assert.equal(mainResponse.status, 200, await mainResponse.clone().text());
   const main: unknown = await mainResponse.json();
   assert.ok(isRecord(main) && typeof main.chatId === "string");
@@ -2598,24 +2568,16 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
     (await listed("alice")).map(({ id }) => id).toSorted(compareIds),
     [mainId, parent.id, sideChat.id].toSorted(compareIds),
   );
-  const legacyList = await listed("alice", "");
-  assert.deepEqual(
-    legacyList.map(({ id }) => id).toSorted(compareIds),
-    [mainId, parent.id].toSorted(compareIds),
+  assert.equal(
+    (
+      await call("alice", `/chats/${sideChat.id}/artifacts`, {
+        headers: { "x-grogu-profile": aliceId },
+      })
+    ).status,
+    200,
   );
-  assert.equal(legacyList[0]?.side, undefined);
-  const artifactsOf = (chatId: string, capabilities = negotiated) =>
-    call(
-      "alice",
-      `/chats/${chatId}/artifacts`,
-      { headers: { "x-grogu-profile": aliceId } },
-      capabilities,
-    );
-  assert.equal((await artifactsOf(sideChat.id)).status, 200);
-  assert.equal((await artifactsOf(sideChat.id, "")).status, 404);
-  assert.equal((await artifactsOf(parent.id, "")).status, 200);
 
-  // Sending a side reply to the main chat needs the negotiation, a profile and a finished side reply.
+  // Sending a side reply to the main chat needs a profile and a finished side reply.
   await seed(aliceId, sideChat.id, "Side question");
   const sideReply = (await readChat("alice", sideChat.id)).chat.messages.find(
     (message: { role: string }) => message.role === "assistant",
@@ -2625,16 +2587,13 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
     profileId: string,
     chatId: string,
     body: Record<string, unknown>,
-    capabilities = negotiated,
   ) =>
-    call(
-      user,
-      `/chats/${chatId}/side/return`,
-      { method: "POST", headers: { "x-grogu-profile": profileId }, body: JSON.stringify(body) },
-      capabilities,
-    );
+    call(user, `/chats/${chatId}/side/return`, {
+      method: "POST",
+      headers: { "x-grogu-profile": profileId },
+      body: JSON.stringify(body),
+    });
   const sendRequest = { requestId: randomUUID(), messageIds: [sideReply.id], note: "Use this" };
-  assert.equal((await sendBack("alice", aliceId, sideChat.id, sendRequest, "")).status, 404);
   assert.equal((await sendBack("alice", bobId, sideChat.id, sendRequest)).status, 403);
   assert.equal((await sendBack("bob", bobId, sideChat.id, sendRequest)).status, 404);
   assert.equal(
@@ -2662,7 +2621,6 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   const returned = (await readChat("alice", parent.id)).chat;
   assert.equal(returned.version, sentBody.parent.version);
   assert.deepEqual(returned.messages.at(-1), sentBody.message);
-  assert.equal((await readChat("alice", parent.id, "")).chat.messages.at(-1).sideNote, undefined);
   const resent = await sendBack("alice", aliceId, sideChat.id, sendRequest);
   assert.equal(resent.status, 200);
   assert.deepEqual((await resent.json()).message, sentBody.message);
@@ -2740,33 +2698,15 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   });
   assert.equal(deleted.status, 200);
   assert.deepEqual(
-    (await deleted.json()).deletedSideChats.toSorted(),
-    [sideChat.id, secondChat.id].toSorted(),
+    (await deleted.json()).deletedChatIds.toSorted(),
+    [parent.id, sideChat.id, secondChat.id].toSorted(),
   );
   for (const id of [parent.id, sideChat.id, secondChat.id]) {
     assert.equal((await readChat("alice", id)).status, 404);
   }
-
-  // Clients that did not negotiate side chats keep the empty delete response; the cascade still runs.
-  const legacyParent = await createChat("alice");
-  await seed(aliceId, legacyParent.id, "Another plan");
-  const legacySide = (
-    await (await startSide("alice", aliceId, legacyParent.id, { requestId: randomUUID() })).json()
-  ).chat;
-  const legacyDelete = await call(
-    "alice",
-    `/chats/${legacyParent.id}`,
-    {
-      method: "DELETE",
-      headers: { "if-match": (await readChat("alice", legacyParent.id)).chat.version },
-    },
-    "",
-  );
-  assert.equal(legacyDelete.status, 204);
-  assert.equal((await readChat("alice", legacySide.id)).status, 404);
 });
 
-void test("chat reads return one page only to clients that ask for it", async (t) => {
+void test("chat reads return one page only when the query asks for it", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-chat-pages-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -2803,20 +2743,16 @@ void test("chat reads return one page only to clients that ask for it", async (t
     },
   });
   t.after(() => app.shutdown());
-  const pages = "chat-pages-v1, side-chats-v1";
-  const call = (route: string, capabilities = pages, init?: RequestInit) => {
+  const call = (route: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
     headers.set("cookie", "alice");
     headers.set("content-type", "application/json");
-    if (capabilities) {
-      headers.set("x-alcove-capabilities", capabilities);
-    }
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
   const profileId = (await (await call("/me")).json()).user.id;
   const seed = async (chatId: string, question: string) => {
-    const response = await call(`/chats/${chatId}/turns`, pages, {
+    const response = await call(`/chats/${chatId}/turns`, {
       method: "POST",
       headers: { "x-grogu-profile": profileId },
       body: JSON.stringify({
@@ -2828,11 +2764,11 @@ void test("chat reads return one page only to clients that ask for it", async (t
     assert.equal(response.status, 200, await response.clone().text());
     assert.match(await response.text(), /"type":"done"/);
   };
-  const read = async (chatId: string, query = "", capabilities = pages) => {
-    const response = await call(`/chats/${chatId}${query}`, capabilities);
+  const read = async (chatId: string, query = "") => {
+    const response = await call(`/chats/${chatId}${query}`);
     return { status: response.status, body: await response.json() };
   };
-  const created = await call("/chats", pages, { method: "POST", body: "{}" });
+  const created = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(created.status, 200, await created.clone().text());
   const parent = (await created.json()).chat as { id: string };
   for (const question of ["First", "Second", "Third"]) {
@@ -2842,9 +2778,6 @@ void test("chat reads return one page only to clients that ask for it", async (t
   const full = await read(parent.id);
   assert.equal(full.body.chat.messages.length, 6);
   assert.equal("page" in full.body, false);
-  const legacy = await read(parent.id, "?limit=1", "");
-  assert.equal(legacy.body.chat.messages.length, 6);
-  assert.equal("page" in legacy.body, false);
 
   const newest = await read(parent.id, "?limit=1");
   assert.ok(Value.Check(ProtectedChatResponseSchema, newest.body));
@@ -2870,7 +2803,7 @@ void test("chat reads return one page only to clients that ask for it", async (t
   }
 
   // A side chat counts its messages from the fork, so it is always read whole.
-  const side = await call(`/chats/${parent.id}/side`, pages, {
+  const side = await call(`/chats/${parent.id}/side`, {
     method: "POST",
     headers: { "x-grogu-profile": profileId },
     body: JSON.stringify({ requestId: randomUUID() }),
@@ -2939,7 +2872,6 @@ void test("a new turn hides the previous issue before it publishes a successful 
           origin,
           cookie: "alice",
           "content-type": "application/json",
-          "x-alcove-capabilities": "latest-turn-issue-v1",
           ...(profileId && { "x-grogu-profile": profileId }),
         },
       }),
@@ -3137,9 +3069,6 @@ void test("artifact pages expose only owned saved content through guarded reads"
   await files.write(`chats/${chat.id}/widgets/cv_${"a".repeat(32)}/index.html`, "draft");
   const generatedName = `artifact-${randomUUID()}-portugal-itinerary.html`;
   await files.write(`chats/${chat.id}/artifacts/${generatedName}`, "<p>generated content</p>");
-  for (let index = 0; index < 100; index++) {
-    await files.write(`chats/${chat.id}/web-fetch/file-${String(index).padStart(3, "0")}.txt`, "x");
-  }
   const profile = { "x-grogu-profile": alice.id };
   assert.equal((await call("alice", "/artifacts")).status, 403);
   assert.equal((await call("bob", "/artifacts", { headers: profile })).status, 403);
@@ -3147,51 +3076,27 @@ void test("artifact pages expose only owned saved content through guarded reads"
     (await call("alice", "/artifacts?cursor=invalid", { headers: profile })).status,
     400,
   );
-  const first = await (await call("alice", "/artifacts", { headers: profile })).json();
-  assert.equal(first.artifacts.length, 100);
-  assert.ok(first.nextCursor);
-  const second = await (
-    await call("alice", `/artifacts?cursor=${first.nextCursor}`, { headers: profile })
-  ).json();
-  const all = [...first.artifacts, ...second.artifacts];
-  assert.equal(all.length, 102);
-  assert.equal(second.nextCursor, undefined);
-  assert.equal(new Set(all.map((item: { id: string }) => item.id)).size, 102);
-  assert.ok(
-    all.every(
-      (item: { chatId: string; chatTitle: string; updatedAt: number }) =>
-        item.chatId === chat.id &&
-        item.chatTitle === chat.title &&
-        item.updatedAt === chat.updatedAt,
-    ),
-  );
-  assert.ok(
-    all.some(
-      (item: { kind: string; id: string; title?: string }) =>
-        item.kind === "widget" && item.id === widget.id && item.title === "Synthetic widget",
-    ),
-  );
   const generatedId = `generated~${chat.id}~${generatedName}`;
-  assert.ok(
-    all.some(
-      (item: { kind: string; id: string; name?: string }) =>
-        item.kind === "file" && item.id === generatedId && item.name === "portugal itinerary.html",
-    ),
+  const owned = (await (await call("alice", "/artifacts", { headers: profile })).json())
+    .artifacts as Array<{
+    kind: string;
+    name?: string;
+    title?: string;
+    version: string;
+    source: { chatId: string };
+  }>;
+  assert.equal(owned.length, 2);
+  assert.ok(owned.every((item) => item.source.chatId === chat.id));
+  assert.ok(owned.some((item) => item.kind === "widget" && item.title === "Synthetic widget"));
+  assert.match(
+    owned.find((item) => item.kind === "file" && item.name === generatedName)?.version ?? "",
+    /^[a-f0-9]{64}$/,
   );
   assert.deepEqual(
-    (
-      await (
-        await call("bob", "/artifacts", {
-          headers: { "x-grogu-profile": bob.id },
-        })
-      ).json()
-    ).artifacts,
+    (await (await call("bob", "/artifacts", { headers: { "x-grogu-profile": bob.id } })).json())
+      .artifacts,
     [],
   );
-  const versioned = (items: Array<{ id: string; version?: string }>, id: string) =>
-    items.find((item) => item.id === id)?.version;
-  assert.equal(versioned(all, widget.id), widget.id);
-  assert.match(versioned(all, generatedId) ?? "", /^[a-f0-9]{64}$/);
   const otherChat = (
     await (
       await call("alice", "/chats", { method: "POST", body: '{"title":"Per-chat artifacts"}' })
@@ -3199,7 +3104,7 @@ void test("artifact pages expose only owned saved content through guarded reads"
   ).chat;
   const otherName = `artifact-${randomUUID()}-notes.html`;
   await files.write(`chats/${otherChat.id}/artifacts/${otherName}`, "<p>internal work</p>");
-  const fileHeaders = { ...profile, "x-alcove-capabilities": "files-v1" };
+  const fileHeaders = profile;
   const requested = await call("alice", `/chats/${otherChat.id}/files`, {
     method: "POST",
     headers: fileHeaders,
@@ -3219,13 +3124,15 @@ void test("artifact pages expose only owned saved content through guarded reads"
     404,
   );
   assert.equal((await call("alice", "/chats/missing/artifacts", { headers: profile })).status, 404);
-  const firstVersion = await (await call("alice", otherRoute, { headers: profile })).json();
-  assert.deepEqual(
-    firstVersion.artifacts.map((item: { chatId: string }) => item.chatId),
-    [otherChat.id],
-  );
-  const repeatVersion = await (await call("alice", otherRoute, { headers: profile })).json();
-  assert.equal(repeatVersion.artifacts[0].version, firstVersion.artifacts[0].version);
+  const listed = async () =>
+    (
+      (await (await call("alice", otherRoute, { headers: profile })).json()) as {
+        artifacts: ProtectedMemberArtifact[];
+      }
+    ).artifacts.find((item) => item.id === saved.id);
+  const firstVersion = await listed();
+  assert.deepEqual(firstVersion?.chatIds, [otherChat.id]);
+  assert.equal((await listed())?.version, firstVersion?.version);
   const updated = await call("alice", `/chats/${otherChat.id}/files`, {
     method: "POST",
     headers: fileHeaders,
@@ -3238,8 +3145,7 @@ void test("artifact pages expose only owned saved content through guarded reads"
     }),
   });
   assert.equal(updated.status, 200, await updated.clone().text());
-  const changedVersion = await (await call("alice", otherRoute, { headers: profile })).json();
-  assert.notEqual(changedVersion.artifacts[0].version, firstVersion.artifacts[0].version);
+  assert.notEqual((await listed())?.version, firstVersion?.version);
   assert.equal((await call("bob", `/files/${generatedId}`)).status, 404);
   assert.equal((await call("bob", `/chats/${chat.id}/widgets/${widget.id}`)).status, 404);
   assert.equal(
@@ -3490,7 +3396,6 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     const profileId = mainProfiles.get(subject);
     assert.ok(profileId);
     return {
-      "x-alcove-capabilities": "automation-conversations-v1",
       "x-grogu-profile": profileId,
     };
   };
@@ -3638,24 +3543,15 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   const me = await first.call("alice", "/me");
   assert.equal(me.status, 200);
   const meResponse = await me.json();
-  assert.equal(Value.Check(ProtectedMeSchema, meResponse), false);
+  assert.equal(Value.Check(ProtectedMeSchema, meResponse), true);
   const { user, capabilities } = meResponse;
-  assert.deepEqual(capabilities, {
-    copilotConnect: true,
-    openaiConnect: false,
-    admin: false,
-  });
-  const negotiatedMe = await first.call("alice", "/me", {
-    headers: { "X-Alcove-Capabilities": "profile-v1, agents-v1" },
-  });
-  assert.equal(negotiatedMe.status, 200);
-  const negotiatedMeResponse = await negotiatedMe.json();
-  assert.equal(Value.Check(ProtectedMeSchema, negotiatedMeResponse), true);
-  assert.deepEqual(negotiatedMeResponse.capabilities, capabilities);
+  assert.equal(capabilities.copilotConnect, true);
+  assert.equal(capabilities.openaiConnect, false);
+  assert.equal(capabilities.admin, false);
   const automationCatalogResponse = await first.call("alice", "/automations/catalog");
   assert.equal(automationCatalogResponse.status, 200);
   const automationCatalog = await automationCatalogResponse.json();
-  assert.equal(Value.Check(ProtectedAutomationCatalogSchema, automationCatalog), true);
+  assert.equal(Value.Check(ProtectedIntradayAutomationCatalogSchema, automationCatalog), true);
   assert.deepEqual(automationCatalog.capabilities.automations, {
     catalog: true,
     contextAccess: true,
@@ -3666,45 +3562,18 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     run: false,
     sharing: false,
     notifications: false,
+    quietHours: true,
+    models: true,
+    modelSettings: true,
+    chat: { list: true, read: true, proposeCreate: true, proposePatch: true },
+    public: { publish: true, follow: true, notifications: true },
   });
   assert.equal(automationCatalog.defaultAgentId, "grogu");
   assert.deepEqual(
     automationCatalog.agents.map((agent: { id: string }) => agent.id),
     ["grogu"],
   );
-  assert.equal(automationCatalogResponse.headers.get("vary"), "X-Alcove-Capabilities");
-  const automationCatalogV1 = await (
-    await first.call("alice", "/automations/catalog", {
-      headers: { "x-alcove-capabilities": "profile-v1, agents-v1" },
-    })
-  ).json();
-  assert.equal(Value.Check(ProtectedAutomationCatalogV1Schema, automationCatalogV1), true);
-  assert.equal(Value.Check(ProtectedAutomationCatalogSchema, automationCatalogV1), false);
-  assert.deepEqual({ ...automationCatalogV1, agents: automationCatalog.agents }, automationCatalog);
-  assert.equal(automationCatalog.capabilities.automations.chat, undefined);
-  const negotiatedAutomationCatalogResponse = await first.call("alice", "/automations/catalog", {
-    headers: { "X-Alcove-Capabilities": "profile-v1, automations-chat-v1" },
-  });
-  assert.equal(negotiatedAutomationCatalogResponse.status, 200);
-  const negotiatedAutomationCatalog = await negotiatedAutomationCatalogResponse.json();
-  assert.equal(Value.Check(ProtectedAutomationCatalogSchema, negotiatedAutomationCatalog), true);
-  assert.deepEqual(negotiatedAutomationCatalog.capabilities.automations.chat, {
-    list: true,
-    read: true,
-    proposeCreate: true,
-    proposePatch: true,
-  });
-  const combinedAutomationCatalog = await (
-    await first.call("alice", "/automations/catalog", {
-      headers: { "X-Alcove-Capabilities": "agents-v1, automations-chat-v1" },
-    })
-  ).json();
-  assert.equal(Value.Check(ProtectedAutomationCatalogV1Schema, combinedAutomationCatalog), true);
-  assert.deepEqual(combinedAutomationCatalog.agents, automationCatalogV1.agents);
-  assert.deepEqual(
-    combinedAutomationCatalog.capabilities.automations.chat,
-    negotiatedAutomationCatalog.capabilities.automations.chat,
-  );
+  assert.equal(automationCatalogResponse.headers.get("vary"), null);
   assert.deepEqual(automationCatalog.schedule.everyMs, {
     minimum: 1,
     maximum: 8_640_000_000_000_000,
@@ -3820,39 +3689,23 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(unchangedAutomation.automation.version, "2");
   assert.equal(unchangedAutomation.automation.enabled, false);
   const quietHours = { start: "22:00", end: "06:00", tz: "America/Los_Angeles" };
-  const quietClient = { "x-alcove-capabilities": "automations-quiet-hours-v1" };
-  const legacyQuietPatch = await first.call("alice", `/automations/${createdAutomation.id}`, {
+  const quietCatalog = await (await first.call("alice", "/automations/catalog")).json();
+  assert.equal(quietCatalog.capabilities.automations.quietHours, true);
+  const quietPatch = await first.call("alice", `/automations/${createdAutomation.id}`, {
     method: "PATCH",
     headers: { "if-match": "2" },
     body: JSON.stringify({ quietHours }),
   });
-  assert.equal(legacyQuietPatch.status, 409);
-  assert.equal((await legacyQuietPatch.json()).error.code, "quiet_hours_unavailable");
-  const quietCatalog = await (
-    await first.call("alice", "/automations/catalog", { headers: quietClient })
-  ).json();
-  assert.equal(quietCatalog.capabilities.automations.quietHours, true);
-  const quietPatch = await first.call("alice", `/automations/${createdAutomation.id}`, {
-    method: "PATCH",
-    headers: { "if-match": "2", ...quietClient },
-    body: JSON.stringify({ quietHours }),
-  });
   assert.equal(quietPatch.status, 200);
   assert.deepEqual((await quietPatch.json()).automation.quietHours, quietHours);
-  const legacyRead = await (
-    await first.call("alice", `/automations/${createdAutomation.id}`)
-  ).json();
-  assert.equal(Value.Check(ProtectedAutomationResponseSchema, legacyRead), true);
-  assert.equal("quietHours" in legacyRead.automation, false);
-  const legacyRename = await first.call("alice", `/automations/${createdAutomation.id}`, {
+  const quietRename = await first.call("alice", `/automations/${createdAutomation.id}`, {
     method: "PATCH",
     headers: { "if-match": "3" },
-    body: JSON.stringify({ name: "Renamed by an older client" }),
+    body: JSON.stringify({ name: "Renamed without quiet hours" }),
   });
-  assert.equal(legacyRename.status, 200);
-  const retained = await (
-    await first.call("alice", `/automations/${createdAutomation.id}`, { headers: quietClient })
-  ).json();
+  assert.equal(quietRename.status, 200);
+  const retained = await (await first.call("alice", `/automations/${createdAutomation.id}`)).json();
+  assert.equal(Value.Check(ProtectedAutomationResponseSchema, retained), true);
   assert.deepEqual(retained.automation.quietHours, quietHours);
   const maximumName = "😀".repeat(40);
   const maximumNameResponse = await first.call("alice", "/automations/drafts/validate", {
@@ -3961,28 +3814,9 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     automationStorage.usedBytes > aliceMain.approximateBytes + artifactBaselineBytes,
     "Automation data is charged in addition to the complete private Main and artifact baselines.",
   );
-  const catalogResponse = await first.call("alice", "/agents");
-  assert.equal(catalogResponse.status, 200);
-  assert.equal(catalogResponse.headers.get("vary"), "X-Alcove-Capabilities");
-  const catalog = await catalogResponse.json();
-  assert.equal(Value.Check(ProtectedAgentCatalogSchema, catalog), true);
-  assert.equal(catalog.defaultAgentId, "grogu");
-  // Shipped strict clients get only new-chat choices, without metadata or tool names they reject.
-  assert.deepEqual(
-    catalog.agents.map((agent: { id: string }) => agent.id),
-    ["grogu", "travel"],
-  );
-  assert.deepEqual(catalog.agents.find((agent: { id: string }) => agent.id === "travel")?.tools, [
-    "web_fetch",
-    "sessions_list",
-    "sessions_history",
-    "sessions_send",
-  ]);
-  assert.doesNotMatch(JSON.stringify(catalog), /Use concise, evidence-based summaries/);
-  const catalogV1Response = await first.call("alice", "/agents", {
-    headers: { "x-alcove-capabilities": "agents-v1" },
-  });
-  assert.equal(catalogV1Response.headers.get("vary"), "X-Alcove-Capabilities");
+  const catalogV1Response = await first.call("alice", "/agents");
+  assert.equal(catalogV1Response.status, 200);
+  assert.equal(catalogV1Response.headers.get("vary"), null);
   const catalogV1 = await catalogV1Response.json();
   assert.equal(Value.Check(ProtectedAgentCatalogV1Schema, catalogV1), true);
   assert.deepEqual(
@@ -4413,7 +4247,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
         headers: { "if-match": bobChat.chat.version },
       })
     ).status,
-    204,
+    200,
   );
   assert.equal((await first.call("carol", "/chats", { method: "POST", body: "{}" })).status, 200);
   const bobStorageAfterDelete = await (await first.call("bob", "/storage/chats")).json();
@@ -4485,19 +4319,13 @@ void test("Family directory lists admitted people and isolates the development i
     });
     const server = createProtectedServer(origin, app.fetch);
     const url = await listen(server);
-    const call = (
-      user: keyof typeof subjects,
-      route: string,
-      init?: RequestInit,
-      profileCapability = true,
-    ) =>
+    const call = (user: keyof typeof subjects, route: string, init?: RequestInit) =>
       fetch(`${url}/api/protected/v1${route}`, {
         ...init,
         headers: {
           origin,
           cookie: `synthetic=${user}`,
           "content-type": "application/json",
-          ...(profileCapability ? { "x-alcove-capabilities": "profile-v1" } : {}),
           ...init?.headers,
         },
       });
@@ -4508,32 +4336,7 @@ void test("Family directory lists admitted people and isolates the development i
   const alice = (await (await first.call("alice", "/me")).json()).user;
   const bob = (await (await first.call("bob", "/me")).json()).user;
   const development = (await (await first.call("development", "/me")).json()).user;
-  for (const capabilities of [undefined, "", "profile-v10, unknown-v1"]) {
-    const headers: Record<string, string> =
-      capabilities === undefined ? {} : { "x-alcove-capabilities": capabilities };
-    const legacyMe = await first.call("alice", "/me", { headers }, false);
-    assert.deepEqual((await legacyMe.json()).user, { id: alice.id, displayName: "User" });
-    const legacyAccount = await first.call("alice", "/account", { headers }, false);
-    assert.deepEqual((await legacyAccount.json()).user, {
-      id: alice.id,
-      displayName: "Family member",
-    });
-    const legacyPeople = await first.call("alice", "/people", { headers }, false);
-    assert.ok(
-      (await legacyPeople.json()).people.every(
-        (person: Record<string, unknown>) => !Object.hasOwn(person, "icon"),
-      ),
-    );
-    assert.equal(legacyMe.headers.get("vary"), "X-Alcove-Capabilities");
-    assert.equal(legacyAccount.headers.get("vary"), "X-Alcove-Capabilities");
-    assert.equal(legacyPeople.headers.get("vary"), "X-Alcove-Capabilities");
-  }
   assert.deepEqual(alice, { id: alice.id, displayName: "", setupRequired: true, icon: null });
-  const combined = await first.call("alice", "/me", {
-    headers: { "x-alcove-capabilities": "agents-v1, profile-v1 ,unknown-v2" },
-  });
-  assert.deepEqual((await combined.json()).user, alice);
-  assert.equal(combined.headers.get("vary"), "X-Alcove-Capabilities");
   assert.deepEqual(await (await first.call("alice", "/account")).json(), {
     user: { id: alice.id, displayName: "", setupRequired: true, icon: null },
     directory: { description: "", hidden: false },
@@ -4560,14 +4363,6 @@ void test("Family directory lists admitted people and isolates the development i
     icon: { kind: "emoji", emoji: "🦊" },
   });
   assert.equal((await (await first.call("alice", "/me")).json()).user.setupRequired, false);
-  const legacyNamed = await first.call(
-    "alice",
-    "/account/name",
-    { method: "PUT", body: JSON.stringify({ displayName: "Alice" }) },
-    false,
-  );
-  assert.deepEqual((await legacyNamed.json()).user, { id: alice.id, displayName: "Alice" });
-  assert.equal(legacyNamed.headers.get("vary"), "X-Alcove-Capabilities");
   for (const icon of [
     { kind: "emoji", emoji: "ab" },
     { kind: "emoji", emoji: "🦊🦊" },
@@ -4670,13 +4465,6 @@ void test("Family directory lists admitted people and isolates the development i
     url: `/api/protected/v1/people/${bob.id}/icon?v=${revision}-png`,
   });
   assert.deepEqual((await list("alice")).find((person) => person.id === bob.id)?.icon, bobIcon);
-  const legacyPeople = (await (await first.call("alice", "/people", undefined, false)).json()) as {
-    people: Array<Record<string, unknown>>;
-  };
-  assert.deepEqual(
-    legacyPeople.people.find((person) => person.id === bob.id),
-    { id: bob.id, displayName: "Bob", description: "Enjoys books" },
-  );
   const iconRoute = bobIcon.url.slice("/api/protected/v1".length);
   for (const user of ["bob", "alice"] as const) {
     const served = await first.call(user, iconRoute);
@@ -5154,13 +4942,7 @@ void test("automation definitions consume member and global storage quota", asyn
   assert.equal(unchangedAutomation.instructions, draft.instructions);
 
   await app.startAutomations(() => {});
-  const legacyCatalog = await (await call("alice", "/automations/catalog")).json();
-  assert.equal(legacyCatalog.capabilities.automations.delete, undefined);
-  const deleteCatalog = await (
-    await call("alice", "/automations/catalog", {
-      headers: { "x-alcove-capabilities": "automation-delete-v1" },
-    })
-  ).json();
+  const deleteCatalog = await (await call("alice", "/automations/catalog")).json();
   assert.equal(deleteCatalog.capabilities.automations.delete, true);
   const binding = await bindProtectedAutomationJobWithAdmission(
     captureProtectedStateWorkerContext(stateDir),
@@ -5178,7 +4960,6 @@ void test("automation definitions consume member and global storage quota", asyn
     method: "DELETE",
     headers: {
       "if-match": bobAutomation.version,
-      "x-alcove-capabilities": "automation-delete-run-chats-v1",
     },
   });
   assert.equal(boundDelete.status, 409);
@@ -5280,7 +5061,6 @@ void test("owner automation inventory lists every person's automations behind it
     },
   });
   t.after(() => app.shutdown());
-  const inventoryCapabilities = `feedback-v1, owner-usage-v2, ${PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY}`;
   const call = (subject: string, route: string, init?: RequestInit) =>
     app.fetch(
       new Request(`${origin}/api/protected/v1${route}`, {
@@ -5317,64 +5097,26 @@ void test("owner automation inventory lists every person's automations behind it
     assert.equal(response.status, 201, await response.clone().text());
     created[subject] = (await response.json()).automation.id;
   }
-  const { people } = await (
-    await call(alice, "/admin/people", {
-      headers: { "x-alcove-capabilities": inventoryCapabilities },
-    })
-  ).json();
+  const { people } = await (await call(alice, "/admin/people")).json();
   const personBySubject = new Map(
     people.map((person: { subject: string; id: string }) => [person.subject, person.id]),
   );
 
-  const legacyMe = await (
-    await call(alice, "/me", {
-      headers: { "x-alcove-capabilities": "feedback-v1, owner-usage-v2" },
-    })
-  ).json();
-  assert.equal("ownerAutomationInventory" in legacyMe.capabilities, false);
-  const me = await (
-    await call(alice, "/me", { headers: { "x-alcove-capabilities": inventoryCapabilities } })
-  ).json();
+  const me = await (await call(alice, "/me")).json();
   assert.equal(me.capabilities.ownerAutomationInventory, true);
-  const memberMe = await (
-    await call(bob, "/me", { headers: { "x-alcove-capabilities": inventoryCapabilities } })
-  ).json();
+  const memberMe = await (await call(bob, "/me")).json();
   assert.equal("ownerAutomationInventory" in memberMe.capabilities, false);
 
-  assert.equal(
-    (
-      await call(alice, "/admin/automations", {
-        headers: { "x-alcove-capabilities": "feedback-v1, owner-usage-v2" },
-      })
-    ).status,
-    404,
-  );
-  assert.equal(
-    (
-      await call(bob, "/admin/automations", {
-        headers: { "x-alcove-capabilities": inventoryCapabilities },
-      })
-    ).status,
-    403,
-  );
+  assert.equal((await call(bob, "/admin/automations")).status, 403);
   for (const query of [
     "?cursor=not-a-uuid",
     "?other=1",
     `?cursor=${created[alice]}&cursor=${created[bob]}`,
   ]) {
-    assert.equal(
-      (
-        await call(alice, `/admin/automations${query}`, {
-          headers: { "x-alcove-capabilities": inventoryCapabilities },
-        })
-      ).status,
-      400,
-    );
+    assert.equal((await call(alice, `/admin/automations${query}`)).status, 400);
   }
 
-  const response = await call(alice, "/admin/automations", {
-    headers: { "x-alcove-capabilities": inventoryCapabilities },
-  });
+  const response = await call(alice, "/admin/automations");
   assert.equal(response.status, 200, await response.clone().text());
   const text = await response.clone().text();
   assert.doesNotMatch(text, /Synthetic private instructions|Only when there is|accountGrantId/u);
@@ -5400,9 +5142,7 @@ void test("owner automation inventory lists every person's automations behind it
     assert.deepEqual(item?.model, draft.model);
     assert.equal(item?.lastRun, null);
   }
-  const next = await call(alice, `/admin/automations?cursor=${ordered[0]}`, {
-    headers: { "x-alcove-capabilities": inventoryCapabilities },
-  });
+  const next = await call(alice, `/admin/automations?cursor=${ordered[0]}`);
   assert.equal(next.status, 200);
   assert.deepEqual(
     ((await next.json()) as { items: { id: string }[] }).items.map((item) => item.id),
@@ -5474,7 +5214,6 @@ void test("automation deletion opts in to owned run chats and retries failed cle
         headers: {
           origin,
           cookie: subject,
-          "x-alcove-capabilities": "automation-delete-run-chats-v1, automation-runs-v1",
           "content-type": "application/json",
           ...init?.headers,
         },
@@ -5525,7 +5264,7 @@ void test("automation deletion opts in to owned run chats and retries failed cle
         headers: { "if-match": gone.version },
       })
     ).status,
-    204,
+    200,
   );
   const preview = await call("alice", `${target}/delete-preview`);
   const previewBody = await preview.json();
@@ -5533,31 +5272,14 @@ void test("automation deletion opts in to owned run chats and retries failed cle
   assert.ok(Value.Check(ProtectedAutomationDeletePreviewSchema, previewBody));
   assert.deepEqual(previewBody, { version: second.version, runChatCount: 2 });
   assert.equal((await call("bob", `${target}/delete-preview`)).status, 404);
-  assert.equal(
-    (
-      await call("alice", `${target}/delete-preview`, {
-        headers: { "x-alcove-capabilities": "" },
-      })
-    ).status,
-    404,
-  );
-  const remove = (
-    version?: string,
-    query = "?deleteRunChats=true",
-    subject = "alice",
-    capabilities = "automation-delete-run-chats-v1",
-  ) =>
+  const remove = (version?: string, query = "?deleteRunChats=true", subject = "alice") =>
     call(subject, `${target}${query}`, {
       method: "DELETE",
-      headers: {
-        ...(version === undefined ? {} : { "if-match": version }),
-        "x-alcove-capabilities": capabilities,
-      },
+      headers: version === undefined ? {} : { "if-match": version },
     });
   assert.equal((await remove()).status, 428);
   assert.equal((await remove("stale")).status, 412);
   assert.equal((await remove(second.version, "?deleteRunChats=true", "bob")).status, 404);
-  assert.equal((await remove(second.version, "?deleteRunChats=true", "alice", "")).status, 409);
   assert.equal((await remove(second.version, "?deleteRunChats=yes")).status, 400);
   assert.equal(
     (await remove(second.version, "?deleteRunChats=true&deleteRunChats=false")).status,
@@ -5851,9 +5573,8 @@ void test("an automation update proposal keeps the run model and requires a vers
     },
   });
   t.after(() => app.shutdown());
-  const negotiated = "automations-chat-v1";
   const profile = { id: undefined as string | undefined };
-  const call = (route: string, init?: RequestInit, capabilities = negotiated) =>
+  const call = (route: string, init?: RequestInit) =>
     app.fetch(
       new Request(`${origin}/api/protected/v1${route}`, {
         ...init,
@@ -5861,7 +5582,6 @@ void test("an automation update proposal keeps the run model and requires a vers
           origin,
           cookie: `synthetic=${subject}`,
           "content-type": "application/json",
-          "x-alcove-capabilities": capabilities,
           ...(profile.id ? { "x-grogu-profile": profile.id } : {}),
           ...init?.headers,
         },
@@ -5884,21 +5604,14 @@ void test("an automation update proposal keeps the run model and requires a vers
   const opened = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(opened.status, 200, await opened.clone().text());
   const { chat } = await opened.json();
-  const turn = (
-    selection: Pick<ProtectedTurnRequest, "provider" | "model" | "credential">,
-    capabilities = negotiated,
-  ) =>
-    call(
-      `/chats/${chat.id}/turns`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          ...selection,
-          text: "Propose a revised name for this automation.",
-        }),
-      },
-      capabilities,
-    );
+  const turn = (selection: Pick<ProtectedTurnRequest, "provider" | "model" | "credential">) =>
+    call(`/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...selection,
+        text: "Propose a revised name for this automation.",
+      }),
+    });
   const unconnected = await turn({ provider: "github-copilot", model: "synthetic-copilot" });
   assert.equal(unconnected.status, 401);
   assert.equal((await unconnected.json()).error.code, "provider_credential_required");

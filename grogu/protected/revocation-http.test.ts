@@ -9,13 +9,6 @@ import {
   isProtectedForegroundRecentMessagesResult,
   isProtectedPersonalConnectionsStatus,
   isProtectedPersonalConnectionsStatusV2,
-  PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
-  PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
-  PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
-  PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
-  PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
-  PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
-  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   ProtectedForegroundCalendarChoicesSchema,
   ProtectedForegroundCalendarListApprovalSchema,
   ProtectedForegroundMessagesConversationApprovalSchema,
@@ -29,7 +22,6 @@ import {
 } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { protectedConversationsCapability } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { ProtectedAdminPeopleResponseSchema } from "../../packages/gateway-protocol/src/protected.js";
 import { readSessionEntrySummariesInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
@@ -80,7 +72,7 @@ after(async () => {
   }
 });
 
-void test("personal connection status is negotiated, member-scoped, and fenced by removal", async (t) => {
+void test("personal connection status is member-scoped and fenced by removal", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-connections-test-${randomUUID()}`);
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
@@ -204,22 +196,14 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     pathname: string,
     {
       profileId,
-      negotiated = true,
-      statusV2 = false,
       read = app.fetch,
       method = "GET",
       data,
-      usage = false,
-      usageCoverage = false,
     }: {
       profileId?: string;
-      negotiated?: boolean;
-      statusV2?: boolean;
       read?: typeof app.fetch;
       method?: "GET" | "POST" | "PUT";
       data?: object;
-      usage?: boolean;
-      usageCoverage?: boolean;
     } = {},
   ) =>
     read(
@@ -228,13 +212,6 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
         headers: {
           origin,
           "x-test-subject": subject,
-          "x-alcove-capabilities": [
-            "profile-v1",
-            ...(negotiated ? [PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY] : []),
-            ...(statusV2 ? [PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY] : []),
-            ...(usage ? ["feedback-v1", "owner-usage-v2"] : []),
-            ...(usageCoverage ? ["owner-usage-coverage-v1"] : []),
-          ].join(", "),
           ...(profileId ? { "x-grogu-profile": profileId } : {}),
           ...(data ? { "content-type": "application/json" } : {}),
         },
@@ -257,60 +234,39 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
 
   const statusPath = "/personal-connections/status";
   const me = await capture(await call(member, "/me"));
-  const memberMe = me.body as ProtectedMe;
   assert.equal(me.status, 200);
-  assert.equal(memberMe.capabilities.personalConnectionsStatus, true);
-  assert.equal("personalConnectionsStatusV2" in memberMe.capabilities, false);
+  assert.equal(me.headers.vary, undefined);
+  assert.ok(Value.Check(ProtectedMeSchema, me.body));
+  const memberMe = me.body;
+  assert.equal(memberMe.capabilities.personalConnectionsStatusV2, true);
+  assert.equal("personalConnectionsStatus" in memberMe.capabilities, false);
+  assert.equal("foregroundRecentMessages" in memberMe.capabilities, false);
+  assert.equal("foregroundCalendarList" in memberMe.capabilities, false);
+  assert.equal("foregroundGmailSearch" in memberMe.capabilities, false);
   assert.equal(memberMe.user.setupRequired, false);
-  assert.equal(me.headers.vary, "X-Alcove-Capabilities");
   memberProfile = memberMe.user.id;
 
   const otherMe = await capture(await call(owner, "/me"));
   const ownerMe = otherMe.body as ProtectedMe;
   assert.equal(otherMe.status, 200);
-  assert.equal(ownerMe.capabilities.personalConnectionsStatus, true);
+  assert.equal(ownerMe.capabilities.personalConnectionsStatusV2, true);
   assert.equal(ownerMe.user.setupRequired, false);
-  assert.equal("ownerUsageV2" in ownerMe.capabilities, false);
-  const usageMe = await capture(await call(owner, "/me", { usage: true }));
-  assert.equal(usageMe.status, 200);
-  const usageProfile = usageMe.body as ProtectedMe;
-  assert.equal(usageProfile.capabilities.ownerUsageV2, true);
-  assert.equal(usageProfile.capabilities.reportRecordRetention, "no_expiry");
-  assert.equal(usageProfile.capabilities.reportEvidenceRetentionDays, 90);
-  assert.match(usageProfile.disclosure, /Daily message counts.*do not expire/u);
-  assert.match(usageProfile.disclosure, /Report evidence expires after 90 days/u);
-  assert.match(usageProfile.disclosure, /With your explicit Model accounts consent/u);
-  const status = await capture(await call(member, statusPath, { profileId: memberProfile }));
+  assert.equal(ownerMe.capabilities.ownerUsageV2, true);
+  assert.equal(ownerMe.capabilities.reportRecordRetention, "no_expiry");
+  assert.equal(ownerMe.capabilities.reportEvidenceRetentionDays, 90);
+  assert.match(ownerMe.disclosure, /Daily message counts.*do not expire/u);
+  assert.match(ownerMe.disclosure, /Report evidence expires after 90 days/u);
+  assert.match(ownerMe.disclosure, /With your explicit Model accounts consent/u);
+  const memberStatus = { profileId: memberProfile };
+  const status = await capture(await call(member, statusPath, memberStatus));
   assert.equal(status.status, 200, JSON.stringify(status.body));
-  assert.equal(status.headers.vary, "X-Alcove-Capabilities");
-  assert.ok(isProtectedPersonalConnectionsStatus(status.body));
-  assert.deepEqual(status.body, { connections: rows });
-  const empty = await capture(
-    await call(owner, `${statusPath}?profileId=${memberProfile}`, { profileId: ownerMe.user.id }),
-  );
-  assert.equal(empty.status, 200);
-  assert.deepEqual(empty.body, { connections: [] });
-
-  const v2 = { negotiated: false, statusV2: true };
-  const v2Member = { ...v2, profileId: memberProfile };
-  const v2Me = await capture(await call(member, "/me", v2));
-  assert.equal(v2Me.status, 200);
-  assert.equal(v2Me.headers.vary, "X-Alcove-Capabilities");
-  assert.ok(Value.Check(ProtectedMeSchema, v2Me.body));
-  assert.equal(v2Me.body.capabilities.personalConnectionsStatusV2, true);
-  assert.equal("personalConnectionsStatus" in v2Me.body.capabilities, false);
-  assert.equal("foregroundRecentMessages" in v2Me.body.capabilities, false);
-  assert.equal("foregroundCalendarList" in v2Me.body.capabilities, false);
-  assert.equal("foregroundGmailSearch" in v2Me.body.capabilities, false);
-  const v2Status = await capture(await call(member, statusPath, v2Member));
-  assert.equal(v2Status.status, 200);
-  assert.equal(v2Status.headers.vary, "X-Alcove-Capabilities");
-  assert.ok(isProtectedPersonalConnectionsStatusV2(v2Status.body));
-  assert.equal(isProtectedPersonalConnectionsStatus(v2Status.body), false);
-  assert.deepEqual(v2Status.body, {
+  assert.equal(status.headers.vary, undefined);
+  assert.ok(isProtectedPersonalConnectionsStatusV2(status.body));
+  assert.equal(isProtectedPersonalConnectionsStatus(status.body), false);
+  assert.deepEqual(status.body, {
     connections: [rows[0], rows[1], { ...rows[2], nextStep: { kind: "contact_administrator" } }],
   });
-  const [connected, , needsSignIn] = v2Status.body.connections;
+  const [connected, , needsSignIn] = status.body.connections;
   assert.ok(needsSignIn && "nextStep" in needsSignIn);
   assert.equal(
     isProtectedPersonalConnectionsStatusV2({
@@ -318,50 +274,34 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     }),
     false,
   );
-  const bothStatus = await capture(
-    await call(member, statusPath, { ...v2Member, negotiated: true }),
-  );
-  assert.deepEqual(bothStatus, v2Status);
   reader = "other_states";
-  const v2OtherStates = await capture(await call(member, statusPath, v2Member));
-  assert.equal(v2OtherStates.status, 200);
-  assert.deepEqual(v2OtherStates.body, { connections: otherStates });
+  const otherStatesStatus = await capture(await call(member, statusPath, memberStatus));
+  assert.equal(otherStatesStatus.status, 200);
+  assert.deepEqual(otherStatesStatus.body, { connections: otherStates });
   reader = "ready";
-  const v2Empty = await capture(
-    await call(owner, statusPath, { ...v2, profileId: ownerMe.user.id }),
+  const empty = await capture(
+    await call(owner, `${statusPath}?profileId=${memberProfile}`, { profileId: ownerMe.user.id }),
   );
-  assert.deepEqual(v2Empty, empty);
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body, { connections: [] });
 
-  const legacyMe = await capture(await call(member, "/me", { negotiated: false }));
   const missingReaderMe = await capture(await call(member, "/me", { read: noReader.fetch }));
   const developmentMe = await capture(await call(development, "/me"));
-  for (const result of [legacyMe, missingReaderMe, developmentMe]) {
+  for (const result of [missingReaderMe, developmentMe]) {
     assert.equal(result.status, 200);
-    assert.equal("personalConnectionsStatus" in (result.body as ProtectedMe).capabilities, false);
+    assert.ok(Value.Check(ProtectedMeSchema, result.body));
+    assert.equal("personalConnectionsStatusV2" in result.body.capabilities, false);
   }
-  const legacyStatus = await capture(
-    await call(member, statusPath, { profileId: memberProfile, negotiated: false }),
-  );
   const missingReaderStatus = await capture(
-    await call(member, statusPath, { profileId: memberProfile, read: noReader.fetch }),
+    await call(member, statusPath, { ...memberStatus, read: noReader.fetch }),
   );
   const developmentStatus = await capture(
     await call(development, statusPath, { profileId: (developmentMe.body as ProtectedMe).user.id }),
   );
-  for (const result of [legacyStatus, missingReaderStatus, developmentStatus]) {
+  for (const result of [missingReaderStatus, developmentStatus]) {
     assert.equal(result.status, 404);
     assert.deepEqual(result.body, { error: { code: "not_found", message: "Not found." } });
   }
-  const v2MissingReaderMe = await capture(
-    await call(member, "/me", { ...v2, read: noReader.fetch }),
-  );
-  assert.equal(v2MissingReaderMe.status, 200);
-  assert.ok(Value.Check(ProtectedMeSchema, v2MissingReaderMe.body));
-  assert.equal("personalConnectionsStatusV2" in v2MissingReaderMe.body.capabilities, false);
-  const v2MissingReaderStatus = await capture(
-    await call(member, statusPath, { ...v2Member, read: noReader.fetch }),
-  );
-  assert.deepEqual(v2MissingReaderStatus, missingReaderStatus);
   const wrongMember = await capture(await call(owner, statusPath, { profileId: memberProfile }));
   assert.equal(wrongMember.status, 403);
   assert.deepEqual(wrongMember.body, {
@@ -370,55 +310,38 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
       message: "Reload before viewing the current account's personal connections.",
     },
   });
-  const v2WrongMember = await capture(await call(owner, statusPath, v2Member));
-  assert.deepEqual(v2WrongMember, wrongMember);
   const denied = await capture(
     await call("not-admitted", statusPath, { profileId: memberProfile }),
   );
   assert.equal(denied.status, 401);
   assert.deepEqual(denied.body, { error: { code: "unauthorized", message: "Sign in." } });
   reader = "failed";
-  const unavailable = await capture(await call(member, statusPath, { profileId: memberProfile }));
+  const unavailable = await capture(await call(member, statusPath, memberStatus));
   assert.equal(unavailable.status, 503);
   assert.deepEqual(unavailable.body, {
     error: { code: "unavailable", message: "Personal connection status is unavailable." },
   });
-  const v2Unavailable = await capture(await call(member, statusPath, v2Member));
-  assert.deepEqual(v2Unavailable, unavailable);
   reader = "revoking";
-  const revoked = await capture(await call(member, statusPath, v2Member));
+  const revoked = await capture(await call(member, statusPath, memberStatus));
   assert.equal(revoked.status, 200);
   assert.deepEqual(revoked.body, { connections: [] });
 
-  const directory: { people: { id: string; subject: string }[] } = await (
-    await call(owner, "/admin/people", { usage: true })
-  ).json();
+  const peopleResponse = await call(owner, "/admin/people");
+  assert.equal(peopleResponse.status, 200);
+  const directory: unknown = await peopleResponse.json();
+  assert.ok(Value.Check(ProtectedAdminPeopleResponseSchema, directory));
   const person = directory.people.find(({ subject }) => subject === member);
   assert.ok(person);
-  assert.equal("automationCounts" in person, false);
-  const peopleResponse = await call(owner, "/admin/people", { usage: true, usageCoverage: true });
-  assert.equal(peopleResponse.status, 200);
-  const directoryWithCounts: unknown = await peopleResponse.json();
-  assert.ok(Value.Check(ProtectedAdminPeopleResponseSchema, directoryWithCounts));
-  assert.deepEqual(
-    directoryWithCounts.people.find((entry) => entry.id === person.id)?.automationCounts,
-    {
-      total: 0,
-      active: 0,
-      paused: 0,
-    },
-  );
-  assert.equal(
-    (await call(member, "/admin/people", { usage: true, usageCoverage: true })).status,
-    403,
-  );
+  assert.deepEqual(person.automationCounts, {
+    total: 0,
+    active: 0,
+    paused: 0,
+  });
+  assert.equal((await call(member, "/admin/people")).status, 403);
   const usagePath = `/admin/people/${person.id}/usage`;
-  const legacyUsage = await call(owner, usagePath);
-  assert.equal(legacyUsage.status, 200);
-  assert.equal("automations" in (await legacyUsage.json()), false);
-  const negotiatedUsage = await call(owner, `${usagePath}?days=all`, { usage: true });
-  assert.equal(negotiatedUsage.status, 200, await negotiatedUsage.clone().text());
-  const usage = await negotiatedUsage.json();
+  const usageResponse = await call(owner, `${usagePath}?days=all`);
+  assert.equal(usageResponse.status, 200, await usageResponse.clone().text());
+  const usage = await usageResponse.json();
   assert.deepEqual(usage.automations, {
     active: 0,
     paused: 0,
@@ -427,22 +350,16 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
     nextCursor: null,
   });
   assert.deepEqual(usage.usageHistory, { bucket: "month", series: [] });
-  assert.equal((await call(member, usagePath, { usage: true })).status, 403);
-  const allTelemetry = await call(owner, "/admin/telemetry?days=all", { usage: true });
+  assert.equal((await call(member, usagePath)).status, 403);
+  const allTelemetry = await call(owner, "/admin/telemetry?days=all");
   assert.equal(allTelemetry.status, 200, await allTelemetry.clone().text());
   const telemetry = await allTelemetry.json();
   assert.equal(telemetry.days, "all");
   assert.equal(telemetry.retentionDays, null);
   assert.equal(telemetry.automation.coverage, "since_cutover");
-  assert.equal("sinceAt" in telemetry.providerRequests, false);
-  const coverage = await call(owner, "/admin/telemetry?days=all", {
-    usage: true,
-    usageCoverage: true,
-  });
-  assert.equal(coverage.status, 200);
-  assert.equal((await coverage.json()).providerRequests.sinceAt, null);
+  assert.equal(telemetry.providerRequests.sinceAt, null);
   reader = "held";
-  const pending = call(member, statusPath, v2Member);
+  const pending = call(member, statusPath, memberStatus);
   await Promise.race([
     started.promise,
     pending.then(() => assert.fail("Status returned before the deferred read started.")),
@@ -463,26 +380,15 @@ void test("personal connection status is negotiated, member-scoped, and fenced b
           me,
           otherMe,
           populated: status,
+          otherStates: otherStatesStatus,
           empty,
-          legacyMe,
-          notFound: legacyStatus,
           missingReaderMe,
           missingReaderStatus,
           mismatch: wrongMember,
           denied,
+          unavailable,
+          sourceRevoked: revoked,
           revoked: removedDuringRead,
-          v2: {
-            me: v2Me,
-            populated: v2Status,
-            otherStates: v2OtherStates,
-            empty: v2Empty,
-            missingReaderMe: v2MissingReaderMe,
-            missingReaderStatus: v2MissingReaderStatus,
-            mismatch: v2WrongMember,
-            unavailable: v2Unavailable,
-            sourceRevoked: revoked,
-            revoked: removedDuringRead,
-          },
         },
         null,
         2,
@@ -774,13 +680,11 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const route = "/personal-connections/gmail-search";
-  const capability = PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY;
   type Credentials = {
     subject?: string;
     profileId?: string;
     login?: string;
     originHeader?: string;
-    capabilities?: string;
     signal?: AbortSignal;
   };
   const request = (
@@ -794,7 +698,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
       profileId = subject === member ? memberProfile : otherProfile,
       login = "primary",
       originHeader = origin,
-      capabilities = capability,
       signal,
     } = credentials;
     return new Request(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
@@ -804,7 +707,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
         "x-test-subject": subject,
         "x-test-login": login,
         "x-grogu-profile": profileId,
-        ...(capabilities ? { "x-alcove-capabilities": capabilities } : {}),
         ...(data ? { "content-type": "application/json" } : {}),
       },
       ...(data ? { body: JSON.stringify(data) } : {}),
@@ -817,18 +719,13 @@ void test("standalone foreground Gmail search releases only the exact live priva
       "cache-control": response.headers.get("cache-control"),
       "content-type": response.headers.get("content-type"),
       "x-content-type-options": response.headers.get("x-content-type-options"),
-      vary: response.headers.get("vary"),
     },
   });
-  const meRequest = ({ capabilities = capability, ...credentials }: Credentials = {}) =>
-    request("/me", "GET", undefined, {
-      ...credentials,
-      capabilities: capabilities ? `profile-v1, ${capabilities}` : "profile-v1",
-    });
+  const meRequest = (credentials: Credentials = {}) =>
+    request("/me", "GET", undefined, credentials);
   const readMe = async (response: Response, expected?: true) => {
     assert.equal(response.status, 200, response.ok ? "" : await response.text());
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.equal(response.headers.get("vary"), "X-Alcove-Capabilities");
     const me: unknown = await response.json();
     assert.ok(Value.Check(ProtectedMeSchema, me));
     assert.equal(me.capabilities?.foregroundGmailSearch, expected);
@@ -888,12 +785,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const me = await readMe(await fetch(meRequest()), true);
   await readMe(await disabled.fetch(meRequest()));
   await privateResponse(await disabled.fetch(request(route, "POST", search)), 404);
-  const unsupported: Credentials[] = [
-    { capabilities: "" },
-    { capabilities: PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY },
-    { subject: other },
-    { login: "development" },
-  ];
+  const unsupported: Credentials[] = [{ subject: other }, { login: "development" }];
   for (const credentials of unsupported) {
     await readMe(await fetch(meRequest(credentials)));
     await privateResponse(await fetch(request(route, "POST", search, credentials)), 404);
@@ -1252,7 +1144,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
       fixture,
       JSON.stringify(
         {
-          capability,
           me,
           start: { path: `/api/protected/v1${route}`, method: "POST", body: search },
           approved: { stream: approvedStream },
@@ -1436,7 +1327,6 @@ void test("standalone foreground Calendar read binds one private result to the e
     profileId?: string;
     login?: string;
     originHeader?: string;
-    capability?: string;
   };
   const request = (
     pathname: string,
@@ -1447,7 +1337,6 @@ void test("standalone foreground Calendar read binds one private result to the e
       profileId = subject === member ? memberProfile.id : otherProfile.id,
       login = "primary",
       originHeader = origin,
-      capability = PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
     }: CalendarFixtureCredentials = {},
   ) =>
     new Request(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
@@ -1457,11 +1346,6 @@ void test("standalone foreground Calendar read binds one private result to the e
         "x-test-subject": subject,
         "x-test-login": login,
         "x-grogu-profile": profileId,
-        ...(method === "GET"
-          ? { "x-alcove-capabilities": capability ? `profile-v1, ${capability}` : "profile-v1" }
-          : capability
-            ? { "x-alcove-capabilities": capability }
-            : {}),
         ...(data ? { "content-type": "application/json" } : {}),
       },
       ...(data ? { body: JSON.stringify(data) } : {}),
@@ -1575,16 +1459,10 @@ void test("standalone foreground Calendar read binds one private result to the e
   assert.equal(replacementChoices.status, 200);
   await replacementChoices.body?.cancel();
   await rejected(await replacement.fetch(request(route, "POST", body)), 403, 0);
-  for (const credentials of [
-    { capability: "" },
-    { capability: "foreground-calendar-list-v1" },
-    { capability: PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY },
-    { subject: other },
-  ]) {
-    await readMe(await fetch(request("/me", "GET", undefined, credentials)));
-    await rejected(await fetch(request(choicesRoute, "GET", undefined, credentials)), 404, 0);
-    await rejected(await fetch(request(route, "POST", body, credentials)), 404, 0);
-  }
+  const outsider = { subject: other };
+  await readMe(await fetch(request("/me", "GET", undefined, outsider)));
+  await rejected(await fetch(request(choicesRoute, "GET", undefined, outsider)), 404, 0);
+  await rejected(await fetch(request(route, "POST", body, outsider)), 404, 0);
   await rejected(await fetch(request(route, "POST", body, { profileId: otherProfile.id })), 403, 0);
   await rejected(await fetch(request(route, "POST", body, { originHeader: issuer })), 403, 0);
   await rejected(await fetch(request(route, "POST", { ...body, tool: "calendar_status" })), 400, 0);
@@ -1604,9 +1482,6 @@ void test("standalone foreground Calendar read binds one private result to the e
     0,
   );
   const first = await prepare();
-  const legacy = { capability: PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY };
-  await rejected(await answer(first, legacy), 404, 0);
-  await rejected(await cancel(first, legacy), 404, 0);
   await rejected(await answer(first, { subject: other }), 404, 0);
   await rejected(await answer(first, { login: "second" }), 404, 0);
   await rejected(await cancel(first, { login: "second" }), 404, 0);
@@ -2026,7 +1901,6 @@ void test("standalone foreground recent Messages releases only approved metadata
         origin,
         "x-test-subject": owner,
         "x-grogu-profile": ownerProfile.id,
-        "x-alcove-capabilities": `profile-v1, ${PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY}`,
         ...(data && { "content-type": "application/json" }),
         ...headers,
       },
@@ -2067,14 +1941,9 @@ void test("standalone foreground recent Messages releases only approved metadata
   await advertised(await disabled.fetch(request("/me")));
   await privateBody(await disabled.fetch(request(route, input)), 404);
   const me = await advertised(await fetch(request("/me")), true);
-  const unavailableHeaders: Record<string, string>[] = [
-    { "x-alcove-capabilities": "profile-v1" },
-    { "x-test-subject": other },
-  ];
-  for (const headers of unavailableHeaders) {
-    await advertised(await fetch(request("/me", undefined, headers)));
-    await privateBody(await fetch(request(route, input, headers)), 404);
-  }
+  const outsider = { "x-test-subject": other };
+  await advertised(await fetch(request("/me", undefined, outsider)));
+  await privateBody(await fetch(request(route, input, outsider)), 404);
   await privateBody(await fetch(request(route, input, { "x-grogu-profile": "wrong" })), 403);
   for (const invalid of [
     { ...input, tool: "get_conversation" },
@@ -2155,46 +2024,35 @@ void test("standalone foreground recent Messages releases only approved metadata
     async () => {
       const conversationRoute = "/personal-connections/messages-conversation";
       const choicesRoute = `${conversationRoute}/choices`;
-      const headers = {
-        "x-alcove-capabilities": `profile-v1, ${PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY}`,
-      };
       const read = async (response: Response, status: number) => {
         const text = await privateBody(response, status);
         assert.ok(!text.includes(bodyMarker));
         assert.doesNotMatch(text, /"chat_id"|"message_id"|"attachment_kind"|"sender"|"text"/u);
         return text;
       };
-      await read(await disabled.fetch(request(choicesRoute, undefined, headers)), 404);
-      await read(await fetch(request(choicesRoute)), 404);
+      await read(await disabled.fetch(request(choicesRoute)), 404);
       const foreignHeaders: Record<string, string>[] = [
         { "x-test-subject": other },
         { "x-test-login": "second" },
       ];
       for (const foreign of foreignHeaders) {
-        await read(await fetch(request(choicesRoute, undefined, { ...headers, ...foreign })), 404);
+        await read(await fetch(request(choicesRoute, undefined, foreign)), 404);
       }
-      const conversationMe: unknown = JSON.parse(
-        await read(await fetch(request("/me", undefined, headers)), 200),
-      );
+      const conversationMe: unknown = JSON.parse(await read(await fetch(request("/me")), 200));
       assert.ok(Value.Check(ProtectedMeSchema, conversationMe));
       assert.equal(conversationMe.capabilities?.foregroundMessagesConversation, true);
-      const choices: unknown = JSON.parse(
-        await read(await fetch(request(choicesRoute, undefined, headers)), 200),
-      );
+      const choices: unknown = JSON.parse(await read(await fetch(request(choicesRoute)), 200));
       assert.ok(Value.Check(ProtectedForegroundMessagesConversationChoicesSchema, choices));
       const choice = choices.choices[0]!;
       assert.equal(choice.label, "Reviewed family chat");
       const propose = (data: object, extra?: Record<string, string>) =>
-        fetch(request(conversationRoute, data, { ...headers, ...extra }));
+        fetch(request(conversationRoute, data, extra));
       const consent = (approvalId: string, extra?: Record<string, string>) =>
         fetch(
           request(
             `${conversationRoute}/approval`,
             { id: approvalId, decision: "allow_once" },
-            {
-              ...headers,
-              ...extra,
-            },
+            extra,
           ),
         );
       const prepareConversation = async (choiceId = choice.choiceId) => {
@@ -2233,9 +2091,7 @@ void test("standalone foreground recent Messages releases only approved metadata
       } finally {
         choiceClock.mock.restore();
       }
-      const fresh: unknown = JSON.parse(
-        await read(await fetch(request(choicesRoute, undefined, headers)), 200),
-      );
+      const fresh: unknown = JSON.parse(await read(await fetch(request(choicesRoute)), 200));
       assert.ok(Value.Check(ProtectedForegroundMessagesConversationChoicesSchema, fresh));
       const freshChoiceId = fresh.choices[0]!.choiceId;
       assert.notEqual(freshChoiceId, choice.choiceId);
@@ -2443,7 +2299,6 @@ for (const saveDrafts of [false, true]) {
       data?: object,
       profileId?: string,
       sessionId?: string,
-      negotiateApproval = true,
     ) =>
       fetch(`http://127.0.0.1:${address.port}/api/protected/v1${pathname}`, {
         method,
@@ -2451,17 +2306,6 @@ for (const saveDrafts of [false, true]) {
           origin,
           "x-test-subject": subject,
           ...(sessionId ? { "x-test-session": sessionId } : {}),
-          ...(pathname === statusPath
-            ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY }
-            : {}),
-          ...(pathname === mainPath ||
-          (profileId && method === "GET" && pathname.startsWith("/chats"))
-            ? { "x-alcove-capabilities": protectedConversationsCapability }
-            : {}),
-          ...(negotiateApproval &&
-          (pathname === "/me" || pathname.includes("/private-connection-read"))
-            ? { "x-alcove-capabilities": PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY }
-            : {}),
           ...(profileId ? { "x-grogu-profile": profileId } : {}),
           ...(data ? { "content-type": "application/json" } : {}),
         },
@@ -2634,16 +2478,6 @@ for (const saveDrafts of [false, true]) {
       const route = privatePath(foregroundRun);
       const answerPath = `${route}/approval`;
       const { answer, prepared } = await prepare(foregroundRun);
-      const legacy = await call(
-        route,
-        "POST",
-        memberSubject,
-        readInput,
-        me.user.id,
-        undefined,
-        false,
-      );
-      assert.equal(legacy.status, 404);
       const foreign = await call(answerPath, "POST", ownerSubject, answer, source.profileId);
       const otherSession = await call(
         answerPath,

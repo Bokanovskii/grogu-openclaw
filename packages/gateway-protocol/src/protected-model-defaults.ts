@@ -1,11 +1,15 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedAutomationModelSchema } from "./protected-automation.js";
-import { id, node, ProtectedProviderSchema, ProtectedThinkLevelSchema } from "./protected-fields.js";
+import {
+  id,
+  node,
+  ProtectedProviderSchema,
+  ProtectedThinkLevelSchema,
+} from "./protected-fields.js";
 
 // Member-owned starting choices for new chats and new automation drafts on every device.
 // They never rewrite an existing chat or automation; each send or save still names its model.
-export const PROTECTED_MODEL_DEFAULTS_CAPABILITY = "model-defaults-v1";
 export const ProtectedChatModelDefaultSchema = node({
   provider: ProtectedProviderSchema,
   id,

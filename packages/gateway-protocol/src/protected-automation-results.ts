@@ -6,9 +6,6 @@ import { ProtectedTurnDiagnosticsSchema } from "./protected-turn-diagnostics.js"
 const id = Type.String({ minLength: 1 });
 const timestamp = Type.Integer({ minimum: 0 });
 
-export const PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY =
-  "scheduled-personal-read-failures-v1";
-
 const personalReadFailureCodes = [
   Type.Literal("personal_read_needs_review"),
   Type.Literal("personal_read_connection_unavailable"),
@@ -153,9 +150,6 @@ export const ProtectedAutomationLifecycleListResponseSchema = Type.Object(
   { runs: Type.Array(ProtectedAutomationLifecycleRunSchema) },
   { additionalProperties: false },
 );
-
-export const PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY = "automation-inbox-read-v1";
-export const PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY = "automation-inbox-details-v1";
 
 export const ProtectedAutomationInboxEntrySchema = Type.Object(
   {

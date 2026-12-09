@@ -171,10 +171,6 @@ export function projectActivity(
   };
 }
 
-export const activityDetailsCapability = "activity-details-v1";
-// Separate because installed activity-details-v1 clients validate `detail` strictly.
-export const activityFilesCapability = "activity-files-v1";
-
 /** The member-facing tool name; tools without a reviewed name have none. */
 export function activityToolName(name: unknown): string | undefined {
   return typeof name === "string" ? toolPresentation[name]?.tool : undefined;
@@ -490,26 +486,6 @@ export function copyActivityFile(from: ProtectedActivity, to: ProtectedActivity)
   return to;
 }
 
-export function activityDetailForClient(
-  detail: ProtectedActivityDetail | undefined,
-  fileNames: boolean,
-  connectorFailures: boolean,
-) {
-  const hideFile = !fileNames && detail?.file !== undefined;
-  const hideFailure = !connectorFailures && detail?.failure === "unavailable";
-  if (!hideFile && !hideFailure) {
-    return detail;
-  }
-  const rest = { ...detail };
-  if (hideFile) {
-    delete rest.file;
-  }
-  if (hideFailure) {
-    delete rest.failure;
-  }
-  return Object.keys(rest).length ? rest : undefined;
-}
-
 export function activityFileId(activity: ProtectedActivity) {
   return activity.detail?.file === undefined ? undefined : activityFileIds.get(activity);
 }
@@ -528,14 +504,6 @@ export function withoutOwnerActivityDetails(activity: ProtectedActivity) {
   delete activity.finishedAt;
   delete activity.detail;
 }
-
-/** Clients that did not negotiate details keep the earlier activity shape. */
-export function withoutActivityDetails(activity: ProtectedActivity) {
-  delete activity.tool;
-  withoutOwnerActivityDetails(activity);
-}
-
-export const activityTimingCapability = "activity-timing-v1";
 
 /**
  * Times each tool call of one run, from its start event to its result event. Create one per run:

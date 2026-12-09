@@ -1,15 +1,6 @@
-// The candidate proof lane's HTTP client. It follows the protected Alcove contract: capability
-// headers, and If-Match with the current version on every delete. candidate-proof-lane-client.test.ts
-// runs it against the real route handlers.
-export const candidateLaneCapabilities = [
-  "activity-details-v1",
-  "activity-timing-v1",
-  "automation-conversations-v1",
-  "automation-delete-run-chats-v1",
-  "automation-results-v1",
-  "automation-runs-v1",
-  "side-chats-v1",
-].join(",");
+// The candidate proof lane's HTTP client. It follows the protected Alcove contract, including
+// If-Match with the current version on every delete. candidate-proof-lane-client.test.ts runs it
+// against the real route handlers.
 
 /** @param {{ base: string; origin: string; token: string; fetch?: typeof fetch }} options */
 export function createCandidateLaneClient({ base, origin, token, fetch: fetchImpl = fetch }) {
@@ -20,7 +11,6 @@ export function createCandidateLaneClient({ base, origin, token, fetch: fetchImp
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${token}`);
     headers.set("Origin", origin);
-    headers.set("X-Alcove-Capabilities", candidateLaneCapabilities);
     if (profile) {
       headers.set("X-Grogu-Profile", profile);
     }

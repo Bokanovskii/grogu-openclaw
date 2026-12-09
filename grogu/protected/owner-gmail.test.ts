@@ -5,11 +5,8 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import {
   isProtectedPersonalConnectionsStatusV2,
-  PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
-  PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
-  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   ProtectedOwnerGmailDisconnectSchema,
   ProtectedOwnerGmailSignInSchema,
 } from "@openclaw/gateway-protocol/protected";
@@ -390,12 +387,6 @@ async function exerciseOwnerGmail(
     );
   });
   const url = await listen(server);
-  const capabilities = [
-    "profile-v1",
-    PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
-    PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
-    PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
-  ].join(", ");
   const send = (
     endpoint: string,
     method = "GET",
@@ -407,7 +398,6 @@ async function exerciseOwnerGmail(
       redirect: "manual",
       headers: {
         "x-grogu-profile": profileId,
-        "x-alcove-capabilities": capabilities,
         ...(method === "GET" ? {} : { origin }),
         ...(body ? { "content-type": "application/json" } : {}),
         ...headers,
@@ -447,7 +437,6 @@ async function exerciseOwnerGmail(
     `${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}?state=${authorization.searchParams.get("state")}&code=synthetic-code`;
   const browser = {
     "sec-fetch-site": "cross-site",
-    "x-alcove-capabilities": "",
     "x-grogu-profile": "",
   };
   const start = async () => {
@@ -503,7 +492,6 @@ async function exerciseOwnerGmail(
     assert.equal(received.ownerGmailConnection, advertised ? true : undefined);
     capture[name] = {
       status: response.status,
-      vary: response.headers.get("vary"),
       capabilities: {
         ownerGmailConnection: received.ownerGmailConnection,
         foregroundGmailSearch: received.foregroundGmailSearch,

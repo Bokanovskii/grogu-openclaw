@@ -546,7 +546,6 @@ export async function createSharingFixture(
       headers?: Record<string, string>;
       signal?: AbortSignal;
     } = {},
-    capabilities = "sharing-v1",
   ) =>
     app.fetch(
       new Request(`${origin}/api/protected/v1${pathname}`, {
@@ -555,7 +554,6 @@ export async function createSharingFixture(
         headers: {
           origin,
           "x-test-subject": subjects[member],
-          ...(capabilities ? { "X-Alcove-Capabilities": capabilities } : {}),
           ...(profiles.has(member) ? { "x-grogu-profile": profiles.get(member)! } : {}),
           ...(init.body ? { "content-type": "application/json" } : {}),
           ...init.headers,
@@ -569,13 +567,11 @@ export async function createSharingFixture(
   };
   const errorCode = async (response: Response) => (await response.json()).error.code;
 
-  const legacyMe = await ok(await call("owner", "/me", {}, ""));
-  assert.equal("sharing" in legacyMe.capabilities, false);
   for (const member of Object.keys(subjects) as Member[]) {
     if (member === deferredMember) {
       continue;
     }
-    const me = await ok(await call(member, "/me", {}, "profile-v1, agents-v1, sharing-v1"));
+    const me = await ok(await call(member, "/me"));
     assert.ok(Value.Check(ProtectedMeSchema, me));
     assert.equal(me.capabilities.sharing, member !== "development");
     profiles.set(member, me.user.id);
@@ -712,7 +708,7 @@ export async function createSharingFixture(
         subject: subjects[member],
       });
       allowed.add(subjects[member]);
-      const me = await ok(await call(member, route, {}, "profile-v1"));
+      const me = await ok(await call(member, route));
       profiles.set(member, me.user.id);
     },
     stop: () => app.shutdown(),

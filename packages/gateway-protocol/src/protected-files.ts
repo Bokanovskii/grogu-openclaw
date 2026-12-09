@@ -2,8 +2,6 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { id, node } from "./protected-fields.js";
 
-export const PROTECTED_FILES_CAPABILITY = "files-v1";
-export const PROTECTED_ARTIFACT_RETENTION_CAPABILITY = "artifacts-retention-v1";
 export const ProtectedArtifactIdSchema = Type.String({
   pattern: "^artifact-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
 });

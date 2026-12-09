@@ -2,8 +2,6 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { id, node } from "./protected-fields.js";
 
-export const PROTECTED_ACCESS_INVITES_CAPABILITY = "access-invites-v1";
-
 const inviteSecret = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
 const timestamp = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 

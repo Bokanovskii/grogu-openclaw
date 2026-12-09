@@ -178,7 +178,7 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
       const agent = entries.get(agentId);
       return agent?.selectable ? agent : undefined;
     },
-    /** Exact legacy projection for clients without the agents-v1 capability. */
+    /** Compact projection for the automation catalog and maintenance tooling. */
     list(): ProtectedAgent[] {
       return selectable.map(({ id, name, description }) => ({
         id,

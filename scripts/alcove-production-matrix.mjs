@@ -156,8 +156,6 @@ async function main() {
     "CF-Access-Client-Secret": client_secret,
     "X-Grogu-Test-Client-Id": client_id,
     "X-Grogu-Test-Client-Secret": client_secret,
-    "X-Alcove-Capabilities":
-      "profile-v1,model-accounts-server-v1,model-account-delegation-v1,activity-details-v1,reasoning-summary-v1,side-chats-v1,files-v1,artifacts-retention-v1,chat-attachments-v1",
   };
   const health = await alcoveProofFetch(`${origin}/healthz`, {
     redirect: "manual",

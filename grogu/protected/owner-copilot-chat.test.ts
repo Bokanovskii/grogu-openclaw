@@ -12,12 +12,6 @@ import type {
   ProtectedTurnDiagnostics,
 } from "@openclaw/gateway-protocol/protected";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
-import {
-  PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
-  PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
-  PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
-  PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
-} from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
@@ -159,8 +153,7 @@ async function prepareNativeTurns(
     );
   }
   const readAccountStatus = async (headers?: Record<string, string>) =>
-    (await ok(await call("admin", "/model-accounts", { headers }, "model-accounts-server-v1")))
-      .accounts[0].status;
+    (await ok(await call("admin", "/model-accounts", { headers }))).accounts[0].status;
   assert.equal(await readAccountStatus(), "ready");
   assert.equal(
     await readAccountStatus({
@@ -1621,44 +1614,32 @@ async function prepareNativeTurns(
     }),
   });
   return async function exercise() {
-    const setupCaps = "chat-warm-v1,first-turn-v1,automations-chat-v1";
     if (warmOnly) {
-      const warmCaps = `${setupCaps},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},model-context-v1,automation-conversations-v1,side-chats-v1`;
       assert.equal(
         warmedTargets.length,
         0,
         "The disabled startup warm path must not prime this fixture.",
       );
-      await ok(await call("admin", "/me", {}, warmCaps));
+      await ok(await call("admin", "/me", {}));
       await firstPreparedOpen.promise;
       const freshId = randomUUID();
       await ok(
-        await call(
-          "admin",
-          "/chat-warm",
-          {
-            method: "POST",
-            body: { provider: "github-copilot", model: copilotModel, draftRequestId: freshId },
-          },
-          warmCaps,
-        ),
+        await call("admin", "/chat-warm", {
+          method: "POST",
+          body: { provider: "github-copilot", model: copilotModel, draftRequestId: freshId },
+        }),
         204,
       );
-      const fresh = await call(
-        "admin",
-        "/first-turns",
-        {
-          method: "POST",
-          body: {
-            provider: "github-copilot",
-            model: copilotModel,
-            account: "server",
-            text: "Check warm settings: fresh.",
-            requestId: freshId,
-          },
+      const fresh = await call("admin", "/first-turns", {
+        method: "POST",
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          text: "Check warm settings: fresh.",
+          requestId: freshId,
         },
-        warmCaps,
-      );
+      });
       const freshStream = await fresh.text();
       assert.ifError(failure);
       assert.equal(fresh.status, 200, freshStream);
@@ -1669,22 +1650,18 @@ async function prepareNativeTurns(
       const chatId = warmedTargets.at(-1);
       assert.ok(chatId);
       await ok(
-        await call(
-          "admin",
-          "/account/model-defaults",
-          { method: "PUT", body: { chat: { provider: "github-copilot", id: copilotModel } } },
-          `${warmCaps},model-defaults-v1`,
-        ),
+        await call("admin", "/account/model-defaults", {
+          method: "PUT",
+          body: { chat: { provider: "github-copilot", id: copilotModel } },
+        }),
       );
-      await ok(await call("admin", `/chats/${chatId}`, {}, warmCaps));
+      await ok(await call("admin", `/chats/${chatId}`, {}));
       await firstPreparedRestore.promise;
       const { chat: side } = await ok(
-        await call(
-          "admin",
-          `/chats/${chatId}/side`,
-          { method: "POST", body: { requestId: randomUUID() } },
-          "side-chats-v1",
-        ),
+        await call("admin", `/chats/${chatId}/side`, {
+          method: "POST",
+          body: { requestId: randomUUID() },
+        }),
         201,
       );
       for (const { label, chatId: turnChatId, selectedModel, thinking, contextSize } of [
@@ -1701,33 +1678,23 @@ async function prepareNativeTurns(
         contextSize?: number;
       }[]) {
         const requestId = randomUUID();
-        const warmed = await call(
-          "admin",
-          "/chat-warm",
-          {
-            method: "POST",
-            body: { provider: "github-copilot", model: copilotModel, chatId: turnChatId },
-          },
-          warmCaps,
-        );
+        const warmed = await call("admin", "/chat-warm", {
+          method: "POST",
+          body: { provider: "github-copilot", model: copilotModel, chatId: turnChatId },
+        });
         assert.equal(warmed.status, 204, await warmed.text());
-        const response = await call(
-          "admin",
-          `/chats/${turnChatId}/turns`,
-          {
-            method: "POST",
-            body: {
-              provider: "github-copilot",
-              model: selectedModel,
-              account: "server",
-              requestId,
-              text: `Check warm settings: ${label}.`,
-              ...(thinking && { thinking }),
-              ...(contextSize && { contextSize }),
-            },
+        const response = await call("admin", `/chats/${turnChatId}/turns`, {
+          method: "POST",
+          body: {
+            provider: "github-copilot",
+            model: selectedModel,
+            account: "server",
+            requestId,
+            text: `Check warm settings: ${label}.`,
+            ...(thinking && { thinking }),
+            ...(contextSize && { contextSize }),
           },
-          warmCaps,
-        );
+        });
         const stream = await response.text();
         assert.equal(failure, undefined, `${label} Send failed: ${String(failure)}`);
         assert.equal(response.status, 200, stream);
@@ -1750,42 +1717,31 @@ async function prepareNativeTurns(
         "x-alcove-native-sdk-timing": "1",
       };
       const { models: traceModels } = await ok(
-        await call(
-          "admin",
-          "/providers/github-copilot/models",
-          { method: "POST", headers: traceHeaders, body: { account: "server" } },
-          warmCaps,
-        ),
+        await call("admin", "/providers/github-copilot/models", {
+          method: "POST",
+          headers: traceHeaders,
+          body: { account: "server" },
+        }),
       );
       assert.ok(traceModels.some(({ id }: { id: string }) => id === copilotModel));
       const traceId = randomUUID();
-      const traceWarm = await call(
-        "admin",
-        "/chat-warm",
-        {
-          method: "POST",
-          headers: traceHeaders,
-          body: { provider: "github-copilot", model: copilotModel, draftRequestId: traceId },
-        },
-        warmCaps,
-      );
+      const traceWarm = await call("admin", "/chat-warm", {
+        method: "POST",
+        headers: traceHeaders,
+        body: { provider: "github-copilot", model: copilotModel, draftRequestId: traceId },
+      });
       assert.equal(traceWarm.status, 204, await traceWarm.text());
-      const traced = await call(
-        "admin",
-        "/first-turns",
-        {
-          method: "POST",
-          headers: traceHeaders,
-          body: {
-            provider: "github-copilot",
-            model: copilotModel,
-            account: "server",
-            requestId: traceId,
-            text: "Check warm settings: traced.",
-          },
+      const traced = await call("admin", "/first-turns", {
+        method: "POST",
+        headers: traceHeaders,
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          requestId: traceId,
+          text: "Check warm settings: traced.",
         },
-        warmCaps,
-      );
+      });
       const traceStream = await traced.text();
       assert.ifError(failure);
       assert.equal(traced.status, 200, traceStream);
@@ -1800,7 +1756,7 @@ async function prepareNativeTurns(
         200,
       );
       const { chatId: mainId } = await ok(
-        await call("admin", "/conversations/main", { headers: traceHeaders }, warmCaps),
+        await call("admin", "/conversations/main", { headers: traceHeaders }),
       );
       for (const [label, tracedTarget] of [
         ["traced resume", tracedChatId],
@@ -1808,34 +1764,24 @@ async function prepareNativeTurns(
       ] as const) {
         const requestId = randomUUID();
         await ok(
-          await call(
-            "admin",
-            "/chat-warm",
-            {
-              method: "POST",
-              headers: traceHeaders,
-              body: { provider: "github-copilot", model: copilotModel, chatId: tracedTarget },
-            },
-            warmCaps,
-          ),
-          204,
-        );
-        const response = await call(
-          "admin",
-          `/chats/${tracedTarget}/turns`,
-          {
+          await call("admin", "/chat-warm", {
             method: "POST",
             headers: traceHeaders,
-            body: {
-              provider: "github-copilot",
-              model: copilotModel,
-              account: "server",
-              requestId,
-              text: `Check warm settings: ${label}.`,
-            },
-          },
-          warmCaps,
+            body: { provider: "github-copilot", model: copilotModel, chatId: tracedTarget },
+          }),
+          204,
         );
+        const response = await call("admin", `/chats/${tracedTarget}/turns`, {
+          method: "POST",
+          headers: traceHeaders,
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            account: "server",
+            requestId,
+            text: `Check warm settings: ${label}.`,
+          },
+        });
         const stream = await response.text();
         assert.equal(failure, undefined, `${label} Send failed: ${String(failure)}`);
         assert.equal(response.status, 200, stream);
@@ -1851,42 +1797,30 @@ async function prepareNativeTurns(
       "x-grogu-profile": fixture.id("development"),
     };
     const { id: recentMessagesId } = await ok(
-      await call(
-        "admin",
-        "/personal-connections/recent-messages",
-        {
-          method: "POST",
-          body: { sinceTs: 1_789_996_400, beforeTs: 1_790_000_000, limit: 1 },
-          headers: ownerTestHeaders,
-        },
-        "foreground-recent-messages-v1",
-      ),
+      await call("admin", "/personal-connections/recent-messages", {
+        method: "POST",
+        body: { sinceTs: 1_789_996_400, beforeTs: 1_790_000_000, limit: 1 },
+        headers: ownerTestHeaders,
+      }),
       201,
     );
     await ok(
-      await call(
-        "admin",
-        `/personal-connections/recent-messages/${recentMessagesId}`,
-        { method: "DELETE", headers: ownerTestHeaders },
-        "foreground-recent-messages-v1",
-      ),
+      await call("admin", `/personal-connections/recent-messages/${recentMessagesId}`, {
+        method: "DELETE",
+        headers: ownerTestHeaders,
+      }),
       204,
     );
-    const invalidZone = await call(
-      "admin",
-      "/first-turns",
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: "First synthetic question.",
-          requestId: randomUUID(),
-          timeZone: "Nowhere/Unknown",
-        },
+    const invalidZone = await call("admin", "/first-turns", {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "First synthetic question.",
+        requestId: randomUUID(),
+        timeZone: "Nowhere/Unknown",
       },
-      "first-turn-v1",
-    );
+    });
     assert.equal(invalidZone.status, 400);
     assert.equal(await fixture.errorCode(invalidZone), "invalid_time_zone");
     let timedChatId: string | undefined;
@@ -1898,24 +1832,17 @@ async function prepareNativeTurns(
         expectPreparedProposalModels = true;
       }
       const lookupsBeforeSend = catalogLookups;
-      const response = await call(
-        "admin",
-        first ? "/first-turns" : `/chats/${timedChatId}/turns`,
-        {
-          method: "POST",
-          body: {
-            provider: model.provider,
-            model: model.id,
-            text,
-            ...(first ? { timeZone: "Pacific/Auckland" } : {}),
-            thinking: "low",
-            requestId: randomUUID(),
-          },
+      const response = await call("admin", first ? "/first-turns" : `/chats/${timedChatId}/turns`, {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text,
+          ...(first ? { timeZone: "Pacific/Auckland" } : {}),
+          thinking: "low",
+          requestId: randomUUID(),
         },
-        first
-          ? "activity-details-v1,activity-timing-v1,first-turn-v1"
-          : "activity-details-v1,activity-timing-v1",
-      );
+      });
       assert.equal(response.status, 200);
       const events = (await response.text())
         .trim()
@@ -1974,14 +1901,7 @@ async function prepareNativeTurns(
     assert.equal(messagesReads, 1);
     assert.equal(interactiveCalendarRead, true);
     assert.equal(calendarReads, 1);
-    const withOrder = await ok(
-      await call(
-        "admin",
-        `/chats/${chat.id}`,
-        {},
-        "activity-details-v1,activity-reasoning-order-v1,activity-timing-v1",
-      ),
-    );
+    const withOrder = await ok(await call("admin", `/chats/${chat.id}`, {}));
     const orderedReply: ProtectedMessage | undefined = withOrder.chat.messages.find(
       (message: ProtectedMessage) => message.role === "assistant" && message.activityOrder,
     );
@@ -1994,8 +1914,6 @@ async function prepareNativeTurns(
     const fetchActivity = orderedReply?.activity?.find(({ id }) => id === "synthetic-fetch");
     assert.deepEqual(fetchActivity?.detail, { target: "example.test", httpStatus: 403 });
     assert.ok(Number.isInteger(fetchActivity?.durationMs));
-    const oldClient = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
-    assert.ok(oldClient.chat.messages.every((message: ProtectedMessage) => !message.activityOrder));
     assert.equal(prompts.length, 2);
     assert.equal(prompts[0], "First synthetic question.");
     assert.equal(prompts[1], "What was the first question?");
@@ -2035,10 +1953,7 @@ async function prepareNativeTurns(
     }
     assert.match(prompts[2]!, /Current question:/u);
     assert.doesNotMatch(prompts[2]!, /x{100}/u);
-    const fallbackCapabilities = `${PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
-    const result = await ok(
-      await call("admin", `/chats/${chat.id}`, {}, `activity-details-v1,${fallbackCapabilities}`),
-    );
+    const result = await ok(await call("admin", `/chats/${chat.id}`, {}));
     const replies = result.chat.messages.filter(
       ({ role }: { role: string }) => role === "assistant",
     );
@@ -2088,30 +2003,18 @@ async function prepareNativeTurns(
       JSON.stringify({ evidence, reportedActivity }),
       /example\.com|protectedBrowserFailure/u,
     );
-    const previousNormal = await ok(
-      await call("admin", `/chats/${chat.id}`, {}, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY),
-    );
-    assert.deepEqual(previousNormal.chat.messages.at(-1).answeringModel, {
-      provider: model.provider,
-      id: model.id,
-    });
     const { chat: scriptChat } = await ok(
       await call("admin", "/chats", { method: "POST", body: {} }),
     );
-    const scriptRun = await call(
-      "admin",
-      `/chats/${scriptChat.id}/turns`,
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: "Synthetic script question.",
-          requestId: randomUUID(),
-        },
+    const scriptRun = await call("admin", `/chats/${scriptChat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "Synthetic script question.",
+        requestId: randomUUID(),
       },
-      "activity-details-v1,member-scripts-v1",
-    );
+    });
     assert.equal(scriptRun.status, 200);
     const scriptEvents = (await scriptRun.text())
       .trim()
@@ -2137,9 +2040,7 @@ async function prepareNativeTurns(
       )?.script,
       writeFailure,
     );
-    const savedScript = await ok(
-      await call("admin", `/chats/${scriptChat.id}`, {}, "activity-details-v1,member-scripts-v1"),
-    );
+    const savedScript = await ok(await call("admin", `/chats/${scriptChat.id}`, {}));
     assert.deepEqual(
       savedScript.chat.messages
         .flatMap((message: ProtectedMessage) => message.activity ?? [])
@@ -2157,12 +2058,7 @@ async function prepareNativeTurns(
     const { share } = await ok(await call("admin", `/chats/${chat.id}/share`, { method: "POST" }));
     await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
     const shared = await ok(
-      await call(
-        "recipient",
-        `/shared/chats/${fixture.id("admin")}/${chat.id}`,
-        {},
-        "sharing-v1,activity-details-v1",
-      ),
+      await call("recipient", `/shared/chats/${fixture.id("admin")}/${chat.id}`, {}),
     );
     assert.doesNotMatch(JSON.stringify(shared), /Log in button|example\.com|Navigation timed out/u);
     assert.match(JSON.stringify(shared), /"label":"browser_click"/u);
@@ -2185,31 +2081,21 @@ async function prepareNativeTurns(
       ["Compare authoring tools.", "automation"],
     ] as const) {
       const requestId = randomUUID();
-      const warming = await call(
-        "recipient",
-        "/chat-warm",
-        {
-          method: "POST",
-          body: { provider: model.provider, model: model.id, draftRequestId: requestId },
-        },
-        setupCaps,
-      );
+      const warming = await call("recipient", "/chat-warm", {
+        method: "POST",
+        body: { provider: model.provider, model: model.id, draftRequestId: requestId },
+      });
       assert.equal(warming.status, 204, await warming.text());
-      const response = await call(
-        "recipient",
-        "/first-turns",
-        {
-          method: "POST",
-          body: {
-            provider: model.provider,
-            model: model.id,
-            text,
-            requestId,
-            ...(setup && { setup }),
-          },
+      const response = await call("recipient", "/first-turns", {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text,
+          requestId,
+          ...(setup && { setup }),
         },
-        setupCaps,
-      );
+      });
       const stream = await response.text();
       assert.ifError(failure);
       assert.equal(response.status, 200, stream);
@@ -2258,20 +2144,15 @@ async function prepareNativeTurns(
           [],
           "Proposing must not save an automation.",
         );
-        const followup = await call(
-          "recipient",
-          `/chats/${chatId}/turns`,
-          {
-            method: "POST",
-            body: {
-              provider: model.provider,
-              model: model.id,
-              text: reviseSetup,
-              requestId: randomUUID(),
-            },
+        const followup = await call("recipient", `/chats/${chatId}/turns`, {
+          method: "POST",
+          body: {
+            provider: model.provider,
+            model: model.id,
+            text: reviseSetup,
+            requestId: randomUUID(),
           },
-          setupCaps,
-        );
+        });
         const revisionEvents = (await followup.text())
           .trim()
           .split("\n")
@@ -2286,27 +2167,22 @@ async function prepareNativeTurns(
           schedule: { ...receipt.draft.schedule, expr: "0 9 * * *" },
         });
         const { automation } = await ok(
-          await call("recipient", "/automations", { method: "POST", body: revised }, setupCaps),
+          await call("recipient", "/automations", { method: "POST", body: revised }),
           201,
         );
         const saved = await ok(await call("recipient", `/automations/${automation.id}`));
         assert.equal(saved.automation.enabled, false);
         assert.deepEqual(saved.automation.schedule, revised.schedule);
         savedSetup = saved.automation;
-        const editResponse = await call(
-          "recipient",
-          `/chats/${chatId}/turns`,
-          {
-            method: "POST",
-            body: {
-              provider: model.provider,
-              model: model.id,
-              text: editSavedSetup,
-              requestId: randomUUID(),
-            },
+        const editResponse = await call("recipient", `/chats/${chatId}/turns`, {
+          method: "POST",
+          body: {
+            provider: model.provider,
+            model: model.id,
+            text: editSavedSetup,
+            requestId: randomUUID(),
           },
-          setupCaps,
-        );
+        });
         const editCards = (await editResponse.text())
           .trim()
           .split("\n")
@@ -2330,21 +2206,15 @@ async function prepareNativeTurns(
     assert.ok(!ordinaryFrame.tools.includes("automation_draft_save"));
     assert.deepEqual(setupFrames.get("Compare authoring tools."), ordinaryFrame);
 
-    const delegatedCaps = `${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY},${PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY}`;
     const { grant } = await ok(
-      await call(
-        "admin",
-        "/model-accounts/grants",
-        {
-          method: "POST",
-          body: {
-            recipientPersonId: fixture.id("recipient"),
-            provider: "github-copilot",
-            modelId: copilotModel,
-          },
+      await call("admin", "/model-accounts/grants", {
+        method: "POST",
+        body: {
+          recipientPersonId: fixture.id("recipient"),
+          provider: "github-copilot",
+          modelId: copilotModel,
         },
-        delegatedCaps,
-      ),
+      }),
     );
     const limitPath = `/model-accounts/grants/${grant.id}/limits`;
     const groupedPath = "/model-accounts/grants?groupBy=recipient";
@@ -2366,18 +2236,10 @@ async function prepareNativeTurns(
       body: limits,
     });
     const limits = { uncachedInput24h: null, output24h: 10 };
-    assert.equal(
-      (await call("recipient", limitPath, limitRequest(limits), delegatedCaps)).status,
-      403,
-    );
-    assert.equal((await call("recipient", groupedPath, {}, delegatedCaps)).status, 403);
+    assert.equal((await call("recipient", limitPath, limitRequest(limits))).status, 403);
+    assert.equal((await call("recipient", groupedPath, {})).status, 403);
     await ok(
-      await call(
-        "admin",
-        limitPath,
-        limitRequest({ uncachedInput24h: 1, output24h: null }),
-        delegatedCaps,
-      ),
+      await call("admin", limitPath, limitRequest({ uncachedInput24h: 1, output24h: null })),
     );
     const copilotTurn = (
       memberName: "admin" | "recipient",
@@ -2385,23 +2247,18 @@ async function prepareNativeTurns(
       accountGrantId?: string,
       thinking?: "medium",
     ) =>
-      call(
-        memberName,
-        `/chats/${chatId}/turns`,
-        {
-          method: "POST",
-          body: {
-            provider: "github-copilot",
-            model: copilotModel,
-            text: thinking ? twoCallPrompt : "Synthetic quota question.",
-            requestId: randomUUID(),
-            account: "server",
-            ...(thinking && { thinking }),
-            ...(accountGrantId && { accountGrantId }),
-          },
+      call(memberName, `/chats/${chatId}/turns`, {
+        method: "POST",
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          text: thinking ? twoCallPrompt : "Synthetic quota question.",
+          requestId: randomUUID(),
+          account: "server",
+          ...(thinking && { thinking }),
+          ...(accountGrantId && { accountGrantId }),
         },
-        delegatedCaps,
-      );
+      });
     const forecast = await copilotTurn("recipient", member.chat.id, grant.id);
     assert.equal(forecast.status, 200);
     const forecastEvents = (await forecast.text())
@@ -2422,11 +2279,9 @@ async function prepareNativeTurns(
     });
     assert.equal(copilotOpens, 0, "forecast rejection does not open the native worker");
     failure = undefined;
-    await ok(
-      await call("admin", limitPath, limitRequest({ ...limits, output24h: 20 }), delegatedCaps),
-    );
+    await ok(await call("admin", limitPath, limitRequest({ ...limits, output24h: 20 })));
     onCopilotTurn = async () => {
-      await ok(await call("admin", limitPath, limitRequest(limits), delegatedCaps));
+      await ok(await call("admin", limitPath, limitRequest(limits)));
     };
     assert.match(
       await (await copilotTurn("recipient", member.chat.id, grant.id)).text(),
@@ -2463,20 +2318,15 @@ async function prepareNativeTurns(
       await call("recipient", "/chats", { method: "POST", body: {} }),
     );
     const fallbackPath = `/chats/${fallbackChat.id}`;
-    const emptySparkyTurn = await call(
-      "recipient",
-      "/first-turns",
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: emptySparkyPrompt,
-          requestId: randomUUID(),
-        },
+    const emptySparkyTurn = await call("recipient", "/first-turns", {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: emptySparkyPrompt,
+        requestId: randomUUID(),
       },
-      `${fallbackCapabilities},first-turn-v1`,
-    );
+    });
     const emptySparkyTrace = (await emptySparkyTurn.text())
       .trim()
       .split("\n")
@@ -2503,20 +2353,15 @@ async function prepareNativeTurns(
       recoveredEmptySparky.messages.filter(({ role }: { role: string }) => role === "user").length,
       1,
     );
-    const recoveredAfterTools = await call(
-      "admin",
-      `/chats/${chat.id}/turns`,
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: settledSparkyPrompt,
-          requestId: randomUUID(),
-        },
+    const recoveredAfterTools = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: settledSparkyPrompt,
+        requestId: randomUUID(),
       },
-      fallbackCapabilities,
-    );
+    });
     const settledTrace = (await recoveredAfterTools.text())
       .trim()
       .split("\n")
@@ -2540,22 +2385,16 @@ async function prepareNativeTurns(
       recoveredWithTools.messages.slice(-2).map(({ text }: { text: string }) => text),
       [settledSparkyPrompt, finishedByLuna],
     );
-    assert.equal(recoveredWithTools.messages.at(-1)?.answeringModel?.id, copilotModel);
     assert.equal(settledToolResults, 1);
-    const fallbackTurn = await call(
-      "recipient",
-      `${fallbackPath}/turns`,
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: fallbackPrompt,
-          requestId: randomUUID(),
-        },
+    const fallbackTurn = await call("recipient", `${fallbackPath}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: fallbackPrompt,
+        requestId: randomUUID(),
       },
-      fallbackCapabilities,
-    );
+    });
     const fallbackTrace = await fallbackTurn.text();
     assert.ifError(failure);
     assert.match(fallbackTrace, /"type":"done"/u);
@@ -2578,20 +2417,15 @@ async function prepareNativeTurns(
         ["github-copilot", copilotModel, undefined],
       ],
     );
-    const timedOut = await call(
-      "recipient",
-      `${fallbackPath}/turns`,
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: sdkTimeoutPrompt,
-          requestId: randomUUID(),
-        },
+    const timedOut = await call("recipient", `${fallbackPath}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: sdkTimeoutPrompt,
+        requestId: randomUUID(),
       },
-      fallbackCapabilities,
-    );
+    });
     assert.equal(timedOut.status, 200, await timedOut.clone().text());
     const timeoutStream = await timedOut.text();
     assert.doesNotMatch(timeoutStream, /synthetic private argument/u);
@@ -2631,15 +2465,10 @@ async function prepareNativeTurns(
     assert.match(timeoutEvidence?.sdkErrorDiagnostic ?? "", /Tool-related SDK message withheld/u);
     assert.doesNotMatch(timeoutEvidence?.sdkErrorDiagnostic ?? "", /synthetic private argument/u);
     const catalog = await ok(
-      await call(
-        "recipient",
-        "/providers/github-copilot/models",
-        {
-          method: "POST",
-          body: { account: "server" },
-        },
-        delegatedCaps,
-      ),
+      await call("recipient", "/providers/github-copilot/models", {
+        method: "POST",
+        body: { account: "server" },
+      }),
     );
     assert.ok(
       catalog.models.some(
@@ -2655,7 +2484,7 @@ async function prepareNativeTurns(
           !choice.accountGrantId && choice.limitReached === undefined,
       ),
     );
-    const grouped = await ok(await call("admin", groupedPath, {}, delegatedCaps));
+    const grouped = await ok(await call("admin", groupedPath, {}));
     assert.deepEqual(grouped, {
       groups: [
         {
@@ -2665,59 +2494,43 @@ async function prepareNativeTurns(
       ],
     });
     await fixture.restart(connectors);
-    assert.deepEqual(await ok(await call("admin", groupedPath, {}, delegatedCaps)), grouped);
+    assert.deepEqual(await ok(await call("admin", groupedPath, {})), grouped);
     await ok(
-      await call(
-        "admin",
-        limitPath,
-        limitRequest({ uncachedInput24h: null, output24h: null }),
-        delegatedCaps,
-      ),
+      await call("admin", limitPath, limitRequest({ uncachedInput24h: null, output24h: null })),
     );
     assert.match(
       await (await copilotTurn("recipient", member.chat.id, grant.id)).text(),
       /Synthetic Copilot reply/u,
     );
 
-    const capabilities = "automation-runs-v1,automation-results-v1,automation-conversations-v1";
     const { automation } = await ok(
-      await call(
-        "admin",
-        "/automations",
-        {
-          method: "POST",
-          body: {
-            name: "Scheduled native Messages read",
-            instructions: "Request the synthetic Messages read.",
-            whenToNotify: "Never",
-            agentId: "grogu",
-            model: { provider: model.provider, id: model.id },
-            contextAccess: "member",
-            schedule: { kind: "every", everyMs: 3_600_000 },
-          },
+      await call("admin", "/automations", {
+        method: "POST",
+        body: {
+          name: "Scheduled native Messages read",
+          instructions: "Request the synthetic Messages read.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: model.provider, id: model.id },
+          contextAccess: "member",
+          schedule: { kind: "every", everyMs: 3_600_000 },
         },
-        capabilities,
-      ),
+      }),
       201,
     );
     const { automation: isolated } = await ok(
-      await call(
-        "admin",
-        "/automations",
-        {
-          method: "POST",
-          body: {
-            name: "Isolated native catalog proof",
-            instructions: "Reply with the isolated result.",
-            whenToNotify: "Never",
-            agentId: "grogu",
-            model: { provider: model.provider, id: model.id },
-            contextAccess: "isolated",
-            schedule: { kind: "every", everyMs: 3_600_000 },
-          },
+      await call("admin", "/automations", {
+        method: "POST",
+        body: {
+          name: "Isolated native catalog proof",
+          instructions: "Reply with the isolated result.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: model.provider, id: model.id },
+          contextAccess: "isolated",
+          schedule: { kind: "every", everyMs: 3_600_000 },
         },
-        capabilities,
-      ),
+      }),
       201,
     );
     const scheduled = new Map<string, Parameters<GatewayScheduler["schedule"]>[0]>();
@@ -2740,12 +2553,11 @@ async function prepareNativeTurns(
     );
     await fixture.app.startAutomations(() => {});
     await ok(
-      await call(
-        "admin",
-        `/automations/${automation.id}`,
-        { method: "PATCH", headers: { "if-match": automation.version }, body: { enabled: true } },
-        capabilities,
-      ),
+      await call("admin", `/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: { enabled: true },
+      }),
     );
     scheduleMessagesRead = true;
     const readsBeforeScheduledRun = messagesReads;
@@ -2758,10 +2570,10 @@ async function prepareNativeTurns(
     assert.equal(messagesReads, readsBeforeScheduledRun + 1);
     assert.ok(scheduledWorkspaceClosed);
     const { runs: researchRuns } = await ok(
-      await call("admin", `/automations/${automation.id}/run-history`, {}, capabilities),
+      await call("admin", `/automations/${automation.id}/run-history`, {}),
     );
     const { chat: researchChat } = await ok(
-      await call("admin", `/chats/${researchRuns[0].runChatId}`, {}, "activity-details-v1"),
+      await call("admin", `/chats/${researchRuns[0].runChatId}`, {}),
     );
     const researchActivity = researchChat.messages
       .flatMap((message: { activity?: { id: string; status: string }[] }) => message.activity ?? [])
@@ -2770,27 +2582,21 @@ async function prepareNativeTurns(
 
     scheduleMessagesRead = false;
     await ok(
-      await call(
-        "admin",
-        `/automations/${isolated.id}`,
-        { method: "PATCH", headers: { "if-match": isolated.version }, body: { enabled: true } },
-        capabilities,
-      ),
+      await call("admin", `/automations/${isolated.id}`, {
+        method: "PATCH",
+        headers: { "if-match": isolated.version },
+        body: { enabled: true },
+      }),
     );
     const isolatedRun = scheduled.get(`protected-automation:${isolated.id}`);
     assert.ok(isolatedRun && "atMs" in isolatedRun);
     const beforeAutomationClaims = claimedJobs.size;
     assert.equal(
       (
-        await call(
-          "admin",
-          "/chat-warm",
-          {
-            method: "POST",
-            body: { provider: model.provider, model: model.id, chatId: chat.id },
-          },
-          setupCaps,
-        )
+        await call("admin", "/chat-warm", {
+          method: "POST",
+          body: { provider: model.provider, model: model.id, chatId: chat.id },
+        })
       ).status,
       204,
     );
@@ -2801,67 +2607,50 @@ async function prepareNativeTurns(
     assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
     const fallbackModel = { provider: "github-copilot", id: copilotModel };
     const { automation: beforeFallback } = await ok(
-      await call("admin", `/automations/${automation.id}`, {}, capabilities),
+      await call("admin", `/automations/${automation.id}`, {}),
     );
     await ok(
-      await call(
-        "admin",
-        `/automations/${automation.id}`,
-        {
-          method: "PATCH",
-          headers: { "if-match": beforeFallback.version },
-          body: { fallbackModel },
-        },
-        capabilities,
-      ),
+      await call("admin", `/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": beforeFallback.version },
+        body: { fallbackModel },
+      }),
     );
     const { automation: withFallback } = await ok(
-      await call("admin", `/automations/${automation.id}`, {}, capabilities),
+      await call("admin", `/automations/${automation.id}`, {}),
     );
     assert.deepEqual(withFallback.fallbackModel, fallbackModel);
-    const { automations: listed } = await ok(await call("admin", "/automations", {}, capabilities));
+    const { automations: listed } = await ok(await call("admin", "/automations", {}));
     assert.deepEqual(
       listed.find(({ id }: { id: string }) => id === automation.id)?.fallbackModel,
       fallbackModel,
     );
     const { chat: researchSide } = await ok(
-      await call(
-        "admin",
-        `/chats/${chat.id}/side`,
-        { method: "POST", body: { requestId: randomUUID() } },
-        "side-chats-v1",
-      ),
+      await call("admin", `/chats/${chat.id}/side`, {
+        method: "POST",
+        body: { requestId: randomUUID() },
+      }),
       201,
     );
     const sideRequestId = randomUUID();
     assert.equal(
       (
-        await call(
-          "admin",
-          "/chat-warm",
-          {
-            method: "POST",
-            body: { provider: model.provider, model: model.id, chatId: researchSide.id },
-          },
-          setupCaps,
-        )
+        await call("admin", "/chat-warm", {
+          method: "POST",
+          body: { provider: model.provider, model: model.id, chatId: researchSide.id },
+        })
       ).status,
       204,
     );
-    const sideTurn = await call(
-      "admin",
-      `/chats/${researchSide.id}/turns`,
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: "Add a research topic in this side chat.",
-          requestId: sideRequestId,
-        },
+    const sideTurn = await call("admin", `/chats/${researchSide.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "Add a research topic in this side chat.",
+        requestId: sideRequestId,
       },
-      "side-chats-v1",
-    );
+    });
     assert.equal(sideTurn.status, 200);
     const sideStream = await sideTurn.text();
     assert.ifError(failure);
@@ -2869,7 +2658,7 @@ async function prepareNativeTurns(
     assert.ok(claimedRequests.has(sideRequestId), "Side chat must claim its restored worker.");
     assert.ok(turnsOnClaimedJobs.has(sideRequestId), "Side chat must use the claimed job.");
     const { chat: savedSide }: ProtectedChatResponse = await ok(
-      await call("admin", `/chats/${researchSide.id}`, {}, "side-chats-v1"),
+      await call("admin", `/chats/${researchSide.id}`, {}),
     );
     const sideReply = savedSide.messages.findLast(
       ({ role, status }) => role === "assistant" && status === "complete",
@@ -2878,12 +2667,10 @@ async function prepareNativeTurns(
     const returnInput = { requestId: randomUUID(), messageIds: [sideReply.id] };
     const returnSide = async (): Promise<ProtectedReturnSideChatResponse> =>
       ok(
-        await call(
-          "admin",
-          `/chats/${researchSide.id}/side/return`,
-          { method: "POST", body: returnInput },
-          "side-chats-v1",
-        ),
+        await call("admin", `/chats/${researchSide.id}/side/return`, {
+          method: "POST",
+          body: returnInput,
+        }),
       );
     const returned = await returnSide();
     assert.equal(returned.parent.id, chat.id);
@@ -2891,7 +2678,7 @@ async function prepareNativeTurns(
     assert.equal(returned.message.text, sideReply.text.trim());
     assert.deepEqual(await returnSide(), returned);
     const { chat: savedParent }: ProtectedChatResponse = await ok(
-      await call("admin", `/chats/${chat.id}`, {}, "side-chats-v1"),
+      await call("admin", `/chats/${chat.id}`, {}),
     );
     assert.deepEqual(
       savedParent.messages.filter(({ sideNote }) => sideNote?.chatId === researchSide.id),
@@ -2901,15 +2688,14 @@ async function prepareNativeTurns(
       automationId,
       version: researchVersion,
       enabled: researchEnabled,
-    } = await ok(await call("admin", "/research", {}, capabilities));
+    } = await ok(await call("admin", "/research", {}));
     assert.equal(automationId, researchId);
     const patchResearch = (version: string, enabled: boolean) =>
-      call(
-        "admin",
-        `/automations/${researchId}`,
-        { method: "PATCH", headers: { "if-match": version }, body: { enabled } },
-        capabilities,
-      ).then(ok);
+      call("admin", `/automations/${researchId}`, {
+        method: "PATCH",
+        headers: { "if-match": version },
+        body: { enabled },
+      }).then(ok);
     const pausedVersion = researchEnabled
       ? (await patchResearch(researchVersion, false)).automation.version
       : researchVersion;
@@ -2919,9 +2705,7 @@ async function prepareNativeTurns(
     await researchRun.run();
     assert.ifError(failure);
     if (!sawManagedResearchTurn) {
-      const { runs } = await ok(
-        await call("admin", `/automations/${researchId}/run-history`, {}, capabilities),
-      );
+      const { runs } = await ok(await call("admin", `/automations/${researchId}/run-history`, {}));
       assert.fail(`Research did not reach the worker: ${JSON.stringify(runs)}`);
     }
     const dueCall = managedResearchCalls?.calls.find(({ operation }) => operation === "due");
@@ -2935,20 +2719,15 @@ async function prepareNativeTurns(
     const { chat: partialChat } = await ok(
       await call("admin", "/chats", { method: "POST", body: {} }),
     );
-    const partial = await call(
-      "admin",
-      `/chats/${partialChat.id}/turns`,
-      {
-        method: "POST",
-        body: {
-          provider: model.provider,
-          model: model.id,
-          text: partialFailurePrompt,
-          requestId: partialRunId,
-        },
+    const partial = await call("admin", `/chats/${partialChat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: partialFailurePrompt,
+        requestId: partialRunId,
       },
-      fallbackCapabilities,
-    );
+    });
     assert.equal(partial.status, 200);
     const partialBody = await partial.text();
     assert.equal(String(failure), "Error: Synthetic private transport detail.");
@@ -2986,14 +2765,7 @@ async function prepareNativeTurns(
       async revalidate() {},
     });
     assert.equal(
-      (
-        await call(
-          "admin",
-          `/model-accounts/grants/${grant.id}`,
-          { method: "DELETE" },
-          delegatedCaps,
-        )
-      ).status,
+      (await call("admin", `/model-accounts/grants/${grant.id}`, { method: "DELETE" })).status,
       204,
     );
     const revokedLuna = await copilotTurn("recipient", member.chat.id, grant.id);
@@ -3012,20 +2784,15 @@ async function prepareNativeTurns(
     assert.match(await delegatedSparky.text(), /Synthetic member reply/u);
     assert.ifError(failure);
     const restartedGrant = await ok(
-      await call(
-        "admin",
-        "/model-accounts/grants",
-        {
-          method: "POST",
-          body: {
-            recipientPersonId: fixture.id("recipient"),
-            provider: "github-copilot",
-            modelId: copilotModel,
-            regrantId: grant.id,
-          },
+      await call("admin", "/model-accounts/grants", {
+        method: "POST",
+        body: {
+          recipientPersonId: fixture.id("recipient"),
+          provider: "github-copilot",
+          modelId: copilotModel,
+          regrantId: grant.id,
         },
-        delegatedCaps,
-      ),
+      }),
     );
     assert.equal(restartedGrant.grant.id, grant.id);
   };

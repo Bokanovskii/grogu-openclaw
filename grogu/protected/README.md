@@ -147,7 +147,7 @@ Sparky can warm. Sparky defaults to the configured model if the client omits it.
 Native Sparky chats and automations use the member's own permitted server
 GitHub account or the default owner delegation. Extra Copilot models require
 an explicit grant. Sparky still handles inference. Public web search uses
-DuckDuckGo without a shared result cache. Isolated automations do not gain
+the SDK's GitHub MCP `web_search` with that GitHub account. Isolated automations do not gain
 access to member memory, Research topics, or personal connections. The
 managed Research job keeps its own topic access.
 If GitHub admission fails, Alcove reports the error and does not send the prompt.
@@ -158,8 +158,8 @@ keep one speculative workspace and SDK session per recently active member,
 as memory and disk permit. Compatible Copilot models share a spare for the
 same account and grant; Sparky spares remain bound to the model.
 It does not create a chat, send a provider turn, or start Playwright. Ordinary
-spares do not load a transcript. The spare checks the model catalog but does
-not wait for MCP discovery or tool initialization. Send binds the tools
+spares do not load a transcript. The spare checks the model catalog and prepares
+the SDK's GitHub MCP `web_search` catalog. Send binds the tools
 authorized for the current turn.
 
 After member admission, `/me` or opening an eligible chat can start an unbound
@@ -3723,7 +3723,7 @@ It is null when paused, when the scheduler is stopped, or while no wakeup is arm
 Omitted patch fields are retained; `doneWhen: null` clears
 that rule and `thinking: null` resets to the catalog default.
 
-Native chats and automations use the host's DuckDuckGo web search. They use
+Native chats and automations use the SDK's GitHub MCP `web_search`. They use
 `web_fetch` for known URLs and can open the native browser when needed. The
 protected service does not need a search API key and does not inherit search
 credentials from personal Grogu.

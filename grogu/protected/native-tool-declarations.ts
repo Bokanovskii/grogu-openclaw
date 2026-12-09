@@ -17,7 +17,6 @@ import { declareSessionsHistoryTool } from "../../src/agents/tools/sessions-hist
 import { declareSessionsListTool } from "../../src/agents/tools/sessions-list-tool.js";
 import { declareSessionsSearchTool } from "../../src/agents/tools/sessions-search-tool.js";
 import { declareSessionsSendTool } from "../../src/agents/tools/sessions-send-tool.js";
-import { createWebSearchTool } from "../../src/agents/tools/web-search.js";
 import { collectClawToolPolicyCandidates } from "../../src/claws/tool-policy-candidates.js";
 import { resolveControlUiSessionLinkBase } from "../../src/config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
@@ -49,7 +48,6 @@ export function declareProtectedNativeTools(policy: NativeToolPolicy) {
   const { config, agentId, sessionKey, sessionId, names } = policy;
   const embedded = isEmbeddedMode();
   const linkOptions = { sessionLinkBase: resolveControlUiSessionLinkBase(config) };
-  const webSearch = createWebSearchTool({ config });
   const coreDefinitions: PluginToolDeclaration[] = [
     installedSkillReadDefinition,
     declareSessionsListTool({ ...linkOptions, supportsActiveOnly: !embedded }),
@@ -61,7 +59,6 @@ export function declareProtectedNativeTools(policy: NativeToolPolicy) {
           ...Object.values(conversationToolDefinitions),
           declareSessionsSendTool(false, policy.canPostResult),
         ]),
-    ...(webSearch ? [webSearch] : []),
   ];
   const supportedCore = new Set(coreDefinitions.map((tool) => tool.name));
   if (

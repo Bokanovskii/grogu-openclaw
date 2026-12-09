@@ -551,8 +551,7 @@ class FramingTest(unittest.TestCase):
                     timing_mount = ("--tmpfs=/run/grogu-sdk-timing:rw,nosuid,nodev,noexec,"
                                     "size=4m,mode=0700,uid=10001,gid=10001")
                     self.assertEqual(timing_mount in args, op == "native.start")
-                    self.assertEqual("--env=COPILOT_ENABLE_BUILTIN_GITHUB_MCP=false" in args,
-                                     op == "native.start")
+                    self.assertFalse(any("COPILOT_ENABLE_BUILTIN_GITHUB_MCP" in arg for arg in args))
                     if expected == "elastic":
                         self.assertEqual(memory_max.read_text(), "max")
                         self.assertFalse(any(arg.startswith("--memory") for arg in args))

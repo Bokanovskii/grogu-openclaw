@@ -535,7 +535,7 @@ type TurnDiagnosticsIdentity = { profileId: string; runId: string };
 function turnDiagnosticsRow(db: DatabaseSync, input: TurnDiagnosticsIdentity) {
   return getNodeSqliteKysely<FeedbackDatabase>(db)
     .selectFrom("protected_feedback_runs")
-    .select(["chat_id", "diagnostics_json"])
+    .select(["chat_id", "diagnostics_json", "error_code"])
     .where("id", "=", input.runId)
     .where("profile_id", "=", input.profileId)
     .where(
@@ -582,6 +582,7 @@ export function readProtectedStoredTurnDiagnostics(
   return row
     ? {
         chatId: row.chat_id,
+        errorCode: row.error_code,
         diagnostics,
         attempts,
         entry: {
@@ -608,7 +609,7 @@ export function replaceProtectedStoredTurnDiagnostics(
     chatId: string;
     previous: ProtectedTurnDiagnostics | undefined;
     diagnostics: ProtectedTurnDiagnostics;
-    errorCode: string;
+    errorCode: string | undefined;
   },
 ) {
   const { profileId, runId, chatId, diagnostics, previous } = input;
@@ -634,10 +635,8 @@ export function replaceProtectedStoredTurnDiagnostics(
           .updateTable("protected_feedback_runs")
           .set({
             diagnostics_json: JSON.stringify(diagnostics),
-            ...(diagnostics.outcome === "failed" && {
-              status: "failed",
-              error_code: input.errorCode,
-            }),
+            ...(diagnostics.outcome === "failed" && { status: "failed" }),
+            ...(input.errorCode !== undefined && { error_code: input.errorCode }),
           })
           .where("id", "=", runId),
       );

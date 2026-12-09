@@ -545,8 +545,8 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedAutomationId?: string;
     /** Automation whose scheduled and manual runs share this protected chat. */
     protectedAutomationRunId?: string;
-    /** New native chat with no committed message or SDK journal yet. */
-    protectedSdkJournalPending?: true;
+    /** Empty native journal, either new or explicitly reset without importing the old mirror. */
+    protectedSdkJournalPending?: true | "main-alert-reset";
     /** Exact old generation awaiting physical retirement after offline Main reset. */
     protectedMainAlertJournalRetirement?: string;
     /** Committed SDK journal generation for this exact protected chat lifecycle. */

@@ -2991,6 +2991,8 @@ its `profileId`, `chatId`, `lifecycleRevision`, and `generation` in
 `{"apply":[...]}`. This permanently removes those journal turns, not their
 Main chat IDs, ledger posts, automations, topics, or sign-ins. If maintenance
 is interrupted, replay the same apply input while the listener is stopped.
+An obsolete SQLite transcript does not block an explicitly reset Main from
+starting a fresh native journal. The reset does not import or delete that copy.
 
 Main runs on the same native Copilot SDK path, native history, and shared tool
 list as every other owner chat. There is no owner-private Main route: turns,

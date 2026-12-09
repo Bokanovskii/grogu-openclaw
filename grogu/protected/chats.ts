@@ -1173,6 +1173,12 @@ export function createProtectedChats(options: {
     authority: ProtectedChatAuthority,
     entry: SessionEntry,
   ) => {
+    if (
+      entry.protectedSdkJournalPending === "main-alert-reset" &&
+      isExactProtectedMainChat(entry, authority.profileId)
+    ) {
+      return;
+    }
     const id = entry.sessionId;
     const { eventCount } = await readTranscriptStatsAsync({
       ...scope(authority, id),
@@ -3005,7 +3011,6 @@ export function createProtectedChats(options: {
             ) {
               throw conflict();
             }
-            await assertEmptyJournalSource(authority, entry);
             await authority.revalidate();
             let committed = false;
             await patchSessionEntryCore(
@@ -3020,7 +3025,7 @@ export function createProtectedChats(options: {
                 }
                 return {
                   protectedSdkJournal: undefined,
-                  protectedSdkJournalPending: true,
+                  protectedSdkJournalPending: "main-alert-reset",
                   protectedMainAlertJournalRetirement: generation,
                   protectedLatestTurn: undefined,
                   updatedAt: Math.max(Date.now(), current.updatedAt + 1),
@@ -3032,7 +3037,7 @@ export function createProtectedChats(options: {
                 onCommitted: (current) => {
                   committed =
                     current.protectedSdkJournal === undefined &&
-                    current.protectedSdkJournalPending === true;
+                    current.protectedSdkJournalPending === "main-alert-reset";
                 },
               },
             );

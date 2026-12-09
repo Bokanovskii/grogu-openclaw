@@ -5,6 +5,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -30,6 +31,14 @@ SOCKET_DIR = "/private/var/db/" + LABEL + "-socket"
 SOCKET = SOCKET_DIR + "/control.sock"
 LEGACY_SOCKET = "/private/var/db/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
+PROTECTED_HOME = "/Users/groguProtected"
+OWNER_XATTR = b"com.grogu.member-worker.vm-owner"
+CLEAN_STOP_XATTR = b"com.grogu.member-worker.clean-stop"
+FSCK_PATH = "/Library/PrivilegedHelperTools/" + LABEL + "-e2fsck"
+FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
+PAIRED_STAGE = ".paired-host"
+# A reviewed media transition must pin a predecessor that issues clean-stop receipts.
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = None
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
@@ -510,6 +519,176 @@ def verify_disk(fd, headroom=0):
             "The worker disk lost its fixed 8 GiB capacity or host space to back it.")
 
 
+def disk_xattr(fd, name):
+    native = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    get = native.fgetxattr
+    get.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t,
+                    ctypes.c_uint32, ctypes.c_int]
+    get.restype = ctypes.c_ssize_t
+    value = ctypes.create_string_buffer(160)
+    length = get(fd, name, value, len(value), 0, 0)
+    if length == -1:
+        error = ctypes.get_errno()
+        if error == errno.ENOATTR:
+            return None
+        raise OSError(error, "Cannot read the disk shutdown record.")
+    return value.raw[:length]
+
+
+def current_host_boot():
+    value = checked(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]).strip()
+    return str(uuid.UUID(value.decode("ascii"))).upper().encode("ascii")
+
+
+def disk_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+
+def confirm_clean_shutdown(fd, boot):
+    info = os.fstat(fd)
+    sec, ns = divmod(info.st_mtime_ns, 10**9)
+    fingerprint = f":{info.st_dev}:{info.st_ino}:{info.st_size}:{sec}:{ns}".encode("ascii")
+    require(disk_xattr(fd, OWNER_XATTR) is None
+            and disk_xattr(fd, CLEAN_STOP_XATTR) == boot + fingerprint,
+            "No clean guest shutdown receipt for this disk and host boot. Retain maintenance.")
+
+
+def check_stopped_filesystem(fd):
+    parent, name = os.path.split(FSCK_PATH)
+    with directory(parent) as directory_fd:
+        checker = open_file(directory_fd, name, ROOT, 0o500)
+        try:
+            require(digest(checker, 16 * 1024**2) == FSCK_SHA256,
+                    "The root-owned ext4 checker failed its source pin.")
+            # The executable path is inside ACL-free root custody. Only the disk
+            # descriptor is passed to the checker; it never reopens the disk path.
+            result = subprocess.run(
+                [FSCK_PATH, "-fn", f"/dev/fd/{fd}"], pass_fds=(fd,), timeout=180,
+                env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/empty",
+                     "LC_ALL": "C", "E2FSCK_CONFIG": "/dev/null"},
+                stdin=subprocess.DEVNULL, capture_output=True, check=False,
+            )
+            require(result.returncode == 0,
+                    f"Read-only ext4 check failed (exit {result.returncode}). Retain maintenance.")
+        finally:
+            os.close(checker)
+
+
+@contextlib.contextmanager
+def stopped_release_disk():
+    require(not loaded(), "Stop the worker safely before switching generations.")
+    with directory(BASE + "/state") as state:
+        inspect(state, ROOT, 0o750, True)
+        fd = open_file(state, "disk.img", IDENTITY, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            verify_disk(fd, MEDIA_METADATA_HEADROOM)
+            expected = disk_identity(os.fstat(fd))
+            boot = current_host_boot()
+            confirm_clean_shutdown(fd, boot)
+            check_stopped_filesystem(fd)
+            require(not loaded() and disk_identity(os.fstat(fd)) == expected
+                    and disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False))
+                    == expected, "The stopped worker or disk changed during the read-only check.")
+            confirm_clean_shutdown(fd, boot)
+            yield
+        finally:
+            os.close(fd)
+
+
+def protected_release_phase(*args):
+    return checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/usr/bin/env", "-i",
+                    "HOME=" + PROTECTED_HOME, "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+                    PROTECTED_HOME + "/runtime/node/bin/node", PROTECTED_HOME + "/entry/release.mjs",
+                    *args], timeout=180)
+
+
+def require_paired_maintenance():
+    with directory("/private/var/run/ai.grogu.protected.release") as release_lock:
+        require(stat.S_IMODE(os.fstat(release_lock).st_mode) == 0o700,
+                "Paired release requires the protected release lock.")
+    control = command(["/Library/PrivilegedHelperTools/ai.grogu.protected-control", "status", "runtime"])
+    require(control.returncode == 113
+            and not os.path.lexists(PROTECTED_HOME + "/config/runtime-control.sock"),
+            "Paired release requires the protected runtime to be stopped.")
+    entry = checked(["/usr/bin/curl", "-fsS", "--max-time", "10",
+                     "http://127.0.0.1:19789/api/protected/v1/service-status"])
+    require(json.loads(entry) == {"status": "maintenance"},
+            "Paired release requires entry maintenance.")
+
+
+def prepared_pair():
+    require_paired_maintenance()
+    generation = json.loads(checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT,
+                                     "/bin/cat", PROTECTED_HOME + "/releases/generation.json"]))
+    host, transport = generation["sourceCommit"], generation["transportSha256"]
+    require(generation["phase"] == "prepared" and re.fullmatch("[a-f0-9]{40}", host)
+            and re.fullmatch("[a-f0-9]{64}", transport),
+            "Paired release needs an exact prepared host generation.")
+    return host, transport
+
+
+def activate_paired_release():
+    def activate_host():
+        protected_release_phase("activate")
+
+    with stopped_release_disk():
+        replace_guest_media(activate_host=activate_host, pair=prepared_pair())
+
+
+def resume_paired_media():
+    previous, pins, _ = media_replacement_contract()
+    code = installer_source()
+    pin = hashlib.sha256(code).hexdigest()
+    installer = LABEL + "-install.py"
+    with stopped_release_disk(), directory(BASE) as base, directory(BASE + "/payload") as payload, \
+            directory("/Library/PrivilegedHelperTools") as helpers:
+        require_paired_maintenance()
+        require(worker_disabled(), "Paired recovery requires a stopped, disabled worker.")
+        host, archive, staged_installer = read_small(base, PAIRED_STAGE, 0o600).decode("ascii").split()
+        require(re.fullmatch("[a-f0-9]{40}", host) and re.fullmatch("[a-f0-9]{64}", archive)
+                and staged_installer == pin, "Retained paired release pins differ.")
+        installed = plistlib.loads(read_small(base, "receipt.plist", 0o600))
+        require(installed["contract"] == CONTRACT and installed["pins"] in (previous, pins),
+                "Installed receipt is neither reviewed guest generation.")
+        verify_identities(installed)
+        require(installed["protectedPeer"] == protected_identity(),
+                "Protected peer differs from the retained guest receipt.")
+        actual_installer = hashlib.sha256(read_small(helpers, installer, 0o644)).hexdigest()
+        require(actual_installer in (installed["installerSHA256"], pin),
+                "Installed installer is neither reviewed guest generation.")
+        active_media = payload_hashes(payload)
+        entries = set(os.listdir(base))
+        staged = MEDIA_STAGE in entries
+        if MEDIA_START in entries:
+            require(read_small(base, MEDIA_START, 0o600) == b"start\n" and admission(pins),
+                    "Committed guest media must still match the exact release.")
+        else:
+            require(staged, "Uncommitted guest media requires its retained stage.")
+            with directory(BASE + "/" + MEDIA_STAGE) as stage:
+                staged_media = payload_hashes(stage)
+            require((active_media, staged_media) in ((payload_pins(previous), payload_pins(pins)),
+                                                    (payload_pins(pins), payload_pins(previous))),
+                    "Retained media is not the exact reviewed pair.")
+        protected_release_phase("resume-check", host, archive)
+        if active_media == payload_pins(previous):
+            swap_media_payload(base)
+            os.fsync(base)
+        write_replacement(helpers, installer, code, 0o644)
+        installed.update(pins=pins, installerSHA256=pin)
+        write_replacement(base, "receipt.plist", plistlib.dumps(installed, sort_keys=True), 0o600)
+        admission(pins)
+        if MEDIA_START not in entries:
+            write_new(base, MEDIA_START, b"start\n")
+        require(read_small(base, MEDIA_START, 0o600) == b"start\n",
+                "Pending guest-media start marker is invalid.")
+        if staged:
+            discard_media_stage(base, pins)
+        discard(base, PAIRED_STAGE)
+        os.fsync(base)
+    print("Completed the pinned guest switch. Start and qualify separately.")
+
+
 @contextlib.contextmanager
 def locked():
     with directory("/private/var/db") as parent:
@@ -619,6 +798,24 @@ def verify_stop_definition(contents):
             "Cannot stop a service with an unrelated definition.")
 
 
+def payload_pins(pins):
+    return {name: pin for name, pin in pins.items() if name != "root.img"}
+
+
+def payload_hashes(payload):
+    inspect(payload, ROOT, 0o750, True)
+    names = LIMITS.keys() - {"root.img"}
+    require(set(os.listdir(payload)) == names, "Installed payload contents differ.")
+    result = {}
+    for name in names:
+        fd = open_file(payload, name, ROOT, 0o550 if name == "worker" else 0o440)
+        try:
+            result[name] = digest(fd, LIMITS[name])
+        finally:
+            os.close(fd)
+    return result
+
+
 def admission(pins=None, *, disk_headroom=0):
     if pins is None:
         pins = production_pins()
@@ -633,18 +830,9 @@ def admission(pins=None, *, disk_headroom=0):
                 and plistlib.loads(read_small(base, "protected-peer.plist", 0o440)) == peer,
                 "Protected peer identity differs from installed custody.")
         with directory(BASE + "/payload") as payload, directory(BASE + "/state") as state:
-            inspect(payload, ROOT, 0o750, True)
             inspect(state, ROOT, 0o750, True)
-            require(set(os.listdir(payload)) == set(pins) - {"root.img"},
-                    "Installed payload contents differ.")
-            for name, pin in pins.items():
-                if name == "root.img":
-                    continue
-                fd = open_file(payload, name, ROOT, 0o550 if name == "worker" else 0o440)
-                try:
-                    require(digest(fd, LIMITS[name]) == pin, "Installed payload failed its source pin.")
-                finally:
-                    os.close(fd)
+            require(payload_hashes(payload) == payload_pins(pins),
+                    "Installed payload failed its source pin.")
             verify_native_worker(payload, 0o550)
             fd = open_file(state, "disk.img", IDENTITY, 0o600)
             try:
@@ -699,7 +887,7 @@ def discard_media_stage(base, pins, *, keep_marker=False):
         os.fsync(base)
 
 
-def replace_guest_media(reverse=False):
+def replace_guest_media(reverse=False, *, activate_host=None, pair=None):
     previous, pins, changed = media_replacement_contract(reverse)
     receipt = admission(previous)
     with directory(INPUT) as source, directory(BASE) as base, \
@@ -725,7 +913,7 @@ def replace_guest_media(reverse=False):
 
         entries = set(os.listdir(base))
         pending_start = MEDIA_START in entries
-        require(MEDIA_STAGE not in entries and (reverse or not pending_start),
+        require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries and (reverse or not pending_start),
                 "Previous media replacement needs recovery or start.")
         if pending_start:
             require(read_small(base, MEDIA_START, 0o600) == b"start\n",
@@ -750,9 +938,17 @@ def replace_guest_media(reverse=False):
             os.fsync(base)
             admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
             was_loaded = loaded()
+            if activate_host is not None:
+                require(not was_loaded, "The paired worker must remain unloaded.")
             retain = True
             set_worker_disabled(True)
             lifecycle("stop")
+            if activate_host is not None:
+                host, archive = pair
+                write_new(base, PAIRED_STAGE,
+                          f"{host} {archive} {hashlib.sha256(code).hexdigest()}\n".encode("ascii"))
+                os.fsync(base)
+                activate_host()
             swapped = False
             try:
                 swap_media_payload(base)
@@ -764,6 +960,9 @@ def replace_guest_media(reverse=False):
                 if not pending_start:
                     write_new(base, MEDIA_START, b"start\n")
             except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                if activate_host is not None:
+                    raise Refused("Paired guest switch did not settle. Keep maintenance and "
+                                  "inspect the retained host generation and worker stage.") from error
                 try:
                     if swapped:
                         swap_media_payload(base)
@@ -787,6 +986,9 @@ def replace_guest_media(reverse=False):
         finally:
             if not retain:
                 discard_media_stage(base, pins)
+                if pair is not None:
+                    discard(base, PAIRED_STAGE)
+                    os.fsync(base)
     print("Replaced pinned guest media. Service is stopped; start and qualify separately.")
 
 
@@ -896,17 +1098,52 @@ def lifecycle(action):
         raise Refused("Unknown fixed worker lifecycle operation.")
 
 
+def stop_for_release():
+    with directory("/Library/LaunchDaemons") as daemons:
+        verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
+    with directory(BASE + "/state") as state:
+        inspect(state, ROOT, 0o750, True)
+        fd = open_file(state, "disk.img", IDENTITY, 0o600)
+        try:
+            boot = current_host_boot()
+            deadline = time.monotonic() + 120
+            requested = False
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    require(time.monotonic() < deadline,
+                            "Guest did not shut down cleanly in time. It was not forced off.")
+                    if not requested:
+                        require(disk_xattr(fd, OWNER_XATTR) == b"v2:" + boot,
+                                "Running worker does not advertise safe release shutdown.")
+                        checked(["/bin/launchctl", "kill", "SIGUSR2", "system/" + LABEL])
+                        requested = True
+                    time.sleep(0.25)
+                else:
+                    confirm_clean_shutdown(fd, boot)
+                    lifecycle("stop")
+                    return
+        finally:
+            os.close(fd)
+
+
 def main(arguments):
     require(len(arguments) == 1 and arguments[0] in (
-        "bootstrap", "verify", "start", "stop", "status", "replace-worker",
-        "replace-guest-media", "rollback-guest-media"),
+        "bootstrap", "verify", "start", "stop", "stop-for-release", "status", "replace-worker",
+        "activate-paired-release", "resume-paired-release-media", "replace-guest-media", "rollback-guest-media"),
             "Usage: member-worker-install.py "
-            "bootstrap|verify|start|stop|status|replace-worker|replace-guest-media|rollback-guest-media")
+            "bootstrap|verify|start|stop|stop-for-release|status|replace-worker|"
+            "activate-paired-release|resume-paired-release-media|replace-guest-media|rollback-guest-media")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
     if arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
         production_pins()
-    elif arguments[0] in ("replace-guest-media", "rollback-guest-media"):
-        media_replacement_contract(arguments[0] == "rollback-guest-media")
+    elif arguments[0] in ("activate-paired-release", "resume-paired-release-media",
+                          "replace-guest-media", "rollback-guest-media"):
+        previous, _, _ = media_replacement_contract(arguments[0] == "rollback-guest-media")
+        if arguments[0] != "rollback-guest-media":
+            require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
+                    "No reviewed clean-shutdown predecessor is pinned for this transition.")
     require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
             "This fixed owner requires a native administrator grant on arm64 macOS.")
     os.umask(0o077)
@@ -914,15 +1151,24 @@ def main(arguments):
         if arguments[0] in ("verify", "start", "replace-worker"):
             with directory(BASE) as base:
                 entries = set(os.listdir(base))
-                require(MEDIA_STAGE not in entries
+                require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries
                         and (arguments[0] != "replace-worker" or MEDIA_START not in entries),
                         "Previous media replacement needs recovery.")
         if arguments[0] == "bootstrap":
             bootstrap()
         elif arguments[0] == "replace-worker":
             replace_worker()
-        elif arguments[0] in ("replace-guest-media", "rollback-guest-media"):
-            replace_guest_media(arguments[0] == "rollback-guest-media")
+        elif arguments[0] == "activate-paired-release":
+            activate_paired_release()
+        elif arguments[0] == "resume-paired-release-media":
+            resume_paired_media()
+        elif arguments[0] == "stop-for-release":
+            stop_for_release()
+        elif arguments[0] == "replace-guest-media":
+            with stopped_release_disk():
+                replace_guest_media()
+        elif arguments[0] == "rollback-guest-media":
+            replace_guest_media(reverse=True)
         else:
             lifecycle(arguments[0])
 

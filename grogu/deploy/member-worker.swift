@@ -233,6 +233,8 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   var message = "Worker failed."
   private var gracefulStopDeadline: DispatchTime?
   private var awaitingGuestStop = false
+  private var preserveVMOnStopFailure = false
+  private(set) var guestShutdownCompleted = false
 
   init(configuration: VZVirtualMachineConfiguration) {
     vm = VZVirtualMachine(configuration: configuration)
@@ -248,7 +250,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
         if self.finishing { self.stopAfterStart() } else { self.started() }
       case .failure(let error):
         if self.finishing {
-          self.stop()
+          self.stopAfterStart()
         } else {
           self.finish(code: 69, message: "VM start failed: \(error.localizedDescription)")
         }
@@ -260,17 +262,21 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   func interruptIO() {}
   func settle() { exit(exitCode) }
 
-  func finish(code: Int32, message: String, graceful: Bool = false) {
+  func finish(code: Int32, message: String, graceful: Bool = false,
+              preserveVMOnStopFailure: Bool = false) {
     guard !finishing else { return }
     finishing = true
     exitCode = code
     self.message = message
+    self.preserveVMOnStopFailure = preserveVMOnStopFailure
     // launchd discards worker stderr; unified logging keeps the bounded failure reason.
     workerLog.error("Worker finishing with \(code, privacy: .public): \(message, privacy: .public)")
     interruptIO()
     let stopDeadline = DispatchTime.now() + .seconds(graceful ? 25 : 0)
     gracefulStopDeadline = graceful ? stopDeadline : nil
-    watchStop(until: stopDeadline + .seconds(5))
+    if !preserveVMOnStopFailure {
+      watchStop(until: stopDeadline + .seconds(5))
+    }
     if !vmStartPending { stopAfterStart() }
   }
 
@@ -283,6 +289,26 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   }
 
   private func stopAfterStart() {
+    if preserveVMOnStopFailure {
+      if vm.state == .stopped || vm.state == .error {
+        settle()
+      } else if vm.canRequestStop {
+        do {
+          try vm.requestStop()
+          awaitingGuestStop = true
+          DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30)) {
+            if self.awaitingGuestStop {
+              workerLog.error("Release shutdown is still pending; leaving the VM owned.")
+            }
+          }
+        } catch {
+          workerLog.error("Release shutdown request failed; leaving the VM owned.")
+        }
+      } else {
+        workerLog.error("Release shutdown request unavailable; leaving the VM owned.")
+      }
+      return
+    }
     if let deadline = gracefulStopDeadline, DispatchTime.now() < deadline, vm.canRequestStop {
       do {
         try vm.requestStop()
@@ -325,6 +351,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   func guestDidStop(_ virtualMachine: VZVirtualMachine) {
     if awaitingGuestStop {
       awaitingGuestStop = false
+      guestShutdownCompleted = true
       settle()
       return
     }

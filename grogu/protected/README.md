@@ -165,7 +165,12 @@ profile with an approved connection for a live Sparky proof.
 The server applies the same account and grant checks as Send. The worker can
 keep one speculative workspace and SDK session per recently active member,
 as memory and disk permit. Compatible Copilot models share a spare for the
-same account and grant; Sparky spares remain bound to the model.
+same account and grant. For a member using their own server GitHub account,
+the spare also prepares the configured Sparky relay before reporting ready.
+Changing providers on that account uses the existing worker, without granting
+Sparky access to the Copilot turn's authority or sharing another account's tools.
+This requires matching host and worker media; older workers cannot prepare both
+providers in one session.
 It does not create a chat, send a provider turn, or start Playwright. Ordinary
 spares do not load a transcript. Before reporting ready, a warm worker checks the
 model catalog, authenticates the SDK's GitHub MCP connection, and prepares the
@@ -173,8 +178,8 @@ eager `web_search` catalog. Send binds the tools authorized for the current turn
 
 After member admission, `/me` or opening an eligible chat can fully prepare
 an empty SDK session for the member's own Copilot account, even without a
-saved chat model. A saved Sparky default can also prime an empty Sparky
-session. Opening a saved journal starts a separate worker for that exact
+saved chat model. A saved Sparky default uses the same account-bound warm path.
+Opening a saved journal starts a separate worker for that exact
 history; it does not take the empty session. These reads neither use a
 delegated account nor wait for preparation. Member warm-up also prepares the
 shared chat database's reader and writer without creating a chat or transcript.
@@ -211,7 +216,8 @@ The report does not infer raw first-byte time or hidden retries from first outpu
 Only interactive Send may claim a warm worker. A compatible new chat,
 including Main or a side chat with no committed journal, takes the empty slot.
 A returning chat takes its exact-history slot. The first real turn sets the
-selected model and binds the tools authorized for that turn.
+selected provider, model, and supported reasoning and context settings in the
+existing session, and binds the tools authorized for that turn.
 Send uses the restored lease only for the same journal generation and worker.
 If the journal changed, Send opens the current generation instead.
 An acknowledged hint is not proof that the spare is ready. When Send finds a

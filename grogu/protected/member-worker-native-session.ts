@@ -241,7 +241,7 @@ export async function openMemberWorkerNativeSession(options: {
   const { traceSdk, sdkCache, ...opening } = options.opening;
   const journal = options.journal;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
-  let resolveCredential = options.sparky?.resolveCredential;
+  let resolveCredential = warm ? undefined : options.sparky?.resolveCredential;
   const jobId = journal?.jobId ?? randomUUID();
   const lifetime = new AbortController();
   const startupDeadline = AbortSignal.timeout(30_000);
@@ -851,9 +851,7 @@ export async function openMemberWorkerNativeSession(options: {
         claimed = parseMemberWorkerResponse(request, { claimed: Type.Boolean() }, response).claimed;
         if (claimed) {
           exchangeAuthority = current;
-          resolveCredential = pendingWarm
-            ? (resolveSparkyCredential ?? resolveCredential)
-            : resolveSparkyCredential;
+          resolveCredential = resolveSparkyCredential;
         } else if (pendingWarm) {
           void close().catch(onCleanupError);
         } else {

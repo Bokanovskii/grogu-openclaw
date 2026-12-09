@@ -119,7 +119,7 @@ export function prepareNativeSparkyHeartbeat(
         randomUUID(),
       );
       try {
-        if (!(await session.claim(authority))) {
+        if (!(await session.claim(authority, route.resolveCredential))) {
           await session.close();
           report({
             phase,

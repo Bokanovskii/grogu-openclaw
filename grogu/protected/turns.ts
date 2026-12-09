@@ -80,12 +80,15 @@ export type ProtectedTurn = {
   priorAutomationProposal?: ProtectedMessage["automationProposal"];
   preloadSkill?: "automations";
   nativeOwner?: true;
-  nativeHotBinding?: string;
-  nativeHotStartupBinding?: string;
+  nativeWarmBindings?: (githubToolsAccountId?: string) => {
+    binding: string;
+    startupBinding?: string;
+  };
   recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<
     | {
         github: NativeSessionCredential;
+        authProfileId?: string;
         assertCurrent(): void;
       }
     | undefined

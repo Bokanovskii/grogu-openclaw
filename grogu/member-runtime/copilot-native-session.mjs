@@ -1459,6 +1459,7 @@ export async function runNativeCopilotSocket(
         await seatsEndpoint.accept(frame);
         continue;
       }
+      const sparkyTurn = typeof frame.model === "string" && frame.model.startsWith("sparky/");
       if (
         frame.type !== "turn" ||
         historyOnly ||
@@ -1507,7 +1508,7 @@ export async function runNativeCopilotSocket(
         (frame.contextTier !== undefined &&
           (!["default", "long_context"].includes(frame.contextTier) ||
             frame.contextSize !== undefined ||
-            sparky)) ||
+            sparkyTurn)) ||
         (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
         (pendingImages &&
           (pendingImages.turnId !== frame.turnId || pendingImages.chunks.length > 0)) ||
@@ -1688,7 +1689,8 @@ export async function runNativeCopilotSocket(
                   failureTiming = await readTurnTiming();
                 },
               }),
-            ...(sparky &&
+            ...(sparkyTurn &&
+              sparky &&
               retainedState?.journal &&
               frame.clientTurnId && {
                 async onRecoverSettledTurn(signal) {

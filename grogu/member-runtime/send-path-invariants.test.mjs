@@ -205,6 +205,7 @@ async function workerSocket(t, retainedState) {
   let buffered = Buffer.alloc(0);
   return {
     worker,
+    disconnect: () => host.end(),
     send(frame) {
       const payload = Buffer.from(JSON.stringify(frame));
       const header = Buffer.alloc(4);
@@ -225,11 +226,17 @@ async function workerSocket(t, retainedState) {
   };
 }
 
-for (const reopened of [false, true]) {
-  test(`a warm-claimed ${reopened ? "reopened" : "new"} chat Send does no SDK preparation`, async (t) => {
+for (const [reopened, sparky] of [
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+]) {
+  test(`a warm-claimed ${reopened ? "reopened" : "new"} chat Send does no SDK preparation (${sparky ? "Sparky BYOK" : "Copilot"})`, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "send-path-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const model = "gpt-6-luna";
+    const selected = sparky ? "sparky/fixture" : "claude-haiku-5.5";
     const [sessionId, turnId, clientTurnId, messageId] = Array.from({ length: 4 }, randomUUID);
     let clock = 0;
     t.mock.method(performance, "now", () => clock);
@@ -238,6 +245,7 @@ for (const reopened of [false, true]) {
     let mcpReady = false;
     let committed = false;
     let dispatchedAt;
+    let appliedSettings;
     const record = (name) => {
       work.push({ phase, name });
       clock += costs[name] ?? 0;
@@ -266,10 +274,11 @@ for (const reopened of [false, true]) {
         }
         switch (method) {
           case "session.model.list":
-            return { list: [{ id: model }] };
+            return { list: [model, "claude-haiku-5.5", "sparky/fixture"].map((id) => ({ id })) };
           case "session.mcp.list":
             return { servers: [] };
           case "session.model.switchTo":
+            appliedSettings = params;
             return { modelId: params.modelId };
           case "session.sendMessages":
             if (params.messages.length) {
@@ -295,30 +304,37 @@ for (const reopened of [false, true]) {
     t.mock.getter(CopilotClient.prototype, "rpc", () => ({
       sessions: { save: async () => record("sessions.save") },
     }));
-    t.mock.method(CopilotClient.prototype, "createSession", async () => {
-      record("client.createSession");
-      return session;
-    });
-    t.mock.method(CopilotClient.prototype, "resumeSession", async () => {
-      record("client.resumeSession");
-      return session;
-    });
+    for (const method of ["createSession", "resumeSession"]) {
+      t.mock.method(CopilotClient.prototype, method, async (...args) => {
+        record(`client.${method}`);
+        const config = args.at(-1);
+        assert.equal(config.github.capi.enabled, true);
+        assert.ok(
+          config.inference.models.some(
+            ({ id, provider }) => id === "fixture" && provider === "sparky",
+          ),
+        );
+        return session;
+      });
+    }
 
-    const { send, receive, worker } = await workerSocket(t, {
+    const { send, receive, worker, disconnect } = await workerSocket(t, {
       directory,
       resume: reopened,
       journal: true,
     });
+    let opened = false;
     try {
       send({
         type: "open",
         sessionId,
         model,
         github: { kind: "member-oauth", token: "gho_syntheticfixture" },
-        sparky: null,
+        sparky: { model: "fixture" },
         prepareSdk: true,
       });
       const ready = await receive();
+      opened = ready.type === "ready";
       assert.equal(ready.type, "ready");
       assert.equal(ready.prepareSdk, true);
 
@@ -329,7 +345,9 @@ for (const reopened of [false, true]) {
         turnId,
         clientTurnId,
         ...(!reopened && { commitFirstMessage: true }),
-        model: reopened ? "claude-haiku-5.5" : model,
+        model: selected,
+        reasoningEffort: "high",
+        ...(sparky ? { contextSize: 256_000 } : { contextTier: "long_context" }),
         prompt: "Reply PONG.",
         tools: [],
       });
@@ -345,6 +363,14 @@ for (const reopened of [false, true]) {
         frame = await receive();
       }
       assert.equal(frame.text, "PONG");
+      assert.deepEqual(appliedSettings, {
+        sessionId,
+        modelId: selected,
+        reasoningEffort: "high",
+        ...(sparky
+          ? { modelCapabilities: { limits: { max_context_window_tokens: 256_000 } } }
+          : { contextTier: "long_context" }),
+      });
 
       const onSend = work.filter((item) => item.phase === "send").map(({ name }) => name);
       assert.deepEqual(
@@ -365,8 +391,14 @@ for (const reopened of [false, true]) {
         `Send→dispatch took ${dispatchedAt - sentAt} simulated ms (budget ${sendToDispatchBudgetMs}).`,
       );
     } finally {
-      send({ type: "close" });
-      await worker;
+      if (opened) {
+        send({ type: "close" });
+        await worker;
+      } else {
+        disconnect();
+        // A failed open has no SDK journal to seal; keep the admission failure.
+        await Promise.allSettled([worker]);
+      }
     }
   });
 }

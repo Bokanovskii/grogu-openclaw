@@ -138,9 +138,76 @@ function findDealsUsesSample(body: Buffer, contentType: string | undefined, list
   return undefined;
 }
 
-const maxInlineFareBytes = 4 * 1024;
-const maxInlineFareRows = 8;
-const maxFareEnvelopeBytes = 512 * 1024;
+// The pinned SDK spills results at 20 KiB. Leave headroom for its tool framing.
+const maxInlineFareBytes = 18 * 1024;
+
+function discardFareDetails() {
+  let quoted = false;
+  let escaped = false;
+  let token = "";
+  let previous = "";
+  let property = "";
+  let omittedDepth = 0;
+  return (chunk: string) => {
+    let output = "";
+    for (const character of chunk) {
+      if (omittedDepth > 0) {
+        if (quoted) {
+          if (escaped) {
+            escaped = false;
+          } else if (character === "\\") {
+            escaped = true;
+          } else if (character === '"') {
+            quoted = false;
+          }
+        } else if (character === '"') {
+          quoted = true;
+        } else if (character === "[" || character === "{") {
+          omittedDepth++;
+        } else if (character === "]" || character === "}") {
+          omittedDepth--;
+        }
+        continue;
+      }
+      if (quoted) {
+        output += character;
+        if (escaped) {
+          escaped = false;
+          token = "!";
+        } else if (character === "\\") {
+          escaped = true;
+          token = "!";
+        } else if (character === '"') {
+          quoted = false;
+          previous = token;
+        } else if (token.length < 24) {
+          token += character;
+        }
+        continue;
+      }
+      if (/\s/u.test(character)) {
+        output += character;
+        continue;
+      }
+      if (
+        (property === "amenities" && character === "[") ||
+        (property === "operating_carriers" && character === "{")
+      ) {
+        output += character === "[" ? "[]" : "{}";
+        omittedDepth = 1;
+      } else {
+        output += character;
+      }
+      property = character === ":" ? previous : "";
+      previous = "";
+      if (character === '"') {
+        quoted = true;
+        token = "";
+      }
+    }
+    return output;
+  };
+}
 
 function readFarePage(value: unknown) {
   const page = Array.isArray(value) ? { results: value } : value;
@@ -155,8 +222,8 @@ function readFarePage(value: unknown) {
   }
 }
 
-function inlineFareResponse(body: Buffer, contentType: string | undefined) {
-  if (body.length <= maxInlineFareBytes) {
+function inlineFareResponse(body: Buffer, contentType: string | undefined, upstreamBytes: number) {
+  if (upstreamBytes <= maxInlineFareBytes) {
     return body;
   }
   const message = [...seatsRpcMessages(body, contentType)].find(
@@ -198,7 +265,7 @@ function inlineFareResponse(body: Buffer, contentType: string | undefined) {
   if (farePage && result.isError !== true) {
     const { page: data, key: rowsKey, rows } = farePage;
     // Keep the provider's ranking and exact fare fields. Omit detailed aircraft amenities.
-    const compactRows = rows.slice(0, maxInlineFareRows).map((row: unknown) => {
+    const compactRows = rows.map((row: unknown) => {
       if (!isRecord(row)) {
         return row;
       }
@@ -206,7 +273,11 @@ function inlineFareResponse(body: Buffer, contentType: string | undefined) {
       return fare;
     });
     const { operating_carriers: _carrierNames, ...page } = data;
-    for (let count = compactRows.length; count >= Math.min(compactRows.length, 1); count--) {
+    let lower = Math.min(compactRows.length, 1);
+    let upper = compactRows.length;
+    let best: Buffer | undefined;
+    while (lower <= upper) {
+      const count = Math.floor((lower + upper) / 2);
       const compact = encode(
         JSON.stringify({
           ...page,
@@ -214,11 +285,17 @@ function inlineFareResponse(body: Buffer, contentType: string | undefined) {
           ...(count < rows.length && { inline_omitted: rows.length - count }),
         }),
         false,
-        `The ${rowsKey} array is ordered by Seats.aero. Use each row's mileage and seat count as returned; missing seat counts are unpublished. inline_omitted counts rows not shown from this page.`,
+        "Fares are in provider order; missing seat counts are unpublished.",
       );
       if (compact.length <= maxInlineFareBytes) {
-        return compact;
+        best = compact;
+        lower = count + 1;
+      } else {
+        upper = count - 1;
       }
+    }
+    if (best) {
+      return best;
     }
   }
   return encode(
@@ -376,7 +453,10 @@ export async function* relaySeatsAeroMcp(
     const vocabularyProof =
       listingTools || (operation?.phase === "call" && operation.tool === "find_deals");
     let proofParts: Buffer[] | undefined =
-      inlineFare || (response.status === 200 && onFlightProof && vocabularyProof) ? [] : undefined;
+      response.status === 200 && onFlightProof && (flightProof || vocabularyProof) ? [] : undefined;
+    const fareEnvelope = inlineFare
+      ? { decoder: new TextDecoder(), discard: discardFareDetails(), parts: [] as string[] }
+      : undefined;
     let tail = Buffer.alloc(0);
     const reader = response.body.getReader();
     const cancellation = addAbortListener(signal, () => {
@@ -392,11 +472,13 @@ export async function* relaySeatsAeroMcp(
         }
         const chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
         responseBytes += chunk.length;
-        if (inlineFare && responseBytes > maxFareEnvelopeBytes) {
-          throw new UnsafeSeatsAeroResponse();
+        if (fareEnvelope) {
+          fareEnvelope.parts.push(
+            fareEnvelope.discard(fareEnvelope.decoder.decode(chunk, { stream: true })),
+          );
         }
         if (proofParts) {
-          if (inlineFare || responseBytes <= 256 * 1024) {
+          if (responseBytes <= 256 * 1024) {
             proofParts.push(Buffer.from(chunk));
           } else {
             proofParts = undefined;
@@ -426,8 +508,13 @@ export async function* relaySeatsAeroMcp(
       }
       await assertAdmitted();
       signal.throwIfAborted();
-      if (inlineFare && proofParts) {
-        tail = inlineFareResponse(Buffer.concat(proofParts, responseBytes), contentType);
+      if (fareEnvelope) {
+        fareEnvelope.parts.push(fareEnvelope.discard(fareEnvelope.decoder.decode()));
+        tail = inlineFareResponse(
+          Buffer.from(fareEnvelope.parts.join("")),
+          contentType,
+          responseBytes,
+        );
         if (tail.includes(secret)) {
           throw new UnsafeSeatsAeroResponse();
         }

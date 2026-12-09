@@ -5991,7 +5991,8 @@ Use the turn request ID to match a failed plugin load to its discovery records.
 `relayStatus` is present when the relay returned a different status.
 `responseBytes` counts decoded upstream body bytes read by the relay, including
 bytes examined but withheld on a failed stream. The relay caps oversized
-`get_flights` and `find_deals` results at 4 KiB and eight rows in provider order.
+`get_flights` and `find_deals` results at 18 KiB, retaining as many rows as fit
+in provider order. Bulky aircraft details are discarded as the response arrives.
 The inline result preserves each row's fare and seat count, and reports how many
 rows it omitted. Narrow the search if the result does not fit; `get_flights`
 accepts a maximum 60-day search window. Other MCP operations retain their

@@ -348,8 +348,8 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       id: 1,
       result: {
         tools: Array.from({ length: 28 }, (_, index) => ({
-          name: `fixture_award_tool_${index}`,
-          description: `Tool ${index} ${"東京".repeat(640)}`,
+          name: index === 0 ? "find_deals" : `fixture_award_tool_${index}`,
+          description: `Tool ${index} ${index === 0 ? "has a sample. " : ""}${"東京".repeat(640)}`,
           inputSchema: { type: "object" },
         })),
       },
@@ -394,6 +394,16 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
           headers: { "content-type": "application/json" },
         });
       }
+      if (params?.name === "find_deals") {
+        return new Response(
+          `data: ${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { content: [{ type: "text", text: "A sample." }] },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
       if (callAttempts++ === 0) {
         throw new TypeError("fixture transport failure");
       }
@@ -406,7 +416,8 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     revalidate: async () => owner.assertCurrent(),
   };
   const proofBodies: string[] = [];
-  const captureAwardCall = async () => {
+  const sampleFlags: (boolean | undefined)[] = [];
+  const captureAwardCall = async (name = "get_flights") => {
     let status: number | undefined;
     for await (const frame of relaySeatsAeroMcp(
       {
@@ -415,12 +426,12 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "get_flights", arguments: {} },
+          params: { name, arguments: {} },
         }),
       },
       authority,
       signal,
-      () => {},
+      ({ findDealsUsesSample }) => sampleFlags.push(findDealsUsesSample),
       undefined,
       ({ body }) => proofBodies.push(Buffer.from(body, "base64").toString("utf8")),
     )) {
@@ -436,9 +447,12 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   assert.equal(await captureAwardCall(), 502);
   assert.deepEqual(proofBodies, [awardBody]);
   unsafe = false;
+  assert.equal(await captureAwardCall("find_deals"), 200);
+  assert.deepEqual(proofBodies, [awardBody]);
+  assert.equal(sampleFlags.at(-1), true);
   const discovery: Pick<
     SeatsAeroDiscovery,
-    "phase" | "httpStatus" | "relayStatus" | "reason" | "responseBytes"
+    "phase" | "httpStatus" | "relayStatus" | "reason" | "responseBytes" | "findDealsUsesSample"
   >[] = [];
   const turn = { id: randomUUID(), seatsAero: true, acceptingTools: true };
   const endpointLifetime = new AbortController();
@@ -460,9 +474,17 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
           authority,
           signal,
           () => assert.fail("Discovery must not count as a provider tool call."),
-          ({ phase, httpStatus, relayStatus, reason, responseBytes }) => {
-            discovery.push({ phase, httpStatus, relayStatus, reason, responseBytes });
+          ({ phase, httpStatus, relayStatus, reason, responseBytes, findDealsUsesSample }) => {
+            discovery.push({
+              phase,
+              httpStatus,
+              relayStatus,
+              reason,
+              responseBytes,
+              ...(findDealsUsesSample !== undefined && { findDealsUsesSample }),
+            });
           },
+          () => assert.fail("Vocabulary proof must not return raw data."),
         )) {
           await endpoint.accept({ ...frame, turnId: turn.id, requestId: request.requestId });
         }
@@ -531,6 +553,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       relayStatus: undefined,
       reason: undefined,
       responseBytes: catalog.length,
+      findDealsUsesSample: true,
     },
     {
       phase: "list",

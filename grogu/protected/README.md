@@ -5980,8 +5980,10 @@ successful partial response.
 The owner-test Travel proof can opt in to a bounded `get_flights` response on
 the same no-store turn stream. It must bind the request to the exact fresh
 proof chat and version. Use the request and call IDs to match the frames to
-the metadata log. The listener does not retain bodies; the proof harness
-removes its private copies when it cleans up the fixture.
+the metadata log. In that same opt-in proof, the relay records only a boolean
+for whether the `find_deals` description or result uses the word “sample”; it
+does not expose those bodies. The listener does not retain bodies; the proof
+harness removes its private copies when it cleans up the fixture.
 Older saved replies and their files stay in chat history.
 
 ### Private browser

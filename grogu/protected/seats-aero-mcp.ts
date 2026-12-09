@@ -39,6 +39,7 @@ export type SeatsAeroCall = {
   httpStatus: number | null;
   relayStatus?: number;
   reason?: SeatsAeroRelayFailure;
+  findDealsUsesSample?: boolean;
 };
 
 type SeatsAeroRelayFailure =
@@ -85,6 +86,46 @@ function readOperation(
   }
   if (value.method === "tools/list") {
     return { phase: "list" };
+  }
+  return undefined;
+}
+
+function findDealsUsesSample(body: Buffer, contentType: string | undefined, list: boolean) {
+  const text = body.toString("utf8");
+  const payloads = contentType?.startsWith("text/event-stream")
+    ? text
+        .split(/\r?\n\r?\n/u)
+        .map((event) =>
+          event
+            .split(/\r?\n/u)
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trimStart())
+            .join("\n"),
+        )
+        .filter(Boolean)
+    : [text];
+  for (const payload of payloads) {
+    let message: unknown;
+    try {
+      message = JSON.parse(payload);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        throw error;
+      }
+      continue;
+    }
+    if (!isRecord(message) || !isRecord(message.result)) {
+      continue;
+    }
+    if (!list) {
+      return /\bsample\b/iu.test(JSON.stringify(message.result));
+    }
+    const tool =
+      Array.isArray(message.result.tools) &&
+      message.result.tools.find((entry) => isRecord(entry) && entry.name === "find_deals");
+    if (isRecord(tool) && typeof tool.description === "string") {
+      return /\bsample\b/iu.test(tool.description);
+    }
   }
   return undefined;
 }
@@ -143,7 +184,7 @@ export async function* relaySeatsAeroMcp(
   let response: Response | undefined;
   let sentStatus: number | undefined;
   let reported = false;
-  function finish(reason?: SeatsAeroRelayFailure) {
+  function finish(reason?: SeatsAeroRelayFailure, usesSample?: boolean) {
     reported = true;
     const details = {
       latencyMs: Math.round(performance.now() - started),
@@ -154,6 +195,7 @@ export async function* relaySeatsAeroMcp(
       ...(sentStatus !== undefined &&
         response?.status !== sentStatus && { relayStatus: sentStatus }),
       ...(reason && { reason }),
+      ...(usesSample !== undefined && { findDealsUsesSample: usesSample }),
     };
     if (operation?.phase === "call") {
       onCall({ ...details, ...operation });
@@ -228,13 +270,12 @@ export async function* relaySeatsAeroMcp(
       protocolVersion,
     } as const;
     const secret = Buffer.from(credential);
+    const flightProof = operation?.phase === "call" && operation.tool === "get_flights";
+    const vocabularyProof =
+      operation?.phase === "list" ||
+      (operation?.phase === "call" && operation.tool === "find_deals");
     let proofParts: Buffer[] | undefined =
-      response.status === 200 &&
-      operation?.phase === "call" &&
-      operation.tool === "get_flights" &&
-      onFlightProof
-        ? []
-        : undefined;
+      response.status === 200 && onFlightProof && (flightProof || vocabularyProof) ? [] : undefined;
     let tail = Buffer.alloc(0);
     const reader = response.body.getReader();
     const cancellation = addAbortListener(signal, () => {
@@ -298,10 +339,16 @@ export async function* relaySeatsAeroMcp(
       void reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
-    finish();
-    if (proofParts && responseBytes > 0) {
+    const proof = proofParts && responseBytes > 0 && Buffer.concat(proofParts, responseBytes);
+    finish(
+      undefined,
+      proof && vocabularyProof
+        ? findDealsUsesSample(proof, contentType, operation.phase === "list")
+        : undefined,
+    );
+    if (proof && flightProof) {
       onFlightProof?.({
-        body: Buffer.concat(proofParts, responseBytes).toString("base64"),
+        body: proof.toString("base64"),
         contentType,
       });
     }

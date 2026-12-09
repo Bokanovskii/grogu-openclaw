@@ -57,14 +57,12 @@ The guest caps unmeasured admission at two workspaces and does not offer warm
 admission. Measure the rebuilt image on a disposable worker before qualifying
 it for warm admission. A receipt for an older image cannot qualify a rebuild.
 
-On the networked native route, the SDK owns `web_fetch`. When the turn already
-has an admitted GitHub Copilot account, it also requests Copilot's web search
-toolset. Search availability depends on that account and model. When native
-search is unavailable, the session can search public pages through its guest
-browser. This route does not use an external search key or a host web tool.
-Before a GitHub-backed spare reports ready, it initializes the SDK's MCP
-host and tool catalog without a model request. Send binds the current turn's
-host tools to that same session.
+On the networked native route, the SDK owns `web_fetch`. The host provides
+`web_search`. The session can also search public pages through its guest browser.
+Before a GitHub-backed spare reports ready, it initializes the SDK's MCP host
+and tool catalog. SDK 2.0.4 does this work even with the GitHub server disabled.
+This preparation does not send a model request or attach optional connectors.
+Send binds the current turn's host tools to that same session.
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only
 tools separately. GitHub repository tools remain excluded for every model.
@@ -114,10 +112,10 @@ The relay still authenticates the exact container process at that socket.
 It creates the model session only after the host sends the bound open frame.
 Scheduler-owned open requests can set `prepareSdk: true` to resolve the
 bound GitHub Copilot model from the session's account catalog. The worker
-echoes `prepareSdk: true` in `ready` only after finding that exact model.
-Ordinary opens omit the field. This prepares the SDK session and its catalog;
-it does not send an inference request, open an inference socket, or prime a
-provider prompt cache.
+echoes `prepareSdk: true` in `ready` after finding that exact model and preparing
+the GitHub-backed session's tool catalog. Ordinary opens omit the field. This
+does not send an inference request, open an inference socket, or prime a provider
+prompt cache.
 Native GitHub Copilot sessions use streaming HTTP for CAPI Responses instead
 of negotiating a WebSocket on the first turn after an open or resume. The
 transport stays the same on later turns; Sparky uses its separate provider.

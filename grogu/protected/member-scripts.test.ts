@@ -1742,6 +1742,82 @@ test("native timing is bound to its foreground turn and the worker's timing mode
   }
 });
 
+test("empty native polls skip grant reads, but a received delta requires current authority", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const emptyPoll = Promise.withResolvers<void>();
+  const denied = new Error("Grant revoked in storage");
+  let current = true;
+  let grantReads = 0;
+  let sendGrantReads = 0;
+  let polls = 0;
+  let turnId: string | undefined;
+  const { broker } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (request.frame?.type === "turn") {
+          turnId = request.frame.turnId;
+          sendGrantReads = grantReads;
+          return { admitted: true, frame: null };
+        }
+        assert.equal(request.frame, null);
+        if (!turnId) {
+          return { admitted: true, frame: null };
+        }
+        if (++polls === 1) {
+          emptyPoll.resolve();
+          return { admitted: true, frame: null };
+        }
+        current = false;
+        return { admitted: true, frame: { type: "delta", turnId, text: "Private answer" } };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  const authority = {
+    ...invocation().scope,
+    async revalidate() {
+      grantReads++;
+      if (!current) {
+        throw denied;
+      }
+    },
+  };
+  const session = await broker.openNativeCopilot(authority, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: { kind: "member-oauth", token: "gho_synthetic" },
+    sparky: null,
+  });
+  const failed = assert.rejects(
+    session.send({
+      authority,
+      turn: { model: "fixture", prompt: "Hello.", tools: [] },
+      onEvent: () => assert.fail("The worker delta crossed a revoked grant."),
+      onTool: () => assert.fail("No tool was requested."),
+    }),
+    denied,
+  );
+  await setImmediate();
+  t.mock.timers.tick(25);
+  await emptyPoll.promise;
+  const emptyPollReads = grantReads;
+  await setImmediate();
+  t.mock.timers.tick(25);
+  await failed;
+  assert.equal(polls, 2);
+  assert.equal(emptyPollReads, sendGrantReads);
+  assert.equal(grantReads, sendGrantReads + 1);
+});
+
 test("cancelling the first native workspace waiter releases the next waiter", async (t) => {
   for (const phase of ["backoff", "before dispatch"] as const) {
     await t.test(phase, (child) => testCanceledWorkspaceWaiter(child, phase));

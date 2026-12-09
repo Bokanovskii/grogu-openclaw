@@ -279,10 +279,18 @@ export async function openMemberWorkerNativeSession(options: {
     if (!admitted) {
       throw unexpected();
     }
-    if (current !== admitted) {
-      await admitted.revalidate();
+    const refreshAuthority = async () => {
+      if (current !== admitted) {
+        await admitted.revalidate();
+      }
+      await current.revalidate();
+    };
+    // An active receive-only exchange sends no user data. Check the live grant
+    // before handling a returned frame, not while the worker has nothing to report.
+    const receiveOnly = active && frame === null;
+    if (!receiveOnly) {
+      await refreshAuthority();
     }
-    await current.revalidate();
     const request = { ...envelope(), op: "native.exchange" as const, frame };
     const assertCurrent = () => {
       admitted.assertCurrent();
@@ -291,7 +299,13 @@ export async function openMemberWorkerNativeSession(options: {
     const response = await control.exchange(request, assertCurrent, signal, onDispatch);
     signal.throwIfAborted();
     assertCurrent();
-    return parseNativeSessionExchange(request, response, turnId);
+    const result = parseNativeSessionExchange(request, response, turnId);
+    if (receiveOnly && result.frame) {
+      await refreshAuthority();
+      signal.throwIfAborted();
+      assertCurrent();
+    }
+    return result;
   }
   async function transferImages(
     images: NativeImages,

@@ -717,20 +717,23 @@ class Ledger {
         r.expectRevision(topic, request.expectedRevision);
         const requestedRule =
           request.completionRule === undefined ? topic.completionRule : request.completionRule;
-        // A reopened Grogu-started topic, or one given an explicit date, keeps that date as its
-        // deadline instead of the inactivity and 30-day limits that already closed it.
-        const completionRule =
-          request.expiresAtMs != null || (r.member && topic.origin !== "owner")
-            ? researchDeadlineRule(requestedRule)
-            : requestedRule;
-        const expiry =
-          request.expiresAtMs === undefined
-            ? topic.status === "expired"
-              ? usesResearchInactivity(requestedRule)
-                ? now + researchInactivityMs
-                : null
-              : topic.expiresAtMs
-            : request.expiresAtMs;
+        const requested = {
+          completionRule:
+            request.expiresAtMs == null ? requestedRule : researchDeadlineRule(requestedRule),
+          expiresAtMs:
+            request.expiresAtMs === undefined
+              ? topic.status === "expired"
+                ? usesResearchInactivity(requestedRule)
+                  ? now + researchInactivityMs
+                  : null
+                : topic.expiresAtMs
+              : request.expiresAtMs,
+        };
+        // Reopening counts as fresh information, so a Grogu-started topic gets a new 14 days.
+        const { completionRule, expiresAtMs: expiry } =
+          r.member && topic.origin !== "owner"
+            ? researchTopicEnd({ ...topic, ...requested }, now, true)
+            : requested;
         if (r.member) {
           requireTopicEnd({ completionRule, expiresAtMs: expiry });
           if (expiry !== null && expiry <= now) {

@@ -349,7 +349,7 @@ describe("encrypted MEMBER research owner", () => {
     });
   });
 
-  it("always closes Grogu-started goals on inactivity and within 30 days unless they have a deadline", async () => {
+  it("closes Grogu-started goals at the earlier of their deadline and 14 days without news", async () => {
     const owner = open(path.join(path.dirname(databasePath), "started-topic-end.sqlite"));
     const day = 24 * 60 * 60 * 1000;
     const source = { kind: "automation", automationId: "pc", runId: "run" } as const;
@@ -370,38 +370,36 @@ describe("encrypted MEMBER research owner", () => {
         now,
         observationSource,
       );
-    const check = (
-      id: string,
-      operationId: string,
-      at: number,
-      newInformation = false,
-      expectedRevision = 1,
-    ) =>
+    const check = (id: string, operationId: string, at: number, revision = 1, news = false) =>
       write(
         {
           action: "record_check",
           id,
-          expectedRevision,
+          expectedRevision: revision,
           operationId,
-          observation: newInformation ? "A new report appeared." : "No change.",
-          ...(newInformation && { newInformation }),
+          observation: news ? "A new report appeared." : "No change.",
+          ...(news && { newInformation: true }),
         },
         at,
       );
     const rule = "Keep open while material facts emerge.";
-    await expect(add("news", { completionRule: rule }, source)).resolves.toMatchObject({
-      completionRule: `${rule} Close after 14 days without new information.`,
-      expiresAtMs: now + 14 * day,
-    });
-    await expect(check("news", "a", now + 13 * day, true)).resolves.toMatchObject({
+    const inactive = `${rule} Close after 14 days without new information.`;
+    await expect(
+      add("news", { completionRule: rule, expiresAtMs: now + 55 * day }, source),
+    ).resolves.toMatchObject({ completionRule: inactive, expiresAtMs: now + 14 * day });
+    await expect(check("news", "a", now + 13 * day, 1, true)).resolves.toMatchObject({
       expiresAtMs: now + 27 * day,
     });
-    await expect(check("news", "b", now + 20 * day, true)).resolves.toMatchObject({
-      expiresAtMs: now + 30 * day,
-    });
-    await expect(check("news", "c", now + 30 * day)).resolves.toMatchObject({
+    await expect(check("news", "b", now + 27 * day)).resolves.toMatchObject({
       status: "expired",
-      completionReason: "Closed 30 days after Grogu started it.",
+      completionReason: "Closed after 14 days without new information.",
+    });
+    await expect(
+      write({ action: "reopen", id: "news", expectedRevision: 2 }, now + 31 * day),
+    ).resolves.toMatchObject({
+      status: "active",
+      completionRule: inactive,
+      expiresAtMs: now + 45 * day,
     });
 
     await expect(add("imported", { completionRule: rule })).resolves.toMatchObject({
@@ -409,16 +407,16 @@ describe("encrypted MEMBER research owner", () => {
     });
     await expect(check("imported", "a", now + 15 * day)).resolves.toMatchObject({
       status: "expired",
-      completionRule: `${rule} Close after 14 days without new information.`,
-      completionReason: "Closed after 14 days without new information.",
+      completionRule: inactive,
     });
 
-    await expect(add("trip", { expiresAtMs: now + 60 * day }, source)).resolves.toMatchObject({
-      expiresAtMs: now + 60 * day,
+    await expect(add("event", { expiresAtMs: now + 10 * day }, source)).resolves.toMatchObject({
+      completionRule: null,
+      expiresAtMs: now + 10 * day,
     });
-    await expect(check("trip", "a", now + 40 * day, true)).resolves.toMatchObject({
+    await expect(check("event", "a", now + 9 * day, 1, true)).resolves.toMatchObject({
       status: "active",
-      expiresAtMs: now + 60 * day,
+      expiresAtMs: now + 10 * day,
     });
 
     const linked =
@@ -435,25 +433,11 @@ describe("encrypted MEMBER research owner", () => {
           action: "update",
           id: "dated",
           expectedRevision: 1,
-          changes: { expiresAtMs: now + 45 * day },
+          changes: { expiresAtMs: now + 5 * day },
         },
         now + day,
       ),
-    ).resolves.toMatchObject({ completionRule: null, expiresAtMs: now + 45 * day });
-    await expect(check("dated", "a", now + 40 * day, false, 2)).resolves.toMatchObject({
-      status: "active",
-    });
-
-    await expect(
-      write({ action: "reopen", id: "news", expectedRevision: 2 }, now + 31 * day),
-    ).resolves.toMatchObject({
-      status: "active",
-      completionRule: rule,
-      expiresAtMs: now + 45 * day,
-    });
-    await expect(check("news", "d", now + 32 * day, false, 3)).resolves.toMatchObject({
-      status: "active",
-    });
+    ).resolves.toMatchObject({ completionRule: null, expiresAtMs: now + 5 * day });
   });
 
   it("retains topic-local observations stamped by chat and automation authority", async () => {

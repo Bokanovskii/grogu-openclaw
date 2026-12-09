@@ -28,6 +28,7 @@ import {
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
   patchSessionEntryCore,
+  prewarmSessionEntryCreation,
   withTranscriptWriteLock,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
@@ -1294,6 +1295,12 @@ export function createProtectedChats(options: {
     agentId,
     storePath,
     scope,
+    prewarmEntryCreation(authority: ProtectedChatAuthority, id: string) {
+      return prewarmSessionEntryCreation(
+        { ...scope(authority, id), path: storePath },
+        authority.assertCurrent,
+      );
+    },
     readEntry,
     withFeedbackWrite<T>(
       authority: ProtectedChatAuthority,

@@ -542,6 +542,9 @@ function openAgentDatabaseBackend(
       openWriter(true);
       return undefined;
     }
+    if (command.type === "session.entry.creation.prewarm") {
+      return undefined;
+    }
     if (command.type === "database.recordIntegrity") {
       const opened = openWriter();
       admit("transaction");
@@ -576,6 +579,12 @@ function openAgentDatabaseBackend(
         command.type === "database.domain.close"
       ) {
         return domain.prepare(command);
+      }
+      if (command.type === "session.entry.creation.prewarm") {
+        return Promise.all([
+          registry.prepare("session.entries.replace"),
+          prepareAgentTranscript(),
+        ]).then(() => {});
       }
       const preparing = registry.prepare(command.type);
       if (command.type === "session.turn.commit" && command.input.options.voiceTranscript) {

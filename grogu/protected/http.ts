@@ -2409,6 +2409,28 @@ export function createProtectedHttp(options: {
     void work.then(settled, settled);
     return work;
   };
+  let warmingChatStorage: Promise<void> | undefined;
+  const warmChatStorage = (profileId: string, id: string, assertCurrent: () => void) => {
+    warmingChatStorage ??= track(
+      chats.prewarmEntryCreation(
+        {
+          profileId,
+          assertCurrent: () => {
+            shutdown.signal.throwIfAborted();
+            assertCurrent();
+          },
+        },
+        id,
+      ),
+    )
+      .catch((error: unknown) => {
+        console.warn("[protected-chat-storage-warm]", publicError(error).code);
+      })
+      .finally(() => {
+        warmingChatStorage = undefined;
+      });
+    return warmingChatStorage;
+  };
   const turnCatalogRefresh = {
     signal: shutdown.signal,
     track(refresh: Promise<void>) {
@@ -2457,6 +2479,7 @@ export function createProtectedHttp(options: {
       return;
     }
     const binding = ownCopilotSpareBinding(account.authProfileId);
+    void warmChatStorage(memberId, sessionId, account.assertCurrent);
     options.turns.requestNativeChatWarm?.(
       {
         memberId,
@@ -12685,6 +12708,7 @@ export function createProtectedHttp(options: {
             : firstTurnChatId(authorizedUserFilesDirectory(profile.id), input.draftRequestId);
         const journalGeneration = entry?.protectedSdkJournal?.generation;
         await Promise.all([
+          warmChatStorage(profile.id, id, assertGrant),
           warmAutomationModels(),
           prepareChatWarm(
             { provider: input.provider, accountGrantId: input.accountGrantId },
@@ -12868,6 +12892,9 @@ export function createProtectedHttp(options: {
       function primeChatDefault(id: string, generation?: string) {
         if (usesNativeChatWarm) {
           options.turns.observeNativeChatWarmActivity?.(profile.id);
+          if (generation === undefined) {
+            void warmChatStorage(profile.id, id, assertGrant);
+          }
         }
         const canPrime = () =>
           usesNativeChatWarm && options.turns.canPrimeNativeChatWarm?.(profile.id, generation);

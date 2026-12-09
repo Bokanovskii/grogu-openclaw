@@ -8,10 +8,13 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { deserialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 
-test("server Copilot enrollment prewarms the fresh worker without another app open", async (t) => {
-  const { createSharingFixture } = await import("../protected/sharing-fixture.test-support.ts");
+test("server Copilot enrollment primes a fresh worker and chat warm-up prepares the first commit", async (t) => {
+  const { admitSyntheticReply, createSharingFixture } =
+    await import("../protected/sharing-fixture.test-support.ts");
   const { useTestStorageKey } = await import("../protected/storage-key.test-support.ts");
   const stateDir = await mkdtemp(join(tmpdir(), "send-path-enrollment-"));
   const scope = new AsyncDisposableStack();
@@ -20,6 +23,24 @@ test("server Copilot enrollment prewarms the fresh worker without another app op
   await useTestStorageKey(cleanup, stateDir);
   const fixture = await createSharingFixture(cleanup, undefined, undefined, { stateDir });
   const admitted = [];
+  const storagePath = join(stateDir, "agents/protected/agent/openclaw-agent.sqlite");
+  const storage = [];
+  const post = Worker.prototype.postMessage;
+  t.mock.method(Worker.prototype, "postMessage", function (message, ...args) {
+    if (message?.type === "open" && message.databasePath === storagePath) {
+      storage.push({ worker: this, actor: message.actor, operation: "open" });
+    } else if (message?.type === "execute" && message.input instanceof Uint8Array) {
+      const { type: operation } = deserialize(message.input);
+      storage.push({ worker: this, actor: message.actor, operation });
+    } else if (
+      message?.input?.database?.path === storagePath &&
+      message.input.projection === "creation"
+    ) {
+      storage.push({ worker: this, operation: "creation snapshot" });
+    }
+    return post.call(this, message, ...args);
+  });
+  let firstCommit;
   fixture.useCanonicalTurns({
     models: [
       {
@@ -28,8 +49,19 @@ test("server Copilot enrollment prewarms the fresh worker without another app op
         label: "Luna",
         thinking: { levels: ["medium"], default: "medium" },
       },
+      {
+        provider: "sparky",
+        id: "synthetic",
+        label: "Synthetic",
+        thinking: { levels: ["medium"], default: "medium" },
+      },
     ],
-    run: async () => assert.fail("Account enrollment must not send an inference request."),
+    async run(turn) {
+      const publish = await admitSyntheticReply(turn);
+      firstCommit = storage.length;
+      await turn.delta("PONG");
+      await publish("PONG");
+    },
     requestNativeChatWarm(invocation, _binding, model, credential, _trace, provider, journal) {
       invocation.assertCurrent();
       admitted.push({
@@ -69,6 +101,60 @@ test("server Copilot enrollment prewarms the fresh worker without another app op
       journal: undefined,
     },
   ]);
+  assert.equal(firstCommit, undefined, "Enrollment must not send an inference request.");
+
+  const requestId = randomUUID();
+  await fixture.ok(
+    await fixture.call("owner", "/chat-warm", {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", draftRequestId: requestId },
+    }),
+    204,
+  );
+  const warmed = storage.length;
+  const send = await fixture.call("owner", "/first-turns", {
+    method: "POST",
+    body: {
+      provider: "sparky",
+      model: "synthetic",
+      requestId,
+      text: "Reply PONG.",
+    },
+  });
+  const stream = await send.text();
+  assert.equal(send.status, 200, stream);
+  assert.match(stream, /"type":"done"/u);
+  assert.ok(firstCommit > warmed, "Send must durably commit the first message.");
+
+  const beforeSend = storage.slice(0, warmed);
+  const onSend = storage.slice(warmed, firstCommit);
+  const writer = beforeSend.find(({ operation }) => operation === "session.entry.creation.prewarm");
+  const reader = beforeSend.find(({ operation }) => operation === "creation snapshot");
+  assert.ok(writer && reader, "Warm-up must prepare both sides of the first commit.");
+  assert.ok(
+    onSend.some(
+      (call) =>
+        call.operation === "session.entries.replace" &&
+        call.worker === writer.worker &&
+        call.actor === writer.actor,
+    ),
+    "First commit must reuse the prepared writer.",
+  );
+  assert.deepEqual(
+    onSend.filter(({ operation }) => operation === "creation snapshot"),
+    [reader],
+    "First commit must read a fresh snapshot on the prepared reader.",
+  );
+  assert.ok(
+    !onSend.some(
+      ({ operation, worker, actor }) =>
+        operation === "open" ||
+        (operation === "database.prepareWrite" &&
+          worker === writer.worker &&
+          actor === writer.actor),
+    ),
+    "First commit must not open or readmit chat storage.",
+  );
 });
 
 // Simulated costs, in milliseconds, of SDK work that belongs to warm-up rather than Send.

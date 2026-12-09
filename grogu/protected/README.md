@@ -176,7 +176,9 @@ an empty SDK session for the member's own Copilot account, even without a
 saved chat model. A saved Sparky default can also prime an empty Sparky
 session. Opening a saved journal starts a separate worker for that exact
 history; it does not take the empty session. These reads neither use a
-delegated account nor wait for preparation. Both Send routes can claim a
+delegated account nor wait for preparation. Member warm-up also prepares the
+shared chat database's reader and writer without creating a chat or transcript.
+Both Send routes can claim a
 compatible worker without a prior `/chat-warm`
 request.
 

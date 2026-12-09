@@ -257,7 +257,7 @@ void test("Main open reads legacy history without starting an import", async (t)
 void test("native first-turn HTTP preserves the input only after journal admission", async (t) => {
   const { app, call, chats, id, ok, useCanonicalTurns } = await createSharingFixture(t);
   const automationCaps =
-    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automation-conversations-v1";
   const { automation } = await ok(
     await call(
       "admin",
@@ -562,8 +562,7 @@ void test("a settled scheduled personal read failure is visible only in its owne
     modelTurns++;
     throw new Error("Unrelated synthetic model failure");
   });
-  const legacy =
-    "sharing-v1,automation-runs-v1,automation-results-v1,automations-public-v1,automations-context-v1";
+  const legacy = "sharing-v1,automation-runs-v1,automation-results-v1,automations-public-v1";
   const capabilities = `${legacy},${PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY}`;
   const { automation } = await ok(
     await call(
@@ -1004,7 +1003,7 @@ void test("a failed scheduled turn records its normal failure with a source writ
   });
   const { app, call, ok, databasePath } = fixture;
   const capabilities =
-    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automation-conversations-v1";
   const { automation } = await ok(
     await call(
       "admin",
@@ -1274,8 +1273,7 @@ void test("protected Research drains both lanes before allowing a private handof
   );
   assert.ok(admission?.subject);
   const member = { ...admission, profileId: authority.profileId, subject: admission.subject };
-  const capabilities =
-    "automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+  const capabilities = "automation-runs-v1,automation-results-v1,automation-conversations-v1";
   for (const scenario of ["member", "isolated", "undrained"] as const) {
     const contextAccess = scenario === "isolated" ? "isolated" : "member";
     const { automation } = await ok(
@@ -1993,7 +1991,7 @@ void test("protected conversations negotiate Main and recover one creation throu
     }
   });
   const capabilities =
-    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automations-context-v1, automations-chat-v1";
+    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automations-chat-v1";
   const invoke = (
     member: Member,
     route: string,
@@ -2040,7 +2038,8 @@ void test("protected conversations negotiate Main and recover one creation throu
       schedule: { kind: "cron", expr: "*/15 * * * *", tz: "America/Los_Angeles" },
     },
   } satisfies ProtectedAutomationStartRequest;
-  const intentOnly = { ...request, requestId: "synthetic-intent-only" };
+  const { contextAccess: _contextAccess, ...defaultDraft } = request.draft;
+  const intentOnly = { ...request, draft: defaultDraft, requestId: "synthetic-intent-only" };
   const ownerAuthority = {
     profileId: id("owner"),
     assertCurrent() {},
@@ -2061,6 +2060,7 @@ void test("protected conversations negotiate Main and recover one creation throu
   );
   assert.equal(recoveredIntent.status, "saved-not-started");
   assert.equal(recoveredIntent.enabled, false);
+  assert.equal(recoveredIntent.definition.contextAccess, "isolated");
   assert.deepEqual(
     await ok(await invoke("owner", "/automations/start", { method: "POST", body: intentOnly })),
     recoveredIntent,
@@ -2211,17 +2211,16 @@ void test("protected conversations negotiate Main and recover one creation throu
     assert.equal(response.status, 404);
     assert.equal((await response.json()).error.code, "automation_unavailable");
   }
-  const { contextAccess: _contextAccess, ...isolatedDraft } = request.draft;
   const draftOnly = await ok(
     await invoke("owner", "/automations/start", {
       method: "POST",
-      body: { requestId: "synthetic-draft", draft: isolatedDraft, start: false },
+      body: { requestId: "synthetic-draft", draft: defaultDraft, start: false },
     }),
     201,
   );
   assert.equal(draftOnly.status, "draft");
   assert.equal(draftOnly.enabled, false);
-  assert.equal(draftOnly.definition.contextAccess, "isolated");
+  assert.equal(draftOnly.definition.contextAccess, "member");
   assert.deepEqual(
     await ok(await invoke("owner", "/automations/start", { method: "POST", body: request })),
     started,
@@ -2329,7 +2328,7 @@ void test("protected conversations negotiate Main and recover one creation throu
     await invoke("owner", "/automations/start/synthetic-draft"),
     await invoke("owner", "/automations/start", {
       method: "POST",
-      body: { requestId: "synthetic-draft", draft: isolatedDraft, start: false },
+      body: { requestId: "synthetic-draft", draft: defaultDraft, start: false },
     }),
   ]) {
     assert.equal(response.status, 404);
@@ -3219,7 +3218,7 @@ void test("member automation checks its followed Research topic on Run now", asy
   });
   const { app, call, ok, id, restart } = fixture;
   const capabilities =
-    "profile-v1, agents-v1, automations-context-v1, automation-runs-v1, automation-conversations-v1, automation-research-topics-v1";
+    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automation-research-topics-v1";
   const invoke = (
     member: Member,
     route: string,
@@ -3540,8 +3539,7 @@ void test(
         },
       ),
     );
-    const capabilities =
-      "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1,automations-context-v1";
+    const capabilities = "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1";
     const invoke = (
       route: string,
       init: { method?: string; body?: object; headers?: Record<string, string> } = {},
@@ -6255,28 +6253,55 @@ void test("legacy public automation data remains private at the HTTP boundary", 
 
 void test("isolated automation publishing and follower notifications use current grants", async (t) => {
   const { call, ok, id } = await createSharingFixture(t);
-  const capabilities = "automations-public-v1, automations-context-v1, automation-results-v1";
+  const capabilities = "automations-public-v1, automation-results-v1";
   const catalog = await ok(await call("owner", "/automations/catalog", {}, capabilities));
+  assert.equal(catalog.capabilities.automations.contextAccess, true);
   assert.deepEqual(catalog.capabilities.automations.public, {
     publish: true,
     follow: true,
     notifications: true,
   });
+  const draft = {
+    name: "Synthetic public automation",
+    instructions: "Summarize synthetic material.",
+    whenToNotify: "After each run.",
+    agentId: catalog.defaultAgentId,
+    model: { provider: "sparky", id: "synthetic" },
+    schedule: { kind: "every", everyMs: 60_000 },
+  };
+  const validated = await ok(
+    await call("owner", "/automations/drafts/validate", { method: "POST", body: draft }),
+  );
+  assert.equal(validated.draft.contextAccess, "member");
+  // A client still sending the retired capability gets the same default.
+  const { automation: memberAutomation } = await ok(
+    await call(
+      "owner",
+      "/automations",
+      { method: "POST", body: draft },
+      `${capabilities}, automations-context-v1`,
+    ),
+    201,
+  );
+  assert.equal(memberAutomation.contextAccess, "member");
+  assert.equal(
+    (
+      await call(
+        "owner",
+        `/automations/${memberAutomation.id}/publication`,
+        { method: "PUT" },
+        capabilities,
+      )
+    ).status,
+    404,
+  );
   const { automation } = await ok(
     await call(
       "owner",
       "/automations",
       {
         method: "POST",
-        body: {
-          name: "Synthetic public automation",
-          instructions: "Summarize synthetic material.",
-          whenToNotify: "After each run.",
-          agentId: catalog.defaultAgentId,
-          model: { provider: "sparky", id: "synthetic" },
-          contextAccess: "isolated",
-          schedule: { kind: "every", everyMs: 60_000 },
-        },
+        body: { ...draft, contextAccess: "isolated" },
       },
       capabilities,
     ),

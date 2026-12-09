@@ -11,6 +11,7 @@ import type {
   ResearchPublication,
   TopicRecord,
 } from "../plugins/research-topics/schema.js";
+import { defaultNewAutomationContextAccess } from "./automations.js";
 import type { StorageAdmission } from "./capacity.js";
 import type {
   createProtectedChatDisclosures,
@@ -264,7 +265,21 @@ export function createProtectedAutomationConversations(input: {
         const previous = operations.find(
           (item) => item.request?.requestId === request.requestId,
         )?.request;
-        if (previous && !isDeepStrictEqual(previous, request)) {
+        // Older intents omitted the access field before the isolated default was applied.
+        const contextAccess = previous
+          ? (previous.draft.contextAccess ?? "isolated")
+          : defaultNewAutomationContextAccess;
+        const admittedRequest = {
+          ...request,
+          draft: { ...request.draft, contextAccess: request.draft.contextAccess ?? contextAccess },
+        };
+        if (
+          previous &&
+          !isDeepStrictEqual(
+            { ...previous, draft: { ...previous.draft, contextAccess } },
+            admittedRequest,
+          )
+        ) {
           throw new ProtectedError(
             409,
             "request_conflict",
@@ -291,7 +306,7 @@ export function createProtectedAutomationConversations(input: {
           await append(authority, chatId, {
             operationId: `protected-automation-create-intent:${request.requestId}`,
             text: "",
-            creationIntent: request,
+            creationIntent: admittedRequest,
           });
         }
         const automationId = protectedConversationId(
@@ -301,7 +316,7 @@ export function createProtectedAutomationConversations(input: {
         await input.creation.save(
           authority,
           automationId,
-          request,
+          admittedRequest,
           operations.some((item) => item.receipt?.requestId === request.requestId),
         );
         let error: { code: string; message: string } | undefined;

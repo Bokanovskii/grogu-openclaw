@@ -432,9 +432,7 @@ void test("topic links require member context and an empty edit unlinks all topi
     researchTopicIds: ["course-watch"],
   };
   assert.equal(
-    validateProtectedAutomationDraft(topicDraft, catalog, undefined, {
-      defaultContextAccess: "isolated",
-    }).valid,
+    validateProtectedAutomationDraft({ ...topicDraft, contextAccess: "isolated" }, catalog).valid,
     false,
   );
   const linked = validateProtectedAutomationDraft(

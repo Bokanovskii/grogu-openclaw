@@ -509,7 +509,7 @@ class FramingTest(unittest.TestCase):
             self.assertLess(int(runaway_high.read_text()), usage[runaway_high.parent])
             self.assertEqual(peer_high[0].read_text(), "max")
 
-    def test_only_admitted_native_launch_drops_both_fixed_memory_limits(self):
+    def test_only_admitted_native_launch_applies_native_worker_policy(self):
         resources = sys.modules["member_worker_resources"]
         engine = sys.modules["member_worker_relay_engine"]
         mib = 1024**2
@@ -551,6 +551,8 @@ class FramingTest(unittest.TestCase):
                     timing_mount = ("--tmpfs=/run/grogu-sdk-timing:rw,nosuid,nodev,noexec,"
                                     "size=4m,mode=0700,uid=10001,gid=10001")
                     self.assertEqual(timing_mount in args, op == "native.start")
+                    self.assertEqual("--env=COPILOT_ENABLE_BUILTIN_GITHUB_MCP=false" in args,
+                                     op == "native.start")
                     if expected == "elastic":
                         self.assertEqual(memory_max.read_text(), "max")
                         self.assertFalse(any(arg.startswith("--memory") for arg in args))

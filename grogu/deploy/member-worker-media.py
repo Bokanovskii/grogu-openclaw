@@ -70,7 +70,6 @@ OWNER_SERVICE_RELAY_SOURCE = (
     "b7b242a497f3780dd4f6ffa8442eda522239bd52",
     {
         **SERVICE_RELAY_SOURCE[1],
-        "member_worker_owner_inference.py": "776987042756c9c5ed5f8d8ee297b307585cd6f312474cde1cd21d26fd8fec31",
         "member_worker_relay.py": "0801e4a74f34d896ae747e68ae42d9e30fb8978a916168cb004c9e8e8242ceee",
         "member_worker_relay_engine.py": "7318da80d7fd160377e254a9a00b80948eabcb168b5e4f3887157d73b29c1262",
         "member_worker_relay_files.py": "85921f3426dbfa16169cd2a3449940e1f902c22954982c72d272553107e393ab",
@@ -130,8 +129,8 @@ def safe_entries(archive, limit=LIMIT):
     return entries
 
 
-def fetch_relay_sources(owner, revision, pins, *, owner_copilot=False):
-    files = owner.OWNER_RELAY_FILES if owner_copilot else owner.RELAY_FILES
+def fetch_relay_sources(owner, revision, pins):
+    files = owner.RELAY_FILES
     if (not isinstance(pins, dict)
             or set(pins) != set(files) | {"member_worker_resources.py"}
             or not isinstance(revision, str) or len(revision) != 40
@@ -246,7 +245,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         engine = Path(__file__).with_name("member_worker_relay_engine.py")
         if digest(engine) != pins[engine.name]:
             raise ValueError("Production guest and pinned relay engine must use matching source.")
-    relay_sources = (fetch_relay_sources(owner, revision, pins, owner_copilot=owner_copilot)
+    relay_sources = (fetch_relay_sources(owner, revision, pins)
                      if operation in ("relay-proof", "service") else None)
     if browser_proof_artifact is not None:
         try:
@@ -429,7 +428,7 @@ if __name__ == "__main__":
     parser.add_argument("--copilot-control-proof", action="store_true",
                         help="Select the fixed SDK control proof for relay-proof or service media.")
     parser.add_argument("--owner-copilot", action="store_true",
-                        help="Select the exact qualified OCI and relay closure for owner orchestration.")
+                        help="Select the exact qualified OCI and relay closure for native Copilot.")
     parser.add_argument("--refresh-seed", action="store_true")
     parser.add_argument("--export-plan", action="store_true")
     args = parser.parse_args()

@@ -8,7 +8,6 @@ import { Value } from "typebox/value";
 import type { ProtectedWorkerStartFailure } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
-import { wrapExternalContent } from "../../src/security/external-content.js";
 import { ProtectedError } from "./errors.js";
 import type { AlcoveFileBindings } from "./files/contract.js";
 import { createMemberNetworkChannel } from "./member-network/channel.js";
@@ -21,11 +20,6 @@ import {
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
   MEMBER_WORKER_ORCHESTRATION_PROOF_MS,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
-  OWNER_MEMBER_CONTEXT_TOOL,
-  OWNER_RESEARCH_TOOL,
-  OWNER_WEB_FETCH_TOOL,
-  isOwnerPublicWebTool,
-  OWNER_WORKER_EXTENDED_PROMPT,
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
@@ -46,12 +40,6 @@ import {
   type NativeSession,
 } from "./member-worker-native-session.js";
 import {
-  createOwnerWorkerInference,
-  type OwnerAutomationTool,
-} from "./member-worker-owner-inference.js";
-import { exchangeOwnerWorkerTurn } from "./member-worker-owner-turn.js";
-import { ownerSdkConnectorDefinitions } from "./owner-sdk-connectors.js";
-import {
   isScriptExecute,
   isScriptInput,
   isScriptOutput,
@@ -59,9 +47,7 @@ import {
   isTemporaryEdit,
   isTemporaryRead,
   isTemporaryWrite,
-  ownerScriptTools,
   SCRIPT_WORKSPACE_BUSY,
-  type OwnerScriptToolName,
   type ScriptBindings,
   type ScriptStatus,
   type ScriptText,
@@ -82,10 +68,6 @@ export type ScriptInvocation = {
   inputs: readonly { id: string; bytes: Uint8Array }[];
   files?: AlcoveFileBindings;
 };
-export type OwnerScriptEvent = {
-  name: OwnerScriptToolName;
-  callId: string;
-} & ({ phase: "start" } | { phase: "result"; status?: ScriptStatus; failed: boolean });
 type Job = {
   request: Extract<WorkspaceRequest, { op: "workspace.execute" | "workspace.executeLocal" }>;
   scope: Scope;
@@ -103,7 +85,6 @@ type Scope = {
   invocation: ScriptInvocation;
   workspaceId: string;
   memberKey: string;
-  parent?: Scope;
   native?: true;
   bootGeneration?: string;
   retiredBoot?: true;
@@ -116,7 +97,6 @@ type Scope = {
   opened: boolean;
   opening?: Promise<void>;
   warmOpenNotReady?: true;
-  ownerReplySettled?: boolean;
   closed: boolean;
   closing?: Promise<void>;
   warmCleanup?: ReturnType<typeof setTimeout>;
@@ -231,7 +211,6 @@ function conflict(message: string): never {
 export function createProtectedScriptBroker(options: {
   control?: MemberWorkerControl;
   enabled?: boolean;
-  ownerCopilotEnabled?: boolean;
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
 }) {
@@ -463,9 +442,6 @@ export function createProtectedScriptBroker(options: {
     if (scope.closed || !scopes.has(scope) || revokedTurns.has(turnKey(scope.invocation))) {
       unavailable();
     }
-    if (scope.parent) {
-      owned(scope.parent);
-    }
   };
   const turnKey = (invocation: Pick<ScriptInvocation, "memberId" | "runId">) =>
     JSON.stringify([invocation.memberId, invocation.runId]);
@@ -487,7 +463,6 @@ export function createProtectedScriptBroker(options: {
     operation: WorkspaceRequest,
     fields: T,
     cleanup = false,
-    assertReleaseCurrent?: () => void,
     onDispatch?: () => void,
   ) {
     const settleNativeOpen =
@@ -516,7 +491,6 @@ export function createProtectedScriptBroker(options: {
           return;
         }
         owned(scope);
-        assertReleaseCurrent?.();
       },
       // A dispatched open can still allocate a workspace. Keep its receipt for cleanup
       // even if the turn or spare is cancelled. open() rechecks custody before using it.
@@ -566,14 +540,7 @@ export function createProtectedScriptBroker(options: {
           await check(scope);
         }
       }
-      const pendingCleanup = [...scopes]
-        .filter((item) => item.closed && item.opened && item.ownerReplySettled)
-        .map((item) => close(item).catch(options.onCleanupError));
       if (useHostLimit && [...scopes].filter((item) => item.opened || item.opening).length >= 2) {
-        if (pendingCleanup.length) {
-          await Promise.all(pendingCleanup);
-          await check(scope);
-        }
         while ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
           const resident = [...scopes].find((item) => item.nativeResidentIdle && item.opened);
           if (!resident) {
@@ -604,15 +571,12 @@ export function createProtectedScriptBroker(options: {
               {
                 op: "workspace.open",
                 memberKey: scope.memberKey,
-                ...(scope.warm
-                  ? { priority: "warm" as const }
-                  : scope.parent && { parentWorkspaceId: scope.parent.workspaceId }),
+                ...(scope.warm && { priority: "warm" as const }),
               },
               {
                 opened: Type.Literal(true),
               },
               false,
-              undefined,
               () => {
                 scriptDeadline?.throwIfAborted();
                 dispatched = true;
@@ -635,7 +599,7 @@ export function createProtectedScriptBroker(options: {
               workspaceCapacity(error) ||
               (!dispatched && scriptDeadline?.aborted && error === scriptDeadline.reason);
             scope.opened = !notAllocated && (!scope.native || dispatched);
-            if (!notAllocated && !scope.native && (!scope.parent || !scope.closed)) {
+            if (!notAllocated && !scope.native) {
               failure = error;
             }
             throw error;
@@ -1208,10 +1172,6 @@ export function createProtectedScriptBroker(options: {
             });
           }
         } catch (error) {
-          if (job.scope.parent && job.scope.closed) {
-            await close(job.scope);
-            continue;
-          }
           job.status = emptyStatus("unknown");
           failure = error;
           options.onCleanupError(error);
@@ -1392,7 +1352,7 @@ export function createProtectedScriptBroker(options: {
         drainDeferredHot();
       }
     })().catch((error: unknown) => {
-      if (!scope.native && !scope.ownerReplySettled) {
+      if (!scope.native) {
         failure = error;
       }
       throw error;
@@ -2278,285 +2238,6 @@ export function createProtectedScriptBroker(options: {
         releaseForegroundAdmission();
       }
     },
-    async supportsOwnerScheduled(
-      assertCurrent: () => void,
-      signal: AbortSignal,
-      research = false,
-      memberContext = false,
-    ) {
-      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
-        return false;
-      }
-      const control = options.control;
-      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-      const researchReady =
-        !research || (await control?.supportsOwnerResearch?.(assertCurrent, readySignal)) === true;
-      const supported =
-        researchReady &&
-        (memberContext
-          ? await control?.supportsOwnerMemberContext?.(assertCurrent, readySignal)
-          : research || (await control?.supportsOwnerScheduled?.(assertCurrent, readySignal)));
-      assertCurrent();
-      signal.throwIfAborted();
-      return supported === true && !closed && !failure && !testAdmission;
-    },
-    async supportsOwnerDocuments(assertCurrent: () => void, signal: AbortSignal) {
-      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
-        return false;
-      }
-      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-      const supported = await options.control?.supportsOwnerDocuments?.(assertCurrent, readySignal);
-      assertCurrent();
-      signal.throwIfAborted();
-      return supported === true && !closed && !failure && !testAdmission;
-    },
-    async supportsOwnerWeb(assertCurrent: () => void, signal: AbortSignal, fetch = false) {
-      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
-        return false;
-      }
-      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-      const supported = fetch
-        ? await options.control?.supportsOwnerFetch?.(assertCurrent, readySignal)
-        : await options.control?.supportsOwnerWeb?.(assertCurrent, readySignal);
-      assertCurrent();
-      signal.throwIfAborted();
-      return supported === true && !closed && !failure && !testAdmission;
-    },
-    async runOwnerCopilotTurn(
-      invocation: ScriptInvocation,
-      input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
-        Pick<
-          Parameters<typeof createOwnerWorkerInference>[0],
-          | "provider"
-          | "baseUrl"
-          | "reasoningEffort"
-          | "onReasoningSummary"
-          | "onProviderUsage"
-          | "onProviderFailure"
-          | "resolveCredential"
-          | "webSearch"
-          | "skills"
-          | "images"
-          | "imageHistory"
-          | "automationTools"
-          | "mainConnectors"
-        > & {
-          scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
-          documentTool?: OwnerAutomationTool;
-          publicWebTools?: readonly OwnerAutomationTool[];
-          extendedContext?: { size: number; maxOutputTokens: number };
-        },
-    ) {
-      if (!options.ownerCopilotEnabled || testAdmission) {
-        unavailable();
-      }
-      const { signal, assertCurrent } = invocation;
-      const {
-        webSearch,
-        skills,
-        scripts,
-        documentTool,
-        publicWebTools,
-        images,
-        imageHistory,
-        extendedContext,
-        automationTools,
-        mainConnectors,
-        ...turnInput
-      } = input;
-      if (
-        ((webSearch ||
-          skills ||
-          documentTool ||
-          publicWebTools?.length ||
-          images?.length ||
-          imageHistory ||
-          extendedContext ||
-          automationTools ||
-          mainConnectors) &&
-          input.provider !== "github-copilot") ||
-        (documentTool && automationTools) ||
-        publicWebTools?.some(({ name }) => !isOwnerPublicWebTool(name))
-      ) {
-        invalid();
-      }
-      if (closed || failure) {
-        unavailable();
-      }
-      if (!ready) {
-        await waitForNativeReadiness(assertCurrent, signal);
-        if (closed || failure) {
-          unavailable();
-        }
-        ready = true;
-      }
-      signal.throwIfAborted();
-      const admitted = await options.control?.supportsOwnerCopilot?.(
-        assertCurrent,
-        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-      );
-      assertCurrent();
-      signal.throwIfAborted();
-      if (!admitted || testAdmission) {
-        unavailable();
-      }
-      if (automationTools?.length) {
-        const supported = await broker.supportsOwnerScheduled(
-          assertCurrent,
-          signal,
-          automationTools.some(({ name }) => name === OWNER_RESEARCH_TOOL),
-          automationTools.some(({ name }) => name === OWNER_MEMBER_CONTEXT_TOOL),
-        );
-        if (!supported) {
-          unavailable();
-        }
-      }
-      if (documentTool && !(await broker.supportsOwnerDocuments(assertCurrent, signal))) {
-        unavailable();
-      }
-      const hostTools = [
-        ...(documentTool ? [documentTool] : (automationTools ?? [])),
-        ...(publicWebTools ?? []),
-      ];
-      if (
-        publicWebTools?.length &&
-        !(await broker.supportsOwnerWeb(
-          assertCurrent,
-          signal,
-          publicWebTools.some(({ name }) => name === OWNER_WEB_FETCH_TOOL),
-        ))
-      ) {
-        unavailable();
-      }
-      const scope = openScope({ ...invocation, signal, inputs: [] });
-      let paired: ProtectedScriptSession | undefined;
-      try {
-        await open(scope);
-        const admittedSkills =
-          skills?.catalog.length &&
-          (await options.control?.supportsOwnerSkills?.(() => owned(scope), scope.lifetime.signal))
-            ? skills
-            : undefined;
-        const scriptTool =
-          scripts &&
-          input.provider === "github-copilot" &&
-          broker.availability(true).available &&
-          (await options.control?.supportsOwnerScripts?.(() => owned(scope), scope.lifetime.signal))
-            ? async (
-                name: OwnerScriptToolName,
-                callId: string,
-                args: unknown,
-                toolSignal: AbortSignal,
-              ) => {
-                await check(scope);
-                toolSignal.throwIfAborted();
-                await scripts.observe({ phase: "start", name, callId });
-                let status: ScriptStatus | undefined;
-                let failed = true;
-                try {
-                  toolSignal.throwIfAborted();
-                  paired ??= openSession(
-                    {
-                      ...scope.invocation,
-                      networkless: true,
-                      signal: toolSignal,
-                      files: undefined,
-                    },
-                    scope,
-                  );
-                  const bindings = paired.bindings;
-                  if (name === "temporary_file_write" && isTemporaryWrite(args)) {
-                    const written = await bindings.write(args);
-                    failed = false;
-                    return JSON.stringify(written);
-                  }
-                  if (name !== "script_execute" || !isScriptExecute(args)) {
-                    invalid();
-                  }
-                  status = await bindings.execute(args);
-                  if (!status.settled) {
-                    status = await bindings.status();
-                  }
-                  while (!status.settled) {
-                    if (status.state === "unknown") {
-                      unavailable();
-                    }
-                    await pause(250, undefined, { signal: toolSignal });
-                    status = await bindings.status();
-                  }
-                  if (!status.executionSettled) {
-                    unavailable();
-                  }
-                  const output = await bindings.output({ limit: 4096 });
-                  failed = status.state !== "exited" || status.exitCode !== 0;
-                  return `${JSON.stringify({
-                    ...status,
-                    outputTruncated: status.textTruncated || output.nextOffset !== undefined,
-                  })}\n${wrapExternalContent(output.text, { source: "api" })}`;
-                } finally {
-                  await scripts.observe({ phase: "result", name, callId, status, failed });
-                }
-              }
-            : undefined;
-        const infer = createOwnerWorkerInference({
-          authority: {
-            signal: scope.lifetime.signal,
-            assertCurrent: () => owned(scope),
-            revalidate: () => check(scope),
-          },
-          model: input.model,
-          provider: input.provider,
-          baseUrl: input.baseUrl,
-          reasoningEffort: input.reasoningEffort,
-          onReasoningSummary: input.onReasoningSummary,
-          onProviderUsage: input.onProviderUsage,
-          onProviderFailure: input.onProviderFailure,
-          resolveCredential: input.resolveCredential,
-          webSearch,
-          skills: admittedSkills,
-          scriptTool,
-          images,
-          imageHistory,
-          ...(extendedContext && { extendedContext: { ...extendedContext, prompt: input.prompt } }),
-          automationTools: hostTools,
-          mainConnectors,
-        });
-        const toolDefinitions = [
-          ...hostTools.map(({ name, description, parameters }) => ({
-            name,
-            description,
-            parameters,
-          })),
-          ...ownerSdkConnectorDefinitions(mainConnectors),
-        ];
-        const reply = await exchangeOwnerWorkerTurn({
-          ...turnInput,
-          ...(extendedContext && { prompt: OWNER_WORKER_EXTENDED_PROMPT }),
-          ...(webSearch && { webSearch: true }),
-          ...(admittedSkills && { skillsRead: true }),
-          ...(scriptTool && { scriptTools: ownerScriptTools }),
-          ...(toolDefinitions.length && { automationTools: toolDefinitions }),
-          infer,
-          jobId: randomUUID(),
-          signal: scope.lifetime.signal,
-          command: (operation, fields, assertReleaseCurrent) =>
-            command(scope, operation, fields, false, assertReleaseCurrent),
-        });
-        scope.ownerReplySettled = !paired;
-        return reply;
-      } finally {
-        try {
-          await paired?.close();
-        } finally {
-          if (scope.ownerReplySettled) {
-            // The validated reply is independent of deletion; the broker still owns the workspace.
-            await close(scope).catch(options.onCleanupError);
-          } else {
-            await close(scope);
-          }
-        }
-      }
-    },
     closeTurn,
     releaseTurn,
     shutdown,
@@ -2565,12 +2246,11 @@ export function createProtectedScriptBroker(options: {
   function openScope(
     invocation: ScriptInvocation,
     {
-      parent,
       native,
       bootGeneration,
       memoryAdmission,
       warm,
-    }: Pick<Scope, "parent" | "native" | "bootGeneration" | "memoryAdmission" | "warm"> = {},
+    }: Pick<Scope, "native" | "bootGeneration" | "memoryAdmission" | "warm"> = {},
   ) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
@@ -2622,7 +2302,6 @@ export function createProtectedScriptBroker(options: {
       invocation: Object.freeze({ ...invocation, inputs: [] }),
       workspaceId,
       memberKey,
-      parent,
       native,
       bootGeneration,
       memoryAdmission,
@@ -2645,8 +2324,8 @@ export function createProtectedScriptBroker(options: {
     return scope;
   }
 
-  function openSession(invocation: ScriptInvocation, parent?: Scope) {
-    const scope = openScope(invocation, { parent });
+  function openSession(invocation: ScriptInvocation) {
+    const scope = openScope(invocation);
     let executions = 0;
     const bindings: ScriptBindings = {
       version: 1,

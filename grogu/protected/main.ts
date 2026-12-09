@@ -418,7 +418,6 @@ async function startProtectedRuntimeWithEntries({
     copilotTestSubject !== undefined;
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
-    ownerCopilotEnabled,
     control: createMemberWorkerControl(settings.memberWorkerEndpoint),
     onCleanupError: (error) => {
       const reason =

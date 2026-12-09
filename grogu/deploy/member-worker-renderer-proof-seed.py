@@ -148,7 +148,7 @@ def compose_renderer_seed(stage, control_manifest):
             raise ValueError("Renderer proof payload pin mismatch.")
         payloads[name] = data
     revision, pins = media.OWNER_SERVICE_RELAY_SOURCE
-    sources = media.fetch_relay_sources(prepare, revision, pins, owner_copilot=True)
+    sources = media.fetch_relay_sources(prepare, revision, pins)
     name = "member_worker_relay.py"
     overlay = Path(__file__).read_text().partition('\nif __name__ == "__main__":')[0]
     sources[name] += ("\n\n" + overlay + "\n\n"

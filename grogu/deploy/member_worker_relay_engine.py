@@ -24,7 +24,7 @@ from uuid import uuid4
 from member_worker_relay_files import UID, GID, browser_paths
 from member_worker_relay_ipc import NativeJobChannel
 from member_worker_relay_protocol import Refused, SCRATCH_BYTES, TEXT_BYTES, receive_exact
-from member_worker_relay_protocol import handle, owner_input
+from member_worker_relay_protocol import handle
 from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, IDLE_SECONDS, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
@@ -408,7 +408,6 @@ class Job:
         self.request = request
         self.cancel = threading.Event()
         self.copilot_proof = request.get("op") == "orchestration.start"
-        self.owner_turn = request.get("op") == "owner.start"
         self.native_session = request.get("op") == "native.start"
         self.elastic_memory = False
         self.native_channel = None
@@ -431,7 +430,6 @@ class Job:
         self.sdk_parked = False
         self.sdk_close_requested = False
         self.sdk_receipt = None
-        self.inference = None
         self.activate = threading.Event() if self.copilot_proof else None
         self.copilot_events = []
         self.state = "running"
@@ -452,11 +450,6 @@ class Job:
     def expired(self):
         if self.native_session and self.native_channel is not None and self.native_channel.admitted:
             return time.monotonic() >= self.workspace.last_used + IDLE_SECONDS
-        if self.owner_turn and self.inference is not None:
-            progress = self.inference.last_progress
-            if progress is not None:
-                # Backstop a wedged guest; empty host polls do not prove progress.
-                return time.monotonic() >= progress + IDLE_SECONDS
         return time.monotonic() >= self.started + EXECUTION_SECONDS
 
     def request_cancel(self):
@@ -469,12 +462,10 @@ class Job:
         self.journal_ready.set()
         if self.network is not None:
             self.network.close()
-        if self.inference is not None:
-            self.inference.close()
 
     def wait_for_settlement(self):
         timeout = 10
-        if self.owner_turn or self.copilot_proof or self.native_session:
+        if self.copilot_proof or self.native_session:
             # Create can spend the remaining execution budget. Scratch teardown
             # also waits up to four seconds each for the file helper, cgroup and loop device.
             timeout += max(0, self.started + EXECUTION_SECONDS - time.monotonic())
@@ -607,7 +598,6 @@ class Job:
         create_attempted = False
         event_path = None
         event_fd = None
-        owner_input_path = None
         pending_events = bytearray()
         phase = "prepare"
         failure_reason = None
@@ -653,15 +643,14 @@ class Job:
             elif browser:
                 if not self._browser_inputs:
                     raise Refused("not-ready")
-            elif not self.owner_turn and not self.native_session:
+            elif not self.native_session:
                 self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
             if self.network is not None:
                 self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
                 self.network.start()
-            interpreter, *flags = LANGUAGES["node" if browser or self.copilot_proof or self.owner_turn or self.native_session
+            interpreter, *flags = LANGUAGES["node" if browser or self.copilot_proof or self.native_session
                                             else self.request["language"]]
             script = ("/opt/member-runtime/copilot-control-proof.mjs" if self.copilot_proof
-                      else "/opt/member-runtime/copilot-owner-turn.mjs" if self.owner_turn
                       else "/opt/member-runtime/copilot-native-session.mjs" if self.native_session
                       else "/work/" + self.request["path"])
             args = self._container_args()
@@ -685,23 +674,6 @@ class Job:
                     mode = "resume" if self.request["journal"]["restore"] else "seed"
                     args += ["--mount", f"type=bind,src={self.journal.root},dst=/run/grogu-copilot-state",
                              "--env=GROGU_NATIVE_SDK_JOURNAL=" + mode]
-            if self.owner_turn:
-                from member_worker_owner_inference import OwnerInference
-
-                stage = self.workspace.mount / "stage"
-                with (stage / "owner-input").open("xb") as stream:
-                    owner_input_path = stage / "owner-input"
-                    os.fchmod(stream.fileno(), 0o444)
-                    stream.write(owner_input(self.request))
-                inference_path = ROOT / "channels" / self.identity / "owner.sock"
-                with self.lock:
-                    self._require_current(self.workspace, self.identity)
-                    self.inference = OwnerInference(
-                        inference_path,
-                        automation_tools=self.request.get("automationTools", ()),
-                    )
-                args += ["--mount", f"type=bind,src={owner_input_path},dst=/run/grogu-copilot-input,readonly",
-                         "--mount", f"type=bind,src={inference_path},dst=/run/grogu-copilot-inference.sock,readonly"]
             if self.copilot_proof:
                 path = self.workspace.mount / "stage" / "copilot-events"
                 os.mkfifo(path, 0o600)
@@ -710,11 +682,10 @@ class Job:
                 os.fchown(event_fd, UID, GID)
                 os.fchmod(event_fd, 0o200)
                 args += ["--mount", f"type=bind,src={event_path},dst=/run/copilot-events,readonly"]
-            if not self.owner_turn:
-                wall = time.time()
-                remaining = max(0, deadline - time.monotonic())
-                deadline_ms = int((wall + remaining) * 1000)
-                args.append("--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms))
+            wall = time.time()
+            remaining = max(0, deadline - time.monotonic())
+            deadline_ms = int((wall + remaining) * 1000)
+            args.append("--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms))
             args += ["--label", LABEL, "--entrypoint", interpreter, self.engine.image,
                      *flags, script]
             with self.lock:
@@ -722,7 +693,7 @@ class Job:
             create_attempted = True
             phase = "container-create"
             create_started = time.monotonic() if self.native_session else None
-            if self.copilot_proof or self.owner_turn or self.native_session:
+            if self.copilot_proof or self.native_session:
                 # Docker can still register a container after its CLI exits. Let an
                 # admitted create finish within its deadline, then check cancellation before launch.
                 command(args, seconds=EXECUTION_SECONDS, deadline=deadline,
@@ -779,8 +750,6 @@ class Job:
                                 if key.fileobj is stderr_stream and not self.native_admission_reported:
                                     capture_native_stderr(data)
                                 continue
-                            if self.owner_turn:
-                                self.inference.note_progress()
                             with self.lock:
                                 space = TEXT_BYTES - len(self.text)
                                 self.text.extend(data[:space])
@@ -856,8 +825,6 @@ class Job:
                     bytes(self.text[:512]))
             if self.network is not None:
                 self.network.close()
-            if self.inference is not None:
-                self.inference.close()
             try:
                 # Removal owns the complete container tree, including detached descendants.
                 if create_attempted:
@@ -867,12 +834,8 @@ class Job:
                 if event_fd is not None:
                     fd, event_fd = event_fd, None
                     os.close(fd)
-                if self.inference is not None:
-                    self.inference.settle()
                 if self.native_channel is not None:
                     self.native_channel.settle()
-                if owner_input_path is not None:
-                    owner_input_path.unlink()
                 if self.network is not None:
                     self.network.settle()
                 if process is not None:
@@ -902,7 +865,7 @@ class Job:
                         logging.getLogger(__name__).error("Native journal did not seal: %s", error)
                         keep_journal = False
                         failed = True
-                if (self.owner_turn or self.copilot_proof or self.native_session) and not keep_journal:
+                if (self.copilot_proof or self.native_session) and not keep_journal:
                     # These workspaces are single-use. Keep only bounded output in memory
                     # so the caller can finish draining it after the disk is released.
                     self.workspace.release_scratch()
@@ -1348,7 +1311,7 @@ class Engine:
             handle(directory.name)
             private_directory(directory)
             entries = list(directory.iterdir())
-            if len(entries) != 1 or entries[0].name not in ("network.sock", "owner.sock", "copilot.sock"):
+            if len(entries) != 1 or entries[0].name not in ("network.sock", "copilot.sock"):
                 raise Refused("not-ready")
             info = entries[0].lstat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 10001 or info.st_nlink != 1:

@@ -169,73 +169,11 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("\x1b", str(failure.exception))
         self.assertLess(len(str(failure.exception)), 1200)
 
-    def test_owner_proof_checks_returned_usage_and_closes_the_workspace(self):
-        body = json.dumps({
-            "model": "owner-proof", "stream": True,
-            "messages": [
-                {"role": "user", "content": "SDK context."},
-                {"role": "user", "content": "Use this exact disposable worker proof request."},
-            ],
-        }).encode()
-
-        def encoded(data):
-            return base64.b64encode(data).decode("ascii")
-
-        for tokens in (4, 5):
-            with self.subTest(tokens=tokens):
-                output = b"\n".join(json.dumps(event).encode() for event in (
-                    {"type": "delta", "text": "From the disposable worker."},
-                    {"type": "usage", "inputTokens": 17, "outputTokens": tokens},
-                    {"type": "complete", "text": "From the disposable worker."},
-                )) + b"\n"
-                calls = []
-                provider_finished = False
-
-                def exchange(op, **fields):
-                    nonlocal provider_finished
-                    calls.append(op)
-                    if op in ("readiness", "readiness.native", "readiness.owner"):
-                        return {"ready": True}
-                    if op == "workspace.open":
-                        return {"opened": True}
-                    if op == "owner.start":
-                        return {"accepted": True}
-                    if op == "owner.inference":
-                        action = fields["action"]
-                        if action["phase"] == "poll":
-                            return {"offset": 0, "totalBytes": len(body), "data": encoded(body)}
-                        if action["phase"] == "data":
-                            self.assertIn(b"From the disposable worker.", base64.b64decode(action["data"]))
-                        if action["phase"] == "finish":
-                            provider_finished = True
-                        return {"accepted": True}
-                    if op == "workspace.output":
-                        if not provider_finished:
-                            return {"data": "", "totalBytes": 0, "eof": False}
-                        return {"data": encoded(output), "totalBytes": len(output), "eof": True}
-                    if op == "workspace.status":
-                        return {"state": "exited", "executionSettled": True, "exitCode": 0,
-                                "textBytes": len(output), "textTruncated": False}
-                    if op == "workspace.close":
-                        return {"closing": True, "settled": True}
-                    self.fail(f"Unexpected proof operation: {op}")
-
-                with patch.object(retained_proof, "exchange", exchange):
-                    child = SimpleNamespace(poll=lambda: None)
-                    if tokens == 4:
-                        self.assertEqual(retained_proof.probe("next", child, True), 3)
-                    else:
-                        with self.assertRaisesRegex(RuntimeError, "lost ordered text, usage, or completion"):
-                            retained_proof.probe("next", child, True)
-                self.assertEqual(calls[:3], ["readiness", "readiness.native", "readiness.owner"])
-                self.assertEqual(calls[-1], "workspace.close")
-
     def test_native_retained_proof_refuses_completion_without_native_inference(self):
         child = SimpleNamespace(poll=lambda: None)
-        with patch.object(retained_proof, "exchange", return_value={"ready": True}), \
-                patch.object(retained_proof, "owner_fixture", return_value=3) as owner:
-            self.assertEqual(retained_proof.probe("old", child, "native"), 3)
-            owner.assert_called_once_with(web_search=False, member_research=False)
+        with patch.object(retained_proof, "exchange", return_value={"ready": True}) as control:
+            self.assertEqual(retained_proof.probe("old", child, "native"), 0)
+            control.assert_called_once_with("readiness")
 
         def exchange(op, **fields):
             if op == "readiness.native":
@@ -256,7 +194,7 @@ class BootstrapTests(unittest.TestCase):
                         reply = {"type": "ready"}
                     else:
                         reply = {"type": "complete", "turnId": frame["turnId"],
-                                 "text": retained_proof.OWNER_REPLY}
+                                 "text": retained_proof.FIXTURE_REPLY}
                 return {"admitted": True, "frame": reply}
             self.fail(f"Unexpected proof operation: {op}")
 
@@ -1005,7 +943,7 @@ else:
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
-                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle,
+                                                 **({"sdk_idle": engine.sdk_idle,
                                                      "memory_admission": engine.memory_admission}
                                                     if seed else {}))
 
@@ -1178,12 +1116,7 @@ else:
                 prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
                                    copilot_control_proof=True)
                 owner_image = "sha256:" + "d" * 64
-                with self.assertRaisesRegex(ValueError, "exact admitted relay closure"):
-                    prepare.seed_user_data("pass", "service", "b" * 64, relay_sources, "c" * 40,
-                                           owner_image=owner_image)
-                adapter = "member_worker_owner_inference.py"
-                owner_sources = {**relay_sources, adapter: Path(__file__).with_name(adapter).read_text()}
-                prepare.write_seed(stage, "service", "b" * 64, owner_sources, "c" * 40,
+                prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
                                    owner_image=owner_image)
             self.assertEqual(network_configs[0], "version: 2\nethernets: {}\n")
             self.assertEqual(set(network_configs[1:]), {"version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"})
@@ -1196,8 +1129,6 @@ else:
             self.assertNotIn("SERVICE_PROOF_PINS = ", bodies[2])
             self.assertIn("SERVICE_PROOF_PINS = ", bodies[3])
             self.assertNotEqual(identities[3], identities[4])
-            self.assertNotIn(f"path: /usr/local/lib/{adapter}", bodies[3])
-            self.assertIn(f"path: /usr/local/lib/{adapter}", bodies[4])
             self.assertIn(f"docker.io/library/grogu-runtime@{owner_image}", bodies[4])
             self.assertIn("'ownerCopilot': True", bodies[4])
 

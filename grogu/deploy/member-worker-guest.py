@@ -771,7 +771,6 @@ def prepare_runtime_base(context, recipe_files):
         "browser-process.mjs", "browser-process.test.mjs", "browser-window-manager.py", "copilot-control-proof.mjs",
         "copilot-assistant-text.mjs", "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
-        "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "smoke.mjs", "smoke.py", "travel", "ubuntu.sources"
@@ -1441,7 +1440,7 @@ class GuestBoot:
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:
-                    self.relay = relay_type(engine, copilot_proof=True, owner_turn=True,
+                    self.relay = relay_type(engine, copilot_proof=True,
                                             sdk_idle=engine.sdk_idle if engine.native_network else None,
                                             memory_admission=engine.memory_admission)
                 elif COPILOT_CONTROL_PROOF:
@@ -1560,9 +1559,6 @@ def service():
     require(isinstance(PRODUCTION_PINS, dict),
             "Production guest admission is absent. Member execution remains disabled.")
     pins = globals().get("SERVICE_PROOF_PINS", PRODUCTION_PINS)
-    require((pins.get("ownerCopilot") is True) ==
-            ("member_worker_owner_inference.py" in source_hashes),
-            "Owner Copilot requires its exact relay closure.")
     BOOT = GuestBoot(pins, death)
     listener = Service(None, bootstrap=BOOT)
     if death is not None:

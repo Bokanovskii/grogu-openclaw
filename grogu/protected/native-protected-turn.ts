@@ -46,7 +46,7 @@ import {
   memberWorkerAdmissionCode,
   nativeSessionCredential,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
-  OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+  NATIVE_TURN_REQUEST_BYTES,
   type NativeBrowserFailure,
 } from "./member-worker-contract.js";
 import {
@@ -1262,7 +1262,7 @@ export async function runNativeProtectedTurn(options: {
           },
         }),
       );
-    if (requestBytes(request) > OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+    if (requestBytes(request) > NATIVE_TURN_REQUEST_BYTES) {
       throw new ProtectedError(
         422,
         "native_turn_size",
@@ -1279,7 +1279,7 @@ export async function runNativeProtectedTurn(options: {
         prompt: protectedUserModelText(turn.input.text, context),
         displayPrompt: turn.input.text,
       };
-      if (requestBytes(candidate) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+      if (requestBytes(candidate) <= NATIVE_TURN_REQUEST_BYTES) {
         Object.assign(request, candidate);
         break;
       }

@@ -178,6 +178,9 @@ session. Opening a saved journal starts a separate worker for that exact
 history; it does not take the empty session. These reads neither use a
 delegated account nor wait for preparation. Member warm-up also prepares the
 shared chat database's reader and writer without creating a chat or transcript.
+A successful interactive turn can start warming its newly committed journal
+after the turn settles, without waiting for the chat to reopen or displacing
+another chat's prepared history.
 Both Send routes can claim a
 compatible worker without a prior `/chat-warm`
 request.

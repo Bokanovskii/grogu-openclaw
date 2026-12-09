@@ -566,6 +566,7 @@ type ProtectedTurnCompletion = {
   errorCode: string | null;
   providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
+  sdkJournalGeneration?: string;
 };
 const turnTelemetryOrigin = (context: {
   profile: { id: string };
@@ -4135,6 +4136,7 @@ export function createProtectedHttp(options: {
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
+          let sdkJournalGeneration: string | undefined;
           let tokens: number | null = null;
           let answeringModel: ProtectedMessage["answeringModel"];
           let fallbackReason: ProtectedMessage["fallbackReason"];
@@ -4991,6 +4993,9 @@ export function createProtectedHttp(options: {
                 ? { answeringModel, ...(fallbackReason ? { fallbackReason } : {}) }
                 : {}),
             });
+            if (context.allowNativeHot && !saved.entry.protectedAutomationRunId) {
+              sdkJournalGeneration = saved.entry.protectedSdkJournal?.generation;
+            }
             outcome = "complete";
           } catch (error) {
             recordWriteFailure(error);
@@ -5401,6 +5406,7 @@ export function createProtectedHttp(options: {
             outcome,
             errorCode,
             responseId,
+            ...(outcome === "complete" && sdkJournalGeneration && { sdkJournalGeneration }),
             ...(outcome === "failed" && providerFailure && { providerFailure }),
           };
         };
@@ -12782,7 +12788,7 @@ export function createProtectedHttp(options: {
         id: string,
         model: string,
         journalGeneration?: string,
-        prime?: true,
+        prime?: true | "idle",
       ) {
         const warm = options.turns.requestNativeChatWarm;
         if (!warm) {
@@ -12889,7 +12895,7 @@ export function createProtectedHttp(options: {
           );
         }
       }
-      function primeChatDefault(id: string, generation?: string) {
+      function primeChatDefault(id: string, generation?: string, prime: true | "idle" = true) {
         if (usesNativeChatWarm) {
           options.turns.observeNativeChatWarmActivity?.(profile.id);
           if (generation === undefined) {
@@ -12897,7 +12903,8 @@ export function createProtectedHttp(options: {
           }
         }
         const canPrime = () =>
-          usesNativeChatWarm && options.turns.canPrimeNativeChatWarm?.(profile.id, generation);
+          usesNativeChatWarm &&
+          options.turns.canPrimeNativeChatWarm?.(profile.id, generation, prime);
         if (!canPrime()) {
           return;
         }
@@ -12925,7 +12932,7 @@ export function createProtectedHttp(options: {
                 id,
                 selected.id,
                 generation,
-                true,
+                prime,
               );
             } else if (generation !== undefined) {
               const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
@@ -12935,7 +12942,7 @@ export function createProtectedHttp(options: {
                   id,
                   model.id,
                   generation,
-                  true,
+                  prime,
                 );
               }
             } else {
@@ -13000,6 +13007,16 @@ export function createProtectedHttp(options: {
           timing,
         });
         await turn.firstAdmission;
+        if (usesNativeChatWarm && !traceNativeSdk) {
+          void turn.settled.then(
+            ({ sdkJournalGeneration }) => {
+              if (sdkJournalGeneration && !releaseMaintenance.active) {
+                primeChatDefault(id, sdkJournalGeneration, "idle");
+              }
+            },
+            () => {}, // Settlement already records and reports the failure.
+          );
+        }
         return turn.response;
       };
       const firstTurn = pathname === "/first-turns";

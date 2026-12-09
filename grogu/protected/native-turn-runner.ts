@@ -90,7 +90,7 @@ export function createNativeProtectedTurns(options: {
       traceSdk: true | undefined,
       provider: "github-copilot" | "sparky",
       journal: Parameters<typeof warmBroker.requestHot>[6] = { generation: null },
-      prime?: true,
+      prime?: Parameters<typeof warmBroker.requestHot>[7],
       startupBinding?: string,
     ) {
       if (provider === "github-copilot" && github) {

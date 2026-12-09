@@ -179,7 +179,7 @@ test("native journal routing refuses unsupported, older or replaced media before
   }
 });
 
-test("native Main Send claims the restored journal and completes only after publication", async (t) => {
+test("native Main Send claims the journal restored in place of an idle default spare", async (t) => {
   const bootGeneration = randomUUID();
   const sdkSessionId = randomUUID();
   const leaseId = randomUUID();
@@ -187,13 +187,14 @@ test("native Main Send claims the restored journal and completes only after publ
   const scope = invocation().scope;
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
   const operations: string[] = [];
+  let emptyJob: string | undefined;
   const data = Buffer.from("abc");
   const digest = createHash("sha256").update(data).digest("hex");
   const fixtureFiles = [
     { name: "events.jsonl" as const, bytes: 3, sha256: digest },
     { name: "workspace.yaml" as const, bytes: 3, sha256: digest },
   ];
-  const { broker } = fixture(async (request, warmLease) => {
+  const { broker, errors } = fixture(async (request, warmLease) => {
     switch (request.op) {
       case "readiness.native":
         return { ready: true, bootGeneration, warmAdmission: true };
@@ -202,6 +203,12 @@ test("native Main Send claims the restored journal and completes only after publ
         return { ready: true, bootGeneration, journalRouting: true };
       case "native.start":
         assert.equal(request.expectedBootGeneration, bootGeneration);
+        if (!request.journal?.restore) {
+          assert.ok(request.journal);
+          assert.equal(emptyJob, undefined);
+          emptyJob = request.jobId;
+          return { accepted: true };
+        }
         assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
         return { accepted: true };
       case "native.journal.restore":
@@ -212,6 +219,15 @@ test("native Main Send claims the restored journal and completes only after publ
         operations.push("claimed");
         return { claimed: true };
       case "native.exchange":
+        if (request.jobId === emptyJob) {
+          return {
+            admitted: true,
+            frame:
+              request.frame?.type === "open"
+                ? { type: "ready", prepareSdk: true, retainedState: true }
+                : null,
+          };
+        }
         if (request.frame?.type === "open") {
           assert.equal(request.frame.sessionId, sdkSessionId);
           assert.equal(request.frame.prepareSdk, true);
@@ -233,7 +249,9 @@ test("native Main Send claims the restored journal and completes only after publ
         }
         return { admitted: true, frame: null };
       case "workspace.status":
-        operations.push("worker settled");
+        if (request.jobId !== emptyJob) {
+          operations.push("worker settled");
+        }
         return {
           state: "exited",
           settled: true,
@@ -335,7 +353,20 @@ test("native Main Send claims the restored journal and completes only after publ
       }
     },
   );
-  broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, {
+  broker.requestHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    { generation: null },
+    true,
+  );
+  await setImmediate();
+  assert.ok(emptyJob);
+  assert.deepEqual(errors, []);
+  const journal = {
     generation,
     withRestore(open) {
       return open(async (worker) => ({
@@ -357,9 +388,17 @@ test("native Main Send claims the restored journal and completes only after publ
         },
       }));
     },
-  });
+  } satisfies NonNullable<Parameters<typeof broker.requestHot>[6]>;
+  broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal, true);
   await setImmediate();
-  const hot = await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, generation);
+  const hot = await broker.takeReadyHot(
+    scope,
+    "binding",
+    "another-model",
+    github,
+    undefined,
+    generation,
+  );
   assert.equal(hot.outcome, "ready");
   const { session } = hot;
   try {

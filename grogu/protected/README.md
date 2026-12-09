@@ -161,10 +161,12 @@ spares do not load a transcript. The spare checks the model catalog and prepares
 host and tool catalog for the admitted GitHub account. Send binds the tools
 authorized for the current turn.
 
-After member admission, `/me` and an ordinary chat open can prepare an empty
-spare slot in the background using the member's saved chat model. This does not
-guess a model or use a delegated account. An explicit composer hint takes
-precedence. Neither read waits for the spare. Both Send routes can claim a
+After member admission, `/me` can prepare an empty spare in the background
+using the member's saved chat model. Opening a saved chat can use that slot to
+prepare its committed journal instead, including when an unused background
+spare already occupies the slot. These reads do not guess a model, use a
+delegated account, or wait for the spare. An explicit composer hint or a Send
+waiting for its spare takes precedence. Both Send routes can claim a
 compatible spare even if the client did not advertise `chat-warm-v1`. If no
 compatible spare is ready, the cold path still works.
 

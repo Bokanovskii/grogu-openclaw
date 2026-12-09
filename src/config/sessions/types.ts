@@ -84,7 +84,7 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   native?: true;
   /** The SDK continues this already committed first user message without appending another. */
   nativeFirstMessage?: true;
-  awardFlightsLoaded?: true;
+  loadedPlugins?: readonly { plugin: string; skill: string }[];
   firstMessageCheckpointErrorId?: string;
 };
 export const SESSION_TOTAL_TOKENS_VERSION = 1 as const;

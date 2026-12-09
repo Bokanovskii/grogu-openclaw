@@ -546,12 +546,16 @@ struct ControlRequest {
             keys.insert("seatsAero")
             try require(try boolean(seats), "Invalid native Seats.aero turn flag.")
           }
-          if let restore = frame["restoreAwardFlights"] {
-            keys.insert("restoreAwardFlights")
-            guard let seats = frame["seatsAero"] else {
-              throw WorkerError.refused("Restoring award flights requires Seats.aero admission.")
+          if let loaded = frame["loadedPlugins"] {
+            keys.insert("loadedPlugins")
+            let isSlug: (Any?) -> Bool = { value in
+              (value as? String)?.range(of: "^[a-z0-9][a-z0-9-]{0,63}$", options: .regularExpression) != nil
             }
-            try require(try boolean(seats) && boolean(restore), "Invalid native award flights restore flag.")
+            try require((loaded as? [[String: Any]]).map { entries in
+              entries.count <= 16 && entries.allSatisfy {
+                Set($0.keys) == ["plugin", "skill"] && isSlug($0["plugin"]) && isSlug($0["skill"])
+              }
+            } == true, "Invalid native loaded plugins.")
           }
           if let summary = frame["reasoningSummary"] {
             keys.insert("reasoningSummary")

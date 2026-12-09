@@ -556,7 +556,9 @@ export async function runNativeProtectedTurn(options: {
 }) {
   const { turn, scriptBroker } = options;
   const seatsAero = turn.seatsAeroEligible === true;
-  let awardFlightsLoaded = false;
+  const loadedPlugins = new Map(
+    (turn.loadedPlugins ?? []).map((entry) => [`${entry.plugin}/${entry.skill}`, entry]),
+  );
   let travelLoaderOffered: boolean | null = null;
   const { systemPrompt } = options;
   const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
@@ -1428,7 +1430,7 @@ export async function runNativeProtectedTurn(options: {
       ...(streamReasoning && { streamReasoning: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
-      ...(seatsAero && turn.restoreAwardFlights && { restoreAwardFlights: true as const }),
+      ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),
       ...(turn.preloadSkill && { preloadSkill: turn.preloadSkill }),
       ...(sparky && { contextSize: selected.contextSize }),
       ...(journalRequestId
@@ -1514,13 +1516,15 @@ export async function runNativeProtectedTurn(options: {
           authority: attemptAuthority,
           async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
             if (
-              event.plugin === "travel" &&
-              event.skill === "award-flights" &&
+              event.skill &&
               event.phase === "settled" &&
               event.status === "loaded" &&
-              event.toolCount > 0
+              loadedPlugins.size < 16
             ) {
-              awardFlightsLoaded = true;
+              loadedPlugins.set(`${event.plugin}/${event.skill}`, {
+                plugin: event.plugin,
+                skill: event.skill,
+              });
             }
             if (
               event.plugin === "automations" &&
@@ -1901,7 +1905,9 @@ export async function runNativeProtectedTurn(options: {
         const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
           requestId: journalRequestId,
           runId: turn.runId,
-          ...(awardFlightsLoaded && { awardFlightsLoaded: true as const }),
+          ...(turn.loadedPlugins || loadedPlugins.size
+            ? { loadedPlugins: [...loadedPlugins.values()] }
+            : {}),
           replyUsage:
             contextTokens !== undefined
               ? {

@@ -5933,10 +5933,10 @@ Travel ships with two skills and the dashboard template in
 `grogu/member-runtime/travel/`. The [Travel plugin](../plugins/travel/README.md)
 discovers Seats.aero tools when a native Copilot turn loads the Award flights
 skill. Loading the Travel dashboard skill does not contact Seats.aero.
-After a successful Award flights load, later eligible turns in the same chat
-restore its tools before inference. Each turn still needs current connector
-admission; the journal does not retain a live connection or credentials.
-Deploy the host and worker together so both accept the restore flag.
+After a successful plugin skill load, later eligible journal turns in the same
+chat restore its guidance and tools before inference. The journal keeps only
+the plugin and skill identities for restoration, not connector authority or
+credentials. Deploy the host and worker together so both accept the list.
 Award results appear in the chat by default; the skill uses the dashboard
 template only when the member requests a file, page, dashboard, or trip plan.
 Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.

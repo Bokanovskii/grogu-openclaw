@@ -297,7 +297,7 @@ def validate_request(value):
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
                          "imageCount", "traceWarmSdk", "clientTurnId", "promptContext", "preloadSkill",
-                         "seatsAero", "restoreAwardFlights", "commitFirstMessage",
+                         "seatsAero", "loadedPlugins", "commitFirstMessage",
                          "resumeFirstMessage", "displayPrompt"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "historyFork":
@@ -448,9 +448,13 @@ def validate_request(value):
                 raise Refused("invalid-request")
             if "seatsAero" in frame and frame["seatsAero"] is not True:
                 raise Refused("invalid-request")
-            if "restoreAwardFlights" in frame and (
-                    frame["restoreAwardFlights"] is not True or frame.get("seatsAero") is not True):
-                raise Refused("invalid-request")
+            if "loadedPlugins" in frame:
+                entries = frame["loadedPlugins"]
+                if not isinstance(entries, list) or len(entries) > 16 or any(
+                        not isinstance(entry, dict) or set(entry) != {"plugin", "skill"} or
+                        any(not isinstance(value, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", value)
+                            for value in entry.values()) for entry in entries):
+                    raise Refused("invalid-request")
             if frame["type"] == "imageChunk" and (
                     frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")
                     or type(frame["last"]) is not bool or not decode_chunk(frame["data"])):

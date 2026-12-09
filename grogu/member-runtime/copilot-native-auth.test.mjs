@@ -2363,6 +2363,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   };
   const calls = [];
   const timings = [];
+  let modelPluginLoads = 0;
   let searchTool = "find_fixture_awards";
   let providerReady = true;
   const search = {
@@ -2489,8 +2490,15 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = seats;
         args = search;
       }
+    } else if (userText.includes("Continue automation setup")) {
+      if (!result) {
+        next = tools.find(({ name }) => name === "automations_propose");
+        assert.ok(next, "Restored Automations tool must be available without load_plugin.");
+        args = { name: "Resumed openings" };
+      }
     } else if (userText.includes("Continue award lookup")) {
       if (!result) {
+        assert.match(userText, /Award flights and points/u);
         assert.ok(
           lookup,
           "Loaded Seats tools must be searchable without calling load_plugin again.",
@@ -2520,6 +2528,9 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       } else {
         assert.match(toolResult, /Failed to execute `load_plugin` tool/u);
       }
+    }
+    if (next === loader && next) {
+      modelPluginLoads++;
     }
     const delta = next
       ? {
@@ -2578,6 +2589,22 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
     retainedState: { directory: root, journal: true },
   });
+  const proposals = [];
+  const tools = [
+    {
+      name: "automations_propose",
+      description: "Propose a new automation for member approval.",
+      parameters: {
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name"],
+      },
+      handler(args) {
+        proposals.push(args);
+        return "Fixture proposal created.";
+      },
+    },
+  ];
   try {
     const openSeats = async () => endpoint.config;
     const onPluginLoad = (event) => timings.push(event);
@@ -2654,8 +2681,8 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         }),
         /2 fixture award seats/u,
       );
-      const offered = catalogs.find((tools) =>
-        tools.some(({ name }) => name === `seats-aero-${nextTool}`),
+      const offered = catalogs.find((definitions) =>
+        definitions.some(({ name }) => name === `seats-aero-${nextTool}`),
       );
       assert.deepEqual(
         offered.find(({ name }) => name === `seats-aero-${nextTool}`).parameters.required,
@@ -2669,7 +2696,8 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         { method: "tools/call", name: "updated_fixture_awards", args: search },
       ],
     );
-    assert.equal(timings.length, 4);
+    assert.equal(timings.length, 6);
+    assert.equal(modelPluginLoads, 2);
     assert.ok(
       timings.every(
         ({ plugin, skill, phase }, index) =>
@@ -2727,27 +2755,11 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         onPluginLoad,
       });
     }
-    assert.equal(timings.length, loaded);
+    assert.equal(timings.length, loaded + 4);
     assert.equal(calls.length, requestCount, "Dashboard loading must not contact Seats.aero.");
     await session.send({ prompt: "Say goodbye.", signal });
     assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
     const priorLoads = timings.length;
-    const proposals = [];
-    const tools = [
-      {
-        name: "automations_propose",
-        description: "Propose a new automation for member approval.",
-        parameters: {
-          type: "object",
-          properties: { name: { type: "string" } },
-          required: ["name"],
-        },
-        handler(args) {
-          proposals.push(args);
-          return "Fixture proposal created.";
-        },
-      },
-    ];
     assert.match(
       await session.send({
         prompt: "Help me design an automation.",
@@ -2759,11 +2771,14 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     );
     assert.deepEqual(proposals, [{ name: "Ballard Clay openings" }]);
     assert.deepEqual(
-      timings.slice(priorLoads).map(({ plugin, phase, status }) => ({
-        plugin,
-        phase,
-        status,
-      })),
+      timings
+        .slice(priorLoads)
+        .filter(({ plugin }) => plugin === "automations")
+        .map(({ plugin, phase, status }) => ({
+          plugin,
+          phase,
+          status,
+        })),
       [
         { plugin: "automations", phase: "requested", status: undefined },
         { plugin: "automations", phase: "settled", status: "loaded" },
@@ -2771,7 +2786,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     );
     assert.equal(calls.length, requestCount);
     await session.send({ prompt: "Say goodbye again.", signal, tools });
-    assert.ok(!catalogs.at(-1).some(({ name }) => name === "automations_propose"));
+    assert.ok(catalogs.at(-1).some(({ name }) => name === "automations_propose"));
   } finally {
     await session.close();
   }
@@ -2781,18 +2796,25 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     retainedState: { directory: root, journal: true, resume: true },
   });
   try {
-    const loadCount = timings.length;
+    const loadCount = modelPluginLoads;
     assert.match(
       await resumed.send({
         prompt: "Continue award lookup",
         signal,
         openSeats: async () => endpoint.config,
-        restoreAwardFlights: true,
+        loadedPlugins: [{ plugin: "travel", skill: "award-flights" }],
         onPluginLoad: (event) => timings.push(event),
       }),
       /2 fixture award seats/u,
     );
-    assert.equal(timings.length, loadCount);
+    await resumed.send({
+      prompt: "Continue automation setup",
+      signal,
+      loadedPlugins: [{ plugin: "automations", skill: "automations" }],
+      tools,
+    });
+    assert.equal(modelPluginLoads, loadCount);
+    assert.deepEqual(proposals.at(-1), { name: "Resumed openings" });
     assert.deepEqual(
       calls.findLast(({ method }) => method === "tools/call"),
       {

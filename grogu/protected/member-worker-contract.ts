@@ -787,7 +787,6 @@ export type MemberWorkerRequest =
       op: "readiness.nativeJournal";
       includeBootGeneration?: true;
       journalRouting?: true;
-      accountPreparation?: true;
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;

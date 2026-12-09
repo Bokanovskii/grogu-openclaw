@@ -1280,10 +1280,6 @@ class Engine:
         # Admission pins come from the trusted boot owner, never from private requests.
         image_label = command(docker("image", "inspect", "--format",
                                      '{{index .Config.Labels "ai.grogu.native-sdk-cache"}}', image))
-        self.account_preparation = bool(native_network) and command(docker(
-            "image", "inspect", "--format",
-            '{{index .Config.Labels "ai.grogu.native-account-preparation"}}', image,
-        )).strip() == b"1"
         if native_network:
             idle = IdleSdkState(Path("/run/grogu/native-sdk"))
             idle.recover()

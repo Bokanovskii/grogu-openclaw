@@ -161,8 +161,6 @@ def validate_request(value):
     optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
     if op == "readiness.nativeJournal" and value.get("journalRouting") is True:
         optional.add("journalRouting")
-        if value.get("accountPreparation") is True:
-            optional.add("accountPreparation")
     if op == "native.start" and value.get("traceSdk") is True:
         optional.add("traceSdk")
     if op == "native.start" and "chatWorkspace" in value:

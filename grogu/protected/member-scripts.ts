@@ -168,10 +168,6 @@ type WarmSelection = {
   journal: WarmNativeJournal;
   authority: Pick<NativeInvocation, "assertCurrent" | "revalidate">;
 };
-type UnboundWarmPreparation = {
-  select(signal: AbortSignal): Promise<WarmSelection>;
-  openWithoutPrefetch(): Promise<NativeSession>;
-};
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
 type WarmSetupNote = Parameters<ProtectedTurnTimer["note"]>;
 const HOT_MISS_MS = 30_000;
@@ -1809,55 +1805,39 @@ export function createProtectedScriptBroker(options: {
       const started = performance.now();
       const setupNotes: WarmSetupNote[] = [];
       let idleBeforeSelectionMs = 0;
-      let unbound: UnboundWarmPreparation | undefined;
-      if (prime && unboundAccountKey && journal?.generation === null) {
+      let selectChat: ((signal: AbortSignal) => Promise<WarmSelection>) | undefined;
+      if (unboundAccountKey && journal) {
         const selection = Promise.withResolvers<WarmSelection>();
-        let selectedChat: WarmSelection | undefined;
         lease.unboundAccountKey = unboundAccountKey;
         lease.bind = (boundKey, selected) => {
           lease.bind = undefined;
           lease.key = boundKey;
-          selectedChat = selected;
           lease.journalGeneration = selected.journal.generation ?? undefined;
           selection.resolve(selected);
         };
-        unbound = {
-          async select(signal) {
-            const preparedAt = performance.now();
-            const selected = await racePromiseWithAbortSignal(
-              selection.promise,
-              signal,
-              (aborted) => aborted.reason,
-            );
-            idleBeforeSelectionMs = performance.now() - preparedAt;
-            return selected;
-          },
-          openWithoutPrefetch() {
-            lease.bind = undefined;
-            lease.unboundAccountKey = undefined;
-            const selected = selectedChat;
-            const chosen = selected?.journal;
-            const openBound = (prepareJournal: PrepareNativeJournal) =>
-              openSpare(prepareJournal, selected, true);
-            return !chosen || chosen.generation === null
-              ? openBound(async () => ({ leaseId: randomUUID() }))
-              : chosen.withRestore(openBound, lifetime.signal);
-          },
+        if (!prime || journal.generation !== null) {
+          lease.bind(key, { model, journal, authority: invocation });
+        }
+        selectChat = async (signal) => {
+          const preparedAt = performance.now();
+          const selected = await racePromiseWithAbortSignal(
+            selection.promise,
+            signal,
+            (aborted) => aborted.reason,
+          );
+          idleBeforeSelectionMs = performance.now() - preparedAt;
+          return selected;
         };
         timer = setTimeout(() => lease.retire(), HOT_LEASE_MS);
         timer.unref();
       }
-      const openSpare = (
-        prepareJournal?: PrepareNativeJournal,
-        selected?: WarmSelection,
-        skipUnbound = false,
-      ) =>
+      const openSpare = (prepareJournal?: PrepareNativeJournal) =>
         broker.openNativeCopilot(
-          { ...invocation, ...selected?.authority, signal: lifetime.signal },
+          { ...invocation, signal: lifetime.signal },
           {
             type: "open",
             sessionId: randomUUID(),
-            model: selected?.model ?? model,
+            model,
             github,
             sparky: sparky ? { model: sparky.model } : null,
             prepareSdk: true,
@@ -1868,10 +1848,10 @@ export function createProtectedScriptBroker(options: {
           randomUUID(),
           (...note) => setupNotes.push(note),
           prepareJournal,
-          skipUnbound ? undefined : unbound,
+          selectChat,
         );
       const prepareSpare = () =>
-        !journal || unbound
+        !journal || selectChat
           ? openSpare()
           : journal.generation === null
             ? openSpare(async () => ({ leaseId: randomUUID() }))
@@ -2070,7 +2050,7 @@ export function createProtectedScriptBroker(options: {
       warm?: string,
       noteSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["noteSetup"],
       prepareJournal?: PrepareNativeJournal,
-      unbound?: UnboundWarmPreparation,
+      selectChat?: (signal: AbortSignal) => Promise<WarmSelection>,
     ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
@@ -2118,37 +2098,28 @@ export function createProtectedScriptBroker(options: {
           unavailable();
         }
         const { sdkCache, ...frame } = opening;
-        if (prepareJournal || unbound) {
+        if (prepareJournal || selectChat) {
           if (sdkCache || frame.traceSdk || !native.bootGeneration) {
             throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
           }
-          const journalReadiness = await request(
+          await request(
             {
               version,
               requestId: randomUUID(),
               op: "readiness.nativeJournal",
               includeBootGeneration: true,
               journalRouting: true,
-              ...(unbound && { accountPreparation: true }),
             },
             {
               ready: Type.Literal(true),
               bootGeneration: Type.Literal(native.bootGeneration),
               journalRouting: Type.Literal(true),
-              ...(unbound && { accountPreparation: Type.Boolean() }),
             },
             assertCurrent,
             AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
             undefined,
             warm,
           );
-          if (
-            unbound &&
-            "accountPreparation" in journalReadiness &&
-            journalReadiness.accountPreparation === false
-          ) {
-            return unbound.openWithoutPrefetch();
-          }
         }
         if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
           throw new NativeSdkCacheMiss();
@@ -2189,7 +2160,7 @@ export function createProtectedScriptBroker(options: {
         let restoredJournal: NativeSession["restoredJournal"];
         let freshJournal: NativeSession["freshJournal"];
         const unboundJournal =
-          unbound && native.bootGeneration
+          selectChat && native.bootGeneration
             ? (() => {
                 const bootGeneration = native.bootGeneration;
                 const jobId = randomUUID();
@@ -2208,7 +2179,7 @@ export function createProtectedScriptBroker(options: {
                       model,
                       journal: selectedJournal,
                       authority: selectionAuthority,
-                    } = await unbound.select(bindingSignal);
+                    } = await selectChat(bindingSignal);
                     await selectionAuthority.revalidate();
                     bindingSignal.throwIfAborted();
                     const worker = fence();

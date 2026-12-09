@@ -713,7 +713,7 @@ class FramingTest(unittest.TestCase):
                 patch.object(threading.Thread, "start"):
             mount = Path(temp)
             (mount / "stage").mkdir()
-            engine = SimpleNamespace(available=True, native_network="fixture", account_preparation=False)
+            engine = SimpleNamespace(available=True, native_network="fixture")
             relay = relay_module.Relay(engine, memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
             workspace = SimpleNamespace(
                 identity=WORKSPACE_ID, member_key=REQUEST_ID, mount=mount, job=None,
@@ -725,14 +725,6 @@ class FramingTest(unittest.TestCase):
                                                        memberKey=REQUEST_ID, priority="warm"))["opened"])
             scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
             journal = {"sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": restore}
-            if unbound:
-                probe = request("readiness.nativeJournal", journalRouting=True, accountPreparation=True)
-                self.assertFalse(relay.dispatch(probe)["accountPreparation"])
-                self.assertEqual(relay.dispatch(request(
-                    "native.start", **scope, journal={"leaseId": TRANSFER_ID},
-                ))["error"], "not-ready")
-                engine.account_preparation = True
-                self.assertTrue(relay.dispatch(probe)["accountPreparation"])
             self.assertTrue(relay.dispatch(request(
                 "native.start", **scope, journal={"leaseId": TRANSFER_ID} if unbound else journal,
             ))["accepted"])

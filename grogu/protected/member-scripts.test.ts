@@ -609,7 +609,6 @@ test("a prepared account spare binds the selected journal in its existing worksp
                 ready: true,
                 bootGeneration,
                 journalRouting: true,
-                accountPreparation: true,
               };
             case "native.start":
               return { accepted: true };

@@ -131,12 +131,7 @@ class Relay:
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
                       "readiness.ownerScheduled", "readiness.ownerResearch", "readiness.ownerMemberContext",
                       "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch"):
-                return {
-                    "ready": True,
-                    **({"journalRouting": True} if request.get("journalRouting") else {}),
-                    **({"accountPreparation": self.engine.account_preparation}
-                       if request.get("accountPreparation") else {}),
-                }
+                return {"ready": True, **({"journalRouting": True} if request.get("journalRouting") else {})}
             execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
                                "owner.start", "native.start")
             identity = request["workspaceId"]
@@ -268,8 +263,7 @@ class Relay:
                     raise Refused("not-ready")
                 job = Job(self.engine, workspace, request, networkless=op != "workspace.execute")
                 if "journal" in request:
-                    if ("sessionId" not in request["journal"]
-                            and (warm is None or not self.engine.account_preparation)):
+                    if "sessionId" not in request["journal"] and warm is None:
                         raise Refused("not-ready")
                     job.journal = NativeJournalTransfer(workspace.mount / "stage" / "sdk", request["journal"])
                     if job.journal.ready():

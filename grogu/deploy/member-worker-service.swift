@@ -355,12 +355,6 @@ struct ControlRequest {
         "Invalid native journal routing probe.")
       keys.insert("journalRouting")
     }
-    if let preparation = object["accountPreparation"] {
-      try require(
-        op == "readiness.nativeJournal" && object["journalRouting"] != nil && boolean(preparation),
-        "Invalid native account preparation probe.")
-      keys.insert("accountPreparation")
-    }
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
@@ -941,10 +935,6 @@ struct ControlRequest {
         if op == "readiness.nativeJournal", object["journalRouting"] != nil {
           keys.insert("journalRouting")
           try require(try boolean(result["journalRouting"]), "Native journal routing is unavailable.")
-        }
-        if op == "readiness.nativeJournal", object["accountPreparation"] != nil {
-          keys.insert("accountPreparation")
-          _ = try boolean(result["accountPreparation"])
         }
       case "native.claim":
         keys.insert("claimed")

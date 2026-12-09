@@ -85,15 +85,10 @@ void test("the candidate lane client follows the real protected HTTP contract", 
   await client.signIn();
   const regular = await client.newChat("Candidate lane: regular");
   // The fixture's synthetic model gives the parent the reply a side chat forks from.
-  const turn = await call(
-    "owner",
-    `/chats/${regular}/turns`,
-    {
-      method: "POST",
-      body: { text: "Seed scheduled candidate Research.", provider: "sparky", model: "synthetic" },
-    },
-    "",
-  );
+  const turn = await call("owner", `/chats/${regular}/turns`, {
+    method: "POST",
+    body: { text: "Seed scheduled candidate Research.", provider: "sparky", model: "synthetic" },
+  });
   assert.match(await turn.text(), /"type":"done"/u);
   const side = await client.newSideChat(regular);
   const main = await client.mainChat();
@@ -132,4 +127,71 @@ void test("the candidate lane client follows the real protected HTTP contract", 
   );
   assert.equal(result?.id, run.resultId);
   assert.ok(result.text.trim());
+});
+
+void test("a failed scheduled Research wake retains only bounded failure evidence", async () => {
+  const id = randomUUID();
+  const due = 1_800_000_000_000;
+  const start = due + 30;
+  const finish = start + 252;
+  const issue = {
+    phase: "provider_request",
+    reason: "server_error",
+    httpStatus: 503,
+    summary: "Private failure text",
+    browserFailure: { errorMessage: "Private browser text" },
+  };
+  const client = createCandidateLaneClient({
+    base: "https://alcove.example/api/protected/v1",
+    origin: "https://alcove.example",
+    token: "synthetic",
+    clock: { now: () => finish, sleep: async () => assert.fail("The run already settled.") },
+    fetch: async (input) => {
+      const route = new URL(String(input)).pathname;
+      if (route.endsWith("/run-history")) {
+        return Response.json({
+          runs: [
+            { trigger: "scheduled", scheduledAtMs: due - 1, status: "failed" },
+            {
+              trigger: "scheduled",
+              scheduledAtMs: due,
+              status: "failed",
+              errorCode: "provider_failed",
+              startedAtMs: start,
+              finishedAtMs: finish,
+              providerFailure: { reason: "server_error", httpStatus: 503 },
+              diagnostics: {
+                issue,
+                attempts: [
+                  { provider: "sparky", model: "private-model-id", durationMs: 120, issue },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      assert.ok(route.endsWith(`/automations/${id}`));
+      return Response.json({
+        automation: {
+          id,
+          name: "Research",
+          managed: true,
+          enabled: true,
+          contextAccess: "member",
+          nextCheckAt: new Date(due).toISOString(),
+        },
+      });
+    },
+  });
+
+  const { failure } = await client.observeScheduledResearch(id, finish + 600_000);
+  const evidence = { phase: "provider_request", reason: "server_error", httpStatus: 503 };
+  assert.deepEqual(failure, {
+    errorCode: "provider_failed",
+    startedAtMs: start,
+    finishedAtMs: finish,
+    providerFailure: { reason: "server_error", httpStatus: 503 },
+    issue: evidence,
+    attempts: [{ provider: "sparky", durationMs: 120, issue: evidence }],
+  });
 });

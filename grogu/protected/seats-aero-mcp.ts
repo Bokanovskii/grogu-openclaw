@@ -90,7 +90,7 @@ function readOperation(
   return undefined;
 }
 
-function findDealsUsesSample(body: Buffer, contentType: string | undefined, list: boolean) {
+function* seatsRpcMessages(body: Buffer, contentType: string | undefined) {
   const text = body.toString("utf8");
   const payloads = contentType?.startsWith("text/event-stream")
     ? text
@@ -114,7 +114,15 @@ function findDealsUsesSample(body: Buffer, contentType: string | undefined, list
       }
       continue;
     }
-    if (!isRecord(message) || !isRecord(message.result)) {
+    if (isRecord(message)) {
+      yield message;
+    }
+  }
+}
+
+function findDealsUsesSample(body: Buffer, contentType: string | undefined, list: boolean) {
+  for (const message of seatsRpcMessages(body, contentType)) {
+    if (!isRecord(message.result)) {
       continue;
     }
     if (!list) {
@@ -128,6 +136,172 @@ function findDealsUsesSample(body: Buffer, contentType: string | undefined, list
     }
   }
   return undefined;
+}
+
+// The pinned SDK spills results at 20 KiB. Leave headroom for its tool framing.
+const maxInlineFareBytes = 18 * 1024;
+
+function discardFareDetails() {
+  let quoted = false;
+  let escaped = false;
+  let token = "";
+  let previous = "";
+  let property = "";
+  let omittedDepth = 0;
+  return (chunk: string) => {
+    let output = "";
+    for (const character of chunk) {
+      if (omittedDepth > 0) {
+        if (quoted) {
+          if (escaped) {
+            escaped = false;
+          } else if (character === "\\") {
+            escaped = true;
+          } else if (character === '"') {
+            quoted = false;
+          }
+        } else if (character === '"') {
+          quoted = true;
+        } else if (character === "[" || character === "{") {
+          omittedDepth++;
+        } else if (character === "]" || character === "}") {
+          omittedDepth--;
+        }
+        continue;
+      }
+      if (quoted) {
+        output += character;
+        if (escaped) {
+          escaped = false;
+          token = "!";
+        } else if (character === "\\") {
+          escaped = true;
+          token = "!";
+        } else if (character === '"') {
+          quoted = false;
+          previous = token;
+        } else if (token.length < 24) {
+          token += character;
+        }
+        continue;
+      }
+      if (/\s/u.test(character)) {
+        output += character;
+        continue;
+      }
+      if (
+        (property === "amenities" && character === "[") ||
+        (property === "operating_carriers" && character === "{")
+      ) {
+        output += character === "[" ? "[]" : "{}";
+        omittedDepth = 1;
+      } else {
+        output += character;
+      }
+      property = character === ":" ? previous : "";
+      previous = "";
+      if (character === '"') {
+        quoted = true;
+        token = "";
+      }
+    }
+    return output;
+  };
+}
+
+function readFarePage(value: unknown) {
+  const page = Array.isArray(value) ? { results: value } : value;
+  if (!isRecord(page)) {
+    return;
+  }
+  for (const key of ["flights", "deals", "results", "data"]) {
+    const rows: unknown = page[key];
+    if (Array.isArray(rows)) {
+      return { page, key, rows };
+    }
+  }
+}
+
+function inlineFareResponse(body: Buffer, contentType: string | undefined, upstreamBytes: number) {
+  if (upstreamBytes <= maxInlineFareBytes) {
+    return body;
+  }
+  const message = [...seatsRpcMessages(body, contentType)].find(
+    (entry) => "id" in entry && isRecord(entry.result),
+  );
+  if (!message || !isRecord(message.result)) {
+    throw new UnsafeSeatsAeroResponse();
+  }
+  const { result } = message;
+  let farePage = readFarePage(result.structuredContent);
+  if (!farePage && Array.isArray(result.content)) {
+    for (const entry of result.content) {
+      if (!isRecord(entry) || entry.type !== "text" || typeof entry.text !== "string") {
+        continue;
+      }
+      try {
+        farePage = readFarePage(JSON.parse(entry.text));
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+          throw error;
+        }
+      }
+      if (farePage) {
+        break;
+      }
+    }
+  }
+  const encode = (text: string, isError: boolean, guidance?: string) => {
+    const value = JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        content: [{ type: "text", text }, ...(guidance ? [{ type: "text", text: guidance }] : [])],
+        ...(isError && { isError: true }),
+      },
+    });
+    return Buffer.from(contentType?.startsWith("text/event-stream") ? `data: ${value}\n\n` : value);
+  };
+  if (farePage && result.isError !== true) {
+    const { page: data, key: rowsKey, rows } = farePage;
+    // Keep the provider's ranking and exact fare fields. Omit detailed aircraft amenities.
+    const compactRows = rows.map((row: unknown) => {
+      if (!isRecord(row)) {
+        return row;
+      }
+      const { amenities: _amenities, ...fare } = row;
+      return fare;
+    });
+    const { operating_carriers: _carrierNames, ...page } = data;
+    let lower = Math.min(compactRows.length, 1);
+    let upper = compactRows.length;
+    let best: Buffer | undefined;
+    while (lower <= upper) {
+      const count = Math.floor((lower + upper) / 2);
+      const compact = encode(
+        JSON.stringify({
+          ...page,
+          [rowsKey]: compactRows.slice(0, count),
+          ...(count < rows.length && { inline_omitted: rows.length - count }),
+        }),
+        false,
+        "Fares are in provider order; missing seat counts are unpublished.",
+      );
+      if (compact.length <= maxInlineFareBytes) {
+        best = compact;
+        lower = count + 1;
+      } else {
+        upper = count - 1;
+      }
+    }
+    if (best) {
+      return best;
+    }
+  }
+  return encode(
+    "Seats.aero returned a result too large to show inline. Narrow the search and retry.",
+    true,
+  );
 }
 
 export async function* relaySeatsAeroMcp(
@@ -271,11 +445,18 @@ export async function* relaySeatsAeroMcp(
     } as const;
     const secret = Buffer.from(credential);
     const flightProof = operation?.phase === "call" && operation.tool === "get_flights";
+    const inlineFare =
+      response.status === 200 &&
+      operation?.phase === "call" &&
+      (operation.tool === "get_flights" || operation.tool === "find_deals");
     const listingTools = operation?.phase === "list";
     const vocabularyProof =
       listingTools || (operation?.phase === "call" && operation.tool === "find_deals");
     let proofParts: Buffer[] | undefined =
       response.status === 200 && onFlightProof && (flightProof || vocabularyProof) ? [] : undefined;
+    const fareEnvelope = inlineFare
+      ? { decoder: new TextDecoder(), discard: discardFareDetails(), parts: [] as string[] }
+      : undefined;
     let tail = Buffer.alloc(0);
     const reader = response.body.getReader();
     const cancellation = addAbortListener(signal, () => {
@@ -291,6 +472,11 @@ export async function* relaySeatsAeroMcp(
         }
         const chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
         responseBytes += chunk.length;
+        if (fareEnvelope) {
+          fareEnvelope.parts.push(
+            fareEnvelope.discard(fareEnvelope.decoder.decode(chunk, { stream: true })),
+          );
+        }
         if (proofParts) {
           if (responseBytes <= 256 * 1024) {
             proofParts.push(Buffer.from(chunk));
@@ -307,7 +493,7 @@ export async function* relaySeatsAeroMcp(
           // Retain only the bytes that could start a credential spanning the next slice.
           const safeBytes = Math.max(0, candidate.length - secret.length + 1);
           tail = Buffer.from(candidate.subarray(safeBytes));
-          if (safeBytes > 0) {
+          if (safeBytes > 0 && !inlineFare) {
             if (sentStatus === undefined) {
               await assertAdmitted();
               signal.throwIfAborted();
@@ -322,6 +508,17 @@ export async function* relaySeatsAeroMcp(
       }
       await assertAdmitted();
       signal.throwIfAborted();
+      if (fareEnvelope) {
+        fareEnvelope.parts.push(fareEnvelope.discard(fareEnvelope.decoder.decode()));
+        tail = inlineFareResponse(
+          Buffer.from(fareEnvelope.parts.join("")),
+          contentType,
+          responseBytes,
+        );
+        if (tail.includes(secret)) {
+          throw new UnsafeSeatsAeroResponse();
+        }
+      }
       if (sentStatus === undefined) {
         sentStatus = response.status;
         yield statusFrame;
@@ -342,9 +539,11 @@ export async function* relaySeatsAeroMcp(
     const proof = proofParts && responseBytes > 0 && Buffer.concat(proofParts, responseBytes);
     finish(
       undefined,
-      proof && vocabularyProof ? findDealsUsesSample(proof, contentType, listingTools) : undefined,
+      proof && onFlightProof && vocabularyProof
+        ? findDealsUsesSample(proof, contentType, listingTools)
+        : undefined,
     );
-    if (proof && flightProof) {
+    if (proof && proof.length <= 256 * 1024 && flightProof) {
       onFlightProof?.({
         body: proof.toString("base64"),
         contentType,

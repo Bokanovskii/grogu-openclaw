@@ -3536,7 +3536,7 @@ void test(
         {
           managedResearchOwnerFactory: (input) =>
             createManagedResearchOwner(input, researchCadence),
-          readPersonalConnectionsStatus: async () => [],
+          localPersonalConnections: true,
         },
       ),
     );

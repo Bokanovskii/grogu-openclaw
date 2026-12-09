@@ -530,6 +530,7 @@ async function startProtectedRuntimeWithEntries({
     memberMemory,
     memoryReview: createProtectedMemoryReview(),
     ...personalConnection,
+    localPersonalConnections: settings.localPersonalConnections,
     ownerGmail,
     turns: createNativeProtectedTurns({
       config,

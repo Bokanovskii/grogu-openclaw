@@ -2987,6 +2987,82 @@ for (const provider of ["github-copilot", "sparky"]) {
     checkNativeToolCatalog(t, provider));
 }
 
+test("base tools are never deferred behind tool search in any session kind", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const baseHostTools = ["file", "script_execute", "temporary_file_write", "research_topics"];
+  const optionalTools = ["gmail_search_threads", "sessions_list"];
+  const kinds = {
+    chat: [...baseHostTools, "publish_workspace_file", ...optionalTools],
+    main: [...baseHostTools, "notification_decision", "sessions_send", ...optionalTools],
+    "side chat": [...baseHostTools, "publish_workspace_file", ...optionalTools],
+    automation: [
+      ...baseHostTools,
+      "automation_complete",
+      "automation_state",
+      "next_check",
+      ...optionalTools,
+    ],
+  };
+  for (const [kind, names] of Object.entries(kinds)) {
+    await t.test(kind, async (subtest) => {
+      let registered;
+      const createSession = subtest.mock.method(
+        CopilotClient.prototype,
+        "createSession",
+        async () => ({
+          setTools: async (definitions) => {
+            registered = definitions;
+          },
+          on: () => () => {},
+          sendAndWait: async () => ({ data: { content: "Done." } }),
+        }),
+      );
+      const { send, receive, worker } = await nativeSocketFixture(subtest);
+      send({
+        type: "open",
+        sessionId: randomUUID(),
+        model: "claude-haiku-5.5",
+        github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+        sparky: null,
+      });
+      assert.equal((await receive()).type, "ready");
+      const { tools } = createSession.mock.calls[0].arguments[0];
+      for (const name of ["web_search", "builtin:web_fetch", "builtin:bash", "builtin:view"]) {
+        assert.ok(tools.availableTools.includes(name), `${kind} lacks ${name}`);
+      }
+      send({
+        type: "turn",
+        model: "claude-haiku-5.5",
+        turnId: "kind-turn",
+        prompt: "Answer briefly.",
+        tools: names.map((name) => ({
+          name,
+          description: `Synthetic ${name}.`,
+          parameters: { type: "object", additionalProperties: false },
+        })),
+      });
+      let frame = await receive();
+      while (frame.type !== "complete") {
+        assert.notEqual(frame.type, "requestFailed");
+        frame = await receive();
+      }
+      const deferred = new Set(
+        registered.filter(({ defer }) => defer !== "never").map(({ name }) => name),
+      );
+      for (const name of names) {
+        assert.equal(
+          deferred.has(name),
+          optionalTools.includes(name),
+          `${kind}: ${name} has the wrong tool-search deferral`,
+        );
+      }
+      send({ type: "close" });
+      await worker;
+    });
+  }
+});
+
 test("native SDK loads Automations guidance and Travel tools on demand in chat", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "native-seats-"));
   t.after(() => rm(root, { recursive: true, force: true }));

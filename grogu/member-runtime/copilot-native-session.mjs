@@ -28,8 +28,12 @@ const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
 const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
 const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+// Base tools keep full schemas up front; only optional plugin and connector tools wait behind
+// tool search. SDK builtins and the GitHub MCP web_search are never deferred.
 const eagerHostTools = new Set([
   "file",
+  "script_execute",
+  "temporary_file_write",
   "publish_workspace_file",
   "research_topics",
   "notification_decision",

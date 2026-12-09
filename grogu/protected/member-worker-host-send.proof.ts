@@ -145,21 +145,16 @@ test("the protected host sends its real automation tool catalog through the disp
   fixture.useCanonicalTurns(canonical.turns);
   const turnRequestId = randomUUID();
   const userText = "Reply with the fixture text. Do not create or save an automation.";
-  const response = await fixture.call(
-    "admin",
-    "/first-turns",
-    {
-      method: "POST",
-      body: {
-        setup: "automation",
-        provider: "sparky",
-        model: "owner-proof",
-        text: userText,
-        requestId: turnRequestId,
-      },
+  const response = await fixture.call("admin", "/first-turns", {
+    method: "POST",
+    body: {
+      setup: "automation",
+      provider: "sparky",
+      model: "owner-proof",
+      text: userText,
+      requestId: turnRequestId,
     },
-    "first-turn-v1,automations-chat-v1",
-  );
+  });
   assert.equal(response.status, 200);
   const frames = (await response.text())
     .trim()
@@ -178,7 +173,7 @@ test("the protected host sends its real automation tool catalog through the disp
   assert.equal(sentTurns, 1);
   assert.ok(largestJournalChunk > 4096, "Exercise journal data larger than the old fixture cap.");
   const receipt = await fixture.ok(
-    await fixture.call("admin", `/first-turns/${turnRequestId}`, {}, "first-turn-v1"),
+    await fixture.call("admin", `/first-turns/${turnRequestId}`, {}),
   );
   assert.deepEqual(
     receipt.chat.messages.map(({ role, text }: { role: string; text: string }) => ({ role, text })),

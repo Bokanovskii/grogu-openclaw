@@ -148,8 +148,6 @@ void test("first turn admission at the member storage limit", async (t) => {
           origin,
           cookie: subject,
           "content-type": "application/json",
-          "x-alcove-capabilities":
-            "chat-attachments-v1,first-turn-v1,files-v1,artifacts-retention-v1",
           ...(profile ? { "x-grogu-profile": profile } : {}),
         },
         ...(data ? { body: JSON.stringify(data) } : {}),

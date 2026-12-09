@@ -6,13 +6,11 @@ import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  ProtectedActivitySchema,
   ProtectedFileMutationResponseSchema,
   ProtectedTurnEventSchema,
   type ProtectedActivity,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { root } from "../../src/infra/fs-safe.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
@@ -367,7 +365,6 @@ void test("protected chunks publish without remote access work and stop at local
     const main = await call("smooth", "/conversations/main", {
       headers: {
         "x-grogu-profile": smooth.profileId,
-        "x-alcove-capabilities": "automation-conversations-v1",
       },
     });
     assert.equal(main.status, 200, await main.clone().text());
@@ -410,7 +407,7 @@ void test("protected chunks publish without remote access work and stop at local
       deniedRemotely.delete("admission-revoked");
     }
   });
-  await t.test("provider-load progress reaches only clients that negotiate it", async () => {
+  await t.test("provider-load progress reaches the client", async () => {
     const member = await setup("load-progress");
     const offered: boolean[] = [];
     run = async (turn) => {
@@ -426,52 +423,33 @@ void test("protected chunks publish without remote access work and stop at local
       turn.progress?.({ type: "progress", phase: "responding" });
       await publishSyntheticReply(turn, "Synthetic reply");
     };
-    for (const capabilities of [undefined, "files-v1,turn-progress-v1"]) {
-      const turnResponse = await call("load-progress", `${member.route}/turns`, {
-        method: "POST",
-        headers: {
-          "x-grogu-profile": member.profileId,
-          ...(capabilities ? { "x-alcove-capabilities": capabilities } : {}),
-        },
-        body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
-      });
-      const events = (await turnResponse.text())
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      assert.equal(events.at(-1)?.type, "done");
-      const progress = events.filter((event) => event.type === "progress");
-      assert.deepEqual(
-        progress,
-        capabilities
-          ? [
-              {
-                type: "progress",
-                phase: "retrying",
-                reason: "busy",
-                attempt: 2,
-                maxAttempts: 10,
-                retryInMs: 15_000,
-              },
-              { type: "progress", phase: "responding" },
-            ]
-          : [],
-      );
-      assert.ok(progress.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
-    }
-    assert.deepEqual(offered, [false, true]);
+    const turnResponse = await call("load-progress", `${member.route}/turns`, {
+      method: "POST",
+      headers: { "x-grogu-profile": member.profileId },
+      body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+    });
+    const events = (await turnResponse.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    assert.equal(events.at(-1)?.type, "done");
+    const progress = events.filter((event) => event.type === "progress");
+    assert.deepEqual(progress, [
+      {
+        type: "progress",
+        phase: "retrying",
+        reason: "busy",
+        attempt: 2,
+        maxAttempts: 10,
+        retryInMs: 15_000,
+      },
+      { type: "progress", phase: "responding" },
+    ]);
+    assert.ok(progress.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+    assert.deepEqual(offered, [true]);
   });
-  await t.test("step details reach only the owner's activity-details clients", async () => {
+  await t.test("step details reach the owner, live and saved", async () => {
     const member = await setup("activity-details");
-    // The activity shape before step details: installed strict clients accept only this.
-    const preDetailsActivity = Type.Object(
-      Object.fromEntries(
-        Object.entries(ProtectedActivitySchema.properties).filter(
-          ([key]) => !["tool", "finishedAt", "detail"].includes(key),
-        ),
-      ),
-      { additionalProperties: false },
-    );
     const finishedAt = 1_800_000_000_123;
     let turnCount = 0;
     run = async (turn) => {
@@ -511,85 +489,63 @@ void test("protected chunks publish without remote access work and stop at local
         ],
       });
     };
-    for (const negotiated of [false, true]) {
-      const turnResponse = await call("activity-details", `${member.route}/turns`, {
-        method: "POST",
-        headers: {
-          "x-grogu-profile": member.profileId,
-          ...(negotiated ? { "x-alcove-capabilities": "activity-details-v1" } : {}),
-        },
-        body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
-      });
-      const events = (await turnResponse.text())
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      assert.equal(events.at(-1)?.type, "done");
-      const activity = events.filter((event) => event.type === "activity");
-      assert.equal(activity.length, 2);
-      assert.ok(events.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
-      if (negotiated) {
-        assert.deepEqual(
-          activity.map(({ tool, finishedAt: at, detail }) => ({ tool, at, detail })),
-          [
-            { tool: "Web search", at: undefined, detail: { query: "weather in Seattle" } },
-            {
-              tool: "Web search",
-              at: finishedAt,
-              detail: { query: "weather in Seattle", count: 2 },
-            },
-          ],
-        );
-      } else {
-        for (const { type, ...item } of activity) {
-          assert.equal(type, "activity");
-          assert.ok(Value.Check(preDetailsActivity, item), JSON.stringify(item));
-        }
-      }
-    }
-    const read = async (capabilities?: string) =>
-      (
-        await (
-          await call("activity-details", member.route, {
-            headers: {
-              "x-grogu-profile": member.profileId,
-              ...(capabilities ? { "x-alcove-capabilities": capabilities } : {}),
-            },
-          })
-        ).json()
-      ).chat.messages.flatMap(
-        (message: { activity?: ProtectedActivity[] }) => message.activity ?? [],
-      ) as ProtectedActivity[];
-    const owned = await read("activity-details-v1");
-    assert.equal(owned.length, 4);
-    for (const turn of [1, 2]) {
-      assert.deepEqual(
-        owned.find((item) => item.id === `call_search_${turn}`),
+    const turnResponse = await call("activity-details", `${member.route}/turns`, {
+      method: "POST",
+      headers: { "x-grogu-profile": member.profileId },
+      body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+    });
+    const events = (await turnResponse.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    assert.equal(events.at(-1)?.type, "done");
+    const activity = events.filter((event) => event.type === "activity");
+    assert.equal(activity.length, 2);
+    assert.ok(events.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+    assert.deepEqual(
+      activity.map(({ tool, finishedAt: at, detail }) => ({ tool, at, detail })),
+      [
+        { tool: "Web search", at: undefined, detail: { query: "weather in Seattle" } },
         {
-          id: `call_search_${turn}`,
-          kind: "search",
-          label: "Searching the web",
-          status: "done",
           tool: "Web search",
-          finishedAt,
+          at: finishedAt,
           detail: { query: "weather in Seattle", count: 2 },
         },
-      );
-      assert.deepEqual(
-        owned.find((item) => item.id === `call_fetch_${turn}`),
-        {
-          id: `call_fetch_${turn}`,
-          kind: "fetch",
-          label: "Fetching a source",
-          status: "failed",
-          tool: "Web page",
-          detail: { target: "docs.example.com", failure: "interrupted" },
-        },
-      );
-    }
-    const legacy = await read();
-    assert.equal(legacy.length, 4);
-    assert.ok(legacy.every((item) => Value.Check(preDetailsActivity, item)));
+      ],
+    );
+    const owned = (
+      await (
+        await call("activity-details", member.route, {
+          headers: { "x-grogu-profile": member.profileId },
+        })
+      ).json()
+    ).chat.messages.flatMap(
+      (message: { activity?: ProtectedActivity[] }) => message.activity ?? [],
+    ) as ProtectedActivity[];
+    assert.equal(owned.length, 2);
+    assert.deepEqual(
+      owned.find((item) => item.id === "call_search_1"),
+      {
+        id: "call_search_1",
+        kind: "search",
+        label: "Searching the web",
+        status: "done",
+        tool: "Web search",
+        finishedAt,
+        detail: { query: "weather in Seattle", count: 2 },
+      },
+    );
+    assert.deepEqual(
+      owned.find((item) => item.id === "call_fetch_1"),
+      {
+        id: "call_fetch_1",
+        kind: "fetch",
+        label: "Fetching a source",
+        status: "failed",
+        tool: "Web page",
+        detail: { target: "docs.example.com", failure: "interrupted" },
+      },
+    );
   });
   await t.test("a file step names its file only while the owner still has it", async () => {
     const member = await setup("activity-file");
@@ -627,10 +583,10 @@ void test("protected chunks publish without remote access work and stop at local
         },
       );
     };
-    const turn = (capabilities: string) =>
+    const turn = () =>
       call("activity-file", `${member.route}/turns`, {
         method: "POST",
-        headers: { "x-grogu-profile": member.profileId, "x-alcove-capabilities": capabilities },
+        headers: { "x-grogu-profile": member.profileId },
         body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
       }).then((reply) => reply.text());
     const liveDetail = (lines: string) =>
@@ -640,118 +596,77 @@ void test("protected chunks publish without remote access work and stop at local
         .map((line) => JSON.parse(line))
         .filter((event) => event.type === "activity")
         .map((event) => event.detail);
-    const details = async (capabilities = "activity-details-v1,activity-files-v1") =>
+    const details = async () =>
       (
         await (
           await call("activity-file", member.route, {
-            headers: {
-              "x-grogu-profile": member.profileId,
-              "x-alcove-capabilities": capabilities,
-            },
+            headers: { "x-grogu-profile": member.profileId },
           })
         ).json()
       ).chat.messages
         .flatMap((message: { activity?: ProtectedActivity[] }) => message.activity ?? [])
         .map((item: ProtectedActivity) => [item.id, item.detail]);
-    // A client that negotiated only activity-details-v1 never sees the name, live or saved.
-    assert.deepEqual(liveDetail(await turn("activity-details-v1")), [{ action: "create" }]);
+    assert.deepEqual(liveDetail(await turn()), [{ action: "create", file: "report.pdf" }]);
     assert.deepEqual(await details(), [
       ["call_file_create", { action: "create", file: "report.pdf" }],
     ]);
-    // Installed activity-details-v1 clients validate `detail` strictly and never see names.
-    assert.deepEqual(await details("activity-details-v1"), [
-      ["call_file_create", { action: "create" }],
-    ]);
     // Deleting the file removes its name from every earlier step; the action stays.
-    assert.deepEqual(liveDetail(await turn("activity-details-v1,activity-files-v1")), [
-      { action: "delete" },
-    ]);
+    assert.deepEqual(liveDetail(await turn()), [{ action: "delete" }]);
     assert.deepEqual(await details(), [
       ["call_file_create", { action: "create" }],
       ["call_file_delete", { action: "delete" }],
     ]);
   });
-  await t.test(
-    "measured step durations reach only activity-timing clients, live and saved",
-    async () => {
-      const member = await setup("activity-timing");
-      const legacyActivity = Type.Object(
-        Object.fromEntries(
-          Object.entries(ProtectedActivitySchema.properties).filter(
-            ([key]) => !["durationMs", "tool", "finishedAt", "detail"].includes(key),
-          ),
-        ),
-        { additionalProperties: false },
-      );
-      let turnCount = 0;
-      run = async (turn) => {
-        turnCount++;
-        const publish = await admitSyntheticReply(turn);
-        const callId = `call_${turnCount}`;
-        await turn.activity({
-          id: callId,
-          kind: "search",
-          label: "Searching the web",
-          status: "running",
-        });
-        const activity = {
-          id: callId,
-          kind: "search",
-          label: "Searching the web",
-          status: "done",
-          durationMs: 1840,
-        } satisfies ProtectedActivity;
-        await turn.activity(activity);
-        await publish("Synthetic reply", { activity: [activity] });
-      };
-      const capabilities = "activity-timing-v1";
-      for (const negotiated of [false, true]) {
-        const turnResponse = await call("activity-timing", `${member.route}/turns`, {
-          method: "POST",
-          headers: {
-            "x-grogu-profile": member.profileId,
-            ...(negotiated ? { "x-alcove-capabilities": capabilities } : {}),
-          },
-          body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
-        });
-        const events = (await turnResponse.text())
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line));
-        assert.equal(events.at(-1)?.type, "done");
-        const activity = events.filter((event) => event.type === "activity");
-        assert.deepEqual(
-          activity.map((event) => event.durationMs),
-          negotiated ? [undefined, 1840] : [undefined, undefined],
-        );
-        assert.ok(events.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
-        if (!negotiated) {
-          assert.ok(activity.every((event) => !("durationMs" in event)));
-        }
-      }
-      const read = async (headers: Record<string, string>) =>
-        (
-          await (
-            await call("activity-timing", member.route, {
-              headers: { "x-grogu-profile": member.profileId, ...headers },
-            })
-          ).json()
-        ).chat.messages.flatMap(
-          (message: { activity?: ProtectedActivity[] }) => message.activity ?? [],
-        ) as ProtectedActivity[];
-      const timed = await read({ "x-alcove-capabilities": capabilities });
-      for (const id of ["call_1", "call_2"]) {
-        assert.ok(timed.some((item) => item.id === id && item.durationMs === 1840));
-      }
-      const legacy = await read({});
-      assert.deepEqual(
-        legacy.map((item) => item.id),
-        timed.map((item) => item.id),
-      );
-      assert.ok(legacy.every((item) => !("durationMs" in item)));
-      assert.ok(legacy.every((item) => Value.Check(legacyActivity, item)));
-    },
-  );
+  await t.test("measured step durations reach the client, live and saved", async () => {
+    const member = await setup("activity-timing");
+    let turnCount = 0;
+    run = async (turn) => {
+      turnCount++;
+      const publish = await admitSyntheticReply(turn);
+      const callId = `call_${turnCount}`;
+      await turn.activity({
+        id: callId,
+        kind: "search",
+        label: "Searching the web",
+        status: "running",
+      });
+      const activity = {
+        id: callId,
+        kind: "search",
+        label: "Searching the web",
+        status: "done",
+        durationMs: 1840,
+      } satisfies ProtectedActivity;
+      await turn.activity(activity);
+      await publish("Synthetic reply", { activity: [activity] });
+    };
+    const turnResponse = await call("activity-timing", `${member.route}/turns`, {
+      method: "POST",
+      headers: { "x-grogu-profile": member.profileId },
+      body: '{"provider":"sparky","model":"synthetic","text":"synthetic prompt"}',
+    });
+    const events = (await turnResponse.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    assert.equal(events.at(-1)?.type, "done");
+    const activity = events.filter((event) => event.type === "activity");
+    assert.deepEqual(
+      activity.map((event) => event.durationMs),
+      [undefined, 1840],
+    );
+    assert.ok(events.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+    const timed = (
+      await (
+        await call("activity-timing", member.route, {
+          headers: { "x-grogu-profile": member.profileId },
+        })
+      ).json()
+    ).chat.messages.flatMap(
+      (message: { activity?: ProtectedActivity[] }) => message.activity ?? [],
+    ) as ProtectedActivity[];
+    assert.ok(timed.some((item) => item.id === "call_1" && item.durationMs === 1840));
+  });
   await t.test("journal usage agrees in the stream and saved chat", async () => {
     const query = await setup("query-tokens");
     for (const usage of [

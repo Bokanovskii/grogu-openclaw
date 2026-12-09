@@ -160,15 +160,13 @@ void test("one verified setup wins an invite; cleanup only changes invite-owned 
       email,
       cookie,
       body,
-      legacy,
-    }: { sub?: string; email?: string; cookie?: string; body?: object; legacy?: boolean } = {},
+    }: { sub?: string; email?: string; cookie?: string; body?: object } = {},
   ) =>
     app.fetch(
       new Request(`${origin}${pathname}`, {
         method,
         headers: {
           origin,
-          ...(legacy ? {} : { "X-Alcove-Capabilities": "access-invites-v1" }),
           ...(sub ? { "x-test-subject": sub } : {}),
           ...(email ? { "x-test-verified-email": email } : {}),
           ...(cookie ? { cookie } : {}),
@@ -193,7 +191,6 @@ void test("one verified setup wins an invite; cleanup only changes invite-owned 
   };
 
   assert.equal((await call(admin, "POST", { sub: member, body: {} })).status, 403);
-  assert.equal((await call(admin, "GET", { sub: owner, legacy: true })).status, 404);
   const invite = await mint();
   assert.equal((await call(`${publicApi}/start`, "GET")).status, 404);
   assert.equal(edge.has(newEmail), false);

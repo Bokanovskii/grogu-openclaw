@@ -148,12 +148,6 @@ const recordProviderStart = '\nfs.appendFileSync("provider-starts", "start\\n");
 async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = false) {
   const [
     {
-      PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
-      PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
-      PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
-      PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
-      PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
-      PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
       ProtectedForegroundCalendarChoicesSchema,
       ProtectedForegroundCalendarListApprovalSchema,
       ProtectedForegroundMessagesConversationApprovalSchema,
@@ -370,24 +364,17 @@ async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = 
         await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
       });
       const port = await bind(server);
-      const capability = reviewedConversation
-        ? PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY
-        : calendar
-          ? PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY
-          : PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY;
       const send = (
         path: string,
         method: "GET" | "POST" | "DELETE",
         body?: object,
         login = "primary",
-        capabilities: string = capability,
       ) =>
         fetch(`http://${HOST}:${port}${path}`, {
           method,
           signal: AbortSignal.timeout(10_000),
           headers: {
             origin,
-            "x-alcove-capabilities": capabilities,
             "x-grogu-profile": login === "member" ? memberProfile.id : ownerProfile.id,
             "x-test-subject": login === "anonymous" ? "" : login === "member" ? member : owner,
             "x-test-login": login,
@@ -396,45 +383,13 @@ async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = 
           ...(body && { body: JSON.stringify(body) }),
         });
       return {
-        read: (
-          suffix: string,
-          method: "GET" | "POST" | "DELETE",
-          body?: object,
-          login?: string,
-          capabilities?: string,
-        ) => send(`${route}${suffix}`, method, body, login, capabilities),
+        read: (suffix: string, method: "GET" | "POST" | "DELETE", body?: object, login?: string) =>
+          send(`${route}${suffix}`, method, body, login),
         siblingMessages: (suffix: string, body: object) =>
-          send(
-            `/api/protected/v1/personal-connections/recent-messages${suffix}`,
-            "POST",
-            body,
-            "primary",
-            PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
-          ),
+          send(`/api/protected/v1/personal-connections/recent-messages${suffix}`, "POST", body),
         siblingAdmissions: () => siblingAdmissions,
-        inspect: (path: "/me" | "/personal-connections/status", v2: boolean, login?: string) =>
-          send(
-            `/api/protected/v1${path}`,
-            "GET",
-            undefined,
-            login,
-            [
-              capability,
-              ...(reviewedConversation
-                ? [PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY]
-                : []),
-              ...(hostMode && !reviewedConversation
-                ? [
-                    calendar
-                      ? PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY
-                      : PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
-                  ]
-                : []),
-              v2
-                ? PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY
-                : PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
-            ].join(", "),
-          ),
+        inspect: (path: "/me" | "/personal-connections/status", login?: string) =>
+          send(`/api/protected/v1${path}`, "GET", undefined, login),
       };
     },
   };
@@ -1081,23 +1036,20 @@ async function proveForegroundReads(
                 : mainOnly
                   ? ["member"]
                   : ["member", "second"]) {
-                const me = await inspect("/me", true, login);
+                const me = await inspect("/me", login);
                 assert.equal(me.status, 200);
                 assert.doesNotMatch(
                   await me.text(),
                   /"foreground(?:CalendarList|RecentMessages|MessagesConversation)"|"personalConnectionsStatusV2"/u,
                 );
-                await rejected(await inspect("/personal-connections/status", true, login), 404);
+                await rejected(await inspect("/personal-connections/status", login), 404);
                 await rejected(await send("", "POST", messagesInput, login), 404);
               }
               assert.equal(admissions.length, 0);
-              if (relay) {
-                await rejected(await send("/choices", "GET", undefined, "primary", ""), 404);
-              }
               if (blocked) {
                 return;
               }
-              const me = await inspect("/me", true);
+              const me = await inspect("/me");
               assert.equal(me.status, 200);
               const capabilities = await me.text();
               assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
@@ -1117,7 +1069,7 @@ async function proveForegroundReads(
               } else {
                 assert.match(capabilities, /"foregroundRecentMessages":true/u);
               }
-              const status = await inspect("/personal-connections/status", true);
+              const status = await inspect("/personal-connections/status");
               assert.equal(status.status, 200);
               assert.deepEqual(await status.json(), {
                 connections: relay
@@ -1141,7 +1093,7 @@ async function proveForegroundReads(
               });
               assert.equal(admissions.length, 0);
               if (mainOnly) {
-                const secondStatus = await inspect("/personal-connections/status", true, "second");
+                const secondStatus = await inspect("/personal-connections/status", "second");
                 assert.equal(secondStatus.status, 200);
                 assert.deepEqual(await secondStatus.json(), {
                   connections: [{ id: "connector", kind: "seaglass", state: "connected" }],
@@ -1161,31 +1113,30 @@ async function proveForegroundReads(
                 403,
               );
               if (relay) {
-                const stale = await inspect("/me", true);
+                const stale = await inspect("/me");
                 assert.equal(stale.status, 200);
                 assert.doesNotMatch(await stale.text(), /"foregroundMessagesConversation"/u);
               }
               enabledGeneration = "reviewed-generation";
               observation = "connected";
             } else if (observed) {
-              const status = async (v2: boolean, login = "primary") => {
-                const response = await inspect("/personal-connections/status", v2, login);
+              const status = async (login = "primary") => {
+                const response = await inspect("/personal-connections/status", login);
                 assert.equal(response.status, 200);
                 return response.json();
               };
               for (const ineligible of ["absent", "wrong-generation", "unavailable"] as const) {
                 observation = ineligible;
-                assert.deepEqual(await status(true), { connections: [] });
+                assert.deepEqual(await status(), { connections: [] });
                 await rejected(await send("", "POST", messagesInput), 403);
               }
               observation = "connected";
               const expected = {
                 connections: [{ id: "connector", kind: "seaglass", state: "connected" }],
               };
-              assert.deepEqual(await status(false), expected);
-              assert.deepEqual(await status(true), expected);
-              await rejected(await inspect("/personal-connections/status", true, "second"), 404);
-              const me = await inspect("/me", true);
+              assert.deepEqual(await status(), expected);
+              await rejected(await inspect("/personal-connections/status", "second"), 404);
+              const me = await inspect("/me");
               assert.equal(me.status, 200);
               const capabilities = await me.text();
               assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
@@ -1247,7 +1198,7 @@ async function proveForegroundReads(
             if (mode === "HTTP host Calendar revoked before approval") {
               revoked.abort();
               await rejected(await answer(), 404);
-              const status = await inspect("/personal-connections/status", true);
+              const status = await inspect("/personal-connections/status");
               assert.equal(status.status, 200);
               assert.deepEqual(await status.json(), {
                 connections: [{ id: "sibling", kind: "seaglass", state: "connected" }],
@@ -1258,7 +1209,7 @@ async function proveForegroundReads(
             }
             if (staleApproval) {
               observation = "unavailable";
-              const me = await inspect("/me", true);
+              const me = await inspect("/me");
               assert.equal(me.status, 200);
               assert.doesNotMatch(await me.text(), /"foregroundRecentMessages":true/u);
               await rejected(await answer(), 403);
@@ -1267,7 +1218,7 @@ async function proveForegroundReads(
               assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
               observation = "connected";
               revoked.abort();
-              const status = await inspect("/personal-connections/status", true);
+              const status = await inspect("/personal-connections/status");
               await rejected(status, 404);
               await rejected(await send("", "POST", messagesInput), 404);
               return;

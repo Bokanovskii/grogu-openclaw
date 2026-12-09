@@ -184,7 +184,10 @@ void test("protected chunks publish without remote access work and stop at local
   let streamingChecks = 0;
   let streamingAccessMs = 0;
   let streamingWallMs = 0;
+  let entryChecks = 0;
+  const beforeSendChecks = remoteChecks;
   run = async (turn) => {
+    entryChecks = remoteChecks - beforeSendChecks;
     const publish = await admitSyntheticReply(turn);
     await turn.revalidate();
     turn.markStep("runnerStarting");
@@ -245,6 +248,7 @@ void test("protected chunks publish without remote access work and stop at local
   assert.equal(stream.match(/"type":"widget-draft"/gu)?.length, 12);
   assert.match(stream, /"type":"done"/u);
   assert.doesNotMatch(stream, /"type":"error"/u);
+  assert.equal(entryChecks, 4, "Turn preparation must not repeat the final admission grant check.");
   const saved = await (await call("smooth", smooth.route)).json();
   assert.equal(saved.chat.messages.at(-1)?.status, "complete");
   assert.equal(timingLogs.length, 1);
@@ -320,7 +324,6 @@ void test("protected chunks publish without remote access work and stop at local
     "chatEntryRead",
     "routeGrantChecked",
     "bodyParsed",
-    "turnGrantChecked",
     "aliasesPrepared",
     "storageAdmitted",
     "turnEntryRead",
@@ -328,6 +331,7 @@ void test("protected chunks publish without remote access work and stop at local
     "historyRead",
     "artifactsListed",
     "runnerStarting",
+    "firstReasoning",
     "resultRead",
   ]);
   let reached = 0;
@@ -354,6 +358,7 @@ void test("protected chunks publish without remote access work and stop at local
       streamingChecks,
       streamingAccessMs,
       streamingWallMs: Math.round(streamingWallMs * 100) / 100,
+      entryChecks,
       chunks: 48,
       remoteFixtureMs: 100,
     }),
@@ -385,6 +390,24 @@ void test("protected chunks publish without remote access work and stop at local
         false,
         route,
       );
+    }
+  });
+  await t.test("revocation after route access prevents turn admission", async () => {
+    const member = await setup("admission-revoked");
+    let entered = false;
+    run = async () => {
+      entered = true;
+    };
+    validateRun = async () => {
+      deniedRemotely.add("admission-revoked");
+    };
+    try {
+      const reply = await start("admission-revoked", member.profileId, member.route);
+      assert.equal(reply.status, 401);
+      assert.equal(entered, false);
+    } finally {
+      validateRun = undefined;
+      deniedRemotely.delete("admission-revoked");
     }
   });
   await t.test("provider-load progress reaches only clients that negotiate it", async () => {

@@ -8,7 +8,6 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { createSubsystemLogger } from "../../src/logging/subsystem.js";
 import { withReleaseCompiledPluginEntrypoints } from "../../src/plugins/release-compiled-entrypoints.js";
-import { protectedResearchAgent } from "./agents.js";
 import { loadProtectedCompiledStartupPlugins } from "./compiled-startup-plugins.js";
 import {
   createProtectedDeploymentControl,
@@ -542,7 +541,6 @@ async function startProtectedRuntimeWithEntries({
     privateConnectorCopilotOrigin: behindReleaseEntry
       ? settings.privateConnectorCopilotOrigin
       : undefined,
-    agentExtensions: [protectedResearchAgent],
     verifyIdentity,
     answerAccessProof: verifyIdentity.answerProof,
     providerRelay: createProviderRelay(),

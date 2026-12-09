@@ -20,7 +20,7 @@ import {
   type Topic,
   type TopicDetailRecord,
 } from "../plugins/research-topics/schema.js";
-import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { createProtectedAgentCatalog } from "./agents.js";
 import {
   maintenanceEmail,
   refuseMaintenance as refuse,
@@ -183,7 +183,7 @@ function backfillResearchTopics<T extends TopicPatch>(
           if (dryRun || operation !== "stored-data") {
             refuse("unexpected_write", "Research repair only updates admitted topics.");
           }
-          opened ??= openStorage(createProtectedAgentCatalog([protectedResearchAgent]));
+          opened ??= openStorage(createProtectedAgentCatalog());
           const { storage, limit } = await opened;
           return storage(grant.profileId, grant.assertCurrent, "stored-data", await limit());
         },
@@ -354,7 +354,7 @@ export async function importProtectedResearchTopics(
           if (dryRun || operation !== "stored-data") {
             refuse("unexpected_write", "Research import only adds this member's topics.");
           }
-          opened ??= openStorage(createProtectedAgentCatalog([protectedResearchAgent]));
+          opened ??= openStorage(createProtectedAgentCatalog());
           const { storage, limit } = await opened;
           return storage(grant.profileId, grant.assertCurrent, "stored-data", await limit());
         },

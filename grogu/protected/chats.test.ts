@@ -20,7 +20,7 @@ import {
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
-import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { createProtectedAgentCatalog } from "./agents.js";
 import { selectMainAutomationLedgerPosts } from "./automation-notification-text.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatWorkingFiles } from "./chat-files.js";
@@ -54,7 +54,7 @@ async function createChats(t: TestContext) {
   const options = {
     stateDir,
     maxChatsPerUser: 3,
-    agentCatalog: createProtectedAgentCatalog([protectedResearchAgent]),
+    agentCatalog: createProtectedAgentCatalog(),
     usersRoot: await root(usersDir),
     maxFileBytes: 64_000,
     chatDisclosures: createProtectedChatDisclosures(),
@@ -638,13 +638,12 @@ async function proveMetadataCustody(t: TestContext, kind: "Main" | "ordinary") {
     await assert.rejects(chats.rename(authority, chat.id, renamed.version, "Refused"), {
       status: 503,
     });
-    await assert.rejects(chats.selectAgent(authority, chat.id, renamed.version, "research"), {
+    await assert.rejects(chats.selectAgent(authority, chat.id, renamed.version, "grogu"), {
       status: 503,
     });
     assert.equal(
-      (await chats.selectAgent(otherAuthority, other.id, other.version, "research"))
-        .selectedAgentId,
-      "research",
+      (await chats.selectAgent(otherAuthority, other.id, other.version, "grogu")).selectedAgentId,
+      "grogu",
     );
     assert.equal(
       (await chats.rename(authority, ordinary.id, ordinary.version, "Still open")).title,
@@ -863,12 +862,16 @@ void test("default chat titles fit the first 48 characters without splitting wor
   assert.equal(chatTitleFromFirstInput(`${"a".repeat(47)}🙂`), "a".repeat(47));
 });
 
-void test("a chat saved with the removed Travel agent opens as Grogu", async (t) => {
+void test("chats saved with retired agents reopen as Grogu without losing metadata", async (t) => {
   const chats = await createChats(t);
   const authority = { profileId: "travel-owner", assertCurrent() {} };
-  const chat = await chats.create(authority, "My travel plan", "travel");
-  assert.equal((await chats.read(authority, chat.id)).selectedAgentId, "grogu");
-  assert.equal((await chats.reopen().read(authority, chat.id)).title, "My travel plan");
+  for (const agent of ["travel", "general", "research"]) {
+    const title = `Saved ${agent} chat`;
+    const chat = await chats.create(authority, title, agent);
+    const reopened = await chats.reopen().read(authority, chat.id);
+    assert.equal(reopened.selectedAgentId, "grogu");
+    assert.equal(reopened.title, title);
+  }
 });
 
 async function seedTransientChild(t: TestContext) {

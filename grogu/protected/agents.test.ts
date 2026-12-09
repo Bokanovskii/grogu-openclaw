@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { createProtectedAgentCatalog } from "./agents.js";
 import { turnCapabilityGuidance } from "./turn-runner-context.js";
 
 void test("every agent reports only actions a tool result confirmed", () => {
@@ -33,7 +33,7 @@ void test("capability guidance names only admitted personal reads and checks sig
 });
 
 void test("the modern catalog advertises native web search without a host search key", () => {
-  const catalog = createProtectedAgentCatalog([protectedResearchAgent]);
+  const catalog = createProtectedAgentCatalog();
   for (const agent of catalog.listV1()) {
     assert.ok(agent.tools.includes("web_search"), agent.id);
   }
@@ -43,16 +43,15 @@ void test("the modern catalog advertises native web search without a host search
 });
 
 void test("the host skill reader offers Travel only outside the native plugin path", () => {
-  const catalog = createProtectedAgentCatalog([
-    { ...protectedResearchAgent, skills: ["travel-dashboard"] },
-  ]);
+  const catalog = createProtectedAgentCatalog();
   assert.equal(catalog.get("travel"), undefined);
   assert.ok(catalog.list().every((agent) => agent.id !== "travel"));
   assert.ok(catalog.listV1().every((agent) => agent.id !== "travel"));
   const grogu = catalog.resolveStoredAgent("travel");
   assert.equal(grogu.id, "grogu");
   for (const id of ["grogu", "general", "research"]) {
-    const agent = catalog.get(id);
+    const agent = catalog.resolveStoredAgent(id);
+    assert.equal(agent.id, "grogu");
     assert.ok(agent);
     assert.match(agent.systemPrompt, /- Travel dashboard: Plan a trip step by step/u);
     assert.doesNotMatch(agent.systemPrompt, /work like a careful travel planner|trip-head/iu);

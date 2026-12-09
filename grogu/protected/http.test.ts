@@ -64,11 +64,7 @@ import {
   isStorageValueEncrypted,
 } from "../../src/storage/encryption.js";
 import { addProtectedSubject, migrateProtectedSubjects } from "./admission-store.js";
-import {
-  createProtectedAgentCatalog,
-  protectedResearchAgent,
-  type ProtectedAgentExtension,
-} from "./agents.js";
+import { createProtectedAgentCatalog, type ProtectedAgentExtension } from "./agents.js";
 import { bindProtectedAutomationJobWithAdmission } from "./automation-binding.test-support.js";
 import { listProtectedAutomationLifecycleRuns } from "./automation-lifecycle-store.js";
 import { createProtectedChats } from "./chats.js";
@@ -3393,7 +3389,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   };
   const submitted = Promise.withResolvers<void>();
   const origin = "https://family.example";
-  const catalogExtensions = [travelFixtureAgent, protectedResearchAgent];
+  const catalogExtensions = [travelFixtureAgent];
   let privateMainBytes = 0;
   let artifactBaselineBytes = 0;
   const open = async (
@@ -3996,9 +3992,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     ]),
     [
       ["grogu", true],
-      ["general", false],
       ["travel", true],
-      ["research", false],
     ],
   );
   const groguV1 = catalogV1.agents.find((agent: { id: string }) => agent.id === "grogu");
@@ -4127,10 +4121,10 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   });
   assert.equal(retiredSelection.status, 422);
   assert.equal((await retiredSelection.json()).error.code, "agent_unavailable");
-  // A chat saved while Research was selectable keeps it after Research leaves the new-chat choices.
+  // A saved selection for a retired agent resolves to Grogu without rewriting the chat.
   const earlierRuntime = await open(
     1,
-    [{ ...protectedResearchAgent, selectable: true }],
+    [{ ...travelFixtureAgent, id: "research", name: "Research", selectable: true }],
     fixtureModels.filter(({ provider }) => provider === "sparky"),
   );
   t.after(() => earlierRuntime.shutdown());
@@ -4166,7 +4160,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal((await reloadedRuntime.call("alice", "/automations/catalog")).status, 404);
   const reloadedChat = await reloadedRuntime.call("alice", route);
   assert.equal(reloadedChat.status, 200);
-  assert.equal((await reloadedChat.json()).chat.selectedAgentId, "research");
+  assert.equal((await reloadedChat.json()).chat.selectedAgentId, "grogu");
   assert.equal(
     (
       await first.call("alice", `${route}/agent`, {
@@ -4280,11 +4274,11 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   });
   assert.equal(busyRename.status, 409);
   assert.equal((await busyRename.json()).error.code, "busy");
-  assert.equal(first.observedAgents[0]?.id, "research");
-  assert.match(first.observedAgents[0]?.instructions ?? "", /evidence-based summaries/);
+  assert.equal(first.observedAgents[0]?.id, "grogu");
+  assert.match(first.observedAgents[0]?.instructions ?? "", /everyday Alcove agent/);
   assert.match(
     first.observedAgents[0]?.systemPrompt ?? "",
-    /^# Alcove\n[\s\S]*\n## Current agent: Research \(research\)\n\nUse concise/u,
+    /^# Alcove\n[\s\S]*\n## Current agent: Grogu \(grogu\)\n\nYou are Grogu/u,
   );
   assert.equal(
     (
@@ -5053,7 +5047,6 @@ void test("automation definitions consume member and global storage quota", asyn
         async revalidate() {},
       };
     },
-    agentExtensions: [protectedResearchAgent],
     maxChatsPerUser: 3,
     maxFileBytes: 64_000,
     turns: {
@@ -5266,7 +5259,6 @@ void test("owner automation inventory lists every person's automations behind it
         async revalidate() {},
       };
     },
-    agentExtensions: [protectedResearchAgent],
     maxChatsPerUser: 3,
     maxFileBytes: 64_000,
     storageLimits: { globalBytes: 1_000_000, userBytes: 500_000, freeFloorBytes: 1 },
@@ -5637,7 +5629,6 @@ void test("the owner sets member storage limits and is exempt from them", async 
         async revalidate() {},
       };
     },
-    agentExtensions: [protectedResearchAgent],
     maxChatsPerUser: 3,
     maxFileBytes: 64_000,
     turns: {

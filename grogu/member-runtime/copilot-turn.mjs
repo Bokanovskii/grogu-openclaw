@@ -1337,7 +1337,7 @@ export async function createNativeCopilotSession({
         const activatedHostTools = new Set();
         const loadPlugin = {
           name: "load_plugin",
-          description: `Load a plugin's skills and make its available tools usable before doing matching work. ${pluginCatalog}`,
+          description: `Load a plugin skill and its available tools. Call again for a loaded skill's guidance. ${pluginCatalog}`,
           defer: "never",
           parameters: {
             type: "object",

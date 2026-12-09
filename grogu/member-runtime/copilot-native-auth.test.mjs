@@ -2431,12 +2431,35 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   t.after(() => endpoint.close());
   const catalogs = [];
   const prompts = [];
+  let rereadCatalogCalls;
+  let checkedCompactedRequest = false;
+  let compactionCalls = 0;
   const model = createServer(async (request, response) => {
     const parts = [];
     for await (const part of request) {
       parts.push(part);
     }
     const input = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    if (input.stream !== true) {
+      compactionCalls++;
+      response.setHeader("content-type", "application/json");
+      response.end(
+        JSON.stringify({
+          id: "compaction-fixture",
+          object: "chat.completion",
+          created: 1,
+          model: "fixture",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: "Synthetic compacted history." },
+              finish_reason: "stop",
+            },
+          ],
+        }),
+      );
+      return;
+    }
     const tools = input.tools?.map(({ function: tool }) => tool) ?? [];
     catalogs.push(tools);
     prompts.push(input.messages);
@@ -2496,9 +2519,26 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         assert.ok(next, "Restored Automations tool must be available without load_plugin.");
         args = { name: "Resumed openings" };
       }
+    } else if (userText.includes("Read the loaded award guidance")) {
+      if (!result) {
+        assert.doesNotMatch(userText, /Award flights and points/u);
+        assert.match(loader.description, /again.*guidance/u);
+        rereadCatalogCalls = calls.length;
+        next = loader;
+        args = { name: "travel", skill: "award-flights" };
+      } else {
+        assert.equal(seesAwardSkill, true);
+        assert.equal(calls.length, rereadCatalogCalls);
+      }
     } else if (userText.includes("Continue award lookup")) {
       if (!result) {
         assert.doesNotMatch(userText, /Award flights and points/u);
+        if (compactionCalls && !checkedCompactedRequest) {
+          const context = JSON.stringify(input.messages);
+          assert.match(context, /Synthetic compacted history/u);
+          assert.doesNotMatch(context, /Award flights and points/u);
+          checkedCompactedRequest = true;
+        }
         assert.ok(
           lookup,
           "Loaded Seats tools must be searchable without calling load_plugin again.",
@@ -2790,6 +2830,19 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   } finally {
     await session.close();
   }
+  const editor = await createNativeCopilotSession({
+    ...sessionOptions,
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    retainedState: { directory: root, journal: true, resume: true },
+    historyOnly: true,
+    historyCompaction: true,
+  });
+  try {
+    await editor.compactHistory();
+    assert.equal(compactionCalls, 1);
+  } finally {
+    await editor.close();
+  }
   const resumed = await createNativeCopilotSession({
     ...sessionOptions,
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -2814,6 +2867,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       tools,
     });
     assert.equal(modelPluginLoads, loadCount);
+    assert.equal(checkedCompactedRequest, true);
     assert.deepEqual(proposals.at(-1), { name: "Resumed openings" });
     assert.deepEqual(
       calls.findLast(({ method }) => method === "tools/call"),
@@ -2823,6 +2877,13 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         args: search,
       },
     );
+    await resumed.send({
+      prompt: "Read the loaded award guidance",
+      signal,
+      openSeats: async () => endpoint.config,
+      loadedPlugins: [{ plugin: "travel", skill: "award-flights" }],
+    });
+    assert.equal(modelPluginLoads, loadCount + 1);
   } finally {
     await resumed.close();
   }

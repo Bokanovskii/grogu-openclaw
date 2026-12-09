@@ -1,16 +1,81 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { StringDecoder } from "node:string_decoder";
 
 export type OnProtectedResponseSettled = (release: () => void) => void;
+
+export const protectedStreamProbeHeader = "x-alcove-stream-probe";
+const probeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
+const maxProbeLine = 64 * 1024;
+
+function observeFirstVisibleWrite(outgoing: ServerResponse, flushed: () => void) {
+  const write = outgoing.write.bind(outgoing);
+  const decoder = new StringDecoder("utf8");
+  let carry = "";
+  let skipping = false;
+  const visible = (chunk: string | Uint8Array) => {
+    const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+    const lines = text.split("\n");
+    const last = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!skipping && carry.length + line.length <= maxProbeLine) {
+        const record = carry + line;
+        if (/^\{"type":"(?:delta|reasoning)","text":"/u.test(record)) {
+          try {
+            const event: { text?: unknown } = JSON.parse(record);
+            if (typeof event.text === "string" && event.text.trim()) {
+              return true;
+            }
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) {
+              throw error;
+            }
+          }
+        }
+      }
+      carry = "";
+      skipping = false;
+    }
+    if (carry.length + last.length > maxProbeLine) {
+      carry = "";
+      skipping = true;
+    } else if (!skipping) {
+      carry += last;
+    }
+    return false;
+  };
+  outgoing.write = (
+    chunk: string | Uint8Array,
+    encodingOrCallback?: BufferEncoding | ((error: Error | null | undefined) => void),
+    callback?: (error: Error | null | undefined) => void,
+  ) => {
+    const encoding = typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
+    const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+    if (!visible(chunk)) {
+      return encoding ? write(chunk, encoding, done) : write(chunk, done);
+    }
+    outgoing.write = write;
+    const onWritten = (error: Error | null | undefined) => {
+      if (!error) {
+        flushed();
+      }
+      done?.(error);
+    };
+    return encoding ? write(chunk, encoding, onWritten) : write(chunk, onWritten);
+  };
+}
 
 /** Transport only: the origin is configured, never selected by forwarded headers. */
 export function createProtectedServer(
   origin: string,
   handle: (request: Request, onSettled: OnProtectedResponseSettled) => Promise<Response>,
   staticClient?: (request: Request) => Promise<Response | undefined>,
+  streamProbeHop: "entry" | "runtime-proxy" | "direct" = "direct",
 ) {
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
+    const ingress =
+      incoming.headers[protectedStreamProbeHeader] === "1" ? performance.now() : undefined;
     const lifetime = new AbortController();
     const releases: (() => void)[] = [];
     const transportSettled = new Promise<void>((resolve) => {
@@ -51,7 +116,31 @@ export function createProtectedServer(
         if (outgoing.destroyed) {
           return;
         }
-        outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+        const responseHeaders = Object.fromEntries(response.headers);
+        const requestId = responseHeaders[protectedStreamProbeHeader];
+        if (streamProbeHop !== "runtime-proxy") {
+          delete responseHeaders[protectedStreamProbeHeader];
+        }
+        if (
+          ingress !== undefined &&
+          response.body &&
+          requestId &&
+          probeId.test(requestId) &&
+          responseHeaders["content-type"]?.startsWith("application/x-ndjson")
+        ) {
+          observeFirstVisibleWrite(outgoing, () => {
+            console.info(
+              "[protected-stream-probe]",
+              JSON.stringify({
+                requestId,
+                hop: streamProbeHop,
+                ingressUnixMs: Math.round(performance.timeOrigin + ingress),
+                flushUnixMs: Math.round(performance.timeOrigin + performance.now()),
+              }),
+            );
+          });
+        }
+        outgoing.writeHead(response.status, responseHeaders);
         if (!response.body) {
           outgoing.end();
           return;

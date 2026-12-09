@@ -22,7 +22,7 @@ async function main() {
     disclosures,
   });
   const client = await createProtectedStaticClient(await root(clientPath, { symlinks: "reject" }));
-  const server = createProtectedServer(origin, entry.fetch, client);
+  const server = createProtectedServer(origin, entry.fetch, client, "entry");
   const control = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "entry-control.sock"),
     entry.control,

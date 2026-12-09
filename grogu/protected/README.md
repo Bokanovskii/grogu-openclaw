@@ -3827,6 +3827,17 @@ private inputs. A failure while saving the SDK journal includes
 For `projection_mismatch`, its `mismatch` field identifies the failed comparison
 without storing any of the compared messages or attachments.
 The timing log remains usable after chat deletion.
+The authenticated owner test can send `X-Alcove-Stream-Probe: 1` on a chat
+turn with a UUID `requestId`. Look up that ID in `[protected-stream-probe]`
+records in `state/logs/runtime.stdout.log` and `state/logs/entry.stdout.log`.
+Each socket records local ingress and write completion for the first complete,
+nonblank reasoning or text frame up to 64 KiB; it does not log stream text.
+The entry is the first local hop after the Cloudflare tunnel, not a Cloudflare
+edge timestamp. A socket-write callback is not a client receipt; use the probe
+client's first parsed frame for that boundary. Compare elapsed times unless
+the client and host clocks have a measured offset. Upgrade the stable entry
+before probing through it; a backend-only release does not add the entry mark.
+
 An operator can run `turn-timings REQUEST_ID` to read the restricted
 `sdkErrorDiagnostic` for that run while the chat evidence exists. The command
 does not print this text in its bulk output. Treat this text as private.

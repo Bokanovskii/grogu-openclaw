@@ -517,7 +517,7 @@ import {
   readProtectedResearchTopics,
 } from "./research-storage.js";
 import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
-import type { OnProtectedResponseSettled } from "./server.js";
+import { protectedStreamProbeHeader, type OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
 import {
   createMainMessagesConsent,
@@ -5594,7 +5594,15 @@ export function createProtectedHttp(options: {
     });
     return {
       response: new Response(stream, {
-        headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
+        headers: {
+          ...commonHeaders,
+          "content-type": "application/x-ndjson; charset=utf-8",
+          ...(context.ownerTestSessionHash &&
+            context.replySource.requestId &&
+            request.headers.get(protectedStreamProbeHeader) === "1" && {
+              [protectedStreamProbeHeader]: context.replySource.requestId,
+            }),
+        },
       }),
       completion,
       settled,

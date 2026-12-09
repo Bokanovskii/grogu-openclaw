@@ -212,7 +212,7 @@ function discardFareDetails() {
 function readFarePage(value: unknown) {
   const page = Array.isArray(value) ? { results: value } : value;
   if (!isRecord(page)) {
-    return;
+    return undefined;
   }
   for (const key of ["flights", "deals", "results", "data"]) {
     const rows: unknown = page[key];
@@ -220,9 +220,14 @@ function readFarePage(value: unknown) {
       return { page, key, rows };
     }
   }
+  return undefined;
 }
 
-function inlineFareResponse(body: Buffer, contentType: string | undefined, upstreamBytes: number) {
+function inlineFareResponse(
+  body: Buffer<ArrayBuffer>,
+  contentType: string | undefined,
+  upstreamBytes: number,
+) {
   if (upstreamBytes <= maxInlineFareBytes) {
     return body;
   }
@@ -275,7 +280,7 @@ function inlineFareResponse(body: Buffer, contentType: string | undefined, upstr
     const { operating_carriers: _carrierNames, ...page } = data;
     let lower = Math.min(compactRows.length, 1);
     let upper = compactRows.length;
-    let best: Buffer | undefined;
+    let best: Buffer<ArrayBuffer> | undefined;
     while (lower <= upper) {
       const count = Math.floor((lower + upper) / 2);
       const compact = encode(

@@ -17,10 +17,11 @@ import type { ProtectedAgentDefinition } from "./agents.js";
 import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
+import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { ProtectedTurn } from "./turns.js";
 
-export const memberMemoryToolNames = ["memory_search", "memory_get", "memory_store"] as const;
-export const researchToolNames = ["research_topics"] as const;
+const memberMemoryToolNames = ["memory_search", "memory_get", "memory_store"] as const;
+const researchToolNames = ["research_topics"] as const;
 export const memberMemoryGuidance =
   "When an answer depends on a member fact you do not already know, use memory_search with short keywords and memory_get for relevant excerpts. When the member states a durable fact useful in future chats, such as their home area, partner, or lasting preference, search for it first and use memory_store if it is new. Save only the relevant fact in a short note; for a home area, keep the city or region, not the address. Do not treat a temporary location as home or save chat summaries, itineraries, automation instructions, or run details. This memory belongs only to the current member.";
 export const memberHistoryRecallGuidance =
@@ -32,23 +33,29 @@ export type ProtectedMemberMemoryLease = Awaited<
   ReturnType<ReturnType<typeof createProtectedMemberMemory>["open"]>
 >;
 
-export function turnAgentTools(
-  turn: ProtectedTurn,
+export function buildProtectedTurnToolNames(
+  turn: Pick<ProtectedTurn, "id" | "automationContextAccess"> & {
+    researchTopics?: Pick<NonNullable<ProtectedTurn["researchTopics"]>, "assertCurrent">;
+    nativeConnectors?: Pick<MainConnectorBindings, "names">;
+  },
   agent: Pick<ProtectedAgentDefinition, "tools">,
+  bindings: {
+    automation?: readonly string[];
+    attachments?: readonly string[];
+    memory: boolean;
+    scripts: boolean;
+  },
 ) {
-  const { tools } = agent;
-  if (turn.researchPass) {
-    return tools.filter((name) => !name.startsWith("sessions_") || name === "sessions_send");
-  }
-  return turn.automationContextAccess === "isolated"
-    ? tools.filter(
-        (name) =>
-          !name.startsWith("sessions_") ||
-          name === "sessions_list" ||
-          name === "sessions_history" ||
-          name === "sessions_send",
-      )
-    : tools;
+  const member = turn.automationContextAccess !== "isolated";
+  return [
+    ...agent.tools.filter((name) => member || name !== "sessions_search"),
+    ...(bindings.automation ?? []),
+    ...(member && turn.researchTopics ? researchToolNames : []),
+    ...(member && bindings.memory ? memberMemoryToolNames : []),
+    ...(bindings.scripts ? SCRIPT_TOOL_NAMES : []),
+    ...(bindings.attachments ?? []),
+    ...(member ? (turn.nativeConnectors?.names ?? []) : []),
+  ];
 }
 
 export function turnAgentPrompt(

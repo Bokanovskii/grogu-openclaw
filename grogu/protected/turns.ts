@@ -17,7 +17,6 @@ import type { TerminalModelRequestMetadata } from "../../src/agents/model-reques
 import type { HostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
-import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import type { ProtectedAgentDefinition } from "./agents.js";
 import type { PreparedAttachment } from "./attachments.js";
@@ -119,7 +118,6 @@ export type ProtectedTurn = {
     scheduled?: true;
     history: readonly ProtectedMessage[];
     revalidateAccount?: () => Promise<void>;
-    resolveMemberResearchHistory?: HostSessionAccess["resolve"];
   };
   automationContextAccess?: "isolated" | "member";
   target: {
@@ -134,7 +132,6 @@ export type ProtectedTurn = {
   automationChat?: AutomationsChatBindings;
   automationState?: import("./automations-chat/automation-state.js").AutomationStateBinding;
   researchTopics?: ResearchMemberBinding;
-  researchPass?: ProtectedTopicOutcomeLane;
   replyContextText?: string;
   mainAutomationLedgerPosts?: ReturnType<
     typeof import("./automation-notification-text.js").selectMainAutomationLedgerPosts

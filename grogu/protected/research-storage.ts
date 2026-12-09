@@ -630,14 +630,13 @@ export function createProtectedResearchStorage(input: {
       authority.assertCurrent();
       return slot(authority.profileId, lane).ledger;
     },
-    async eligibleLanes(authority: Authority): Promise<ProtectedTopicOutcomeLane[]> {
-      const eligible: ProtectedTopicOutcomeLane[] = [];
-      const linkedLedger = owner.ledger(authority, "member");
+    async hasDueMemberTopics(authority: Authority): Promise<boolean> {
+      const ledger = owner.ledger(authority, "member");
       const linked = new Map<string, string[]>();
       let after: string | undefined;
       do {
         await authority.revalidate();
-        const page = await linkedLedger.listTopics(
+        const page = await ledger.listTopics(
           { limit: 50, after, automationEnd: true },
           authority.assertCurrent,
         );
@@ -651,8 +650,6 @@ export function createProtectedResearchStorage(input: {
         after = page.nextCursor ?? undefined;
       } while (after);
       if (linked.size) {
-        const { listOwnedProtectedAutomationStorageRecords } =
-          await import("./automations-store.js");
         const current = await listOwnedProtectedAutomationStorageRecords(input.stateDir, authority);
         const byId = new Map(current.map((automation) => [automation.id, automation]));
         for (const [id, researchTopicIds] of linked) {
@@ -662,65 +659,59 @@ export function createProtectedResearchStorage(input: {
           }
         }
       }
-      for (const lane of ["member", "isolated"] as const) {
-        const now = Date.now();
-        const ledger = owner.ledger(authority, lane);
-        await authority.revalidate();
-        authority.assertCurrent();
-        const due = await ledger.run(
-          (scope) =>
-            scope.execute({
-              type: "request",
-              input: { request: { action: "due", limit: 10 }, now },
-            }),
-          authority.assertCurrent,
-          false,
-        );
-        await authority.revalidate();
-        authority.assertCurrent();
-        if (!isRecord(due) || !Array.isArray(due.topics)) {
-          throw new Error("The native Research due queue returned an invalid result.");
-        }
-        let actionable = false;
-        for (const topic of due.topics) {
-          if (
-            !isRecord(topic) ||
-            typeof topic.id !== "string" ||
-            typeof topic.revision !== "number"
-          ) {
-            throw new Error("The native Research due queue returned an invalid topic.");
-          }
-          if (typeof topic.expiresAtMs !== "number" || topic.expiresAtMs > now) {
-            actionable = true;
-            continue;
-          }
-          const { id, revision, expiresAtMs } = topic;
-          await owner.mutate(authority, lane, (assertAdmission, admission) =>
-            ledger.run(
-              (scope) =>
-                scope.execute({
-                  type: "request",
-                  input: {
-                    request: {
-                      action: "record_check",
-                      id,
-                      expectedRevision: revision,
-                      operationId: `natural-expiry:${expiresAtMs}:${revision}`,
-                    },
-                    now,
-                  },
-                }),
-              assertAdmission,
-              true,
-              admission,
-            ),
-          );
-        }
-        if (actionable) {
-          eligible.push(lane);
-        }
+      const now = Date.now();
+      await authority.revalidate();
+      authority.assertCurrent();
+      const due = await ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request: { action: "due", limit: 10 }, now },
+          }),
+        authority.assertCurrent,
+        false,
+      );
+      await authority.revalidate();
+      authority.assertCurrent();
+      if (!isRecord(due) || !Array.isArray(due.topics)) {
+        throw new Error("The native Research due queue returned an invalid result.");
       }
-      return eligible;
+      let actionable = false;
+      for (const topic of due.topics) {
+        if (
+          !isRecord(topic) ||
+          typeof topic.id !== "string" ||
+          typeof topic.revision !== "number"
+        ) {
+          throw new Error("The native Research due queue returned an invalid topic.");
+        }
+        if (typeof topic.expiresAtMs !== "number" || topic.expiresAtMs > now) {
+          actionable = true;
+          continue;
+        }
+        const { id, revision, expiresAtMs } = topic;
+        await owner.mutate(authority, "member", (assertAdmission, admission) =>
+          ledger.run(
+            (scope) =>
+              scope.execute({
+                type: "request",
+                input: {
+                  request: {
+                    action: "record_check",
+                    id,
+                    expectedRevision: revision,
+                    operationId: `natural-expiry:${expiresAtMs}:${revision}`,
+                  },
+                  now,
+                },
+              }),
+            assertAdmission,
+            true,
+            admission,
+          ),
+        );
+      }
+      return actionable;
     },
     async *publications(
       authority: Authority,

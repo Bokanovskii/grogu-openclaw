@@ -1642,7 +1642,10 @@ async function prepareNativeTurns(
       if (turn.input.text.startsWith("Check warm settings: traced")) {
         assert.equal(turn.traceNativeSdk, true);
       }
-      activeResearchPass = turn.researchPass !== undefined;
+      activeResearchPass =
+        turn.automationContextAccess !== undefined &&
+        turn.researchTopics !== undefined &&
+        !turn.researchTopics.producer;
       try {
         const result = await turns.run({
           ...turn,

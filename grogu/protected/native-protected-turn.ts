@@ -663,7 +663,8 @@ export async function runNativeProtectedTurn(options: {
     const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
     let researchReadAction: "due" | "list" | "lookup" | undefined;
     let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
-    await turn.revalidate();
+    // The worker transport fences tool dispatch and result delivery; individual
+    // tools still own fresh checks at their disclosure and mutation boundaries.
     signal.throwIfAborted();
     turn.assertCurrent();
     try {
@@ -774,7 +775,6 @@ export async function runNativeProtectedTurn(options: {
       ) {
         throw error;
       }
-      await turn.revalidate();
       signal.throwIfAborted();
       turn.assertCurrent();
       noteFailure("exception", describeNativeSendError(error).errorClass);
@@ -822,8 +822,8 @@ export async function runNativeProtectedTurn(options: {
         text: "The tool could not confirm success. Do not claim it succeeded or repeat a write. Continue with the available information or choose a different action.",
       };
     }
-    await turn.revalidate();
     signal.throwIfAborted();
+    turn.assertCurrent();
     if (researchReadAction && isRecord(result.details) && Array.isArray(result.details.topics)) {
       toolEvidence?.note(evidenceId, { returnedCount: result.details.topics.length });
     }
@@ -901,6 +901,10 @@ export async function runNativeProtectedTurn(options: {
       (toolOutcome.httpStatus < 200 || toolOutcome.httpStatus >= 300)
     ) {
       toolEvidence?.note(evidenceId, { failure: "http_error" });
+    }
+    if (projection.sources.length || projection.widgets.length || projection.files?.length) {
+      // These events reach the app directly, before the worker fences the tool reply.
+      await turn.revalidate();
     }
     await publishSources(projection.sources);
     for (const widget of projection.widgets) {

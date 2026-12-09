@@ -405,6 +405,7 @@ async function prepareNativeTurns(
   const turnsOnClaimedJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
+  const firstPreparedAccount = Promise.withResolvers<void>();
   const journalJobs = new Map<
     string,
     {
@@ -567,6 +568,7 @@ async function prepareNativeTurns(
               assert.equal(job.journal.sessionId, undefined);
               assert.equal(job.accountPrepared, undefined);
               job.accountPrepared = true;
+              firstPreparedAccount.resolve();
               return { ...base, admitted: true, frame: { type: "accountPrepared" } };
             }
             if (received?.type === "close") {
@@ -1498,7 +1500,12 @@ async function prepareNativeTurns(
     config,
     workspaceDir,
     agentDir,
-    models: [{ ...model, thinking: { levels: ["low", "medium"], default: "low" } }],
+    models: [
+      { ...model, thinking: { levels: ["low", "medium"], default: "low" } },
+      ...(warmOnly
+        ? [{ provider: "github-copilot" as const, id: copilotModel, label: copilotModel }]
+        : []),
+    ],
     resolveSparkyKey: async () => "synthetic-only",
     scripts,
     memberMemory,
@@ -1572,6 +1579,13 @@ async function prepareNativeTurns(
     const setupCaps = "chat-warm-v1,first-turn-v1,automations-chat-v1";
     if (warmOnly) {
       const warmCaps = `${setupCaps},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},model-context-v1,automation-conversations-v1,side-chats-v1`;
+      assert.equal(
+        warmedTargets.length,
+        0,
+        "The disabled startup warm path must not prime this fixture.",
+      );
+      await ok(await call("admin", "/me", {}, warmCaps));
+      await firstPreparedAccount.promise;
       const freshId = randomUUID();
       await ok(
         await call(

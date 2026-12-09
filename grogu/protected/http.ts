@@ -2569,6 +2569,35 @@ export function createProtectedHttp(options: {
       throw error;
     }
   };
+  const startOwnCopilotSpare = (
+    memberId: string,
+    sessionId: string,
+    account: NonNullable<Awaited<ReturnType<typeof prepareOwnCopilotWarmAccount>>>,
+  ) => {
+    const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
+    const github = nativeSessionCredential(account.credential.accessToken);
+    if (!model || !github) {
+      return;
+    }
+    const binding = ownCopilotSpareBinding(account.authProfileId);
+    options.turns.requestNativeChatWarm?.(
+      {
+        memberId,
+        sessionId,
+        assertCurrent: account.assertCurrent,
+        revalidate: account.revalidateOwnSelection,
+        shutdownSignal: shutdown.signal,
+      },
+      binding,
+      model.id,
+      github,
+      undefined,
+      "github-copilot",
+      undefined,
+      true,
+      binding,
+    );
+  };
   const withProtectedFiles = <T>(
     profileId: string,
     use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
@@ -13580,25 +13609,38 @@ export function createProtectedHttp(options: {
               { env: chats.env, requireExactProfile: true },
             );
             const selected = preferences?.entries[chatModelDefaultPreference];
-            if (
-              !canPrime() ||
-              !isProtectedChatModelDefault(selected) ||
-              selected.accountGrantId ||
-              (selected.provider !== "github-copilot" && selected.provider !== "sparky") ||
-              (selected.provider === "github-copilot" && !modelAccounts.available()) ||
-              (selected.provider === "sparky" &&
-                !configuredTurnModel({ provider: selected.provider, model: selected.id }))
-            ) {
+            if (!canPrime()) {
               return;
             }
             assertGrant();
-            await prepareChatWarm(
-              { provider: selected.provider },
-              id,
-              selected.id,
-              generation,
-              true,
-            );
+            if (
+              isProtectedChatModelDefault(selected) &&
+              !selected.accountGrantId &&
+              ((selected.provider === "github-copilot" &&
+                generation !== undefined &&
+                modelAccounts.available()) ||
+                (selected.provider === "sparky" &&
+                  configuredTurnModel({ provider: selected.provider, model: selected.id })))
+            ) {
+              await prepareChatWarm(
+                { provider: selected.provider },
+                id,
+                selected.id,
+                generation,
+                true,
+              );
+            } else if (options.turns.canPrimeNativeChatWarm?.(profile.id)) {
+              const account = await prepareOwnCopilotWarmAccount({
+                profileId: principal.id,
+                assertCurrent: assertGrant,
+                revalidate: checkGrant,
+              });
+              if (account) {
+                account.assertCurrent();
+                startOwnCopilotSpare(profile.id, id, account);
+                options.turns.observeNativeChatWarmActivity?.(profile.id);
+              }
+            }
           })(),
         ).catch((error: unknown) => {
           console.warn(
@@ -15831,27 +15873,11 @@ export function createProtectedHttp(options: {
               if (!account) {
                 return;
               }
-              const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
-              const github = nativeSessionCredential(account.credential.accessToken);
-              if (model && github) {
-                options.turns.requestNativeChatWarm?.(
-                  {
-                    memberId: member.profileId,
-                    sessionId: protectedConversationId(member.profileId, "main"),
-                    assertCurrent: account.assertCurrent,
-                    revalidate: account.revalidateOwnSelection,
-                    shutdownSignal: shutdown.signal,
-                  },
-                  ownCopilotSpareBinding(account.authProfileId),
-                  model.id,
-                  github,
-                  undefined,
-                  "github-copilot",
-                  undefined,
-                  true,
-                  ownCopilotSpareBinding(account.authProfileId),
-                );
-              }
+              startOwnCopilotSpare(
+                member.profileId,
+                protectedConversationId(member.profileId, "main"),
+                account,
+              );
               await warmCopilotAccount(account);
             }),
             limit: 4,

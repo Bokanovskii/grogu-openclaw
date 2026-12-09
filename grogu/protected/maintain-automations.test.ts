@@ -195,7 +195,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
     agentId: "grogu",
     model: { provider: "sparky", id: "qwen3.8-flash-next" },
     contextAccess: "isolated",
-    schedule: { kind: "every", everyMs: 1_800_000 },
+    schedule: { kind: "cron", expr: "0 8 1 * *", tz: "America/Los_Angeles" },
   };
   const automationId = randomUUID();
   const create = { operation: "create", email: "member@example.test", automationId, definition };
@@ -204,10 +204,10 @@ void test("offline automation maintenance preserves member ownership, retries, r
       ...create,
       definition: {
         ...definition,
-        schedule: { kind: "cron", expr: "0 8 1 * *", tz: "America/Los_Angeles" },
+        schedule: { ...definition.schedule, expr: "0 8 32 * *" },
       },
     }),
-    /repeat/,
+    /five valid cron fields/u,
   );
   const createdReply = cli(JSON.stringify(create));
   assert.equal(createdReply.status, 0, createdReply.stderr);
@@ -219,6 +219,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
   assert.equal(created.automation.enabled, false);
   assert.equal(created.automation.version, "1");
   assert.equal(created.automation.thinking, "medium");
+  assert.deepEqual(created.automation.schedule, definition.schedule);
   const usage = () => readProtectedAutomationStorageUsage(stateDir, member.profileId, () => {});
   const used = await usage();
   assert.equal(used.profileRecords, 1);

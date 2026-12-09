@@ -3990,8 +3990,16 @@ void test(
           assert.equal(receipt.kind, "owner_inbox");
           assert.equal(receipt.sessionKey, publication.sessionKey);
           assert.equal(receipt.sessionId, publication.sessionId);
+          // Main alert cards live in the delivery ledger, so read the served Main chat.
           const mainMessages: ProtectedMessage[] = (
-            await chats.readWithUsage(topicAuthority, main.id)
+            await ok(
+              await call(
+                "owner",
+                `/chats/${main.id}`,
+                {},
+                `${capabilities},automation-inbox-details-v1`,
+              ),
+            )
           ).chat.messages;
           const cards = mainMessages.filter(
             (message) => message.automationAlert?.runId === publication.runId,

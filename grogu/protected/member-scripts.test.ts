@@ -2027,6 +2027,10 @@ test("native chat waits for confirmed workspace and start capacity without repla
     "nativeWorkspaceReady",
     "nativeStartAccepted",
     "nativeWorkerReady",
+    "nativeSdkOpenExchangeStarted",
+    "nativeSdkOpenDispatched",
+    "nativeSdkOpenAcknowledged",
+    "nativeSdkOpenReceipt",
     "nativeSdkReady",
   ]);
   assert.deepEqual(
@@ -4512,7 +4516,7 @@ test("tool entrypoint rejects actor selectors and stages only exact current inpu
   await assert.rejects(a.bindings.write({ path: "../host.txt", text: "bad" }), /Invalid/u);
   await assert.rejects(
     a.bindings.write({ path: "large.txt", text: "😀".repeat(16000) }),
-    /Invalid/u,
+    /exceeds 48 KiB/u,
   );
   assert.equal(f.calls.filter((request) => request.op === "workspace.write").length, 1);
   await Promise.all([a.close(), b.close()]);

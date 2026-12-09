@@ -271,9 +271,9 @@ export async function* relaySeatsAeroMcp(
     } as const;
     const secret = Buffer.from(credential);
     const flightProof = operation?.phase === "call" && operation.tool === "get_flights";
+    const listingTools = operation?.phase === "list";
     const vocabularyProof =
-      operation?.phase === "list" ||
-      (operation?.phase === "call" && operation.tool === "find_deals");
+      listingTools || (operation?.phase === "call" && operation.tool === "find_deals");
     let proofParts: Buffer[] | undefined =
       response.status === 200 && onFlightProof && (flightProof || vocabularyProof) ? [] : undefined;
     let tail = Buffer.alloc(0);
@@ -342,9 +342,7 @@ export async function* relaySeatsAeroMcp(
     const proof = proofParts && responseBytes > 0 && Buffer.concat(proofParts, responseBytes);
     finish(
       undefined,
-      proof && vocabularyProof
-        ? findDealsUsesSample(proof, contentType, operation.phase === "list")
-        : undefined,
+      proof && vocabularyProof ? findDealsUsesSample(proof, contentType, listingTools) : undefined,
     );
     if (proof && flightProof) {
       onFlightProof?.({

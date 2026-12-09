@@ -5864,8 +5864,11 @@ export function createProtectedHttp(options: {
         return;
       }
       const previous = existing.diagnostics;
+      const recordDeliveryCode =
+        context.automationId !== undefined && diagnostics.issue.reason === "delivery_failed";
       if (
-        previous?.issue.reason === diagnostics.issue.reason ||
+        (previous?.issue.reason === diagnostics.issue.reason &&
+          (!recordDeliveryCode || existing.errorCode === errorCode)) ||
         (diagnostics.issue.reason === "interrupted" && previous?.outcome === "failed")
       ) {
         return;
@@ -5888,7 +5891,13 @@ export function createProtectedHttp(options: {
       try {
         replaced = await replaceProtectedStoredTurnDiagnostics(
           options.stateDir,
-          { ...identity, chatId, previous, diagnostics: updated, errorCode },
+          {
+            ...identity,
+            chatId,
+            previous,
+            diagnostics: updated,
+            errorCode: recordDeliveryCode || updated.outcome === "failed" ? errorCode : undefined,
+          },
           assertCurrent,
         );
       } catch (error) {
@@ -5914,6 +5923,40 @@ export function createProtectedHttp(options: {
     phase: "persistence",
     reason: "delivery_failed",
     summary: "The result was saved, but delivery did not finish.",
+  };
+  const recordAutomationDeliveryFailure = (
+    context: Parameters<typeof recordLateTurnDiagnostics>[0],
+    runId: string,
+    queuedAtMs: number,
+    stage: "result_publication" | "inbox_write" | "inbox_retry" | "post_result",
+    reason: string,
+  ) => {
+    const safeReason = [
+      "busy",
+      "delivery_pending",
+      "forbidden",
+      "lifecycle_busy",
+      "lifecycle_conflict",
+      "lifecycle_result_missing",
+      "member_inactive",
+      "not_found",
+      "quota_exceeded",
+      "storage_full",
+      "unavailable",
+    ].includes(reason)
+      ? reason
+      : "operation_failed";
+    return recordLateTurnDiagnostics(
+      context,
+      {
+        runId,
+        durationMs: Math.max(0, Date.now() - queuedAtMs),
+        outcome: "degraded",
+        issue: resultDeliveryIssue,
+        attempts: [],
+      },
+      `${stage}:${safeReason}`,
+    );
   };
   /**
    * Pauses the running automation after its done-when condition is met. This is the
@@ -7037,6 +7080,7 @@ export function createProtectedHttp(options: {
       if (run.delivery !== "pending") {
         continue;
       }
+      let lifecycleFailure: string | undefined;
       try {
         const delivered = await writeProtectedAutomationLifecycle(
           options.stateDir,
@@ -7050,29 +7094,27 @@ export function createProtectedHttp(options: {
           lifecycle,
         );
         if (delivered.status !== "committed" && delivered.status !== "unchanged") {
+          lifecycleFailure = `lifecycle_${delivered.status.replaceAll("-", "_")}`;
           throw new Error("Protected automation inbox retry could not be recorded.");
         }
         if (delivered.status === "committed") {
           queueAutomationAlertPush(member, automationId, run.id);
         }
       } catch (error) {
-        await recordLateTurnDiagnostics(
+        const issue = publicError(error);
+        await recordAutomationDeliveryFailure(
           {
             ...memberAuthority,
             id: run.runChatId,
             automationId,
             automationRunId: run.id,
           },
-          {
-            runId: run.id,
-            durationMs: Math.max(0, Date.now() - run.queuedAtMs),
-            outcome: "degraded",
-            issue: resultDeliveryIssue,
-            attempts: [],
-          },
-          "result_failed",
+          run.id,
+          run.queuedAtMs,
+          "inbox_retry",
+          lifecycleFailure ?? issue.code,
         );
-        if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
+        if (!["quota_exceeded", "storage_full"].includes(issue.code)) {
           throw error;
         }
         process.stderr.write(
@@ -7414,6 +7456,9 @@ export function createProtectedHttp(options: {
           | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
           | undefined;
         let succeeded = false;
+        let deliveryStage: "result_publication" | "inbox_write" | "post_result" =
+          "result_publication";
+        let deliveryFailure: string | undefined;
         let committedCheck: ProtectedAutomationCheckDecision | undefined;
         let chatCreation: StorageAdmission | undefined;
         const scheduledReadLifetime =
@@ -7702,8 +7747,8 @@ export function createProtectedHttp(options: {
                 resultId: finished.id,
               },
             );
-            if (delivery.pending) {
-              await recordLateTurnDiagnostics(
+            if (delivery.pendingReason !== undefined) {
+              await recordAutomationDeliveryFailure(
                 {
                   ...memberAuthority,
                   id: runChatId,
@@ -7711,17 +7756,14 @@ export function createProtectedHttp(options: {
                   automationRunId: runId,
                   researchLane,
                 },
-                {
-                  runId,
-                  durationMs: Math.max(0, Date.now() - queuedAtMs),
-                  outcome: "degraded",
-                  issue: resultDeliveryIssue,
-                  attempts: [],
-                },
-                "delivery_pending",
+                runId,
+                queuedAtMs,
+                deliveryStage,
+                delivery.pendingReason,
               );
             }
           }
+          deliveryStage = "inbox_write";
           const delivered = await writeProtectedAutomationLifecycle(
             options.stateDir,
             {
@@ -7734,12 +7776,14 @@ export function createProtectedHttp(options: {
             lifecycle,
           );
           if (delivered.status !== "committed" && delivered.status !== "unchanged") {
+            deliveryFailure = `lifecycle_${delivered.status.replaceAll("-", "_")}`;
             throw new ProtectedError(
               500,
               "result_failed",
               "The inbox entry could not be recorded.",
             );
           }
+          deliveryStage = "post_result";
           if (delivered.status === "committed") {
             queueAutomationAlertPush(member, automation.id, runId);
           }
@@ -7783,7 +7827,21 @@ export function createProtectedHttp(options: {
           if (!scheduledReadFailure) {
             closeScheduledPersonalRead?.();
           }
-          if (completedTurn) {
+          if (succeeded) {
+            await recordAutomationDeliveryFailure(
+              {
+                ...memberAuthority,
+                id: runChatId,
+                automationId: automation.id,
+                automationRunId: runId,
+                researchLane,
+              },
+              runId,
+              queuedAtMs,
+              deliveryStage,
+              deliveryFailure ?? publicError(error).code,
+            );
+          } else if (completedTurn) {
             await recordLateTurnDiagnostics(
               {
                 ...memberAuthority,
@@ -7795,10 +7853,8 @@ export function createProtectedHttp(options: {
               {
                 runId,
                 durationMs: Math.max(0, Date.now() - queuedAtMs),
-                outcome: succeeded ? "degraded" : "failed",
-                issue: succeeded
-                  ? resultDeliveryIssue
-                  : turnErrorIssue(publicError(error), "persistence", error),
+                outcome: "failed",
+                issue: turnErrorIssue(publicError(error), "persistence", error),
                 attempts: [],
               },
               "result_failed",

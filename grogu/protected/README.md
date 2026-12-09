@@ -1889,6 +1889,9 @@ first visible, and completion keep their existing admission-relative clock.
 If a normal automation finished without a retained turn record, Health uses its
 retained lifecycle status, error code, and queue-relative timings instead. It
 does not infer details that were never stored.
+For a saved automation result whose delivery fails, the run stays complete.
+Health reports `delivery_failed` with a `stage:reason` error code, such as
+`inbox_write:storage_full`, without storing the exception message.
 Older rows may not have request aliases or detailed landmarks; Health does not
 guess missing timings or read transcripts or operator logs.
 

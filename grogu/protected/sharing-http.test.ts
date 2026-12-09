@@ -1109,7 +1109,7 @@ void test("a failed scheduled turn records its normal failure with a source writ
             const command = operation.input.command;
             if (!blockedDelivery && command.kind === "deliver") {
               blockedDelivery = true;
-              throw new Error("Synthetic inbox write rejected.");
+              throw new ProtectedError(507, "storage_full", "Synthetic inbox write rejected.");
             }
             if (command.kind === "finish" && command.runId === orphanId) {
               orphanDiagnosticWrittenBeforeSettlement = Boolean(
@@ -1135,6 +1135,12 @@ void test("a failed scheduled turn records its normal failure with a source writ
     assert.ok(saved);
     assert.equal(saved.diagnostics?.outcome, "degraded");
     assert.equal(saved.diagnostics?.issue.reason, "delivery_failed");
+    const savedHealth = await ok(await call("admin", `/admin/health?requestId=${saved.id}`));
+    assert.equal(savedHealth.status, "complete");
+    assert.equal(savedHealth.phase, "persistence");
+    assert.equal(savedHealth.reason, "delivery_failed");
+    assert.equal(savedHealth.errorCode, "inbox_write:storage_full");
+    assert.doesNotMatch(JSON.stringify(savedHealth), /Synthetic inbox write rejected/u);
 
     const now = Date.now();
     assert.equal(

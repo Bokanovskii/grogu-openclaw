@@ -1824,6 +1824,71 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
   await worker;
 });
 
+test("native Copilot drops late host results for tool calls the SDK released", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  let lookup;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async (definitions) => {
+      lookup = definitions.find(({ name }) => name === "web_fetch").handler;
+    },
+    on: () => () => {},
+    sendAndWait: async () => {
+      const aborted = new AbortController();
+      const released = lookup({ url: "a" }, { toolCallId: "aborted", signal: aborted.signal });
+      aborted.abort(new Error("SDK released the call."));
+      await assert.rejects(released);
+      // The SDK can also finish the turn before the host answers an in-flight call.
+      void lookup(
+        { url: "b" },
+        { toolCallId: "pending", signal: new AbortController().signal },
+      ).catch(() => {});
+      return { data: { content: "Done." } };
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const tools = [{ name: "web_fetch", description: "Fetch", parameters: { type: "object" } }];
+  const runTurn = async (turnId) => {
+    send({ type: "turn", turnId, model, prompt: "Fetch it.", tools });
+    const frames = [];
+    let frame = await receive();
+    while (frame.type !== "complete") {
+      frames.push(frame);
+      frame = await receive();
+    }
+    return { frames, frame };
+  };
+  const first = await runTurn("released");
+  assert.deepEqual(
+    first.frames.filter(({ type }) => type === "tool").map(({ callId }) => callId),
+    ["aborted", "pending"],
+  );
+  assert.equal(first.frame.text, "Done.");
+  // Before the fix, each late host frame failed the session and lost the next turn.
+  send({ type: "workspaceFileRead", turnId: "released", callId: "pending", offset: 0 });
+  assert.deepEqual(await receive(), {
+    type: "workspaceFileChunk",
+    turnId: "released",
+    callId: "pending",
+    offset: 0,
+    refusal: true,
+  });
+  send({ type: "toolResult", turnId: "released", callId: "aborted", text: "Late." });
+  send({ type: "toolResult", turnId: "released", callId: "pending", text: "Late." });
+  assert.equal((await runTurn("next")).frame.text, "Done.");
+  send({ type: "toolResult", turnId: "released", callId: "unknown", text: "Forged." });
+  await assert.rejects(worker, /Invalid native session turn/u);
+});
+
 test("native Copilot keeps progressing turns and quiet tools alive, then retires a stalled turn", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});

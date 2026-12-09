@@ -11,6 +11,7 @@ const maxFrameBytes = 96 * 1024;
 const relayEnvelopeReserveBytes = 1024;
 const maxToolDefinitions = 64;
 const maxPendingToolCalls = 32;
+const maxAbandonedToolCalls = 2 * maxPendingToolCalls;
 const maxActivity = 128;
 const maxImageBytes = 2 * 1024 * 1024;
 const maxImageChunkBytes = 48 * 1024;
@@ -362,7 +363,9 @@ function bindTools(definitions, turn, socket) {
           }
         }).finally(() => {
           invocation.signal.removeEventListener("abort", abort);
-          releaseToolSlot(turn, callId);
+          if (releaseToolSlot(turn, callId)) {
+            abandonToolCall(turn, callId);
+          }
         });
       },
     };
@@ -371,7 +374,7 @@ function bindTools(definitions, turn, socket) {
 
 function releaseToolSlot(turn, callId) {
   if (!turn.calls.delete(callId)) {
-    return;
+    return false;
   }
   const [next] = turn.slotWaiters;
   if (next) {
@@ -379,10 +382,24 @@ function releaseToolSlot(turn, callId) {
     turn.slotWaiters.delete(waitingCallId);
     wake();
   }
+  return true;
+}
+
+// The SDK can abort a host tool call or settle its turn while the host is still running it. The
+// host's result then arrives late and must be dropped instead of failing the whole session.
+function abandonToolCall(turn, callId) {
+  turn.abandonedCalls.delete(callId);
+  turn.abandonedCalls.set(callId, turn.id);
+  if (turn.abandonedCalls.size > maxAbandonedToolCalls) {
+    turn.abandonedCalls.delete(turn.abandonedCalls.keys().next().value);
+  }
 }
 
 function settleToolSlots(turn) {
   turn.acceptingTools = false;
+  for (const callId of turn.calls.keys()) {
+    abandonToolCall(turn, callId);
+  }
   for (const wake of turn.slotWaiters.values()) {
     wake();
   }
@@ -884,6 +901,7 @@ export async function runNativeCopilotSocket(
   let sdkTiming;
   let tracingSettled = false;
   let completedTurnId;
+  const abandonedToolCalls = new Map();
   let usedSdkTools = false;
   let admissionFailed = false;
   let parked = false;
@@ -1337,6 +1355,23 @@ export async function runNativeCopilotSocket(
         writeFrame(socket, { type: "historyTruncated", turnId: frame.turnId, eventsRemoved });
         continue;
       }
+      if (
+        frame.type === "workspaceFileRead" &&
+        abandonedToolCalls.get(frame.callId) === frame.turnId &&
+        !(turn?.id === frame.turnId && turn.calls.has(frame.callId))
+      ) {
+        if (publication?.callId === frame.callId) {
+          await closePublication();
+        }
+        writeFrame(socket, {
+          type: "workspaceFileChunk",
+          turnId: frame.turnId,
+          callId: frame.callId,
+          offset: frame.offset,
+          refusal: true,
+        });
+        continue;
+      }
       if (frame.type === "workspaceFileRead" && turn?.id === frame.turnId) {
         const call = turn.calls.get(frame.callId);
         if (
@@ -1373,6 +1408,17 @@ export async function runNativeCopilotSocket(
           payload = { refusal: true };
         }
         writeFrame(socket, { ...receipt, ...payload });
+        continue;
+      }
+      if (
+        frame.type === "toolResult" &&
+        abandonedToolCalls.get(frame.callId) === frame.turnId &&
+        !(turn?.id === frame.turnId && turn.calls.has(frame.callId))
+      ) {
+        abandonedToolCalls.delete(frame.callId);
+        if (publication?.callId === frame.callId) {
+          await closePublication();
+        }
         continue;
       }
       if (frame.type === "toolResult" && turn?.id === frame.turnId) {
@@ -1452,6 +1498,7 @@ export async function runNativeCopilotSocket(
         id: frame.turnId,
         calls: new Map(),
         slotWaiters: new Map(),
+        abandonedCalls: abandonedToolCalls,
         acceptingTools: true,
         seatsAero: frame.seatsAero,
       };

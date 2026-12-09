@@ -6057,6 +6057,7 @@ export function createProtectedHttp(options: {
     startedAtMs: number,
     researchLane?: ProtectedTopicOutcomeLane,
     closeScheduledPersonalRead?: () => void,
+    coverage: string[] = [],
   ) => {
     const definition = automation.definition;
     const stateContext = protectedStorageValueContext(
@@ -6102,15 +6103,6 @@ export function createProtectedHttp(options: {
     const topicAuthority = { ...authority.authority, revalidate: authority.revalidate };
     const memberResearch =
       !managed && admission.contextAccess === "member" ? researchStorage : undefined;
-    let coverage: string[] = [];
-    if (managed && researchLane === "member") {
-      const owned = await listOwnedProtectedAutomationStorageRecords(
-        options.stateDir,
-        authority.authority,
-      );
-      await authority.revalidate();
-      coverage = managedResearchCoverage(automation.id, owned);
-    }
     const followedTopics: {
       id: string;
       title: string;
@@ -7359,11 +7351,22 @@ export function createProtectedHttp(options: {
     assertAdmission();
     const memberAuthority = automationAuthority(member);
     await memberAuthority.revalidate();
-    const automation = await readOwnedProtectedAutomationStorageRecord(
-      options.stateDir,
-      scheduled.id,
-      memberAuthority.authority,
-    );
+    // Member-lane Research needs its siblings for coverage, so one list replaces the single read.
+    const owned =
+      researchLane === "member" && isManagedResearchAutomation(member.profileId, scheduled.id)
+        ? await listOwnedProtectedAutomationStorageRecords(
+            options.stateDir,
+            memberAuthority.authority,
+          )
+        : undefined;
+    const automation = owned
+      ? owned.find((record) => record.id === scheduled.id)
+      : await readOwnedProtectedAutomationStorageRecord(
+          options.stateDir,
+          scheduled.id,
+          memberAuthority.authority,
+        );
+    const coverage = owned ? managedResearchCoverage(scheduled.id, owned) : [];
     if (!automation || (trigger === "scheduled" && !automation.enabled)) {
       throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
     }
@@ -7668,6 +7671,7 @@ export function createProtectedHttp(options: {
             startedAtMs,
             researchLane,
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
+            coverage,
           );
           if (turn.outcome !== "complete" || !turn.responseId) {
             providerFailure = turn.providerFailure;

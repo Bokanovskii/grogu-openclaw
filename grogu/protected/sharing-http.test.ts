@@ -3647,6 +3647,19 @@ void test(
       );
       assert.equal(denied.status, 409, await denied.clone().text());
     }
+    // The owner chooses Personal Connections' models like Research's; reprovisioning keeps them.
+    const connectionsVersion = (
+      await ok(await call("admin", `/automations/${connections!.id}`, {}, capabilities))
+    ).automation.version;
+    const connectionsModel = { model: { provider: "sparky", id: "synthetic" }, thinking: null };
+    const chosen = await ok(
+      await call(
+        "admin",
+        `/automations/${connections!.id}`,
+        { method: "PATCH", headers: { "if-match": connectionsVersion }, body: connectionsModel },
+        capabilities,
+      ),
+    );
     for (const [route, method, body] of [
       [`/automations/${research.automationId}`, "DELETE", undefined],
       [`/automations/${research.automationId}/publish`, "POST", {}],
@@ -3693,6 +3706,14 @@ void test(
       [researchCadence.schedule, researchCadence.pacing, { provider: "sparky", id: "synthetic" }],
     );
     assert.equal(paced.automation.enabled, false);
+    const reprovisioned = await ok(
+      await call("admin", `/automations/${connections!.id}`, {}, capabilities),
+    );
+    assert.notEqual(chosen.automation.thinking, "medium", "The choice differs from the default.");
+    assert.deepEqual(
+      [reprovisioned.automation.model, reprovisioned.automation.thinking],
+      [connectionsModel.model, chosen.automation.thinking],
+    );
     researchCadence = fixedResearchCadence;
     await restart();
     const fixedState = await ok(await invoke("/research"));

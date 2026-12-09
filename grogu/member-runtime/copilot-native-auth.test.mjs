@@ -1397,7 +1397,6 @@ test("a journal worker restores imported Main history and truncates only the sel
         type: "turn",
         turnId,
         clientTurnId: randomUUID(),
-        commitFirstMessage: true,
         model: "sparky/fixture",
         prompt: "Continue the compacted side chat.",
         tools: [],

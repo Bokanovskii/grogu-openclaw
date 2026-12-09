@@ -212,7 +212,6 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     proposalModelIds: automationProposalModelIds(catalog.models),
     validationCatalog: async () => catalog,
     modelDefault: async () => ({ provider: "github-copilot", id: luna.id, thinking: "medium" }),
-    defaultContextAccess: "isolated",
     authority: { profileId: "fixture-owner", assertCurrent: () => {} },
     revalidate: async () => {},
     present: () => assert.fail("Draft validation does not load a saved automation."),
@@ -281,6 +280,11 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   assert.deepEqual(proposals[0]?.draft.fallbackModel, fixture.draft.fallbackModel);
   assert.equal(proposals[0]?.draft.agentId, "grogu");
   assert.deepEqual(proposals[0]?.draft.model, { provider: luna.provider, id: luna.id });
+  assert.equal(proposals[0]?.draft.contextAccess, "member");
+
+  const isolated = await propose({ draft: { ...defaultDraft, contextAccess: "isolated" } });
+  assert.equal(isolated.status, "proposed");
+  assert.equal(proposals[1]?.draft.contextAccess, "isolated");
 });
 
 void test("five-field cron validation returns schedules the protected scheduler can run", async (t) => {

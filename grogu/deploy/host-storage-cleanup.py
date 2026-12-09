@@ -32,7 +32,9 @@ STATE = ".grogu-scratch-settled"
 LEASE = ".grogu-scratch-lease"
 MEDIA_LEASE = ".grogu-media-lease"
 MANAGED = ".grogu-release-scratch"
+LEGACY_SDK_SCRATCH = "member-sdk-image-d5a6274b"
 QUARANTINE = ".grogu-scratch-quarantine-"
+LEGACY_QUARANTINE = ".grogu-legacy-sdk-quarantine-"
 P0_KINDS = ("p0-builder", "p0-overlay", "p0-qualify")
 ROOT_STATE = Path("/private/var/db/ai.grogu.host-storage")
 HOST_DB = ROOT_STATE.parent
@@ -97,17 +99,20 @@ def tree_bytes(path, device):
     return total
 
 
-def remove_tree(path, original, hold_parent):
+def remove_tree(path, original, hold_parent, *, legacy=False):
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("This Python does not support symlink-safe directory removal.")
     size = tree_bytes(path, original.st_dev)
-    hold = Path(tempfile.mkdtemp(prefix=QUARANTINE, dir=hold_parent))
+    hold = Path(tempfile.mkdtemp(prefix=LEGACY_QUARANTINE if legacy else QUARANTINE,
+                                dir=hold_parent))
     moved = hold / "tree"
     path.rename(moved)
     if not os.path.samestat(original, moved.lstat()):
         moved.rename(path)
         hold.rmdir()
         raise ValueError("Tree changed during handoff.")
+    if legacy and media_held(moved):
+        raise ValueError("Legacy SDK scratch became open; kept in private quarantine.")
     shutil.rmtree(hold)
     return size
 
@@ -372,6 +377,9 @@ def retire_state(apply, retiring):
             if original.st_uid != os.geteuid() or original.st_dev != device:
                 raise ValueError("Unexpected owner or volume.")
             if stat.S_ISDIR(original.st_mode):
+                if (path.name.startswith(LEGACY_QUARANTINE) and (path / "tree").exists()
+                        and media_held(path / "tree")):
+                    raise ValueError("Legacy SDK scratch is still open in private quarantine.")
                 size = remove_tree(path, original, retiring) if apply else tree_bytes(path, device)
             else:
                 size = original.st_blocks * 512
@@ -381,9 +389,31 @@ def retire_state(apply, retiring):
                                            reason, size))
         except FileNotFoundError:
             continue
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
             result["failures"].append(entry(path.name, str(error)))
     return result
+
+
+def retire_legacy_sdk_scratch(user, apply, retiring, record):
+    home = Path(user.pw_dir)
+    path = home / LEGACY_SDK_SCRATCH
+    label = f"~/{LEGACY_SDK_SCRATCH}"
+    try:
+        original = path.lstat()
+        if (home.resolve(strict=True) != home or not stat.S_ISDIR(original.st_mode)
+                or original.st_uid != user.pw_uid or stat.S_IMODE(original.st_mode) != 0o700
+                or original.st_dev != home.stat().st_dev or original.st_dev != retiring.parent.stat().st_dev):
+            raise ValueError("Expected private legacy SDK scratch on the host data volume.")
+        if media_held(path):
+            record["kept"].append(entry(label, "legacy SDK scratch is open"))
+            return
+        size = (remove_tree(path, original, retiring, legacy=True) if apply
+                else tree_bytes(path, original.st_dev))
+        record["removed"].append(entry(label, "retired legacy SDK scratch", size))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        record["failures"].append(entry(label, str(error)))
 
 
 def cleanup(user, apply):
@@ -417,6 +447,7 @@ def cleanup(user, apply):
                     record[key] += media[key]
             except (OSError, ValueError) as error:
                 record["failures"].append(entry("release media", f"not retired: {error}"))
+            retire_legacy_sdk_scratch(user, apply, retiring, record)
     record["logicalBytes"] = sum(item.get("bytes", 0) for item in record["removed"])
     record["freeAfter"] = shutil.disk_usage(home).free
     # APFS clones share blocks, so removed sizes can far exceed the space actually returned.

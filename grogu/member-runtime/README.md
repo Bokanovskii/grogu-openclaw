@@ -146,10 +146,10 @@ startup. The shared session builder also disables both `github` and the SDK's
 Copilot inference or host `web_search`.
 Scheduler-owned open requests can set `prepareSdk: true` to resolve the
 bound GitHub Copilot model from the session's account catalog. The worker
-echoes `prepareSdk: true` in `ready` after finding that exact model and preparing
-the GitHub-backed session's tool catalog. Ordinary opens omit the field. This
-does not send an inference request, open an inference socket, or prime a provider
-prompt cache.
+checks the model and prepares the GitHub-backed tool catalog in parallel, then
+echoes `prepareSdk: true` in `ready` only after both finish. Ordinary opens omit
+the field. This does not send an inference request, open an inference socket, or
+prime a provider prompt cache.
 Native GitHub Copilot sessions use streaming HTTP for CAPI Responses instead
 of negotiating a WebSocket on the first turn after an open or resume. The
 transport stays the same on later turns; Sparky uses its separate provider.

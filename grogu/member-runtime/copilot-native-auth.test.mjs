@@ -250,41 +250,69 @@ test("native sends forward the logical journal turn ID separately from the promp
   }
 });
 
-test("a turn ending in an empty message returns the last non-blank reply for the journal", async (t) => {
-  let emit;
-  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setTools: async () => {},
-    on: (listener) => {
-      emit = listener;
-      return () => {};
+test("a blank final message after tools fails as no_response instead of reusing narration", async (t) => {
+  const cases = [
+    { name: "settled", events: [], settled: true },
+    {
+      name: "filtered",
+      events: [{ type: "assistant.usage", data: { finishReason: "content_filter" } }],
+      settled: undefined,
     },
-    async sendAndWait() {
-      emit({
-        type: "assistant.message",
-        data: { content: "Synthetic interim reply.", toolRequests: [{ toolCallId: "call" }] },
+    {
+      name: "unfinished tool",
+      events: [{ type: "tool.execution_start", data: { toolCallId: "other" } }],
+      settled: undefined,
+    },
+  ];
+  for (const { name, events, settled } of cases) {
+    await t.test(name, async (subtest) => {
+      let emit;
+      subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
+        setTools: async () => {},
+        on: (listener) => {
+          emit = listener;
+          return () => {};
+        },
+        async sendAndWait() {
+          emit({
+            type: "assistant.message",
+            data: {
+              content: "web_fetch received an error (HTTP 404).",
+              toolRequests: [{ toolCallId: "call" }],
+            },
+          });
+          emit({ type: "tool.execution_start", data: { toolCallId: "call" } });
+          emit({ type: "tool.execution_complete", data: { toolCallId: "call" } });
+          for (const event of events) {
+            emit(event);
+          }
+          const final = { type: "assistant.message", data: { content: "" } };
+          emit(final);
+          return final;
+        },
+      }));
+      subtest.mock.method(CopilotClient.prototype, "stop", async () => {});
+      const { createNativeCopilotSession, NativeCopilotRequestFailure } =
+        await import("./copilot-turn.mjs");
+      const { signal } = new AbortController();
+      const session = await createNativeCopilotSession({
+        directory: process.cwd(),
+        sessionId: randomUUID(),
+        model: "claude-haiku-5.5",
+        github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+        signal,
       });
-      const final = { type: "assistant.message", data: { content: "" } };
-      emit(final);
-      return final;
-    },
-  }));
-  t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
-  const { signal } = new AbortController();
-  const session = await createNativeCopilotSession({
-    directory: process.cwd(),
-    sessionId: randomUUID(),
-    model: "claude-haiku-5.5",
-    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
-    signal,
-  });
-  try {
-    assert.equal(
-      await session.send({ prompt: "Synthetic user text.", signal }),
-      "Synthetic interim reply.",
-    );
-  } finally {
-    await session.close();
+      try {
+        await assert.rejects(session.send({ prompt: "Synthetic user text.", signal }), (error) => {
+          assert.ok(error instanceof NativeCopilotRequestFailure);
+          assert.equal(error.reason, "no_response");
+          assert.equal(error.toolWorkSettled, settled);
+          return true;
+        });
+      } finally {
+        await session.close();
+      }
+    });
   }
 });
 
@@ -4000,6 +4028,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
       emit({
         type: "assistant.message",
         data: {
+          content: "Public sources read.",
           citations: {
             sources: [
               {

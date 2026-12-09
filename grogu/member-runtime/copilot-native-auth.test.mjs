@@ -3063,6 +3063,125 @@ test("base tools are never deferred behind tool search in any session kind", asy
   }
 });
 
+test("a scheduled run searches, fetches, updates a topic and saves its result", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const finalText = "Saved the synthetic research update.";
+  let registered;
+  let emit;
+  const sdkTool = (callId, toolName, args, completion) => {
+    emit({
+      type: "tool.execution_start",
+      data: { toolCallId: callId, toolName, arguments: args, ...completion.start },
+    });
+    emit({ type: "tool.execution_complete", data: { toolCallId: callId, ...completion.done } });
+  };
+  const hostTool = (name, args, toolCallId) =>
+    registered.find((tool) => tool.name === name).handler(args, { toolCallId });
+  const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async (definitions) => {
+      registered = definitions;
+    },
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+    sendAndWait: async () => {
+      sdkTool(
+        "search-call",
+        "web_search",
+        { query: "synthetic topic news" },
+        {
+          start: { mcpServerName: "github-mcp-server" },
+          done: {
+            success: true,
+            result: {
+              content: "One synthetic result.",
+              citableSources: [{ url: "https://example.test/search-result" }],
+            },
+          },
+        },
+      );
+      sdkTool(
+        "fetch-call",
+        "web_fetch",
+        { url: "https://example.test/search-result" },
+        {
+          start: {},
+          done: {
+            success: true,
+            result: { content: "Synthetic page body." },
+            toolTelemetry: { metrics: { httpStatusCode: 200 } },
+          },
+        },
+      );
+      await hostTool("research_topics", { action: "lookup", queries: ["synthetic"] }, "lookup");
+      await hostTool("research_topics", { action: "update", id: "synthetic" }, "update");
+      await hostTool("automation_complete", { result: finalText }, "complete");
+      emit({ type: "assistant.message", data: { content: finalText } });
+      return { data: { content: finalText } };
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  send({
+    type: "open",
+    sessionId: randomUUID(),
+    model: "claude-haiku-5.5",
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const config = createSession.mock.calls[0].arguments[0];
+  assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
+  for (const name of ["web_search", "builtin:web_fetch"]) {
+    assert.ok(config.tools.availableTools.includes(name), `The run lacks ${name}.`);
+  }
+  const runTools = ["research_topics", "automation_complete", "automation_state", "next_check"];
+  send({
+    type: "turn",
+    model: "claude-haiku-5.5",
+    turnId: "scheduled-run",
+    prompt: "Run the synthetic research automation.",
+    tools: runTools.map((name) => ({
+      name,
+      description: `Synthetic ${name}.`,
+      parameters: { type: "object" },
+    })),
+  });
+  const activity = [];
+  const hostCalls = [];
+  let sources;
+  let frame = await receive();
+  while (frame.type !== "complete") {
+    assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
+    if (frame.type === "activity" && frame.status !== "running") {
+      activity.push([frame.name, frame.status]);
+    } else if (frame.type === "tool") {
+      hostCalls.push([frame.name, frame.arguments]);
+      send({ type: "toolResult", turnId: "scheduled-run", callId: frame.callId, text: "Done." });
+    } else if (frame.type === "sources") {
+      ({ sources } = frame);
+    }
+    frame = await receive();
+  }
+  assert.equal(frame.text, finalText);
+  assert.deepEqual(activity, [
+    ["web_search", "done"],
+    ["web_fetch", "done"],
+  ]);
+  assert.deepEqual(hostCalls, [
+    ["research_topics", { action: "lookup", queries: ["synthetic"] }],
+    ["research_topics", { action: "update", id: "synthetic" }],
+    ["automation_complete", { result: finalText }],
+  ]);
+  assert.deepEqual(sources, ["https://example.test/search-result"]);
+  for (const name of runTools) {
+    assert.equal(registered.find((tool) => tool.name === name).defer, "never", name);
+  }
+  send({ type: "close" });
+  await worker;
+});
+
 test("native SDK loads Automations guidance and Travel tools on demand in chat", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "native-seats-"));
   t.after(() => rm(root, { recursive: true, force: true }));

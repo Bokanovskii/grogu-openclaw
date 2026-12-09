@@ -165,6 +165,7 @@ export type ProtectedTurn = {
   noteNativeToolExposure?: ProtectedTurnTimer["nativeToolExposure"];
   noteNativeSparkyRequestTools?: ProtectedTurnTimer["nativeSparkyRequestTools"];
   noteReplyRepeat?: ProtectedTurnTimer["noteReplyRepeat"];
+  noteSparkyRequestOutcome?: ProtectedTurnTimer["noteSparkyRequestOutcome"];
   /** Reports one finished tool call of the turn. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   toolCalls?: import("./turn-timing.js").ProtectedTurnTimer["toolCalls"];

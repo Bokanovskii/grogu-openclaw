@@ -17,7 +17,12 @@ import {
   type NativeToolExposure,
 } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
-import type { ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
+import {
+  appendSparkyRequestOutcome,
+  type ReplyRepeatEvidence,
+  type SparkyRequestOutcome,
+  type SparkyRequestOutcomes,
+} from "./reply-repeat-evidence.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 import type { RetainedSdkFailure } from "./turn-diagnostics.js";
 type Phase =
@@ -233,12 +238,17 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   let replyRepeatEvidence: ReplyRepeatEvidence | undefined;
+  let sparkyRequestOutcomes: SparkyRequestOutcomes | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
   const calls = new Map<string, { started: number; evidence: ProtectedToolCall }>();
   let truncated = false;
   return {
+    noteSparkyRequestOutcome(outcome: SparkyRequestOutcome) {
+      sparkyRequestOutcomes ??= { requests: [], truncated: false };
+      appendSparkyRequestOutcome(sparkyRequestOutcomes, outcome);
+    },
     noteReplyRepeat(facts: ReplyRepeatEvidence) {
       const provider = replyRepeatEvidence?.provider;
       replyRepeatEvidence = { ...replyRepeatEvidence, ...facts };
@@ -484,6 +494,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
           ...(replyRepeatEvidence ? { replyRepeatEvidence } : {}),
+          ...(sparkyRequestOutcomes ? { sparkyRequestOutcomes } : {}),
         }),
       );
       return {

@@ -21,6 +21,83 @@ import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { recordProtectedUsage } from "./usage-store.js";
 
+void test("Sparky reports usage for a reasoning-only response with no final answer", async (t) => {
+  const signal = new AbortController().signal;
+  const receipts: unknown[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(
+        'data: {"choices":[{"index":0,"delta":{"reasoning_content":"do-not-export"},"finish_reason":"length"}]}\n\n' +
+          'data: {"choices":[],"usage":{"prompt_tokens":700,"completion_tokens":91}}\n\n' +
+          "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  );
+  const frames = exchangeNativeSparkyResponse(
+    prepareNativeSparkyRelay({
+      baseUrl: "https://provider.test/v1",
+      model: "fixture",
+      resolveCredential: async () => "synthetic",
+    }),
+    JSON.stringify({ model: "fixture", stream: true, messages: [] }),
+    { assertCurrent() {}, async revalidate() {} },
+    signal,
+    "turn",
+    "request",
+    undefined,
+    () => assert.fail("No visible reply text was returned."),
+    (outcome) => receipts.push(outcome),
+  );
+  for await (const frame of frames) {
+    if (frame.phase === "end") {
+      assert.deepEqual(receipts, [
+        { finishReason: "length", promptTokens: 700, completionTokens: 91 },
+      ]);
+    }
+  }
+  assert.equal(receipts.length, 1);
+});
+
+void test("an aborted Sparky exchange before headers remains the last dispatched request", async (t) => {
+  const controller = new AbortController();
+  const aborted = new Error("Synthetic cancellation");
+  const receipts: unknown[] = [];
+  const fetch = t.mock.method(
+    globalThis,
+    "fetch",
+    async (...[, init]: Parameters<typeof globalThis.fetch>) => {
+      controller.abort(aborted);
+      init?.signal?.throwIfAborted();
+      assert.fail("The request signal must carry the abort.");
+    },
+  );
+  const relay = prepareNativeSparkyRelay({
+    baseUrl: "https://provider.test/v1",
+    model: "fixture",
+    resolveCredential: async () => "synthetic",
+  });
+  const authority = { assertCurrent() {}, async revalidate() {} };
+  const exchange = (model: string) =>
+    exchangeNativeSparkyResponse(
+      relay,
+      JSON.stringify({ model, messages: [] }),
+      authority,
+      controller.signal,
+      "turn",
+      "request",
+      undefined,
+      undefined,
+      (outcome) => receipts.push(outcome),
+    );
+  await assert.rejects(exchange("wrong").next(), /Invalid native Sparky request/u);
+  assert.deepEqual(receipts, []);
+  await assert.rejects(exchange("fixture").next(), aborted);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(receipts, [{}]);
+});
+
 void test("Sparky health uses recent chats and confirms recovery with authenticated inference", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const system = { role: "system", content: "Synthetic SDK-generated new-chat prefix." };

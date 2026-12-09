@@ -117,6 +117,7 @@ type TurnInput = {
   ): void;
   onSparkyRequestTools?(names: string[] | null): void;
   onSparkyReply?: Parameters<typeof exchangeNativeSparkyResponse>[7];
+  onSparkyRequestOutcome?: Parameters<typeof exchangeNativeSparkyResponse>[8];
   onEvent(event: Output): void | Promise<void>;
   commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
   commitJournal?(
@@ -1322,6 +1323,7 @@ export async function openMemberWorkerNativeSession(options: {
                   event.requestId,
                   input.onSparkyRequestTools,
                   input.onSparkyReply,
+                  input.onSparkyRequestOutcome,
                 );
               }
               break;

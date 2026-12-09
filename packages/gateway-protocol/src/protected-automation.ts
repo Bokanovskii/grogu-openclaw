@@ -101,14 +101,12 @@ export const ProtectedAutomationModelSchema = node({
   id,
   accountGrantId: Type.Optional(id),
 });
-export const PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY = "automations-model-settings-v1";
 const contextSize = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const fallbackModel = node({
   ...ProtectedAutomationModelSchema.properties,
   thinking: Type.Optional(ProtectedThinkLevelSchema),
   contextSize: Type.Optional(contextSize),
 });
-export const PROTECTED_AUTOMATION_INTRADAY_CAPABILITY = "automations-intraday-v1";
 export const protectedAutomationIntradayLimits = {
   minuteList: { minimum: 0, maximum: 59 },
   step: { minimum: 2, maximum: 59 },
@@ -160,7 +158,6 @@ export function isWithinProtectedAutomationQuietHours(
   const end = quietHoursMinute(quietHours.end);
   return start < end ? minute >= start && minute < end : minute >= start || minute < end;
 }
-export const PROTECTED_AUTOMATION_RESEARCH_TOPICS_CAPABILITY = "automation-research-topics-v1";
 export const protectedAutomationResearchTopicLimit = 16;
 export const ProtectedResearchTopicIdSchema = Type.String({
   pattern: "^[a-z0-9][a-z0-9._-]{0,95}$",
@@ -277,7 +274,6 @@ export const ProtectedAutomationDraftValidationSchema = Type.Union([
   }),
 ]);
 /** Owner-only inventory of every approved person's automations: metadata only, never content. */
-export const PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY = "owner-automation-inventory-v1";
 const ownerAutomationCount = Type.Integer({ minimum: 0 });
 export const ProtectedOwnerAutomationInventoryItemSchema = node({
   id: ProtectedAutomationIdSchema,

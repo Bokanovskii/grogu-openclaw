@@ -21,7 +21,6 @@ import type { AttachmentBindings } from "./attachment-tools/contract.js";
 import { chatArtifactsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import { ProtectedError } from "./errors.js";
 
-export const attachmentsCapability = "chat-attachments-v1";
 export const attachmentRequestMaxBytes = 4 * Math.ceil((2 * 1024 * 1024) / 3) + 48_000;
 export type PreparedAttachment = { metadata: ProtectedAttachment; bytes: Buffer };
 const documentExtensions: Record<string, readonly string[]> = {

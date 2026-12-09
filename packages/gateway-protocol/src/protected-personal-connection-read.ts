@@ -2,8 +2,6 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { id, node } from "./protected-fields.js";
 
-export const PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY =
-  "personal-connections-settings-v2";
 export const ProtectedPersonalConnectionsSettingsSchema = node({
   enabled: Type.Boolean(),
 });
@@ -25,18 +23,10 @@ export const isProtectedPersonalConnectionsSettingsUpdate = (
 ): value is ProtectedPersonalConnectionsSettingsUpdate =>
   Value.Check(ProtectedPersonalConnectionsSettingsUpdateSchema, value);
 
-export const PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY =
-  "personal-connection-read-approval-v1";
-export const PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY = "foreground-calendar-list-v2";
 export const PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES = 8;
-export const PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY = "foreground-gmail-search-v1";
-export const PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY = "owner-gmail-connection-v1";
 export const PROTECTED_OWNER_GMAIL_CONNECTION_PATH = "/api/protected/v1/personal-connections/gmail";
 export const PROTECTED_OWNER_GMAIL_CALLBACK_PATH = `${PROTECTED_OWNER_GMAIL_CONNECTION_PATH}/callback`;
-export const PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY = "foreground-recent-messages-v1";
 export const PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS = 10;
-export const PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY =
-  "foreground-messages-conversation-v1";
 export const PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT = 10;
 
 export const ProtectedOwnerGmailSignInSchema = node({

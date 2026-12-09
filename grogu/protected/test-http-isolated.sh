@@ -108,20 +108,15 @@ node --input-type=module -e '
     isProtectedPersonalConnectionRead: "function",
     isProtectedPersonalConnectionReadAnswer: "function",
     ProtectedPersonalConnectionReadApprovalSchema: "object",
-    PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY: "string",
     ProtectedForegroundCalendarChoicesSchema: "object",
     isProtectedForegroundCalendarListInput: "function",
     ProtectedForegroundCalendarListApprovalSchema: "object",
-    PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY: "string",
-    PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY: "string",
     isProtectedForegroundGmailSearchInput: "function",
     isProtectedForegroundGmailSearchFrame: "function",
-    PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY: "string",
     PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS: "number",
     isProtectedForegroundRecentMessagesInput: "function",
     ProtectedForegroundRecentMessagesApprovalSchema: "object",
     isProtectedForegroundRecentMessagesResult: "function",
-    PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY: "string",
     PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT: "number",
     isProtectedForegroundMessagesConversationInput: "function",
     ProtectedForegroundMessagesConversationChoicesSchema: "object",
@@ -129,7 +124,6 @@ node --input-type=module -e '
     ProtectedForegroundMessagesConversationResultSchema: "object",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
-    PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY: "string",
     ProtectedOwnerAutomationInventoryResponseSchema: "object",
   };
   const missing = Object.entries(required)
@@ -138,10 +132,6 @@ node --input-type=module -e '
   if (missing.length) {
     console.error(`Stale protected HTTP test protocol artifact: ${missing.join(", ")}`);
     console.error("Run pnpm --dir packages/gateway-protocol build before this fixture.");
-    process.exitCode = 1;
-  }
-  if (protocol.PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY !== "foreground-calendar-list-v2") {
-    console.error("Build the v2 foreground Calendar protocol before running this fixture.");
     process.exitCode = 1;
   }
 '

@@ -1,7 +1,5 @@
 import type { ProtectedTurnProgressEvent } from "@openclaw/gateway-protocol/protected";
 
-export const turnProgressCapability = "turn-progress-v1";
-
 // Cached Sparky prompts usually answer within a few seconds; a longer silence is worth naming.
 const waitingAfterMs = 10_000;
 

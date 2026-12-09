@@ -52,14 +52,6 @@ export const protectedMeCapabilities = node({
   ),
 });
 
-export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY = "personal-connections-status-v1";
-export const PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY = "personal-connections-status-v2";
-export const PROTECTED_CHAT_TITLE_WORK_CAPABILITY = "chat-title-work-v1";
-/** Member-scoped `/push/*` routes; bodies reuse the `ProtectedAdminPush*` schemas. */
-export const PROTECTED_MEMBER_PUSH_CAPABILITY = "member-push-v1";
-/** `/push/status` and `/admin/push/status` report whether this device's endpoint is still held. */
-export const PROTECTED_PUSH_STATUS_CAPABILITY = "push-status-v1";
-
 const personalConnectionStatus = node({
   id,
   kind: Type.Union([Type.Literal("seaglass"), Type.Literal("calendar"), Type.Literal("gmail")]),

@@ -79,11 +79,6 @@ export * from "./protected-model-accounts.js";
 export * from "./protected-model-defaults.js";
 export * from "./protected-push.js";
 export {
-  PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
-  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
-  PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
-  PROTECTED_MEMBER_PUSH_CAPABILITY,
-  PROTECTED_PUSH_STATUS_CAPABILITY,
   ProtectedPersonalConnectionsStatusSchema,
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,

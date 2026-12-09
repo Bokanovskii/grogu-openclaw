@@ -6717,9 +6717,8 @@ Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the existing
 credential helper. Use `node scripts/alcove-owner-test.mjs --origin
 https://chat.bokanovski.com list`, `read CHAT_ID`, or `turn CHAT_ID --provider
 PROVIDER --model MODEL` (prompt on stdin, response stream on stdout). Add
-`--server-account` to use the owner's saved model account, or `--capabilities`
-to set the journey's normal Alcove capability headers, and `--owner-storage` to
-use the owner's own storage. Keep
+`--server-account` to use the owner's saved model account, and `--owner-storage`
+to use the owner's own storage. Keep
 chat output private. The listener logs a `protected-request` event tagged
 `testLane: "owner"` for each request authenticated this way, with `testProfile`
 `true` for the isolated profile and `false` for owner storage, a `protected-turn-started` event for each test-profile turn, and a

@@ -2,8 +2,6 @@ import { Type, type Static } from "typebox";
 import { id, node } from "./protected-fields.js";
 import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
 
-export const PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY = "activity-connector-failure-v1";
-
 /** The `file` tool actions, in the same words as `ProtectedFileActionSchema`. */
 export const ProtectedActivityFileActionSchema = Type.Union([
   Type.Literal("list"),

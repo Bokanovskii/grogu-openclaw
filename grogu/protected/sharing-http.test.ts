@@ -2065,6 +2065,7 @@ void test("protected conversations negotiate Main and recover one creation throu
   assert.equal((await invoke("owner", `/automations/start/${oldIntent.requestId}`)).status, 409);
   const recoveredIntent = await ok(
     await invoke("owner", "/automations/start", { method: "POST", body: intentOnly }),
+    201,
   );
   assert.equal(recoveredIntent.status, "saved-not-started");
   assert.equal(recoveredIntent.definition.contextAccess, "member");

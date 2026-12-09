@@ -3369,8 +3369,7 @@ export function createProtectedHttp(options: {
           : {}),
       };
     }
-    await timing.admissionStep("finalAccess", revalidate);
-    timing.at("turnGrantChecked");
+    context.assertCurrent();
     if (runs.has(id) || mutations.has(id)) {
       throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
     }
@@ -3480,7 +3479,7 @@ export function createProtectedHttp(options: {
             "This chat cannot start a request-scoped agent.",
           );
         }
-        await revalidate();
+        await timing.admissionStep("finalAccess", revalidate);
         profileAuthority.assertCurrent();
         timing.at("admissionGrantChecked");
         if (shutdown.signal.aborted || runs.has(id)) {

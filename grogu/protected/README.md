@@ -5943,9 +5943,10 @@ packaged skills, example prompts, and presentation hints can differ.
 Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
 `sessions_search`, `sessions_history`, and `sessions_send`. They reach only the
 signed-in member's own chats, the public web, and widgets in the current chat.
-Capability replies use the actual tools admitted for the current turn, including
-read-only personal connections where available. An offered connector tool does
-not by itself establish a working sign-in.
+Capability replies use the connections admitted for the current turn and the
+plugin skills that loaded successfully. Connection and skill metadata supply
+their names and whether they can read or take permitted actions. An offered
+connector tool does not by itself establish a working sign-in.
 Place and business recommendations link the name to a verified official or
 booking page when available.
 Native web tools attach up to 20 distinct sources to a completed reply when

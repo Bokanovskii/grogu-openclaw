@@ -65,6 +65,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   );
   assert.ok(factory);
   const binding: MainConnectorBindings = {
+    capabilities: [],
     names: [
       "calendar_list_events",
       "count_messages",
@@ -116,7 +117,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     ["gmail_search_threads", 2],
     ["recent_messages", 0],
   ] as const) {
-    const tool = tools.find((entry) => entry.name === name);
+    const tool: (typeof tools)[number] | undefined = tools.find((entry) => entry.name === name);
     assert.ok(tool);
     assert.deepEqual((await tool.execute("fixture-page", {})).details, { returnedCount });
   }

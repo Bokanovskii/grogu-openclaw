@@ -1,6 +1,7 @@
 ---
 name: Travel dashboard
 description: Plan a trip step by step and save it as an HTML travel dashboard.
+access: act
 ---
 
 # Travel planning

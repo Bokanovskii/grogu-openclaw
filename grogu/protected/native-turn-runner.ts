@@ -374,7 +374,7 @@ export function createNativeProtectedTurns(options: {
                     scriptSession,
                     systemPrompt: `${systemPrompt}\n\n${turnCapabilityGuidance(
                       tools.map(({ name }) => name),
-                      turn.seatsAeroEligible === true,
+                      mainConnectors?.capabilities,
                     )}`,
                     tools,
                     sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,

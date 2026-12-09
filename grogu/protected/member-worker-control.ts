@@ -208,18 +208,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
   let activeWarm = 0;
   let released = Promise.withResolvers<void>();
   async function supports(
-    op:
-      | "readiness.networkless"
-      | "readiness.orchestration"
-      | "readiness.owner"
-      | "readiness.ownerScripts"
-      | "readiness.ownerSkills"
-      | "readiness.ownerScheduled"
-      | "readiness.ownerResearch"
-      | "readiness.ownerMemberContext"
-      | "readiness.ownerDocuments"
-      | "readiness.ownerWeb"
-      | "readiness.ownerFetch",
+    op: "readiness.networkless" | "readiness.orchestration",
     assertCurrent: () => void,
     signal: AbortSignal,
   ) {
@@ -242,24 +231,6 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
       supports("readiness.networkless", assertCurrent, signal),
     supportsOrchestrationProof: (assertCurrent, signal) =>
       supports("readiness.orchestration", assertCurrent, signal),
-    supportsOwnerCopilot: (assertCurrent, signal) =>
-      supports("readiness.owner", assertCurrent, signal),
-    supportsOwnerScripts: (assertCurrent, signal) =>
-      supports("readiness.ownerScripts", assertCurrent, signal),
-    supportsOwnerSkills: (assertCurrent, signal) =>
-      supports("readiness.ownerSkills", assertCurrent, signal),
-    supportsOwnerScheduled: (assertCurrent, signal) =>
-      supports("readiness.ownerScheduled", assertCurrent, signal),
-    supportsOwnerResearch: (assertCurrent, signal) =>
-      supports("readiness.ownerResearch", assertCurrent, signal),
-    supportsOwnerMemberContext: (assertCurrent, signal) =>
-      supports("readiness.ownerMemberContext", assertCurrent, signal),
-    supportsOwnerDocuments: (assertCurrent, signal) =>
-      supports("readiness.ownerDocuments", assertCurrent, signal),
-    supportsOwnerWeb: (assertCurrent, signal) =>
-      supports("readiness.ownerWeb", assertCurrent, signal),
-    supportsOwnerFetch: (assertCurrent, signal) =>
-      supports("readiness.ownerFetch", assertCurrent, signal),
     async exchange(request, assertCurrent, signal, onDispatch, context) {
       const healthProbe = context && "healthProbe" in context;
       const warmLease = context && "id" in context ? context : undefined;

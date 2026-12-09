@@ -61,7 +61,7 @@ do {
 
 do {
   let identity = "11111111-1111-4111-8111-111111111111"
-  for op in ["readiness", "workspace.open", "readiness.owner"] {
+  for op in ["readiness", "workspace.open", "readiness.native"] {
     var object = ["version": workerVersion, "requestId": identity, "op": op]
     if op == "workspace.open" {
       object["workspaceId"] = identity
@@ -800,32 +800,6 @@ for language in ["bash", "python", "node", "browser"] {
       "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
     ]))
 }
-let continueInference: [String: Any] = [
-  "version": workerVersion, "op": "owner.inference", "requestId": requestID,
-  "workspaceId": workspaceID, "jobId": jobID, "action": ["phase": "continue"],
-]
-let continued = try ControlRequest(json(continueInference))
-try continued.validateResponse(
-  json([
-    "version": workerVersion, "op": "owner.inference", "requestId": requestID,
-    "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
-  ]))
-expectRefusal {
-  var invalid = continueInference
-  invalid["action"] = ["phase": "continue", "limit": 256]
-  _ = try ControlRequest(json(invalid))
-}
-let pairedOpen: [String: Any] = [
-  "version": workerVersion, "op": "workspace.open", "requestId": requestID,
-  "workspaceId": workspaceID, "memberKey": requestID, "parentWorkspaceId": jobID,
-]
-let paired = try ControlRequest(json(pairedOpen))
-precondition(paired.requiresOwnerAdmission)
-expectRefusal {
-  var invalid = pairedOpen
-  invalid["parentWorkspaceId"] = workspaceID
-  _ = try ControlRequest(json(invalid))
-}
 let localProbe = try ControlRequest(
   json(["version": workerVersion, "op": "readiness.networkless", "requestId": requestID]))
 try localProbe.validateResponse(
@@ -833,25 +807,6 @@ try localProbe.validateResponse(
     "version": workerVersion, "op": "readiness.networkless", "requestId": requestID, "ready": true,
   ]))
 try localProbe.validateResponse(localProbe.notReady())
-let skillsProbe = try ControlRequest(
-  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID]))
-precondition(skillsProbe.isOptionalReadiness)
-try skillsProbe.validateResponse(
-  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID,
-    "ready": true]))
-try skillsProbe.validateResponse(skillsProbe.notReady())
-let ownerStart: [String: Any] = [
-  "version": workerVersion, "op": "owner.start", "requestId": requestID,
-  "workspaceId": workspaceID, "jobId": jobID, "model": "fixture", "prompt": "Hello",
-  "skillsRead": true,
-]
-let skillStart = try ControlRequest(json(ownerStart))
-precondition(skillStart.requiresOwnerAdmission)
-expectRefusal {
-  var invalid = ownerStart
-  invalid["skillsRead"] = false
-  _ = try ControlRequest(json(invalid))
-}
 for hasPartialHeader in [false, true] {
   var pair: [Int32] = [0, 0]
   precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)

@@ -38,7 +38,6 @@ RELAY_FILES = (
     "member_worker_relay_engine.py", "member_worker_relay_network.py",
     "member_worker_relay_ipc.py", "member_worker_relay_proof.py",
 )
-OWNER_RELAY_FILES = RELAY_FILES + ("member_worker_owner_inference.py",)
 RELAY_SOURCE_BUDGET = 512 * 1024
 
 
@@ -57,8 +56,7 @@ def service_limits():
 
 
 def production_relay_pins(sources, *, copilot_control_proof=False, owner_image=None):
-    files = OWNER_RELAY_FILES if owner_image is not None else RELAY_FILES
-    if not isinstance(sources, dict) or set(sources) != set(files):
+    if not isinstance(sources, dict) or set(sources) != set(RELAY_FILES):
         raise ValueError("Production composition needs its exact admitted relay closure.")
     try:
         tree = ast.parse(sources["member_worker_relay.py"])
@@ -213,8 +211,8 @@ def extract_root(archive_path, destination, limit=DISK_BYTES):
             copy_bounded(source, output, limit)
 
 
-def relay_seed_files(sources, revision, *, owner_copilot=False):
-    expected = set(OWNER_RELAY_FILES if owner_copilot else RELAY_FILES)
+def relay_seed_files(sources, revision):
+    expected = set(RELAY_FILES)
     if (not isinstance(sources, dict) or set(sources) != expected
             or not isinstance(revision, str) or len(revision) != 40
             or any(c not in "0123456789abcdef" for c in revision)):
@@ -267,7 +265,7 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
                                              owner_image=owner_image)
                 if copilot_control_proof or owner_image is not None:
                     source = f"SERVICE_PROOF_PINS = {pins!r}\n" + source
-            control += relay_seed_files(relay_sources, relay_revision, owner_copilot=owner_image is not None)
+            control += relay_seed_files(relay_sources, relay_revision)
             pins = {name: hashlib.sha256(text.encode()).hexdigest()
                     for name, text in relay_sources.items()}
             pins["member_worker_resources.py"] = hashlib.sha256(resources).hexdigest()

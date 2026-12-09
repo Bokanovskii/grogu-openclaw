@@ -6,7 +6,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-from contextlib import nullcontext
 import socket
 import socketserver
 import struct
@@ -22,8 +21,8 @@ from unittest.mock import MagicMock, mock_open, patch
 
 HERE = Path(__file__).parent
 for name in ("member_worker_resources", "member_worker_relay_network",
-             "member_worker_relay_protocol", "member_worker_relay_files",
-             "member_worker_owner_inference", "member_worker_relay_engine", "member_worker_relay"):
+             "member_worker_relay_protocol", "member_worker_relay_files", "member_worker_relay_ipc",
+             "member_worker_relay_engine", "member_worker_relay"):
     spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
@@ -534,7 +533,7 @@ class FramingTest(unittest.TestCase):
             memory_max = group / "memory.max"
             for op, memory, expected in (
                 ("native.start", None, "fixed"),
-                ("owner.start", policy, "fixed"),
+                ("workspace.executeLocal", policy, "fixed"),
                 ("native.start", policy, "elastic"),
             ):
                 with self.subTest(op=op, expected=expected):
@@ -615,7 +614,7 @@ class FramingTest(unittest.TestCase):
 
     def test_warm_job_survives_other_work_and_requires_readiness_and_exact_claim(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
-        relay = relay_module.Relay(engine, owner_turn=True,
+        relay = relay_module.Relay(engine,
                                    memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
         workspace = SimpleNamespace(
             identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None, closing=False,
@@ -640,11 +639,8 @@ class FramingTest(unittest.TestCase):
                                                    memberKey=REQUEST_ID))["opened"])
             self.assertFalse(workspace.closing)
             self.assertTrue(relay.dispatch(request(
-                "owner.start", workspaceId=TRANSFER_ID, jobId=REQUEST_ID,
-                model="fixture", prompt="Test", scriptTools=[
-                    {"name": name, "description": "", "parameters": {}}
-                    for name in ("temporary_file_write", "script_execute")
-                ],
+                "workspace.executeLocal", workspaceId=TRANSFER_ID, jobId=REQUEST_ID,
+                language="python", path="check.py",
             ))["accepted"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertEqual(relay.dispatch({**start, "sdkCache": TRANSFER_ID})["error"], "not-ready")
@@ -792,7 +788,7 @@ class FramingTest(unittest.TestCase):
     def test_resident_native_job_requires_claim_and_yields_only_while_idle(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
         policy = SimpleNamespace(admit=MagicMock(return_value=True))
-        relay = relay_module.Relay(engine, owner_turn=True, memory_admission=policy,
+        relay = relay_module.Relay(engine, memory_admission=policy,
                                    sdk_idle=MagicMock())
         workspace = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None,
                                     closing=False, settled=False, file_busy=False, used_jobs=set())
@@ -833,23 +829,20 @@ class FramingTest(unittest.TestCase):
         self.assertFalse(relay.dispatch({**claim, "jobId": TRANSFER_ID})["claimed"])
         self.assertEqual(exchange(turn)["error"], "not-ready")
 
-        owner_workspace = SimpleNamespace(
+        script_workspace = SimpleNamespace(
             identity=REQUEST_ID, member_key=REQUEST_ID, job=None, closing=False,
             settled=False, file_busy=False, used_jobs=set(),
         )
-        with patch.object(relay_module, "Workspace", return_value=owner_workspace), \
+        with patch.object(relay_module, "Workspace", return_value=script_workspace), \
                 patch.object(threading.Thread, "start"):
             self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=REQUEST_ID,
                                                    memberKey=REQUEST_ID))["opened"])
             self.assertTrue(relay.dispatch(request(
-                "owner.start", workspaceId=REQUEST_ID, jobId=REQUEST_ID,
-                model="fixture", prompt="Test", scriptTools=[
-                    {"name": name, "description": "", "parameters": {}}
-                    for name in ("temporary_file_write", "script_execute")
-                ],
+                "workspace.executeLocal", workspaceId=REQUEST_ID, jobId=REQUEST_ID,
+                language="python", path="check.py",
             ))["accepted"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
-        owner_workspace.job.settled = True
+        script_workspace.job.settled = True
         self.assertTrue(relay.dispatch(claim)["claimed"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])
@@ -1212,56 +1205,6 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request(exchange(invalid))
 
-    def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
-        definition = {"name": "notification_decision", "description": "Record intent.",
-                      "parameters": {"type": "object"}}
-        start = request("owner.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
-                        model="fixture-model", prompt="Make a decision.",
-                        automationTools=[definition])
-        self.assertEqual(protocol.validate_request(start), start)
-        for definitions in (
-            [{**definition, "name": "sessions_spawn"}],
-            [definition, definition],
-            [{**definition, "credential": "not a tool definition"}],
-        ):
-            with self.assertRaises(protocol.Refused):
-                protocol.validate_request({**start, "automationTools": definitions})
-        research = {**start, "automationTools": [{**definition, "name": "research_topics"}]}
-        self.assertEqual(protocol.validate_request(research), research)
-        member = {**start, "automationTools": [
-            {**definition, "name": name}
-            for name in ("notification_decision", "next_check", "automation_complete", "automation_state",
-                         "sessions_send", "member_context")
-        ]}
-        self.assertEqual(protocol.validate_request(member), member)
-        document = {**start, "automationTools": [{**definition, "name": "attachment_read"}]}
-        self.assertEqual(protocol.validate_request(document), document)
-        web = {**member, "automationTools": member["automationTools"] + [
-            {**definition, "name": name}
-            for name in ("web_fetch", "browser_open", "browser_snapshot", "browser_follow_link",
-                         "browser_back")
-        ]}
-        self.assertEqual(protocol.validate_request(web), web)
-        connectors = {**web, "automationTools": web["automationTools"] + [
-            {**definition, "name": name}
-            for name in ("gmail_search_threads", "gmail_read_thread", "recent_messages", "count_messages",
-                         "search_messages")
-        ]}
-        self.assertEqual(protocol.validate_request(connectors), connectors)
-        every = {**connectors, "automationTools": connectors["automationTools"] + [
-            {**definition, "name": name} for name in ("research_topics", "attachment_read")
-        ]}
-        self.assertEqual(len(every["automationTools"]), 18)
-        self.assertEqual(protocol.validate_request(every), every)
-        for op in ("readiness.ownerScheduled", "readiness.ownerResearch",
-                   "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-                   "readiness.ownerFetch"):
-            readiness = request(op)
-            for available in (True, False):
-                relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)
-                self.assertEqual(relay.dispatch(readiness),
-                                 {**readiness, **({"ready": True} if available else {"error": "not-ready"})})
-
     def test_native_readiness_requires_the_admitted_job_network(self):
         probe = request("readiness.native")
         for network, available in ((None, True), ("grogu-native-jobs", False),
@@ -1274,18 +1217,14 @@ class FramingTest(unittest.TestCase):
     def test_same_member_inference_can_fill_both_worker_slots_beside_one_ordinary_script(self):
         for first, second, accepted in (
             ("native.start", "native.start", True),
-            ("owner.start", "native.start", True),
-            ("native.start", "owner.start", True),
-            ("native.start", "owner-script", False),
-            ("owner-script", "native.start", False),
+            ("native.start", "workspace.executeLocal", False),
+            ("workspace.executeLocal", "native.start", False),
             ("native.start", "workspace.execute", True),
-            ("owner.start", "workspace.execute", True),
-            ("owner-script", "workspace.execute", False),
             ("workspace.execute", "native.start", False),
         ):
             with self.subTest(first=first, second=second):
                 relay = relay_module.Relay(SimpleNamespace(
-                    available=True, native_network="grogu-native-jobs"), owner_turn=True)
+                    available=True, native_network="grogu-native-jobs"))
 
                 def workspace(identity, member_key):
                     return SimpleNamespace(identity=identity, member_key=member_key, job=None,
@@ -1297,15 +1236,7 @@ class FramingTest(unittest.TestCase):
                     )
 
                 def start(op, identity):
-                    if op in ("owner.start", "owner-script"):
-                        fields = {"model": "fixture", "prompt": "Test"}
-                        if op == "owner-script":
-                            fields["scriptTools"] = [
-                                {"name": name, "description": "", "parameters": {}}
-                                for name in ("temporary_file_write", "script_execute")
-                            ]
-                        return request("owner.start", workspaceId=identity, jobId=REQUEST_ID, **fields)
-                    if op == "workspace.execute":
+                    if op in ("workspace.execute", "workspace.executeLocal"):
                         return request(op, workspaceId=identity, jobId=REQUEST_ID,
                                        language="python", path="check.py")
                     return request(op, workspaceId=identity, jobId=REQUEST_ID)
@@ -1326,46 +1257,6 @@ class FramingTest(unittest.TestCase):
                     self.assertEqual(relay.dispatch(request(
                         "workspace.open", workspaceId=REQUEST_ID, memberKey=TRANSFER_ID,
                     ))["error"], "capacity")
-
-    def test_paired_script_requires_live_same_member_owner_and_has_no_network(self):
-        cancel = threading.Event()
-        parent_job = SimpleNamespace(
-            owner_turn=True, cancel=cancel, status=lambda: {"settled": False},
-            request_cancel=cancel.set, request={},
-        )
-        parent = SimpleNamespace(
-            identity=WORKSPACE_ID, member_key=REQUEST_ID, closing=False, job=parent_job,
-        )
-        relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=True)
-        relay.workspaces[WORKSPACE_ID] = parent
-        child = SimpleNamespace(
-            identity=TRANSFER_ID, member_key=REQUEST_ID, closing=False, job=None,
-            used_jobs=set(), file_busy=False,
-        )
-        opening = request("workspace.open", workspaceId=TRANSFER_ID,
-                          memberKey=REQUEST_ID, parentWorkspaceId=WORKSPACE_ID)
-        execute = request("workspace.executeLocal", workspaceId=TRANSFER_ID,
-                          jobId=REQUEST_ID, language="python", path="check.py")
-        with patch.object(relay_module, "Workspace", return_value=child), \
-                patch.object(relay_module, "Job") as new_job:
-            self.assertEqual(relay.dispatch(opening)["error"], "not-ready")
-            parent_job.request["scriptTools"] = True
-            self.assertEqual(relay.dispatch({**opening, "memberKey": TRANSFER_ID})["error"], "not-ready")
-            self.assertTrue(relay.dispatch(opening)["opened"])
-            self.assertEqual(relay.dispatch({**opening, "workspaceId": REQUEST_ID})["error"], "capacity")
-            self.assertEqual(relay.dispatch({**execute, "op": "workspace.execute"})["error"], "not-ready")
-            self.assertTrue(relay.dispatch(execute)["accepted"])
-            self.assertTrue(new_job.call_args.kwargs["networkless"])
-        parent.settled = False
-        with patch.object(relay_module.threading, "Thread"):
-            closure = relay.dispatch(request("workspace.close", workspaceId=WORKSPACE_ID))
-            self.assertEqual((closure["closing"], closure["settled"]), (True, False))
-            self.assertTrue(cancel.is_set())
-            self.assertTrue(child.closing)
-            child.job.request_cancel.assert_called_once()
-            write = request("workspace.write", workspaceId=TRANSFER_ID, path="check.py",
-                            transferId=REQUEST_ID, offset=0, totalBytes=0, sha256="a" * 64, data="")
-            self.assertEqual(relay.dispatch(write)["error"], "not-ready")
 
     def test_boot_failure_is_bound_terminal_and_startup_only(self):
         request = {"version": protocol.BOOT_VERSION, "op": "ready",
@@ -1425,115 +1316,6 @@ class FramingTest(unittest.TestCase):
                     {"memory": {**sample, "budgetReady": 1}}):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_boot_response(budget, {**ack, **bad})
-
-    def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
-        adapter = sys.modules["member_worker_owner_inference"]
-        writing = threading.Event()
-        release_write = threading.Event()
-        waiting = threading.Event()
-        results = []
-        write = socketserver._SocketWriter.write
-
-        def block_first_chunk(writer, data):
-            if data == b"first chunk":
-                writing.set()
-                if not release_write.wait(2):
-                    raise TimeoutError("test did not release first chunk")
-            return write(writer, data)
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(os.path.relpath(directory)) / "inference" / "sock"
-            with patch.object(adapter.os, "chown"), \
-                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
-                    patch.object(socket.socket, "getsockopt",
-                                 return_value=struct.pack("3i", 1, 10001, 10001)), \
-                    patch.object(socketserver._SocketWriter, "write", block_first_chunk):
-                server = adapter.OwnerInference(path)
-                pending = None
-                try:
-                    with socket.socket(socket.AF_UNIX) as client:
-                        client.settimeout(3)
-                        client.connect(str(path))
-                        client.sendall(
-                            b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1\r\n\r\n1"
-                        )
-                        self.assertEqual(server.exchange({"phase": "poll"})["data"], "MQ==")
-                        server.exchange({"phase": "status", "status": 200})
-                        server.exchange({"phase": "data", "data": "Zmlyc3QgY2h1bms="})
-                        self.assertTrue(writing.wait(2))
-                        wait_for = server.wait_for
-
-                        def observe_wait(predicate, maximum=None):
-                            if threading.current_thread() is pending:
-                                waiting.set()
-                            return wait_for(predicate, maximum)
-
-                        def write_late_data():
-                            try:
-                                results.append(server.exchange({"phase": "data", "data": "bGF0ZQ=="}))
-                            except protocol.Refused as error:
-                                results.append(str(error))
-
-                        pending = threading.Thread(target=write_late_data)
-                        with patch.object(server, "wait_for", observe_wait):
-                            pending.start()
-                            self.assertTrue(waiting.wait(2))
-                            server.exchange({"phase": "continue"})
-                            release_write.set()
-                            pending.join(2)
-                        self.assertFalse(pending.is_alive())
-                        self.assertEqual(results, ["conflict"])
-                        with client.makefile("rb") as response:
-                            self.assertTrue(response.read().endswith(b"\r\n\r\nfirst chunk"))
-                finally:
-                    release_write.set()
-                    if pending is not None:
-                        pending.join(2)
-                    server.settle()
-
-    def test_owner_inference_rearms_only_when_the_host_explicitly_continues(self):
-        for tool, limit in ((None, 7), ("notification_decision", 8), ("research_topics", 16)):
-            with self.subTest(tool=tool):
-                self.check_owner_inference_continuations(tool, limit)
-
-    def check_owner_inference_continuations(self, tool, limit):
-        adapter = sys.modules["member_worker_owner_inference"]
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(os.path.relpath(directory)) / "inference" / "sock"
-            with patch.object(adapter.os, "chown"), \
-                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
-                    patch.object(socket.socket, "getsockopt",
-                                 return_value=struct.pack("3i", 1, 10001, 10001)):
-                server = adapter.OwnerInference(
-                    path, automation_tools=[{"name": tool}] if tool else (),
-                )
-                try:
-                    for index in range(limit + 1):
-                        body = f"request {index}".encode()
-                        with socket.socket(socket.AF_UNIX) as client:
-                            client.settimeout(2)
-                            client.connect(str(path))
-                            client.sendall(
-                                b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: "
-                                + str(len(body)).encode() + b"\r\n\r\n" + body)
-                            self.assertEqual(server.exchange({"phase": "poll"}), {
-                                "data": base64.b64encode(body).decode(), "offset": 0,
-                                "totalBytes": len(body),
-                            })
-                            server.exchange({"phase": "status", "status": 200})
-                            server.exchange({"phase": "data", "data": "b2s="})
-                            if index < limit:
-                                server.exchange({"phase": "continue"})
-                            else:
-                                with self.assertRaisesRegex(protocol.Refused, "conflict"):
-                                    server.exchange({"phase": "continue"})
-                                server.exchange({"phase": "finish"})
-                            with client.makefile("rb") as response:
-                                self.assertTrue(response.read().endswith(b"\r\n\r\nok"))
-                    with self.assertRaisesRegex(protocol.Refused, "conflict"):
-                        server.exchange({"phase": "poll"})
-                finally:
-                    server.settle()
 
     def test_actual_fragmented_socket_frame_and_unknown_fields(self):
         left, right = socket.socketpair()
@@ -1613,30 +1395,6 @@ class FramingTest(unittest.TestCase):
                                     capture_output=True, text=True, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Private member relay unavailable", result.stderr)
-
-    def test_owner_frames_refuse_oversized_input_and_unbound_actions(self):
-        start = request("owner.start", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
-                        model="sparky/example", prompt="Hello")
-        for value in (start, {**start, "prompt": "\u00e9" * 100},
-                      {**start, "webSearch": True, "skillsRead": True}):
-            self.assertEqual(protocol.validate_request(value), value)
-        self.assertEqual(json.loads(protocol.owner_input({**start, "webSearch": True, "skillsRead": True})),
-                         {"model": "sparky/example", "prompt": "Hello", "webSearch": True, "skillsRead": True})
-        for changes in ({"prompt": "\ud800"}, {"prompt": "\\" * 16384},
-                        {"model": "https://example.test"}, {"credential": "not-admitted"},
-                        {"webSearch": False}, {"webSearch": 1},
-                        {"skillsRead": False}, {"skillsRead": 1}):
-            with self.subTest(fields=list(changes)), self.assertRaises(protocol.Refused):
-                protocol.validate_request({**start, **changes})
-        exchange = request("owner.inference", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
-                           action={"phase": "poll"})
-        self.assertEqual(protocol.validate_request(exchange), exchange)
-        continuation = {**exchange, "action": {"phase": "continue"}}
-        self.assertEqual(protocol.validate_request(continuation), continuation)
-        for action in ({"phase": "poll", "offset": 1}, {"phase": "status", "status": 201},
-                       {"phase": "data", "data": ""}):
-            with self.subTest(action=action), self.assertRaises(protocol.Refused):
-                protocol.validate_request({**exchange, "action": action})
 
     def test_network_hook_refuses_direction_credit_chunk_and_queue_violations(self):
         network = sys.modules["member_worker_relay_network"]
@@ -1736,21 +1494,11 @@ class FramingTest(unittest.TestCase):
             with self.subTest(cancel=cancel, state=state):
                 self.exercise_local_execution(cancel, copilot=True, state=state)
 
-    def test_owner_execution_outlives_startup_budget_and_releases_scratch_before_drain(self):
-        for exit_code in (0, 137):
-            with self.subTest(exit_code=exit_code):
-                self.exercise_local_execution(False, owner=True, exit_code=exit_code)
-
-    def test_owner_execution_settles_when_the_guest_makes_no_progress(self):
-        self.exercise_local_execution(False, owner=True, state="stalled")
-
-    def exercise_local_execution(self, cancel, copilot=False, state="exited", owner=False, exit_code=0):
+    def exercise_local_execution(self, cancel, copilot=False, state="exited"):
         engine_module = sys.modules["member_worker_relay_engine"]
         resources = sys.modules["member_worker_resources"]
         create_entered, release_create = threading.Event(), threading.Event()
-        owner_launched, finish_owner = threading.Event(), threading.Event()
-        now = [100.0]
-        clock = SimpleNamespace(monotonic=lambda: now[0], time=lambda: 1000 + now[0])
+        clock = SimpleNamespace(monotonic=lambda: 100.0, time=lambda: 1100.0)
         with tempfile.TemporaryDirectory() as directory:
             group = Path(directory) / ("grogu-relay-" + WORKSPACE_ID)
             staging = group / "staging"
@@ -1763,22 +1511,20 @@ class FramingTest(unittest.TestCase):
                 mount=Path(directory) / "relay/mounts" / WORKSPACE_ID,
                 worker=worker,
             )
-            if owner or copilot:
+            if copilot:
                 workspace = object.__new__(engine_module.Workspace)
                 workspace.__dict__.update(
                     fields, lock=threading.RLock(), scratch_released=False,
                     image_path=Path(directory) / "scratch.img", loop="/dev/loop0",
                 )
                 workspace.image_path.touch()
-                if owner:
-                    (Path(directory) / "channels").mkdir()
             else:
                 workspace = SimpleNamespace(**fields)
                 workspace.close = lambda: setattr(workspace, "settled", True)
             (workspace.mount / "stage").mkdir(parents=True)
             relay = relay_module.Relay(
                 SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture")),
-                copilot_proof=copilot, owner_turn=owner)
+                copilot_proof=copilot)
             relay.workspaces[WORKSPACE_ID] = workspace
             self.assertTrue(relay.dispatch(request("readiness.networkless"))["ready"])
             job = {"workspaceId": WORKSPACE_ID, "jobId": TRANSFER_ID}
@@ -1788,9 +1534,6 @@ class FramingTest(unittest.TestCase):
             self.assertIsNone(workspace.job)
             begin = request("orchestration.start", **job) if copilot else request(
                 "workspace.executeLocal", **job, language="python", path="test.py")
-            turn = {"model": "sparky/example", "prompt": "Owner prompt"}
-            if owner:
-                begin = request("owner.start", **job, **turn)
             exchange_turn = request("orchestration.exchange", **job, afterSequence=0)
             if copilot:
                 self.assertEqual(relay_module.Relay(relay.engine).dispatch(begin)["error"],
@@ -1807,7 +1550,7 @@ class FramingTest(unittest.TestCase):
                     if not release_create.wait(timeout=2):
                         raise OSError("Fixture did not release create")
                 if "inspect" in args:
-                    return json.dumps({"ExitCode": exit_code, "Status": state, "Error": ""}).encode()
+                    return json.dumps({"ExitCode": 0, "Status": state, "Error": ""}).encode()
                 if args[0] == "umount":
                     (workspace.mount / "stage").rmdir()
                 return b""
@@ -1816,30 +1559,18 @@ class FramingTest(unittest.TestCase):
                 if copilot:
                     with (workspace.mount / "stage/copilot-events").open("wb") as stream:
                         stream.write(b'{"text":"Worker "}\n{"text":"complete."}\n')
-                if owner:
-                    owner_launched.set()
-                    if not finish_owner.wait(timeout=2):
-                        raise OSError("Fixture did not release owner container")
                 return process
 
             create_args = []
-            output = b"" if state == "stalled" else b"local fixture\n"
+            output = b"local fixture\n"
             read_fd, write_fd = os.pipe()
             with os.fdopen(read_fd, "rb") as stdout, os.fdopen(write_fd, "wb") as writer:
-                if state != "stalled":
-                    writer.write(output)
-                    writer.close()
+                writer.write(output)
+                writer.close()
                 process = SimpleNamespace(stdout=stdout, poll=lambda: 0, wait=lambda timeout: 0)
-                adapter = sys.modules["member_worker_owner_inference"]
-                inference_fixture = patch.object(adapter, "time", clock) if owner else nullcontext()
                 with patch.object(resources, "GUEST_ROOT", Path(directory)), \
                     patch.multiple(engine_module, UID=os.getuid(), GID=os.getgid(),
                                    ROOT=Path(os.path.relpath(directory)), time=clock), \
-                    inference_fixture, \
-                    patch.object(adapter.os, "chown"), \
-                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
-                    patch.object(socket.socket, "getsockopt",
-                                 return_value=struct.pack("3i", 1, 10001, 10001)), \
                     patch.object(engine_module, "wait_empty"), \
                     patch.object(engine_module, "JobNetwork") as channel, \
                     patch.object(engine_module, "command", side_effect=docker_command) as command, \
@@ -1862,63 +1593,20 @@ class FramingTest(unittest.TestCase):
                         self.assertIn("--user=10001:10001", create_args[0])
                         self.assertIn(f"type=bind,source={workspace.mount}/work,target=/work",
                                       create_args[0])
-                        self.assertEqual(create_args[0].count("--mount"), 3 if owner else 2 if copilot else 1)
-                        if owner:
-                            staged = workspace.mount / "stage" / "owner-input"
-                            self.assertEqual(json.loads(staged.read_bytes()), turn)
-                            self.assertIn(f"type=bind,src={staged},dst=/run/grogu-copilot-input,readonly",
-                                          create_args[0])
-                            self.assertEqual(create_args[0][-1], "/opt/member-runtime/copilot-owner-turn.mjs")
-                            worker.call.assert_not_called()
-                        elif copilot:
+                        self.assertEqual(create_args[0].count("--mount"), 2 if copilot else 1)
+                        if copilot:
                             self.assertEqual(create_args[0][-1], "/opt/member-runtime/copilot-control-proof.mjs")
                             worker.call.assert_not_called()
                         else:
                             worker.call.assert_called_once_with({"op": "script-check", "path": "test.py"})
                         if cancel:
                             relay.dispatch(request("workspace.cancel", **job))
-                        if owner:
-                            release_create.set()
-                            self.assertTrue(owner_launched.wait(timeout=2))
-                            path = workspace.job.inference.path
-                            with socket.socket(socket.AF_UNIX) as guest:
-                                guest.settimeout(2)
-                                guest.connect(str(path))
-                                guest.sendall(
-                                    b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1\r\n\r\n1"
-                                )
-
-                                def infer(phase, **fields):
-                                    return relay.dispatch(request(
-                                        "owner.inference", **job, action={"phase": phase, **fields}
-                                    ))
-
-                                self.assertEqual(infer("poll").get("data"), "MQ==")
-                                if state == "stalled":
-                                    now[0] += protocol.IDLE_SECONDS
-                                    self.assertEqual(infer("status", status=200)["error"], "not-ready")
-                                else:
-                                    now[0] += resources.EXECUTION_SECONDS + 1
-                                    self.assertTrue(infer("status", status=200).get("accepted"))
-                                    with guest.makefile("rb") as response:
-                                        for line in response:
-                                            if line == b"\r\n":
-                                                break
-                                        else:
-                                            self.fail("The active guest did not receive response headers.")
-                                        now[0] += protocol.IDLE_SECONDS - resources.EXECUTION_SECONDS
-                                        self.assertTrue(infer("data", data="b2s=").get("accepted"))
-                                        self.assertTrue(infer("finish").get("accepted"))
-                                        self.assertEqual(response.read(), b"ok")
                     finally:
                         release_create.set()
-                        finish_owner.set()
                         if workspace.job is not None:
                             workspace.job.thread.join(timeout=2)
                     self.assertFalse(workspace.job.thread.is_alive())
-                    if owner:
-                        self.assertFalse(staged.exists())
-                    if owner or copilot:
+                    if copilot:
                         self.assertFalse(workspace.image_path.exists())
                         self.assertFalse(workspace.mount.exists())
                         self.assertFalse(workspace.group.exists())
@@ -1926,7 +1614,7 @@ class FramingTest(unittest.TestCase):
                     self.assertTrue(status["executionSettled"])
                     expected = "cancelled" if cancel else "failed" if state != "exited" else "exited"
                     self.assertEqual(status["state"], expected)
-                    self.assertEqual(status["exitCode"], None if cancel or state != "exited" else exit_code)
+                    self.assertEqual(status["exitCode"], None if cancel or state != "exited" else 0)
                     self.assertEqual(relay.dispatch(exchange)["error"], "not-ready")
                     self.assertTrue(any("rm" in call.args[0] for call in command.call_args_list))
                     if cancel:

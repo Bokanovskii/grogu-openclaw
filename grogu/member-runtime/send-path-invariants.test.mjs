@@ -458,6 +458,10 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
       const deferred = new Set(
         registered.filter(({ defer }) => defer !== "never").map(({ name }) => name),
       );
+      assert.ok(
+        !registered.some(({ name }) => name === "web_fetch"),
+        `${kind}: a custom tool shadows the SDK's built-in web_fetch`,
+      );
       for (const name of [...baseHostTools, ...(automation ?? [])]) {
         assert.ok(!deferred.has(name), `${kind}: base tool ${name} is deferred`);
       }

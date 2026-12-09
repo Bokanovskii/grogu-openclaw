@@ -1324,20 +1324,13 @@ request. The host does not include those reads in the starting prompt.
 History excludes private chats, side chats, authoring chats, and other
 automations' run chats.
 
-With `ownerCopilotScheduled` enabled and matching worker media installed,
-the owner's managed Research can use the same SDK runner with a compatible
-Copilot model. The scheduler picks the lane and grants access only to that
-lane's topics. The member lane also gets the bounded, read-only context tool
-described above and needs worker media that supports host web fetch. The SDK receives pacing and
-notification tools and can make at most eight tool calls. A finding can be
-staged for Main or an exact linked chat using the topic's current delivery context. The host
-still checks, commits, and delivers it. This does not add connector access.
+Managed Research runs as a member automation. It uses the shared SDK runner
+with its current topic, pacing, and notification tools. A finding can be
+staged for Main or an exact linked chat using the topic's current delivery
+context. The host checks, commits, and delivers the result.
 
-Eligible owner Copilot turns can use `web_fetch` where their agent already allows
-it, but only on worker media that supports the host tool overriding the SDK's
-built-in fetch. The host reads public pages with no saved credentials, private
-network access, fetch provider fallback, or file writes. Earlier worker media
-can still offer the fresh browser without fetch.
+Chats, Main, side chats, and automation runs use the native SDK session builder
+and its built-in `web_fetch`. The host does not register a replacement tool.
 If the runtime enables fresh browsing and admits the turn, the host also offers
 `browser_open`, `browser_snapshot`, `browser_follow_link`, and `browser_back`.
 These tools use the existing read-only browser. The browser does not share logins
@@ -1366,10 +1359,8 @@ On Grogubot, read the daily totals with
 If the output says `truncated: true`, the totals cover only the last 4 MiB of
 the current log and can omit earlier batches.
 
-The owner SDK broker can carry the host's bounded Messages and Gmail read tools
-on matching worker media. No live route binds these tools to the SDK yet. The
-adapter accepts only reads granted by the host and does not change public web
-tool availability. Calendar stays on its existing route.
+The native runner binds personal connectors only when the current member and
+turn have access. Connector availability does not change the public web tools.
 
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.

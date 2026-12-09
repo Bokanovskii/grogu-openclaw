@@ -74,8 +74,8 @@ in bytes for one workspace. The guest uses that footprint, Linux memory
 pressure, available memory, and cgroup usage to decide whether to open another
 workspace. It leaves space for the guest supervisor and for already-admitted
 work to grow. Insufficient capacity is an immediate refusal, not a queue.
-This does not change the host's limit, per-job containment, or the
-same-member exclusion and paired-script rules for jobs that use scripts.
+This does not change the host's limit, per-job containment, or same-member
+execution rules for ordinary scripts.
 
 When a native chat fails to start or close, the host keeps ownership of any
 possibly open workspace until the worker confirms settlement. The next

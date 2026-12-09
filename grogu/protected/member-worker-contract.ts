@@ -20,8 +20,6 @@ import {
   maxSdkTimingSpans,
   sdkTimingPhases,
 } from "../member-runtime/copilot-sdk-timing.mjs";
-import { ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
-import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import { ProtectedError } from "./errors.js";
 import type { HostNetworkExchange } from "./member-network/contract.js";
 
@@ -33,8 +31,7 @@ export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;
 export const NATIVE_WORKSPACE_PUBLICATION_TOOL = "publish_workspace_file";
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
 export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
-export const OWNER_WORKER_INFERENCE_REQUEST_BYTES = 96 * 1024;
-export const OWNER_WORKER_EXTENDED_PROMPT = "The host supplies the conversation for this turn.";
+export const NATIVE_TURN_REQUEST_BYTES = 96 * 1024;
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
 
 const acceptanceSettlementSchema = Type.Object(
@@ -278,7 +275,7 @@ const nativeSdkTiming = Type.Union([
 export type NativeSdkTiming = Static<typeof nativeSdkTiming>;
 export const isNativeSdkTiming = (value: unknown): value is NativeSdkTiming =>
   Value.Check(nativeSdkTiming, value);
-const nativeText = Type.String({ maxLength: OWNER_WORKER_INFERENCE_REQUEST_BYTES });
+const nativeText = Type.String({ maxLength: NATIVE_TURN_REQUEST_BYTES });
 export const NativeBrowserFailureSchema = Type.Object(
   {
     stage: ProtectedBrowserFailureEvidenceSchema.properties.stage,
@@ -701,8 +698,7 @@ export function parseNativeSessionExchange(
 }
 
 export type WorkspaceRequest =
-  | { op: "workspace.open"; memberKey: string; parentWorkspaceId?: string; priority?: never }
-  | { op: "workspace.open"; memberKey: string; priority: "warm"; parentWorkspaceId?: never }
+  | { op: "workspace.open"; memberKey: string; priority?: "warm" }
   | {
       op: "workspace.write";
       path: string;
@@ -741,24 +737,6 @@ export type WorkspaceRequest =
   | MemberWorkerJournalRead
   | MemberWorkerJournalRestore
   | { op: "native.journal.manifest"; jobId: string; leaseId: string }
-  | {
-      op: "owner.start";
-      jobId: string;
-      model: string;
-      prompt: string;
-      webSearch?: true;
-      skillsRead?: true;
-      scriptTools?: readonly { name: string; description: string; parameters: object }[];
-      automationTools?: readonly { name: string; description: string; parameters: object }[];
-    }
-  | {
-      op: "owner.inference";
-      jobId: string;
-      action:
-        | { phase: "poll" | "finish" | "continue" }
-        | { phase: "status"; status: 200 }
-        | { phase: "data"; data: string };
-    }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
   | { op: "workspace.close" };
 
@@ -767,20 +745,7 @@ export type MemberWorkerRequest =
   | {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
-      op:
-        | "readiness"
-        | "readiness.networkless"
-        | "readiness.orchestration"
-        | "readiness.owner"
-        | "readiness.ownerScripts"
-        | "readiness.ownerSkills"
-        | "readiness.ownerScheduled"
-        | "readiness.ownerResearch"
-        | "readiness.ownerMemberContext"
-        | "readiness.ownerDocuments"
-        | "readiness.ownerWeb"
-        | "readiness.ownerFetch"
-        | "readiness.disk";
+      op: "readiness" | "readiness.networkless" | "readiness.orchestration" | "readiness.disk";
     }
   | {
       version: typeof MEMBER_WORKER_VERSION;
@@ -802,29 +767,6 @@ export type MemberWorkerRequest =
       expectedBootGeneration?: string;
     });
 
-export const OWNER_RESEARCH_TOOL = "research_topics";
-export const OWNER_MEMBER_CONTEXT_TOOL = "member_context";
-export const OWNER_WEB_FETCH_TOOL = "web_fetch";
-const ownerPublicWebNames = new Set<string>([OWNER_WEB_FETCH_TOOL, ...ALCOVE_BROWSER_TOOL_NAMES]);
-
-export function isOwnerPublicWebTool(name: string) {
-  return ownerPublicWebNames.has(name);
-}
-
-export function ownerWorkerToolLimit(tools?: readonly { name: string }[]) {
-  return tools?.some(
-    ({ name }) =>
-      name === OWNER_RESEARCH_TOOL ||
-      name === OWNER_MEMBER_CONTEXT_TOOL ||
-      name === ATTACHMENT_TOOL_NAME ||
-      isOwnerPublicWebTool(name),
-  )
-    ? 8
-    : tools?.length
-      ? 4
-      : 3;
-}
-
 /** Implemented only by the fixed authenticated native transport, never an exec fallback. */
 export type MemberWorkerControl = {
   supportsNetworklessExecution?: (
@@ -832,15 +774,6 @@ export type MemberWorkerControl = {
     signal: AbortSignal,
   ) => Promise<boolean>;
   supportsOrchestrationProof?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerCopilot?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerScripts?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerSkills?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerScheduled?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerResearch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerMemberContext?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerDocuments?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerWeb?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
-  supportsOwnerFetch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

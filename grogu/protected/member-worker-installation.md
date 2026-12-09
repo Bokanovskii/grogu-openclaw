@@ -42,11 +42,14 @@ The current backend archive does not need the legacy browser script module.
 The separate worker relay browser qualification fixture is unchanged.
 Installed acceptance and member enablement remain separate gates.
 
-Owner Copilot is a separate media selection. `member-worker-media.py` accepts
+Native Copilot is a separate media selection. `member-worker-media.py` accepts
 `--owner-copilot` only for `service` composition and only with the pinned OCI
-archive. The owner-capable seed and control media must agree before the guest
-answers owner readiness. Composition does not install these files or switch
-any chat to the worker.
+archive. Seed and control must agree on the `ownerCopilot` media bit, which
+selects the native runtime warmup, disk reserve, and admission settings.
+Composition does not install these files or switch any chat to the worker.
+For a new runtime release, rebuild and qualify the OCI and refresh the
+published relay revision and exact source hashes before composing service
+media. Do not reuse the previous image or relay pins to qualify new code.
 
 For forward `service` composition, pass `--live-image-digest` with the exact
 OCI digest of the running worker before release. For a fresh install, pass the
@@ -928,28 +931,14 @@ and VM settlement, and disk removal for a passing receipt. Do not retry or remov
 the proof disk if shutdown or ownership is uncertain. This is not installed
 acceptance.
 
-For owner-capable media, append `--owner-copilot` to the proof command. Use the
-admitted non-owner seed and control as `old/` and the owner-capable seed and
-control as `next/`. The driver requires the old worker to refuse owner execution.
-It then sends fixed input through the new worker and answers the SDK request with
-a fixed SSE response. The run contacts no model provider and uses no credentials.
-An `ownerCopilot: true` receipt records ordered text, usage, completion, and
-confirmed cleanup on the disposable disk. It does not qualify a live provider
-or enable the installed chat pilot.
-
-When the old media already supports owner Copilot, use `--owner-copilot-search`
-instead. Use the exact prior owner-capable seed and control as `old/`. The
-driver makes one ordinary SDK turn on the old media and one synthetic search
-round on the replacement. Require positive `oldOwnerEvents` and
-`ownerWebSearch: true` in the same-disk receipt before installation.
-
-For native session media, append `--owner-copilot-native` instead. Keep the
-exact installed owner-capable seed and control as `old/`. The old boot still
-runs an ordinary owner SDK turn. The replacement must open a native SDK
-session, send its inference request through the native Sparky relay, and
-stream and complete the fixed reply. Require positive `oldOwnerEvents` and
-`nativeSparkyExchange: true` in the same-disk receipt. This proof uses no
-provider credentials. It does not qualify a live provider, browser, or image.
+For native session media, append `--owner-copilot-native`. Put the exact
+installed native-capable seed and control in `old/`. The driver checks the old
+guest's boot readiness without running an inference turn. On the same disk,
+the replacement must open a native SDK session, send its request through the
+native Sparky relay, and stream and complete the fixed reply. Require
+`nativeSparkyExchange: true` and `diskRemoved: true` in the receipt. This
+proof uses no provider credentials and does not qualify a live provider,
+browser, or image.
 
 Before a native release changes a tool declaration or the exchange protocol, run
 the host Send proof with the exact host build and worker media. Rebuild

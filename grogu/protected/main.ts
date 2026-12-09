@@ -229,7 +229,7 @@ async function startProtectedRuntimeWithEntries({
     () => import("./native-turn-runner.js"),
   );
   const turnsEnd = startupHostSample("end");
-  const { createNativeProtectedTurns } = turnsImport.module;
+  const { createNativeProtectedTurns, loadNativeProtectedTurnDependencies } = turnsImport.module;
   imports.record("turnsMs");
   const { withThinking } = await import("./models.js");
   imports.record("modelsMs");
@@ -545,7 +545,7 @@ async function startProtectedRuntimeWithEntries({
   });
   startupTrace.mark("protected.runtime-composition");
   stateOwner.assertCurrent();
-  const [warmupMs, recoveryMs] = await Promise.all([
+  const [warmupMs, recoveryMs, nativeDependenciesMs] = await Promise.all([
     (async () => {
       const started = performance.now();
       await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
@@ -569,11 +569,22 @@ async function startProtectedRuntimeWithEntries({
       await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
       return performance.now() - started;
     })(),
+    (async () => {
+      const started = performance.now();
+      await loadNativeProtectedTurnDependencies().catch((error: unknown) => {
+        stateOwner.assertCurrent();
+        process.stderr.write(
+          `Protected native turn dependencies could not preload (${publicError(error).code}).\n`,
+        );
+      });
+      return performance.now() - started;
+    })(),
   ]);
   startupTrace.mark("protected.model-warmup-and-recovery");
   startupTrace.detail("protected.model-warmup-and-recovery-breakdown", [
     ["warmupMs", warmupMs],
     ["recoveryMs", recoveryMs],
+    ["nativeDependenciesMs", nativeDependenciesMs],
   ]);
   const scheduler = startPhaseBreakdown();
   const schedulerStartedAt = performance.now();

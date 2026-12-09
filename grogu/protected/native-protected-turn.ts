@@ -65,6 +65,7 @@ import {
   NativeWorkerRequestFailure,
   type NativeSession,
 } from "./member-worker-native-session.js";
+import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import {
@@ -885,8 +886,7 @@ export async function runNativeProtectedTurn(options: {
     const toolName = readWorkspaceFile ? "file" : event.name;
     const tool = tools.get(toolName);
     const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
-    let researchPage = false;
-    let researchList = false;
+    let researchReadAction: "due" | "list" | "lookup" | undefined;
     let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     await turn.revalidate();
     signal.throwIfAborted();
@@ -944,11 +944,12 @@ export async function runNativeProtectedTurn(options: {
         /^[a-z_]{1,40}$/u.test(toolInput.action)
       ) {
         const { action, limit } = toolInput;
-        researchPage = research && (action === "due" || action === "list" || action === "lookup");
-        researchList = research && action === "list";
+        if (research && (action === "due" || action === "list" || action === "lookup")) {
+          researchReadAction = action;
+        }
         toolEvidence?.note(evidenceId, {
           operation: action,
-          ...(researchPage && typeof limit === "number" && { requestedLimit: limit }),
+          ...(researchReadAction && typeof limit === "number" && { requestedLimit: limit }),
         });
       }
       if (readWorkspaceFile && Value.Check(workspacePublication.parameters, toolInput)) {
@@ -1048,18 +1049,27 @@ export async function runNativeProtectedTurn(options: {
     }
     await turn.revalidate();
     signal.throwIfAborted();
-    if (researchPage && isRecord(result.details) && Array.isArray(result.details.topics)) {
+    if (researchReadAction && isRecord(result.details) && Array.isArray(result.details.topics)) {
       toolEvidence?.note(evidenceId, { returnedCount: result.details.topics.length });
     }
     let text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
-    if (researchList && Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+    if (
+      researchReadAction === "list" &&
+      Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES
+    ) {
       const page = fitNativeResearchList(result.details);
       if (page) {
         text = page.text;
         toolEvidence?.note(evidenceId, { returnedCount: page.count });
       }
+    }
+    if (
+      researchReadAction === "lookup" &&
+      Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES
+    ) {
+      text = compactResearchLookupReply(result.details)?.text ?? text;
     }
     if (automation && isRecord(result.details) && typeof result.details.status === "string") {
       const { status, reason: refusalReason, error } = result.details;

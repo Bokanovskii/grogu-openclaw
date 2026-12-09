@@ -35,8 +35,8 @@ void test("scheduled member producers can read Research and stage a topic post",
     await rm(scratch, { recursive: true, force: true });
   });
   await ledger.run(
-    (scope) =>
-      scope.execute({
+    async (scope) => {
+      await scope.execute({
         type: "request",
         input: {
           request: {
@@ -47,7 +47,22 @@ void test("scheduled member producers can read Research and stage a topic post",
           },
           now: Date.now(),
         },
-      }),
+      });
+      for (let index = 0; index < 5; index++) {
+        await scope.execute({
+          type: "request",
+          input: {
+            request: {
+              action: "add",
+              id: `trail-${index}`,
+              title: "Trail conditions",
+              notes: "旅".repeat(2_000),
+            },
+            now: Date.now(),
+          },
+        });
+      }
+    },
     assertCurrent,
     true,
   );
@@ -77,6 +92,22 @@ void test("scheduled member producers can read Research and stage a topic post",
   assert.equal(summary.revision, 1);
   assert.equal(summary.truncated, true);
   assert.equal(summary.brief.length, 2_000);
+  const lookup = await research.execute(
+    "synthetic-lookup",
+    { action: "lookup", query: "trail" },
+    assertCurrent,
+    new AbortController().signal,
+  );
+  const lookupText = lookup.content[0]?.text ?? "";
+  assert.ok(Buffer.byteLength(lookupText) <= 24 * 1024);
+  assert.deepEqual(JSON.parse(lookupText), {
+    topics: Array.from({ length: 5 }, (_, index) => ({
+      id: `trail-${index}`,
+      title: "Trail conditions",
+    })),
+    match: "terms",
+    compact: true,
+  });
   const post = member?.find(({ name }) => name === "sessions_send");
   assert.ok(post);
   const args = {

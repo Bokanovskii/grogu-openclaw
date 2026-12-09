@@ -910,7 +910,11 @@ export async function createNativeCopilotSession({
                 : { kind: "approve-once" },
           },
         };
-    const sessionConfig = { ...config, mcp: { disabledServers: ["github"] } };
+    const sessionConfig = {
+      ...config,
+      // The native SDK lists the built-in integration as github-mcp-server.
+      mcp: { disabledServers: ["github", "github-mcp-server"] },
+    };
     const sessionStarted = performance.now();
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {

@@ -17,7 +17,6 @@ export const ProtectedChatWarmRequestSchema = Type.Union([
 export type ProtectedChatWarmRequest = Static<typeof ProtectedChatWarmRequestSchema>;
 export const isProtectedChatWarmRequest = (value: unknown): value is ProtectedChatWarmRequest =>
   Value.Check(ProtectedChatWarmRequestSchema, value);
-export const PROTECTED_AUTOMATION_MODELS_CAPABILITY = "automations-models-v1";
 export const PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY = "chat-fallback-model-v1";
 export const PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY = "model-account-delegation-v1";
 export const PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY = "delegated-model-limits-v1";

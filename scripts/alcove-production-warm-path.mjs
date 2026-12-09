@@ -84,7 +84,6 @@ function loadHeaders() {
       "model-context-v1",
       "artifacts-retention-v1",
       "side-chats-v1",
-      "automations-models-v1",
       "automation-runs-v1",
       "automation-delete-run-chats-v1",
     ].join(", "),

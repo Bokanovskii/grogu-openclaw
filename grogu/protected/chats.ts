@@ -1503,6 +1503,7 @@ export function createProtectedChats(options: {
       const hasAdmittedFirstMessage =
         checkpointsFirstMessage || input.resumeFirstRequestId !== undefined;
       let custody = await prepareSdkJournal(input, input.restoredLease);
+      let publishingReply = false;
       if (
         custody.admission.expectedGeneration !== input.expectedGeneration ||
         (previous &&
@@ -1584,24 +1585,6 @@ export function createProtectedChats(options: {
             } finally {
               custody.settle();
             }
-            const committed = await readEntry(authority, chatId);
-            before = await projectSdkJournalEntry(authority, chatId, files, committed);
-            if (!before || committed.protectedSdkJournal?.generation !== previous.generation) {
-              throw new Error("The committed first SDK message could not be recovered.");
-            }
-            previous = committed.protectedSdkJournal;
-            const leaseId = custody.admission.leaseId;
-            custody = await prepareSdkJournal(
-              { authority, chatId, files, ...fence },
-              {
-                ...fence.worker,
-                leaseId,
-                profileId: authority.profileId,
-                chatId,
-                lifecycleRevision: entry.lifecycleRevision,
-                expected: previous,
-              },
-            );
             return previous.generation;
           },
         }),
@@ -1633,7 +1616,42 @@ export function createProtectedChats(options: {
             >;
           },
         ) {
+          if (publishingReply) {
+            throw new Error("The SDK journal already attempted reply publication.");
+          }
+          publishingReply = true;
           try {
+            if (checkpointsFirstMessage) {
+              if (!previous) {
+                throw new Error("The first SDK message was not committed.");
+              }
+              // The checkpoint is durable before inference. Read it back when the reply needs custody.
+              const committed = await readEntry(authority, chatId);
+              const checkpoint = committed.protectedSdkJournal;
+              if (
+                !checkpoint ||
+                checkpoint.generation !== previous.generation ||
+                checkpoint.lifecycleRevision !== entry.lifecycleRevision
+              ) {
+                throw new Error("The committed first SDK message could not be recovered.");
+              }
+              before = await projectSdkJournalEntry(authority, chatId, files, committed);
+              if (!before) {
+                throw new Error("The committed first SDK message could not be recovered.");
+              }
+              previous = checkpoint;
+              custody = await prepareSdkJournal(
+                { authority, chatId, files, ...fence },
+                {
+                  ...fence.worker,
+                  leaseId: custody.admission.leaseId,
+                  profileId: authority.profileId,
+                  chatId,
+                  lifecycleRevision: checkpoint.lifecycleRevision,
+                  expected: checkpoint,
+                },
+              );
+            }
             return await custody.publish(manifest, readFile, async (records) => {
               const projected = await projectSdkJournal(
                 chatId,

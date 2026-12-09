@@ -916,6 +916,8 @@ export function createProtectedHttp(options: {
     signal: AbortSignal,
   ) => Promise<readonly ObservedPersonalConnection[]>;
   memoryReview?: ReturnType<typeof createProtectedMemoryReview>;
+  /** The owner's local personal connections are on, so the owner gets managed Personal Connections. */
+  localPersonalConnections?: boolean;
   managedResearchOwnerFactory?: typeof createManagedResearchOwner;
   maxChatsPerUser: number;
   maxFileBytes: number | null;
@@ -2778,7 +2780,7 @@ export function createProtectedHttp(options: {
     (options.managedResearchOwnerFactory ?? createManagedResearchOwner)(managedAutomationInput);
   // Only the owner's admitted personal connections exist on this host, so only the owner gets it.
   const managedPersonalConnections =
-    managedAutomationInput && options.readPersonalConnectionsStatus
+    managedAutomationInput && options.localPersonalConnections
       ? createManagedAutomationOwner(managedAutomationInput, managedPersonalConnectionsDefinition)
       : undefined;
   const reconcileManagedAutomations = async (profileId: string) => {

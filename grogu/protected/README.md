@@ -1103,9 +1103,24 @@ sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage
   release charlieward
 sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
   frontend <full frontend commit> <archive SHA256> < frontend.tar
-sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
-  backend <full backend commit> <archive SHA256> < backend.tar
 ```
+
+For every backend release, run the prepared chat Send guard from a clean
+checkout of the exact archive commit. Use the pinned Node version and install
+the checkout's frozen dependencies. Also install the guest test dependencies
+with `npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional`.
+Run the backend publish or paired activation command through the same guard:
+
+```sh
+bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" -- \
+  ssh -o BatchMode=yes grogubot \
+  sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  backend "$BACKEND_COMMIT" "$ARCHIVE_SHA256" < backend.tar
+```
+
+The guard refuses a different or dirty checkout, failed tests, or an empty test
+selection. It does not start a service. The CI job that runs the same tests is
+limited to private repositories, so its absence does not waive this step.
 
 One deployment lock protects preparation, activation, and recovery.
 The backend command extracts and checks the exact archive, installs frozen

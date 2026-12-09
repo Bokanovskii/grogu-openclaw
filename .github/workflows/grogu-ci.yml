@@ -72,14 +72,11 @@ jobs:
       - name: Run offline source checks without the lint stage on the free private runner
         run: pnpm check --skip-lint --base "$(node -p "require('./grogu/upstream.json').commit")"
       - name: Guard prepared native chat Send
+        env:
+          CANDIDATE_SHA: ${{ inputs.target_sha || github.sha }}
         run: |
           npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional
-          node --test --test-timeout=20000 \
-            --test-name-pattern='fresh and reopened warm workers|cold, refused, and cancelled' \
-            grogu/member-runtime/copilot-native-auth.test.mjs
-          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=20000 \
-            --test-name-pattern='native Main Send uses a restored spare|new focus hint prepares a lease|interactive spare claims reuse' \
-            grogu/protected/member-scripts.test.ts
+          bash grogu/deploy/protected-backend-preflight.sh "$CANDIDATE_SHA"
       - name: Prove the downstream boundaries without providers or live services
         run: >-
           pnpm test test/scripts/grogu-upstream.test.ts test/scripts/grogu-upstream-pr.test.ts

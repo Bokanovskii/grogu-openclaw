@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ ! ${1-} =~ ^[0-9a-f]{40}$ ]] ||
+  { [[ $# -gt 1 ]] && [[ $# -lt 3 || $2 != -- ]]; }; then
+  echo "Usage: bash grogu/deploy/protected-backend-preflight.sh COMMIT [-- DEPLOY_COMMAND ARG ...]" >&2
+  exit 64
+fi
+candidate=$1
+shift
+checkout=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
+
+require_candidate() {
+  local head status
+  head=$(git -C "$checkout" rev-parse HEAD)
+  status=$(git -C "$checkout" status --porcelain)
+  if [[ $head != "$candidate" || -n $status ]]; then
+    echo "Backend preflight requires a clean checkout of $candidate." >&2
+    exit 65
+  fi
+}
+
+run_guard() {
+  local pattern=$1 file=$2 result selector
+  local -a selectors
+  shift 2
+  if ! result=$(node --test-reporter=tap "$@" --test --test-timeout=20000 \
+    --test-name-pattern="$pattern" "$file" </dev/null); then
+    printf '%s\n' "$result" >&2
+    echo "Prepared chat Send guard failed for $candidate." >&2
+    return 1
+  fi
+  printf '%s\n' "$result" >&2
+  # Node can report one passing file even when no test matches a selector.
+  IFS='|' read -r -a selectors <<< "$pattern"
+  for selector in "${selectors[@]}"; do
+    if ! awk -v selector="$selector" '
+      /^ok [0-9]+ - / && $0 !~ / # (SKIP|TODO)/ && index($0, selector) { found = 1 }
+      END { exit !found }
+    ' <<< "$result"; then
+      echo "Prepared chat Send guard did not pass '$selector' for $candidate." >&2
+      return 1
+    fi
+  done
+}
+
+require_candidate
+(
+  cd -- "$checkout"
+  run_guard 'fresh and reopened warm workers|cold, refused, and cancelled' \
+    grogu/member-runtime/copilot-native-auth.test.mjs
+  run_guard 'native Main Send uses a restored spare|new focus hint prepares a lease|interactive spare claims reuse' \
+    grogu/protected/member-scripts.test.ts \
+    --experimental-test-module-mocks --import ./scripts/tsx.mjs
+)
+require_candidate
+printf 'Prepared chat Send preflight passed for %s.\n' "$candidate" >&2
+if [[ $# -gt 0 ]]; then
+  shift
+  exec "$@"
+fi

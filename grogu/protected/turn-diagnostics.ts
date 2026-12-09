@@ -1,10 +1,18 @@
+import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 import type {
   ProtectedTurnDiagnostics,
   ProtectedTurnIssue,
   ProtectedToolFailureEvidence,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
+import {
+  journalHistoryMismatchField,
+  journalHistoryMismatchSchema,
+  journalProjectionMismatches,
+  type JournalHistoryMismatch,
+} from "../../src/state/protected-run-details.js";
 import { ProtectedError } from "./errors.js";
 import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker-contract.js";
 import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
@@ -46,16 +54,50 @@ const journalPublishReasons = {
   "The SDK journal did not preserve chat history and the completed turn.": "projection_mismatch",
   "The SDK journal generation was not acknowledged.": "commit_not_acknowledged",
 } as const;
-const journalProjectionMismatches = [
-  "history",
-  "user",
-  "reply",
-  "terminal_text",
-  "tail",
-  "attachments",
-] as const;
+type ProjectedMessage = Readonly<Record<string, unknown>>;
+
+function historyRole(message: ProjectedMessage | undefined): JournalHistoryMismatch["beforeRole"] {
+  if (!message) {
+    return "missing";
+  }
+  return message.role === "user" || message.role === "assistant" ? message.role : "other";
+}
+
+// Content-free shape of a history mismatch: counts, where the prefixes first
+// diverge, and which message field names differ there (never their values).
+export function journalHistoryMismatch(
+  before: readonly ProjectedMessage[],
+  projected: readonly ProjectedMessage[],
+): JournalHistoryMismatch {
+  let firstDiff = 0;
+  while (
+    firstDiff < before.length &&
+    firstDiff < projected.length &&
+    isDeepStrictEqual(before[firstDiff], projected[firstDiff])
+  ) {
+    firstDiff += 1;
+  }
+  const left = before[firstDiff];
+  const right = projected[firstDiff];
+  const fields = [...new Set([...Object.keys(left ?? {}), ...Object.keys(right ?? {})])]
+    .filter((field) => left && right && !isDeepStrictEqual(left[field], right[field]))
+    .filter((field) => Value.Check(journalHistoryMismatchField, field))
+    .toSorted()
+    .slice(0, 16);
+  return {
+    beforeCount: before.length,
+    projectedCount: projected.length,
+    firstDiff,
+    beforeRole: historyRole(left),
+    projectedRole: historyRole(right),
+    fields,
+  };
+}
 export class JournalProjectionMismatch extends Error {
-  constructor(readonly mismatch: (typeof journalProjectionMismatches)[number]) {
+  constructor(
+    readonly mismatch: (typeof journalProjectionMismatches)[number],
+    readonly history?: JournalHistoryMismatch,
+  ) {
     super("The SDK journal did not preserve chat history and the completed turn.");
   }
 }
@@ -64,12 +106,18 @@ const journalPublishFailureSchema = Type.Object(
     phase: Type.Literal("journal_publish"),
     reason: Type.Enum([...Object.values(journalPublishReasons), "unknown"] as const),
     mismatch: Type.Optional(Type.Enum(journalProjectionMismatches)),
+    history: Type.Optional(journalHistoryMismatchSchema),
   },
   { additionalProperties: false },
 );
 export function journalPublishFailure(error: unknown): Static<typeof journalPublishFailureSchema> {
   if (error instanceof JournalProjectionMismatch) {
-    return { phase: "journal_publish", reason: "projection_mismatch", mismatch: error.mismatch };
+    return {
+      phase: "journal_publish",
+      reason: "projection_mismatch",
+      mismatch: error.mismatch,
+      ...(error.history && { history: error.history }),
+    };
   }
   const message =
     error instanceof Error ? Object.getOwnPropertyDescriptor(error, "message")?.value : undefined;

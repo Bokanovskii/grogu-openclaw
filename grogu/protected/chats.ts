@@ -97,7 +97,7 @@ import {
   readVerifiedTranscriptPrefix,
   type TranscriptPrefix,
 } from "./transcript-prefix.js";
-import { JournalProjectionMismatch } from "./turn-diagnostics.js";
+import { JournalProjectionMismatch, journalHistoryMismatch } from "./turn-diagnostics.js";
 
 export type ProtectedChatAuthority = {
   profileId: string;
@@ -1642,13 +1642,15 @@ export function createProtectedChats(options: {
               const [user, assistant] = projected.messages.slice(-2);
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
               const nativeReply = assistant && projected.replyEventByMessageId.get(assistant.id);
-              if (
-                !isDeepStrictEqual(
-                  projected.messages.slice(0, hasAdmittedFirstMessage ? -1 : -2),
-                  before?.messages ?? [],
-                )
-              ) {
-                throw new JournalProjectionMismatch("history");
+              const projectedHistory = projected.messages.slice(
+                0,
+                hasAdmittedFirstMessage ? -1 : -2,
+              );
+              if (!isDeepStrictEqual(projectedHistory, before?.messages ?? [])) {
+                throw new JournalProjectionMismatch(
+                  "history",
+                  journalHistoryMismatch(before?.messages ?? [], projected.messages),
+                );
               }
               if (
                 user?.role !== "user" ||

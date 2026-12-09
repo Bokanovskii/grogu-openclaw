@@ -2755,7 +2755,7 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
               return catalog.promise;
             },
           },
-          tools: { initializeAndValidate: list },
+          mcp: { list },
         },
       }));
       const directory = await mkdtemp(join(tmpdir(), "native-warm-journal-"));
@@ -2820,7 +2820,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
     "Qualify the new SDK's first-turn preparation before updating this version pin.",
   );
   const model = "gpt-6-luna";
-  const prep = ["session.model.list", "session.tools.initializeAndValidate"];
+  const prep = ["session.model.list", "session.mcp.list", "session.tools.initializeAndValidate"];
   for (const resume of [false, true]) {
     await t.test(resume ? "reopened" : "fresh", async (subtest) => {
       const directory = await mkdtemp(join(tmpdir(), "native-warm-send-"));
@@ -2833,6 +2833,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         started: Promise.withResolvers(),
         finish: Promise.withResolvers(),
       }));
+      let githubMcpReady = false;
       let committed = false;
       const emitAnswer = () => {
         // oxlint-disable-next-line eslint/no-underscore-dangle -- Emit through the SDK's event transport boundary.
@@ -2856,13 +2857,21 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
           switch (method) {
             case "session.model.list":
               return { list: [{ id: model }] };
+            case "session.mcp.list":
+              githubMcpReady = true;
+              return { servers: [] };
             case "session.tools.initializeAndValidate":
+              assert.ok(
+                githubMcpReady,
+                "Authenticate GitHub MCP before building the tool catalog.",
+              );
               return {};
             case "session.model.switchTo":
               return { modelId: params.modelId };
             case "session.tools.set":
               return {};
             case "session.sendMessages":
+              assert.ok(githubMcpReady, "Warm Send must not initialize GitHub MCP.");
               assert.equal(params.clientTurnId, clientTurnId);
               if (params.messages.length) {
                 assert.equal(params.maxToolTurns, 0);
@@ -2872,6 +2881,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
               }
               return { messageIds: [messageId] };
             case "session.sendAndWait":
+              assert.ok(githubMcpReady, "Warm Send must not initialize GitHub MCP.");
               return { response: emitAnswer(), aborted: false };
             case "session.tools.getCurrentMetadata":
             case "session.metadata.getContextAttribution":
@@ -2911,9 +2921,10 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
           return session;
         },
       );
-      const { send, receive, worker } = await nativeSocketFixture(subtest, {
+      const { send, receive, worker, disconnect } = await nativeSocketFixture(subtest, {
         retainedState: { directory, resume, journal: true },
       });
+      let turnFinished = false;
       try {
         const readiness = receive();
         send({
@@ -2927,11 +2938,13 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         await stages[0].started.promise;
         assert.deepEqual(
           calls,
-          prep.map((method) => ({ method, at: 0 })),
+          prep.slice(0, 2).map((method) => ({ method, at: 0 })),
         );
         clock = 500;
         stages[1].finish.resolve();
+        await stages[2].started.promise;
         clock = 600;
+        stages[2].finish.resolve();
         stages[0].finish.resolve();
         const ready = await readiness;
         assert.equal(ready.prepareSdk, true);
@@ -2941,6 +2954,8 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
           ? reopen.mock.calls[0].arguments[1]
           : create.mock.calls[0].arguments[0];
         assert.equal(config.mcp, undefined);
+        assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
+        assert.ok(config.tools.availableTools.includes("web_search"));
 
         const sentAt = clock;
         send({
@@ -2965,6 +2980,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         assert.ok(clock - sentAt < 100, "Warm Send spent simulated time in SDK preparation.");
         const complete = await receive();
         assert.equal(complete.type, "complete");
+        turnFinished = true;
         assert.equal(complete.text, "PONG");
         const sendCalls = calls.slice(prep.length).map(({ method }) => method);
         assert.deepEqual(
@@ -2988,8 +3004,13 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         for (const { finish } of stages) {
           finish.resolve();
         }
-        send({ type: "close" });
-        await worker;
+        if (turnFinished) {
+          send({ type: "close" });
+          await worker;
+        } else {
+          disconnect();
+          await worker.catch(() => {});
+        }
       }
     });
   }

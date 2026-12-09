@@ -1085,13 +1085,19 @@ export async function createNativeCopilotSession({
             throw new Error("The admitted model is not in the session catalog.");
           }
         });
-        const [modelCatalogMs, githubToolsMs] = await Promise.all([
+        const prepareTools = async () => {
+          // SDK 2.0.4 authenticates GitHub MCP here, not in tool validation.
+          const githubMcpMs = await preparePhase("github-catalog", () => session.rpc.mcp.list());
+          const githubToolsMs = await preparePhase("github-tools", () =>
+            session.rpc.tools.initializeAndValidate(),
+          );
+          return { githubMcpMs, githubToolsMs };
+        };
+        const [modelCatalogMs, toolTimings] = await Promise.all([
           modelCatalog,
-          github && !historyOnly
-            ? preparePhase("github-tools", () => session.rpc.tools.initializeAndValidate())
-            : undefined,
+          github && !historyOnly ? prepareTools() : undefined,
         ]);
-        preparationTiming = { modelCatalogMs, githubToolsMs };
+        preparationTiming = { modelCatalogMs, ...toolTimings };
       } finally {
         cancelPreparation[Symbol.dispose]();
       }

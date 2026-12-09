@@ -392,6 +392,7 @@ export async function createSharingFixture(
     maxFileBytes?: number | null;
     assertStorageHostCurrent?: () => void;
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
+    probeGuestReadiness?: Parameters<typeof createProtectedHttp>[0]["probeGuestReadiness"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
     reportReader?: Parameters<typeof createProtectedHttp>[0]["reportReader"];
     ownerCopilotDelegation?: Parameters<typeof createProtectedHttp>[0]["ownerCopilotDelegation"];
@@ -431,6 +432,7 @@ export async function createSharingFixture(
     },
     ownerSubject: subjects.admin,
     ownerCopilotDelegation: options.ownerCopilotDelegation,
+    probeGuestReadiness: options.probeGuestReadiness,
     reportReader: options.reportReader,
     onRemoveSubject: (subject) => allowed.delete(subject),
     stateDir,

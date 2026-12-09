@@ -138,6 +138,29 @@ function fixture(
   return { broker, calls, statuses, errors };
 }
 
+test("guest health performs a new readiness exchange after script startup without changing admission", async () => {
+  let refuse = false;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness" && refuse) {
+      return { error: "not-ready" };
+    }
+  });
+  try {
+    await broker.start();
+    refuse = true;
+    await assert.rejects(broker.probeGuestReadiness(new AbortController().signal));
+    assert.equal(broker.availability().available, true);
+    refuse = false;
+    await broker.probeGuestReadiness(new AbortController().signal);
+    assert.deepEqual(
+      calls.map(({ op }) => op),
+      ["readiness", "readiness", "readiness"],
+    );
+  } finally {
+    await broker.shutdown();
+  }
+});
+
 test("native journal routing refuses unsupported, older or replaced media before opening a workspace", async () => {
   const bootGeneration = randomUUID();
   for (const journalReadiness of [
@@ -199,7 +222,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
       case "readiness.native":
         return { ready: true, bootGeneration, warmAdmission: true };
       case "readiness.nativeJournal":
-        assert.equal(warmLease?.background, true);
+        assert.ok(warmLease && "background" in warmLease && warmLease.background);
         return { ready: true, bootGeneration, journalRouting: true };
       case "native.start":
         assert.equal(request.expectedBootGeneration, bootGeneration);

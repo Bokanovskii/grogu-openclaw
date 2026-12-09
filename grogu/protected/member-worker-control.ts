@@ -232,10 +232,15 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.ownerWeb", assertCurrent, signal),
     supportsOwnerFetch: (assertCurrent, signal) =>
       supports("readiness.ownerFetch", assertCurrent, signal),
-    async exchange(request, assertCurrent, signal, onDispatch, warmLease) {
+    async exchange(request, assertCurrent, signal, onDispatch, context) {
+      const healthProbe = context && "healthProbe" in context;
+      const warmLease = context && "id" in context ? context : undefined;
       const reportFailure = (error: unknown) => {
         if (error instanceof MemberWorkerConnectionLost) {
           error.operation = request.op;
+        }
+        if (healthProbe) {
+          return; // The sampled health check reports only sustained outages.
         }
         const failure = nativeWorkerStartFailure(error);
         const reason =
@@ -272,7 +277,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       ) {
         unavailable("The script worker requires the existing protected service identity.");
       }
-      const background = warmLease?.background === true;
+      const background = healthProbe || warmLease?.background === true;
       if (background && active >= 3) {
         const error = new MemberWorkerFailure("capacity");
         reportFailure(error);

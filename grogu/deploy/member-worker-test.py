@@ -2,7 +2,7 @@
 
 import ast
 import base64
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import hashlib
 import io
@@ -77,7 +77,7 @@ class BootstrapTests(unittest.TestCase):
                         "GROGU_FSCK_EXIT:1", "GROGU_ROOT_CHECK:REPAIRED",
                     ])
 
-    def test_guest_death_survives_next_boot_without_process_output(self):
+    def test_stop_post_reports_unexpected_signal_now_and_as_previous_death(self):
         for result, code, reason in (
             ("signal", "TERM", "signal:15"),
             ("oom-kill", "KILL", "oom-kill:9"),
@@ -89,23 +89,68 @@ class BootstrapTests(unittest.TestCase):
                       "/proc/pressure/memory": "some avg10=10.20 avg60=2.00\n",
                       str(control.CGROUP / "memory.events"): "oom 2\noom_kill 1\n",
                   }[str(path)])):
-                signum = getattr(signal, f"SIG{code}")
-                child = subprocess.Popen(
-                    [sys.executable, "-c", "import os, signal, sys; os.kill(os.getpid(), int(sys.argv[1]))",
-                     str(signum)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-                self.assertEqual(child.wait(timeout=5), -signum)
                 path = Path(directory)
                 receipt = control.DeathReceipt(path)
                 receipt.stage = "workspace-open"
                 receipt.sample()
-                receipt.terminate({"SERVICE_RESULT": result, "EXIT_CODE": "killed", "EXIT_STATUS": code})
+                observed = io.StringIO()
+                immediate_console = mock_open()
+                with (redirect_stdout(observed),
+                      patch.object(control, "open", immediate_console, create=True)):
+                    control.DeathReceipt.terminate(
+                        path, {"SERVICE_RESULT": result, "EXIT_CODE": "killed", "EXIT_STATUS": code})
+                expected = f"GROGU_WORKER_EXIT:{reason}:workspace-open\n"
+                self.assertEqual(observed.getvalue(), expected)
+                self.assertEqual("".join(call.args[0] for call in immediate_console().write.call_args_list),
+                                 expected)
                 console = mock_open()
                 with patch.object(control, "open", console, create=True):
                     control.DeathReceipt(path).report_previous()
                 wire = "".join(call.args[0] for call in console().write.call_args_list)
                 self.assertEqual(wire, f"GROGU_WORKER_DEATH:{reason}:workspace-open:1024,1020,2,1\n")
-                self.assertEqual([file.name for file in path.iterdir()], ["last"])
+                with (path / "last-exit").open() as retained:
+                    self.assertEqual(retained.read(), f"{reason}:workspace-open:1024,1020,2,1")
+
+    def test_stop_post_records_clean_exits_without_reporting_a_previous_death(self):
+        for kind, status, expected in (
+            ("exited", "0", "clean-exit:0"),
+            ("killed", "TERM", "clean-signal:15"),
+        ):
+            with (self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory,
+                  patch.object(control, "require_root_path"), redirect_stdout(io.StringIO()) as output):
+                path = Path(directory)
+                receipt = control.DeathReceipt(path)
+                console = mock_open()
+                with patch.object(control, "open", console, create=True):
+                    control.DeathReceipt.terminate(
+                        path, {"SERVICE_RESULT": "success", "EXIT_CODE": kind, "EXIT_STATUS": status})
+                self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:{expected}:boot\n")
+                previous_console = mock_open()
+                with patch.object(control, "open", previous_console, create=True):
+                    receipt.report_previous()
+                previous_console.assert_not_called()
+                receipt.write("running", 0, "ready", "-")
+                self.assertEqual((path / "last-exit").read_text(), f"{expected}:boot:-")
+
+    def test_stop_post_records_failed_start_and_exit_without_main_status(self):
+        for environment, expected in (
+            ({"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "203"}, "exit:203"),
+            ({"SERVICE_RESULT": "resources"}, "unclean:0"),
+        ):
+            with (self.subTest(environment=environment), tempfile.TemporaryDirectory() as directory,
+                  patch.object(control, "require_root_path"), redirect_stdout(io.StringIO()) as output,
+                  patch.object(control, "open", mock_open(), create=True)):
+                control.DeathReceipt.terminate(Path(directory), environment)
+                self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:{expected}:boot\n")
+
+    def test_stop_post_reports_exit_when_receipt_storage_is_unavailable(self):
+        with (patch.object(control, "require_root_path", side_effect=FileNotFoundError),
+              redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error,
+              patch.object(control, "open", mock_open(), create=True)):
+            control.DeathReceipt.terminate(Path("missing"), {
+                "SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1"})
+        self.assertEqual(output.getvalue(), "GROGU_WORKER_EXIT:exit:1:boot\n")
+        self.assertEqual(error.getvalue(), "Guest service exit receipt could not be saved.\n")
 
     def test_failed_daemon_reports_only_the_bounded_printable_stderr_tail(self):
         processes = []

@@ -300,6 +300,28 @@ export function createProtectedScriptBroker(options: {
   let testAdmission: object | undefined;
   let networklessReady = false;
 
+  async function probeGuestReadiness(
+    assertCurrent: () => void,
+    signal: AbortSignal,
+    healthProbe = false,
+  ) {
+    const operation = { version, requestId: randomUUID(), op: "readiness" } as const;
+    if (!options.control || closed) {
+      unavailable();
+    }
+    assertCurrent();
+    const reply = await options.control.exchange(
+      operation,
+      assertCurrent,
+      signal,
+      undefined,
+      healthProbe ? { healthProbe: true } : undefined,
+    );
+    assertCurrent();
+    signal.throwIfAborted();
+    parseMemberWorkerResponse(operation, { ready: Type.Literal(true) }, reply);
+  }
+
   async function waitForNativeReadiness(
     assertCurrent: () => void,
     signal?: AbortSignal,
@@ -314,13 +336,7 @@ export function createProtectedScriptBroker(options: {
       for (;;) {
         readinessSignal.throwIfAborted();
         try {
-          await request(
-            { version, requestId: randomUUID(), op: "readiness" },
-            { ready: Type.Literal(true) },
-            assertCurrent,
-            readinessSignal,
-          );
-          readinessSignal.throwIfAborted();
+          await probeGuestReadiness(assertCurrent, readinessSignal);
           return;
         } catch (error) {
           if (
@@ -1396,6 +1412,8 @@ export function createProtectedScriptBroker(options: {
   }
 
   const broker = {
+    probeGuestReadiness: (signal: AbortSignal) =>
+      probeGuestReadiness(() => signal.throwIfAborted(), signal, true),
     availability(networkless = false) {
       const reason: "disabled" | "unavailable" | "ready" = !options.enabled
         ? "disabled"

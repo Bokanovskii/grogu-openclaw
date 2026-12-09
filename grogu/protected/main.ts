@@ -396,13 +396,14 @@ async function startProtectedRuntimeWithEntries({
     settings.memberScripts && settings.ownerSubject && settings.testClientId
       ? protectedTestClientSubject(settings.testClientId)
       : undefined;
+  const ownerCopilotEnabled =
+    settings.ownerCopilotAllChats === true ||
+    settings.ownerCopilotScheduled === true ||
+    settings.ownerCopilotChat !== undefined ||
+    copilotTestSubject !== undefined;
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
-    ownerCopilotEnabled:
-      settings.ownerCopilotAllChats === true ||
-      settings.ownerCopilotScheduled === true ||
-      settings.ownerCopilotChat !== undefined ||
-      copilotTestSubject !== undefined,
+    ownerCopilotEnabled,
     control: createMemberWorkerControl(),
     onCleanupError: (error) => {
       const reason =
@@ -475,6 +476,8 @@ async function startProtectedRuntimeWithEntries({
     origin,
     stateDir,
     accessIssuer,
+    probeGuestReadiness:
+      settings.memberScripts || ownerCopilotEnabled ? scripts.probeGuestReadiness : undefined,
     ownerSubject: settings.ownerSubject,
     ownerCopilotDelegation,
     heartbeatSparky: sparkyBaseUrl

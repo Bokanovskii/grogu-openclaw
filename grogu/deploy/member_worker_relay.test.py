@@ -55,6 +55,23 @@ class FramingTest(unittest.TestCase):
         self.assertEqual("".join(call.args[0] for call in console().write.call_args_list),
                          "GROGU_WORKER_CLOSE:eof\n")
 
+    def test_bootstrap_close_splits_fixed_diagnostic_labels_without_error_text(self):
+        for error, reason in (
+            (protocol.Refused("invalid_frame"), "bad-framing"),
+            (protocol.Refused("invalid_json"), "bad-json"),
+            (ValueError("private synthetic detail"), "value-error"),
+        ):
+            with self.subTest(reason=reason):
+                service = relay_module.Service(None, MagicMock())
+                self.assertTrue(service.slots.acquire(blocking=False))
+                console = mock_open()
+                with (patch.object(socket, "VMADDR_CID_HOST", 2, create=True),
+                      patch.object(service, "bootstrap_connection", side_effect=error),
+                      patch.object(relay_module, "open", console, create=True)):
+                    service.connection(MagicMock(), (2, 1234))
+                self.assertEqual("".join(call.args[0] for call in console().write.call_args_list),
+                                 f"GROGU_WORKER_CLOSE:{reason}\n")
+
     def test_native_startup_refusal_keeps_exit_evidence_without_child_output(self):
         engine_module = sys.modules["member_worker_relay_engine"]
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as stderr:

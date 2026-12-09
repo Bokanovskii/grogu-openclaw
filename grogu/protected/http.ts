@@ -440,6 +440,7 @@ import {
   createProtectedMaintenance,
   isProtectedMaintenanceControl,
   isProtectedUserMutation,
+  protectedListenerReadyHeader,
   protectedMaintenanceResponse,
   protectedSeatsAeroCallbackPath,
 } from "./maintenance.js";
@@ -464,6 +465,7 @@ import {
   nativeWorkerStartFailure,
   nativeSessionCredential,
 } from "./member-worker-contract.js";
+import { startProtectedWorkerHealth } from "./member-worker-health.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import {
@@ -894,6 +896,7 @@ export function createProtectedHttp(options: {
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   turns: ProtectedTurns;
+  probeGuestReadiness?: (signal: AbortSignal) => Promise<void>;
   heartbeatSparky?: (
     signal: AbortSignal,
   ) => Promise<ProtectedChatModelFallbackStatus["sparkyHealth"] | null>;
@@ -6657,6 +6660,9 @@ export function createProtectedHttp(options: {
     }
   });
   let automationSchedulerStarted = false;
+  let workerHealth: ReturnType<typeof startProtectedWorkerHealth> | undefined;
+  const listenerReady = () => automationSchedulerStarted && !shutdown.signal.aborted;
+  const guestReady = () => !options.probeGuestReadiness || workerHealth?.ready() === true;
   const startingAutomationMembers = new Map<string, PromiseWithResolvers<void>>();
   const automationMemberReady = (profileId: string) =>
     automationSchedulerStarted && !startingAutomationMembers.has(profileId);
@@ -8006,14 +8012,16 @@ export function createProtectedHttp(options: {
     let gmailSearchStarted = false;
     try {
       if (path === "/healthz" && request.method === "GET") {
-        const ready =
-          automationSchedulerStarted && !shutdown.signal.aborted && !releaseMaintenance.active;
-        return json({ ready }, ready ? 200 : 503);
+        const listening = listenerReady() && !releaseMaintenance.active;
+        const ready = listening && guestReady();
+        const response = json({ ready }, ready ? 200 : 503);
+        if (options.proxyDisclosures) {
+          response.headers.set(protectedListenerReadyHeader, String(listening));
+        }
+        return response;
       }
       if (path === `${base}/service-status` && request.method === "GET") {
-        return json(
-          releaseMaintenance.status(automationSchedulerStarted && !shutdown.signal.aborted),
-        );
+        return json(releaseMaintenance.status(listenerReady() && guestReady()));
       }
       if (
         releaseMaintenance.active &&
@@ -15770,6 +15778,7 @@ export function createProtectedHttp(options: {
     },
     async drainUserRequests(signal?: AbortSignal) {
       releaseMaintenance.begin();
+      workerHealth?.stop();
       ownerGmail?.disable();
       automationScheduler.beginClose();
       return releaseMaintenance.drain(signal);
@@ -15960,6 +15969,13 @@ export function createProtectedHttp(options: {
           startingAutomationMembers.set(profileId, Promise.withResolvers<void>());
         }
         automationSchedulerStarted = true;
+        if (options.probeGuestReadiness && listenerReady() && !releaseMaintenance.active) {
+          workerHealth ??= startProtectedWorkerHealth(options.probeGuestReadiness, () => {
+            process.stderr.write(
+              "Protected guest worker has been unavailable for at least 30 seconds.\n",
+            );
+          });
+        }
         await beforeMemberStartup?.();
         const memberWorkloads: Array<{
           automations: number;
@@ -16132,6 +16148,8 @@ export function createProtectedHttp(options: {
         return releaseMaintenance.active ? undefined : { members: members.size, memberWorkloads };
       } catch (error) {
         automationSchedulerStarted = false;
+        workerHealth?.stop();
+        workerHealth = undefined;
         automationScheduler.beginClose();
         for (const member of startingAutomationMembers.values()) {
           member.resolve();
@@ -16246,6 +16264,7 @@ export function createProtectedHttp(options: {
     async shutdown() {
       automationScheduler.beginClose();
       shutdown.abort();
+      workerHealth?.stop();
       clearTimeout(sparkyHeartbeatTimer);
       ownerGmail?.disable();
       options.providerRelay?.close();

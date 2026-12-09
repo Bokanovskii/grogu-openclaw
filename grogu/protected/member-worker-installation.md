@@ -834,8 +834,18 @@ and `control.iso` against `MEDIA_REPLACEMENT_FROM_PINS`. Keep the predecessor
 media and installer as release evidence. The installer discards the displaced
 payload after a successful swap.
 
-For a paired host and guest release, prepare the host generation and put Alcove
-in maintenance. Stop the protected runtime and keep the release lock. Use
+For a paired host and guest release, run the
+[backend preflight](README.md#release-through-one-command) from the exact host
+candidate checkout. Pass the operator's entire paired activation command after
+`--`, so a preflight failure cannot start maintenance or stop either service:
+
+```sh
+bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" -- \
+  bash "$PAIRED_ACTIVATION_SCRIPT"
+```
+
+The paired activation command prepares the host generation and puts Alcove
+in maintenance. It stops the protected runtime and keeps the release lock. Use
 `stop-for-release` from the admitted installer to stop the worker. This command
 asks the guest to shut down while launchd still owns the worker. If it times out,
 it does not force the VM off. Keep maintenance and inspect the worker log.

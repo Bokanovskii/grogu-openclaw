@@ -721,5 +721,65 @@ class EntryUpgradeTest(unittest.TestCase):
             self.assertTrue((fixture.root / "lock").is_dir())
 
 
+class BackendPreflightTest(unittest.TestCase):
+    def test_activation_requires_exact_candidate_and_both_test_selections(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "checkout"
+            repo.mkdir()
+            guard = repo / "grogu/deploy/protected-backend-preflight.sh"
+            guard.parent.mkdir(parents=True)
+            guard.write_bytes(Path(__file__).with_name(guard.name).read_bytes())
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            node = bin_dir / "node"
+            node.write_text(
+                "#!/bin/bash\n"
+                'for file in "$@"; do :; done\n'
+                'case "$file" in\n'
+                '  *copilot-native-auth.test.mjs)\n'
+                '    echo "ok 1 - fresh and reopened warm workers"\n'
+                '    echo "ok 2 - cold, refused, and cancelled"\n'
+                '    ;;\n'
+                '  *member-scripts.test.ts)\n'
+                '    case "$GUARD_OUTCOME" in\n'
+                '      failure) exit 1 ;;\n'
+                '      empty) printf "ok 1 - %s\\n# pass 1\\n" "$file"; exit 0 ;;\n'
+                '    esac\n'
+                '    echo "ok 1 - native Main Send uses a restored spare"\n'
+                '    echo "ok 2 - new focus hint prepares a lease"\n'
+                '    echo "ok 3 - interactive spare claims reuse"\n'
+                '    ;;\n'
+                '  *) exit 99 ;;\n'
+                'esac\n'
+            )
+            node.chmod(0o700)
+            env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+            for args in (
+                ["init", "-q"],
+                ["add", "."],
+                ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"],
+            ):
+                subprocess.run(["git", *args], cwd=repo, env=env, check=True)
+            candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo,
+                                                env=env, text=True).strip()
+            activation = root / "activated"
+            for outcome in ("failure", "empty", "wrong-sha", "pass"):
+                with self.subTest(outcome=outcome):
+                    result = subprocess.run(
+                        ["/bin/bash", str(guard), "0" * 40 if outcome == "wrong-sha" else candidate,
+                         "--", "/bin/sh", "-c", 'cat > "$1"', "sh", str(activation)],
+                        env={**env, "GUARD_OUTCOME": outcome}, input="archive\n",
+                        capture_output=True, text=True, check=False,
+                    )
+                    if outcome == "pass":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(activation.read_text(), "archive\n")
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(activation.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-import { uuidPattern } from "./protected-feedback.js";
+import { uuidPattern } from "./protected-feedback-contract.js";
 
 export function parseProtectedUsageCursor(value: string) {
   if (!/^[A-Za-z0-9_-]{1,128}$/u.test(value)) {

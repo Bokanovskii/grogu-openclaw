@@ -15,7 +15,7 @@ import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import { withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
-import { uuidPattern } from "../../src/state/protected-feedback.js";
+import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
 import { measureStorageLimits } from "./capacity.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
 import {

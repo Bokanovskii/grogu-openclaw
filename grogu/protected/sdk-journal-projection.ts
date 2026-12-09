@@ -16,7 +16,6 @@ export const sdkJournalImageFilename = /^sdk-image-[a-f0-9-]{36}-[0-9]+$/u;
 
 export type SdkJournalProjection = {
   messages: ProtectedMessage[];
-  messageTimes: ReadonlyMap<string, number>;
   userEventByMessageId: ReadonlyMap<string, string>;
   images: ReadonlyMap<string, SdkJournalImage>;
   firstMessageCheckpointErrorId?: string;
@@ -86,13 +85,17 @@ export async function verifySdkJournalAppend(options: {
     }
   }
   const projection = await projectSdkJournal(chatId, bindAppend(), identities);
+  const expected = publicImportedMessage(metadata, text);
+  // The SDK stamps the appended event, so its time is only known after the append.
+  const appendedAt = projection.messages.at(-1)?.createdAt;
+  if (appendedAt !== undefined) {
+    expected.createdAt = appendedAt;
+  }
   if (
     !appended ||
     !isDeepStrictEqual(
       projection.messages,
-      isHiddenSdkJournalOperation(metadata)
-        ? previous
-        : [...previous, publicImportedMessage(metadata, text)],
+      isHiddenSdkJournalOperation(metadata) ? previous : [...previous, expected],
     )
   ) {
     throw new Error("The native Main post changed the existing history.");
@@ -206,13 +209,12 @@ export async function projectSdkJournal(
   checkpoint?: { firstMessageId: string },
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
-  const messageTimes = new Map<string, number>();
   const append = (message: ProtectedMessage, timestamp: unknown) => {
-    messages.push(message);
     const time = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
-    if (Number.isFinite(time)) {
-      messageTimes.set(message.id, time);
+    if (Number.isFinite(time) && time >= 0) {
+      message.createdAt = time;
     }
+    messages.push(message);
   };
   const userEventByMessageId = new Map<string, string>();
   const replyByUserId = new Map<string, ProtectedMessage>();
@@ -487,7 +489,6 @@ export async function projectSdkJournal(
   }
   return {
     messages,
-    messageTimes,
     userEventByMessageId,
     images,
     ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),

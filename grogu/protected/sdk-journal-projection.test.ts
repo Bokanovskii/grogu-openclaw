@@ -8,6 +8,7 @@ import {
   createSdkJournalProjectionCache,
   projectSdkJournal,
   sdkJournalTailBoundary,
+  verifySdkJournalAppend,
 } from "./sdk-journal-projection.js";
 
 const chatId = "fixture-chat";
@@ -139,6 +140,74 @@ test("the first SDK checkpoint keeps the saved input without a failed reply", as
     user,
     { id: "real-limit", role: "assistant", text: "", status: "failed" },
   ]);
+});
+
+test("messages carry the journal time they were written, and none when it is unreadable", async () => {
+  const result = await project([
+    {
+      type: "user.message",
+      id: "user-event",
+      timestamp: "2026-12-08T10:00:00.000Z",
+      data: { messageId: "u1", clientTurnId: "r1", content: "First?" },
+    },
+    {
+      type: "assistant.message",
+      id: "a1",
+      timestamp: "2026-12-08T10:00:05.000Z",
+      data: { originatingMessageId: "u1", content: "First." },
+    },
+    {
+      type: "assistant.message",
+      id: "a1-more",
+      timestamp: "2026-12-08T10:00:09.000Z",
+      data: { originatingMessageId: "u1", content: " More." },
+    },
+    {
+      type: "user.message",
+      id: "user-event-2",
+      timestamp: "not a time",
+      data: { messageId: "u2", clientTurnId: "r2", content: "Second?" },
+    },
+  ]);
+  assert.deepEqual(
+    result.messages.map(({ id, createdAt }) => ({ id, createdAt })),
+    [
+      { id: "u1", createdAt: Date.parse("2026-12-08T10:00:00.000Z") },
+      { id: "a1", createdAt: Date.parse("2026-12-08T10:00:05.000Z") },
+      { id: "u2", createdAt: undefined },
+    ],
+  );
+  assert.equal("createdAt" in result.messages[2]!, false);
+});
+
+test("a native Main append verifies with the time the SDK stamped on it", async () => {
+  const user = {
+    type: "user.message",
+    id: "user-event",
+    timestamp: "2026-12-08T10:00:00.000Z",
+    data: { messageId: "u1", clientTurnId: "r1", content: "Hi" },
+  };
+  const { messages: previous } = await project([user]);
+  const post = {
+    type: "assistant.message",
+    id: "post-event",
+    timestamp: "2026-12-08T11:00:00.000Z",
+    data: { messageId: "post", content: "Posted." },
+  };
+  const identities = await verifySdkJournalAppend({
+    chatId,
+    previous,
+    identities: [],
+    records: (async function* () {
+      yield { event: user };
+      yield { event: post };
+    })(),
+    next: { id: "post", role: "assistant", text: "Posted." },
+  });
+  assert.deepEqual(
+    identities.map(([eventId]) => eventId),
+    ["post-event"],
+  );
 });
 
 test("projects visible SDK turns and stable fork anchors without replay checkpoints", async () => {

@@ -3,13 +3,14 @@
 // with disposable state and the owner's real accounts, then proves real requests. See
 // grogu/protected/README.md#candidate-proof-lane. Run as groguProtected; prints one JSON receipt.
 import { spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
 
 const usage =
   "Usage: candidate-proof-lane.mjs --host /reviewed/host --inputs /reviewed/inputs --pin SHA256 " +
@@ -47,15 +48,7 @@ const token = `alcove_loopback_owner_${randomBytes(32).toString("base64url")}`;
 const digest = createHash("sha256").update(`alcove-loopback-owner-v1\0${token}`).digest("hex");
 const origin = "https://chat.bokanovski.com";
 const base = `http://127.0.0.1:${port}/api/protected/v1`;
-const capabilities = [
-  "activity-details-v1",
-  "activity-timing-v1",
-  "automation-conversations-v1",
-  "automation-delete-run-chats-v1",
-  "automation-results-v1",
-  "automation-runs-v1",
-  "side-chats-v1",
-].join(",");
+const client = createCandidateLaneClient({ base, origin, token });
 const receipt = { startedAt: new Date().toISOString(), port, checks: {}, latency: {} };
 const children = [];
 const tails = new Map();
@@ -171,28 +164,6 @@ function waitForLine(child, pattern, timeoutMs) {
   });
 }
 
-let profile;
-async function api(route, init = {}) {
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
-  headers.set("Origin", origin);
-  headers.set("X-Alcove-Capabilities", capabilities);
-  if (profile) {
-    headers.set("X-Grogu-Profile", profile);
-  }
-  if (init.body) {
-    headers.set("Content-Type", "application/json");
-  }
-  const response = await fetch(`${base}${route}`, { ...init, headers, redirect: "error" });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`${init.method ?? "GET"} ${route.split("?")[0]} -> HTTP ${response.status}`);
-  }
-  return response.status === 204 ? undefined : response;
-}
-const json = async (route, init) => await (await api(route, init))?.json();
-const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
-
 async function startHost() {
   const sparky = (
     await readFile(path.join(productionHome, "secrets", "sparky-key"), "utf8")
@@ -213,7 +184,7 @@ async function startHost() {
   const deadline = Date.now() + 5 * 60_000;
   while (Date.now() < deadline) {
     try {
-      profile = (await json("/me")).user.id;
+      await client.signIn();
       return;
     } catch {
       await sleep(1000);
@@ -222,35 +193,7 @@ async function startHost() {
   throw new Error("The candidate host did not answer /me.");
 }
 
-async function turn(chatId, text, model = values.model) {
-  const started = performance.now();
-  const response = await api(`/chats/${chatId}/turns`, {
-    ...post({ provider: "github-copilot", model, text, timeZone: "America/Los_Angeles" }),
-  });
-  const result = { firstDeltaMs: undefined, tools: [], text: "", outcome: "incomplete" };
-  let buffered = "";
-  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-    buffered += chunk;
-    let index;
-    while ((index = buffered.indexOf("\n")) >= 0) {
-      const line = buffered.slice(0, index).trim();
-      buffered = buffered.slice(index + 1);
-      if (!line) {
-        continue;
-      }
-      const event = JSON.parse(line);
-      if (event.type === "delta") {
-        result.firstDeltaMs ??= Math.round(performance.now() - started);
-        result.text += event.text;
-      } else if (event.type === "activity" && event.status !== "running") {
-        result.tools.push({ kind: event.kind, tool: event.tool, status: event.status });
-      } else if (event.type === "done" || event.type === "error") {
-        result.outcome = event.type === "done" ? "done" : `error:${event.code ?? "unknown"}`;
-      }
-    }
-  }
-  return result;
-}
+const turn = (chatId, text, model = values.model) => client.turn(chatId, text, model);
 
 const searchPrompt =
   "Use web_search to find the latest Seattle Kraken news, then use web_fetch on one result. " +
@@ -274,50 +217,37 @@ function baseToolsProof(result) {
   };
 }
 
-async function newChat(title) {
-  return (await json("/chats", post({ title }))).chat.id;
-}
-
 async function checks() {
-  const regular = await newChat("Candidate lane: regular");
+  const regular = await client.newChat("Candidate lane: regular");
   receipt.checks.regular = baseToolsProof(await turn(regular, searchPrompt));
-  const side = (
-    await json(`/chats/${regular}/side`, post({ requestId: randomUUID(), title: "Side" }))
-  ).chat.id;
+  const side = await client.newSideChat(regular);
   receipt.checks.side = baseToolsProof(await turn(side, searchPrompt));
-  const main = (await json("/conversations/main")).chatId;
+  const main = await client.mainChat();
   receipt.checks.main = baseToolsProof(await turn(main, searchPrompt));
-  await api(`/chats/${side}`, { method: "DELETE" });
-  await api(`/chats/${regular}`, { method: "DELETE" });
+  await client.deleteChat(regular);
 
-  const { automation } = await json(
-    "/automations",
-    post({
-      name: "Candidate lane search",
-      instructions: `${searchPrompt} Save that as the result.`,
-      whenToNotify: "Never notify.",
-      model: { provider: "github-copilot", id: values.model },
-      contextAccess: "isolated",
-      schedule: { kind: "every", everyMs: 7 * 24 * 60 * 60_000 },
-    }),
-  );
+  const automation = await client.createAutomation({
+    name: "Candidate lane search",
+    instructions: `${searchPrompt} Save that as the result.`,
+    whenToNotify: "Never notify.",
+    model: { provider: "github-copilot", id: values.model },
+    contextAccess: "isolated",
+    schedule: { kind: "every", everyMs: 7 * 24 * 60 * 60_000 },
+  });
   try {
-    const { runId } = await json(`/automations/${automation.id}/run`, {
-      method: "POST",
-      headers: { "If-Match": automation.version },
-    });
+    const runId = await client.runAutomation(automation);
     const deadline = Date.now() + 10 * 60_000;
     let finished;
     while (!finished && Date.now() < deadline) {
       await sleep(5000);
-      finished = (await json(`/automations/${automation.id}/runs`)).runs.find(
+      finished = (await client.automationRuns(automation.id)).find(
         (entry) => entry.runId === runId,
       );
     }
-    const runChat = (await json("/chats")).chats.find(
+    const runChat = (await client.chats()).find(
       (chat) => chat.automationRun?.automationId === automation.id,
     );
-    const messages = runChat ? (await json(`/chats/${runChat.id}`)).chat.messages : [];
+    const messages = runChat ? (await client.chat(runChat.id)).messages : [];
     const proof = baseToolsProof({
       outcome: finished?.text.trim() ? "done" : "incomplete",
       tools: messages.flatMap((message) => message.activity ?? []),
@@ -329,13 +259,13 @@ async function checks() {
       passed: proof.passed && /https?:\/\//u.test(finished.text),
     };
   } finally {
-    await api(`/automations/${automation.id}?deleteRunChats=true`, { method: "DELETE" });
+    await client.deleteAutomation(automation.id);
   }
 
   for (const model of ["gpt-6-luna", "claude-haiku-5.5"]) {
     const latencies = [];
     for (let index = 0; index < samples; index += 1) {
-      const chat = await newChat(`Candidate lane latency ${index + 1}`);
+      const chat = await client.newChat(`Candidate lane latency ${index + 1}`);
       try {
         const result = await turn(chat, "Reply with exactly: ok", model);
         if (result.outcome !== "done" || result.firstDeltaMs === undefined) {
@@ -343,7 +273,7 @@ async function checks() {
         }
         latencies.push(result.firstDeltaMs);
       } finally {
-        await api(`/chats/${chat}`, { method: "DELETE" });
+        await client.deleteChat(chat);
       }
     }
     latencies.sort((a, b) => a - b);

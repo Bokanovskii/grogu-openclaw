@@ -5,7 +5,6 @@ import type {
   ProtectedAttachmentPolicy,
   ProtectedModelAttachments,
 } from "@openclaw/gateway-protocol/protected";
-import { isProtectedAttachment } from "@openclaw/gateway-protocol/protected";
 import type { ImageContent } from "@openclaw/llm-core";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
@@ -17,10 +16,6 @@ import {
   MAX_IMAGE_INPUT_PIXELS,
   resizeToJpeg,
 } from "../../src/media/image-ops.js";
-import { readPersistedMediaFacts } from "../../src/media/media-facts.js";
-import { buildPersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.message.js";
-import { buildRunUserTurnIdempotencyKey } from "../../src/sessions/user-turn-transcript.metadata.js";
-import type { PersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.types.js";
 import { StorageValueCorruptionError } from "../../src/storage/encryption.js";
 import type { AttachmentBindings } from "./attachment-tools/contract.js";
 import { chatArtifactsDirectory, isChatAttachmentFilename } from "./chat-files.js";
@@ -29,7 +24,6 @@ import { ProtectedError } from "./errors.js";
 export const attachmentsCapability = "chat-attachments-v1";
 export const attachmentRequestMaxBytes = 4 * Math.ceil((2 * 1024 * 1024) / 3) + 48_000;
 export type PreparedAttachment = { metadata: ProtectedAttachment; bytes: Buffer };
-const attachmentReferencePrefix = "alcove-attachment:";
 const documentExtensions: Record<string, readonly string[]> = {
   "text/plain": [".txt"],
   "text/markdown": [".md", ".markdown"],
@@ -183,18 +177,6 @@ export function attachmentPath(attachment: ProtectedAttachment) {
   return `${chatArtifactsDirectory(chatId)}/${filename}`;
 }
 
-export function protectedAttachmentImages(
-  attachments: readonly PreparedAttachment[],
-): ImageContent[] {
-  return attachments
-    .filter(({ metadata }) => metadata.kind === "image")
-    .map(({ metadata, bytes }) => ({
-      type: "image",
-      mimeType: metadata.mimeType,
-      data: bytes.toString("base64"),
-    }));
-}
-
 export async function readSavedAttachmentImage(
   files: AuthorizedUserFiles,
   metadata: ProtectedAttachment,
@@ -234,57 +216,6 @@ export async function readSavedAttachmentImage(
     }
     throw error;
   }
-}
-
-export function protectedUserMessage(input: {
-  text: string;
-  runId: string;
-  requestId?: string;
-  attachments?: readonly PreparedAttachment[];
-  timestamp?: number;
-}): PersistedUserTurnMessage {
-  const message = buildPersistedUserTurnMessage({
-    text: input.text,
-    timestamp: input.timestamp,
-    idempotencyKey: buildRunUserTurnIdempotencyKey(input.runId),
-    media: input.attachments?.map(({ metadata }) => ({
-      url: `${attachmentReferencePrefix}${metadata.id}`,
-      kind: metadata.kind,
-      contentType: metadata.mimeType,
-      fileName: metadata.name,
-      sizeBytes: metadata.size,
-      origin: "file",
-      hydrationSuppressed: true,
-    })),
-  });
-  const images = protectedAttachmentImages(input.attachments ?? []);
-  return {
-    ...message,
-    ...(images.length ? { content: [{ type: "text" as const, text: input.text }, ...images] } : {}),
-    __openclaw: {
-      ...message["__openclaw"],
-      ...(input.requestId ? { protectedRequestId: input.requestId } : {}),
-    },
-  };
-}
-
-export function protectedSavedAttachments(message: unknown): ProtectedAttachment[] {
-  if (typeof message !== "object" || message === null) {
-    return [];
-  }
-  return (readPersistedMediaFacts(message) ?? []).flatMap((fact) => {
-    if (!fact.url?.startsWith(attachmentReferencePrefix)) {
-      return [];
-    }
-    const attachment = {
-      id: fact.url.slice(attachmentReferencePrefix.length),
-      name: fact.fileName,
-      mimeType: fact.contentType,
-      size: fact.sizeBytes,
-      kind: fact.kind,
-    };
-    return isProtectedAttachment(attachment) ? [attachment] : [];
-  });
 }
 
 export async function storeTurnAttachments(

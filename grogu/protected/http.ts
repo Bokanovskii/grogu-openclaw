@@ -438,13 +438,16 @@ import {
   protectedSeatsAeroCallbackPath,
 } from "./maintenance.js";
 import {
+  createManagedAutomationOwner,
   createManagedResearchOwner,
   assertMemberAutomationEditable,
+  isManagedAutomation,
+  isManagedAutomationRequest,
   isManagedResearchAutomation,
+  managedPersonalConnectionsDefinition,
   managedResearchInstructions,
   managedResearchCoverage,
   managedResearchMemberPatchKeys,
-  managedResearchRequestId,
 } from "./managed-research.js";
 import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
@@ -1972,11 +1975,11 @@ export function createProtectedHttp(options: {
     },
     creation: {
       assertRequest(authority, request) {
-        if (request.requestId === managedResearchRequestId && !authority.managedResearch) {
+        if (isManagedAutomationRequest(request.requestId) && !authority.managedAutomation) {
           throw new ProtectedError(
             409,
             "research_managed",
-            "Research is system-managed. Use its pause or resume controls.",
+            "This automation is managed by Alcove. Use its pause or resume controls.",
           );
         }
       },
@@ -2685,12 +2688,12 @@ export function createProtectedHttp(options: {
     return {
       ...grant.authority,
       revalidate: grant.revalidate,
-      managedResearch: true as const,
+      managedAutomation: true as const,
     };
   };
-  const managedResearch =
+  const managedAutomationInput: Parameters<typeof createManagedAutomationOwner>[0] | undefined =
     admitStorage && pacingCatalog
-      ? (options.managedResearchOwnerFactory ?? createManagedResearchOwner)({
+      ? {
           async read(profileId, automationId) {
             const authority = await managedResearchAuthority(profileId);
             return readProtectedAutomationRecord(
@@ -2699,14 +2702,13 @@ export function createProtectedHttp(options: {
               authority,
             );
           },
-          async readRequest(profileId) {
+          async readRequest(profileId, requestId) {
             const authority = await managedResearchAuthority(profileId);
             const { chatId } = await conversations.main(authority);
             return conversations.withMainSource(authority, chatId, async (admitted) => {
               const operations = await chats.creationOperations(admitted, chatId);
-              return operations.find(
-                (operation) => operation.request?.requestId === managedResearchRequestId,
-              )?.request;
+              return operations.find((operation) => operation.request?.requestId === requestId)
+                ?.request;
             });
           },
           async start(profileId, request) {
@@ -2769,10 +2771,24 @@ export function createProtectedHttp(options: {
               thinking: "medium",
             };
           },
-        })
+        }
       : undefined;
-  const reconcileManagedResearchSetup = async (profileId: string) => {
+  const managedResearch =
+    managedAutomationInput &&
+    (options.managedResearchOwnerFactory ?? createManagedResearchOwner)(managedAutomationInput);
+  // Only the owner's admitted personal connections exist on this host, so only the owner gets it.
+  const managedPersonalConnections =
+    managedAutomationInput && options.readPersonalConnectionsStatus
+      ? createManagedAutomationOwner(managedAutomationInput, managedPersonalConnectionsDefinition)
+      : undefined;
+  const reconcileManagedAutomations = async (profileId: string) => {
     await managedResearch?.reconcile(profileId);
+    if (managedPersonalConnections) {
+      const member = await findAutomationMember(profileId);
+      if (member?.issuer === options.accessIssuer && member.subject === options.ownerSubject) {
+        await managedPersonalConnections.reconcile(profileId);
+      }
+    }
   };
   const automationCreationSafety = (authority: {
     profileId: string;
@@ -6894,7 +6910,7 @@ export function createProtectedHttp(options: {
     const { profileId, automationId } = input;
     assertAutomationMemberNotStarting(profileId);
     if (
-      isManagedResearchAutomation(profileId, automationId) &&
+      isManagedAutomation(profileId, automationId) &&
       Object.keys(input.patch).some((key) => !managedResearchMemberPatchKeys.has(key))
     ) {
       assertMemberAutomationEditable(profileId, automationId);
@@ -11172,7 +11188,7 @@ export function createProtectedHttp(options: {
             automationMemberReady(profile.id) &&
             (!personalConnectionsSettingsNegotiated || settingsMainExists)
           ) {
-            await deferWhenFull("Research", () => reconcileManagedResearchSetup(profile.id));
+            await deferWhenFull("Research", () => reconcileManagedAutomations(profile.id));
             await revalidate();
           }
         }
@@ -11368,12 +11384,18 @@ export function createProtectedHttp(options: {
       }
       const managedAutomationRoute = /^\/automations\/([^/]+)(?:\/.*)?$/u.exec(pathname);
       if (managedAutomationRoute && (method === "POST" || method === "DELETE")) {
+        const automationId = managedAutomationRoute[1]!;
         const conversationReply =
           method === "POST" &&
           hasClientCapability(request.headers, protectedConversationsCapability) &&
-          pathname === `/automations/${managedAutomationRoute[1]!}/replies`;
-        if (!conversationReply) {
-          assertMemberAutomationEditable(profile.id, managedAutomationRoute[1]!);
+          pathname === `/automations/${automationId}/replies`;
+        // Research schedules itself; other managed automations keep the member's Run control.
+        const runNow =
+          method === "POST" &&
+          pathname === `/automations/${automationId}/run` &&
+          !isManagedResearchAutomation(profile.id, automationId);
+        if (!conversationReply && !runNow) {
+          assertMemberAutomationEditable(profile.id, automationId);
         }
       }
       if (
@@ -12277,8 +12299,12 @@ export function createProtectedHttp(options: {
               (automation) =>
                 !automation.model.accountGrantId && !automation.fallbackModel?.accountGrantId,
             );
+        const present = (automation: StoredAutomationRecord) => ({
+          ...presentAutomation(automation, request),
+          ...(isManagedAutomation(profile.id, automation.id) ? { managed: true as const } : {}),
+        });
         if (!automationsPublicCapability) {
-          return eligibleAutomations.map((automation) => presentAutomation(automation, request));
+          return eligibleAutomations.map(present);
         }
         const published = new Map(
           (await sharing("protectedSharing.automationPublications", { profileId: profile.id })).map(
@@ -12286,7 +12312,7 @@ export function createProtectedHttp(options: {
           ),
         );
         return eligibleAutomations.map((automation) =>
-          Object.assign(presentAutomation(automation, request), {
+          Object.assign(present(automation), {
             publication: published.get(automation.id) ?? null,
           }),
         );
@@ -12427,9 +12453,7 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         const automations = await withPublication(
-          (await listProtectedAutomationRecords(options.stateDir, authority)).filter(
-            (automation) => !isManagedResearchAutomation(profile.id, automation.id),
-          ),
+          await listProtectedAutomationRecords(options.stateDir, authority),
         );
         assertCurrent();
         const result: ProtectedAutomationListResponse = { automations };
@@ -16193,7 +16217,7 @@ export function createProtectedHttp(options: {
             assertHostCurrent();
             try {
               await automationAuthority(member).revalidate();
-              await reconcileManagedResearchSetup(member.profileId);
+              await reconcileManagedAutomations(member.profileId);
             } catch (error) {
               if (error instanceof ProtectedError && error.code === "member_inactive") {
                 continue;

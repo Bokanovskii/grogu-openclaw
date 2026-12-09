@@ -53,6 +53,9 @@ export async function createSharingFixture(
     managedResearchOwnerFactory?: Parameters<
       typeof createProtectedHttp
     >[0]["managedResearchOwnerFactory"];
+    readPersonalConnectionsStatus?: Parameters<
+      typeof createProtectedHttp
+    >[0]["readPersonalConnectionsStatus"];
   } = {},
 ) {
   const stateDir =
@@ -116,6 +119,7 @@ export async function createSharingFixture(
     proxyDisclosures: options.proxyDisclosures,
     agentExtensions: options.agentExtensions,
     managedResearchOwnerFactory: options.managedResearchOwnerFactory,
+    readPersonalConnectionsStatus: options.readPersonalConnectionsStatus,
     storageLimits,
     assertStorageHostCurrent: options.assertStorageHostCurrent,
     turns: {

@@ -20,7 +20,7 @@ import {
   validateProtectedAutomationDraft,
   type AutomationValidationCatalog,
 } from "./automations.js";
-import { isManagedResearchAutomation } from "./managed-research.js";
+import { isManagedAutomation } from "./managed-research.js";
 
 type Authority = Parameters<typeof listProtectedAutomationRecords>[1];
 
@@ -85,7 +85,7 @@ export function createProtectedAutomationsChatBindings(input: {
     return result;
   };
   const readOwned = async (automationId: string) =>
-    isManagedResearchAutomation(input.authority.profileId, automationId)
+    isManagedAutomation(input.authority.profileId, automationId)
       ? undefined
       : readProtectedAutomationRecord(
           input.stateDir,
@@ -100,9 +100,7 @@ export function createProtectedAutomationsChatBindings(input: {
       return runCurrent(async () => {
         const automations = (
           await listProtectedAutomationRecords(input.stateDir, input.authority)
-        ).filter(
-          (automation) => !isManagedResearchAutomation(input.authority.profileId, automation.id),
-        );
+        ).filter((automation) => !isManagedAutomation(input.authority.profileId, automation.id));
         return {
           status: "ok",
           writeApplied: false,

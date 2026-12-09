@@ -116,6 +116,7 @@ import {
 import {
   createManagedResearchOwner,
   type ManagedResearchCadence,
+  managedPersonalConnectionsId,
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
@@ -3535,6 +3536,7 @@ void test(
         {
           managedResearchOwnerFactory: (input) =>
             createManagedResearchOwner(input, researchCadence),
+          readPersonalConnectionsStatus: async () => [],
         },
       ),
     );
@@ -3615,7 +3617,34 @@ void test(
     assert.deepEqual(saved.automation.model, { provider: "sparky", id: "synthetic" });
     assert.equal(saved.automation.thinking, "medium");
     assert.equal(saved.automation.contextAccess, "isolated");
-    assert.deepEqual((await ok(await invoke("/automations"))).automations, []);
+    assert.deepEqual(
+      (await ok(await invoke("/automations"))).automations.map(
+        (automation: { id: string; managed?: true }) => [automation.id, automation.managed],
+      ),
+      [[research.automationId, true]],
+    );
+    // Only the host owner, whose personal connections this host serves, gets Personal Connections.
+    const ownerAutomations = (await ok(await call("admin", "/automations", {}, capabilities)))
+      .automations as { id: string; name: string; managed?: true; contextAccess?: string }[];
+    const connections = ownerAutomations.find(
+      ({ id: automationId }) => automationId === managedPersonalConnectionsId(id("admin")),
+    );
+    assert.deepEqual(
+      [connections?.name, connections?.managed, connections?.contextAccess],
+      ["Personal Connections", true, "member"],
+    );
+    for (const [route, method, body] of [
+      [`/automations/${connections!.id}`, "DELETE", undefined],
+      [`/automations/${connections!.id}`, "PATCH", { instructions: "Replace the objective." }],
+    ] as const) {
+      const denied = await call(
+        "admin",
+        route,
+        { method, ...(body ? { body } : {}), headers: { "if-match": "1" } },
+        capabilities,
+      );
+      assert.equal(denied.status, 409, await denied.clone().text());
+    }
     for (const [route, method, body] of [
       [`/automations/${research.automationId}`, "DELETE", undefined],
       [`/automations/${research.automationId}/publish`, "POST", {}],

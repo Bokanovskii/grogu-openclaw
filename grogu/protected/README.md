@@ -3097,6 +3097,12 @@ creation operation as `GET /research`, which returns
 `{automationId,version,enabled,managed}`.
 If one member lacks space for Main or Research storage, admission remains pending
 for that member. The shared scheduler still serves other eligible members.
+The same reconciliation provisions Personal Connections for the owner while the
+host serves the owner's personal connections. It runs host-owned instructions
+with member context. `GET /automations` lists both with `managed: true`.
+Members may pause either one and change its model, thinking, context size, or
+quiet hours. They may also run Personal Connections now. Other definition changes,
+deletion, and publication return 409 `research_managed`.
 Before admitting a scheduled Research run, the host checks the existing fair due
 queue in each lane. Empty queues call no model and create no run or result.
 The scheduler plans the next check and records the skipped check in its log.

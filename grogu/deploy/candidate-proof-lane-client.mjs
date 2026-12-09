@@ -4,6 +4,8 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
+const browserProfileName = "Candidate WebKit proof";
+
 /** @param {import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedTurnIssue} issue */
 function candidateIssue({ phase, reason, httpStatus, toolName }) {
   return {
@@ -75,6 +77,27 @@ export function createCandidateLaneClient({
     async signIn() {
       profile = (await json("/me")).user.id;
       return profile;
+    },
+    async prepareBrowserProfile() {
+      if (!profile || !/^http:\/\/127\.0\.0\.1:[0-9]+\/api\/protected\/v1$/u.test(base)) {
+        throw new Error("Browser proof setup requires the signed-in loopback profile.");
+      }
+      const { user } = await json("/account");
+      if (user?.id !== profile || typeof user.setupRequired !== "boolean") {
+        throw new Error("Browser proof setup could not verify the candidate profile.");
+      }
+      if (!user.setupRequired) return;
+      const saved = await json("/account/name", {
+        method: "PUT",
+        body: JSON.stringify({ displayName: browserProfileName }),
+      });
+      if (
+        saved?.user?.id !== profile ||
+        saved.user.setupRequired !== false ||
+        saved.user.displayName !== browserProfileName
+      ) {
+        throw new Error("Browser proof setup did not save the candidate profile name.");
+      }
     },
     /** @param {string} title @returns {Promise<string>} */
     async newChat(title) {

@@ -79,6 +79,7 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   creationIntents?: readonly ProtectedAutomationStartRequest[];
   ownerTestSessionHash?: string;
   replyUsage?: NonNullable<ProtectedChatResponse["usage"]> | null;
+  activityFileIds?: readonly (readonly [activityId: string, fileId: string])[];
   sourceRunIds?: readonly string[];
   modelOnly?: true;
   native?: true;

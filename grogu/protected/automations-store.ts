@@ -11,6 +11,7 @@ import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../src/infra/sqlite-worker-operation-settlement.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
+import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import type { ProtectedAutomationRetirementUncertainCommit } from "../../src/state/protected-automation-lifecycle.types.js";
 import {
   createProtectedAutomationWithAdmission,
@@ -124,6 +125,23 @@ async function readAutomation(
     workerContext,
     (scope) => scope.execute({ type: "protectedAutomations.read", input }),
     { assertCurrent: () => assertCurrent(workerContext, authority) },
+  );
+}
+
+export function checkProtectedAutomationRunAuthority(
+  stateDir: string,
+  member: ProtectedAdmissionIdentity,
+  { automationId, version, isolated }: { automationId: string; version: number; isolated: boolean },
+  assertRunCurrent: () => void,
+) {
+  return runOpenClawStateWorkerOperation(
+    context(stateDir),
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomations.checkRunAuthority",
+        input: { member, automationId, version, isolated },
+      }),
+    { assertCurrent: assertRunCurrent },
   );
 }
 

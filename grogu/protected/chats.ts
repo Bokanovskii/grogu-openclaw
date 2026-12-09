@@ -28,8 +28,6 @@ import {
   ProtectedAutomationReplyContextSchema,
   ProtectedAutomationCreationReceiptSchema,
   ProtectedAutomationProposalSchema,
-  isProtectedAutomationReplyRequest,
-  isProtectedAutomationStartRequest,
   type ProtectedAutomationAlert,
   type ProtectedAutomationReplyContext,
   type ProtectedAutomationReplyRequest,
@@ -39,14 +37,12 @@ import {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { classifyFailoverReason } from "../../src/agents/failover/classify.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
-import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
 } from "../../src/agents/sessions/transcript-write-budget.js";
 import { retireTransientSubagentRun } from "../../src/agents/subagents/registry/subagent-registry-transient-recovery.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
-import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   createSessionEntryWithTranscript,
   deleteSessionEntryLifecycle,
@@ -55,11 +51,7 @@ import {
   persistSessionTranscriptTurn,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
-import {
-  buildForkedChildTranscriptEvents,
-  resolveParentForkSourceTranscript,
-} from "../../src/config/sessions/session-accessor.sqlite-parent-fork.js";
-import { canonicalizeTranscriptEventMedia } from "../../src/config/sessions/session-accessor.sqlite-transcript-store.js";
+import { resolveParentForkSourceTranscript } from "../../src/config/sessions/session-accessor.sqlite-parent-fork.js";
 import { isIndexedSessionEntry } from "../../src/config/sessions/session-entry-codec.js";
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
 import {
@@ -69,7 +61,6 @@ import {
 } from "../../src/config/sessions/session-entry-read-runtime.js";
 import { readDurableTranscriptPrefix } from "../../src/config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync } from "../../src/config/sessions/session-transcript-stats.js";
-import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import { readSessionTransientLifetime } from "../../src/config/sessions/session-transient-lifetime.js";
 import { recoverTransientSessionEntries } from "../../src/config/sessions/session-transient-recovery.js";
 import { createSessionTranscriptHeader } from "../../src/config/sessions/transcript-header.js";
@@ -355,45 +346,6 @@ export function mainJournalPost(input: {
   };
 }
 
-function readJournalOperation(
-  message: Record<string, unknown>,
-): SdkJournalImportedMessage["operation"] {
-  if (
-    message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API ||
-    message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
-  ) {
-    return;
-  }
-  if (
-    message.model === "protected-automation-create-intent" &&
-    isProtectedAutomationStartRequest(message.protectedAutomationCreateIntent)
-  ) {
-    return { kind: "creationIntent", request: message.protectedAutomationCreateIntent };
-  }
-  if (
-    message.model === "protected-automation-created" &&
-    Value.Check(ProtectedAutomationCreationReceiptSchema, message.protectedAutomationCreated)
-  ) {
-    return { kind: "creationReceipt", receipt: message.protectedAutomationCreated };
-  }
-  const binding = message.protectedReplyBinding;
-  if (
-    message.model === "protected-reply-binding" &&
-    isRecord(binding) &&
-    typeof binding.requestId === "string" &&
-    isProtectedAutomationReplyRequest(binding.request) &&
-    Value.Check(ProtectedAutomationReplyContextSchema, binding.context)
-  ) {
-    return {
-      kind: "binding",
-      requestId: binding.requestId,
-      request: binding.request,
-      context: binding.context,
-    };
-  }
-  return undefined;
-}
-
 function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft | undefined {
   const value = entry.pluginExtensions?.[AUTOMATIONS_CHAT_PLUGIN_ID]?.draft;
   if (value === undefined) {
@@ -608,7 +560,6 @@ export function createProtectedChats(options: {
   usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   maxFileBytes: number | null;
-  retireIdleNativeChat?: (profileId: string, chatId: string) => Promise<void>;
   chatDisclosures?: Pick<
     ReturnType<typeof createProtectedChatDisclosures>,
     "withTranscriptWrite" | "closeTrackedAdmission"
@@ -1218,15 +1169,9 @@ export function createProtectedChats(options: {
     admitted?: SessionEntry,
   ) => {
     const entry = admitted ?? (await readEntry(authority, id));
-    return entry.protectedSdkJournal
-      ? (entry.protectedSdkJournal.importedIdentities ?? []).map(
-          ([, identity]) => identity.operation,
-        )
-      : (await readTranscriptSource(authority, id, entry)).events.map((event) =>
-          isRecord(event) && isRecord(event.message)
-            ? readJournalOperation(event.message)
-            : undefined,
-        );
+    return (entry.protectedSdkJournal?.importedIdentities ?? []).map(
+      ([, identity]) => identity.operation,
+    );
   };
   const projectTranscriptSource = (
     entry: SessionEntry,
@@ -1924,8 +1869,25 @@ export function createProtectedChats(options: {
         files.dispose();
       }
     }
-    const { events } = await readTranscriptSource(authority, id, entry);
-    return { ...projectTranscriptSource(entry, events), entry };
+    if (!entry.protectedSdkJournalPending) {
+      if (entry.protectedAutomationRunId) {
+        throw new ProtectedError(
+          409,
+          "chat_conflict",
+          "This automation run's chat history is not available in the SDK journal.",
+        );
+      }
+      return missing();
+    }
+    await assertEmptyJournalSource(authority, entry);
+    authority.assertCurrent();
+    return {
+      chat: { ...summary(entry), messages: [] satisfies ProtectedMessage[] },
+      journalMessages: [] satisfies ProtectedMessage[],
+      journalMessageTimes: undefined,
+      usage: undefined,
+      entry,
+    };
   };
   const shareMessages = (messages: readonly ProtectedMessage[]) =>
     messages.map(({ id, role, text, status }) => ({ id, role, text, ...(status && { status }) }));
@@ -2268,14 +2230,14 @@ export function createProtectedChats(options: {
         throw new Error("The chat changed after session access was granted.");
       }
       const entry = await readEntry(authority, expectedSessionId);
-      if (!entry.protectedSdkJournal) {
-        return undefined;
-      }
       const { chat, journalMessageTimes } = await readWithUsage(
         authority,
         expectedSessionId,
         entry,
       );
+      if (!entry.protectedSdkJournal) {
+        return [];
+      }
       if (!journalMessageTimes) {
         throw new Error("The chat journal changed during session access.");
       }
@@ -2519,6 +2481,7 @@ export function createProtectedChats(options: {
             loadedPlugins?: SdkJournalImportedMessage["loadedPlugins"];
             ownerTestSessionHash?: string;
             replyUsage?: SdkJournalImportedMessage["replyUsage"];
+            activityFileIds?: SdkJournalImportedMessage["activityFileIds"];
             userText: string;
             answer: string;
             attachments?: ProtectedMessage["attachments"];
@@ -2610,6 +2573,9 @@ export function createProtectedChats(options: {
                       creationIntents: expected.creationIntents,
                     }),
                     replyUsage: expected.replyUsage,
+                    ...(expected.activityFileIds?.length && {
+                      activityFileIds: expected.activityFileIds,
+                    }),
                     ...expected.reply,
                   },
                 ],
@@ -2969,39 +2935,20 @@ export function createProtectedChats(options: {
     clearSdkJournalProjection: sdkProjection.clear,
     async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {
       const entry = await readEntry(authority, id);
-      if (entry.protectedSdkJournal) {
-        const { chat, usage } = await readWithUsage(authority, id, entry);
-        const runIds = new Set(
-          entry.protectedAutomationRunId && responseId !== undefined
-            ? (entry.protectedSdkJournal.importedIdentities ?? []).flatMap(([, identity]) =>
-                identity.id !== responseId ? [] : sdkJournalSourceRuns(identity),
-              )
-            : [],
-        );
-        // Raw SDK records can contain private prompt context and provider tool arguments.
-        return {
-          chat,
-          usage,
-          transcript: undefined,
-          runId: runIds.size === 1 ? runIds.values().next().value : undefined,
-        };
+      if (!entry.protectedSdkJournal) {
+        return missing();
       }
-      const { events } = await readTranscriptSource(authority, id, entry);
-      const runIds = new Set<string>();
-      if (entry.protectedAutomationRunId && responseId !== undefined) {
-        for (const event of events.slice(entry.protectedSideForkedAt?.eventCount ?? 0)) {
-          if (!isRecord(event) || !isRecord(event.message)) {
-            continue;
-          }
-          const receipt = readRunUsageReceipt(event.message);
-          if (receipt?.responseId === responseId && typeof receipt.runId === "string") {
-            runIds.add(receipt.runId);
-          }
-        }
-      }
+      const { chat, usage } = await readWithUsage(authority, id, entry);
+      const runIds = new Set(
+        entry.protectedAutomationRunId && responseId !== undefined
+          ? (entry.protectedSdkJournal?.importedIdentities ?? []).flatMap(([, identity]) =>
+              identity.id !== responseId ? [] : sdkJournalSourceRuns(identity),
+            )
+          : [],
+      );
       return {
-        ...projectTranscriptSource(entry, events),
-        transcript: events,
+        chat,
+        usage,
         runId: runIds.size === 1 ? runIds.values().next().value : undefined,
       };
     },
@@ -3176,83 +3123,6 @@ export function createProtectedChats(options: {
       }
       return { ...saved, completedAtMs: committed.completedAtMs, text: committed.text };
     },
-    async saveRunUsage(
-      authority: ProtectedChatAuthority,
-      id: string,
-      result: {
-        runId: string;
-        responseId: string;
-        parentLifecycleRevision: string | null;
-        requests: readonly TerminalModelRequestMetadata[];
-        activityDurations?: Readonly<Record<string, number>>;
-      },
-    ) {
-      const tokens = aggregateSessionTranscriptUsage(
-        result.requests.map((request) => ({
-          usage: {
-            input: request.inputTokens ?? undefined,
-            output: request.outputTokens ?? undefined,
-          },
-        })),
-      );
-      const counters = {
-        ...(result.requests.every((request) => request.inputTokens !== null) &&
-        tokens?.inputTokens !== undefined &&
-        Number.isSafeInteger(tokens.inputTokens) &&
-        tokens.inputTokens > 0
-          ? { inputTokens: tokens.inputTokens }
-          : {}),
-        ...(result.requests.every((request) => request.outputTokens !== null) &&
-        tokens?.outputTokens !== undefined &&
-        Number.isSafeInteger(tokens.outputTokens) &&
-        tokens.outputTokens > 0
-          ? { outputTokens: tokens.outputTokens }
-          : {}),
-      };
-      const message = {
-        role: "assistant",
-        content: [],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: OPENCLAW_DELIVERY_MIRROR_MODEL,
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: Date.now(),
-        protectedRunUsage: {
-          runId: result.runId,
-          responseId: result.responseId,
-          ...(result.requests.length === 0 ? { sourceOnly: true } : {}),
-          ...counters,
-          ...(result.activityDurations ? { activityDurations: result.activityDurations } : {}),
-        },
-      } satisfies SessionTranscriptAssistantMessage & {
-        protectedRunUsage: {
-          runId: string;
-          responseId: string;
-          inputTokens?: number;
-          outputTokens?: number;
-          sourceOnly?: boolean;
-          // Older runtimes read only the token counters from this receipt.
-          activityDurations?: Readonly<Record<string, number>>;
-        };
-      };
-      const saved = await appendExactAssistantMessageToSessionTranscript({
-        ...scope(authority, id),
-        expectedSessionId: id,
-        expectedLifecycleRevision: result.parentLifecycleRevision,
-        idempotencyKey: `protected-run-usage:${result.runId}`,
-        assertCurrent: authority.assertCurrent,
-        message,
-      });
-      authority.assertCurrent();
-      if (!saved.ok) {
-        throw new ProtectedError(
-          500,
-          "save_failed",
-          "The run's saved reply could not be recorded.",
-        );
-      }
-    },
     async readRunSource(
       authority: ProtectedChatAuthority,
       source: {
@@ -3308,51 +3178,14 @@ export function createProtectedChats(options: {
         authority.assertCurrent();
         return { responseId };
       }
-      const { events } = await readTranscriptSource(authority, source.sessionId, entry);
-      const ownEvents = events.slice(entry.protectedSideForkedAt?.eventCount ?? 0);
-      const responses = new Set<string>();
-      for (const event of ownEvents) {
-        if (!isRecord(event) || !isRecord(event.message)) {
-          continue;
-        }
-        const receipt = readRunUsageReceipt(event.message);
-        if (receipt?.runId === source.runId) {
-          if (typeof receipt.responseId !== "string" || !receipt.responseId) {
-            throw new ProtectedError(
-              409,
-              "delivery_pending",
-              "The result source has no saved reply.",
-            );
-          }
-          responses.add(receipt.responseId);
-        }
-      }
-      if (
-        responses.size > 1 ||
-        (source.boundResponseId !== undefined &&
-          responses.size === 1 &&
-          !responses.has(source.boundResponseId))
-      ) {
-        throw new ProtectedError(409, "delivery_pending", "The result source association changed.");
-      }
-      // Only a persisted host binding can stand in for a pruned run receipt, not the reply.
-      const responseId = source.boundResponseId ?? responses.values().next().value;
-      if (responseId === undefined) {
-        return undefined;
-      }
-      const response = projectTranscriptSource(
-        { ...entry, protectedSideForkedAt: undefined },
-        ownEvents,
-      ).chat.messages.find((message) => message.id === responseId);
-      if (!response || response.role !== "assistant" || response.status !== "complete") {
+      if (source.boundResponseId !== undefined) {
         throw new ProtectedError(
           409,
           "delivery_pending",
           "The result source reply is unavailable.",
         );
       }
-      authority.assertCurrent();
-      return { responseId: response.id };
+      return undefined;
     },
     async readReportChatSource(
       authority: ProtectedChatAuthority,
@@ -3360,23 +3193,18 @@ export function createProtectedChats(options: {
       reportAccess?: { submitting: true },
     ) {
       const current = await readEntry(authority, id);
-      if (!reportAccess?.submitting && (await isOwnerPrivate(authority, id))) {
+      if (
+        !reportAccess?.submitting &&
+        (!current.protectedSdkJournal || (await isOwnerPrivate(authority, id)))
+      ) {
         return missing();
       }
-      if (current.protectedSdkJournal) {
-        const { chat, usage } = await readWithUsage(authority, id, current);
-        return {
-          chat,
-          usage,
-          events: journalReportEvents(chat.messages),
-          source: "sdk-journal" as const,
-        };
-      }
-      const { entry, events, inherited } = await readReportTranscript(authority, id);
+      const { chat, usage } = await readWithUsage(authority, id, current);
       return {
-        ...projectTranscriptSource(entry, events),
-        events: events.slice(inherited),
-        source: undefined,
+        chat,
+        usage,
+        events: journalReportEvents(chat.messages),
+        source: "sdk-journal" as const,
       };
     },
     async readRetainedReportChatSource(
@@ -3488,90 +3316,38 @@ export function createProtectedChats(options: {
           if (!owns(entry)) {
             return missing();
           }
-          if (entry.protectedSdkJournal) {
-            const generation = entry.protectedSdkJournal.generation;
-            const { chat } = await readWithUsage(authority, id, entry);
-            const messages = shareMessages(chat.messages);
-            if (!messages.length) {
-              throw new ProtectedError(
-                409,
-                "share_cutoff_unavailable",
-                "No committed chat history is available to share.",
-              );
-            }
-            const pin: ProtectedChatSharePin = {
-              source: "sdk-journal",
-              epoch: randomUUID(),
-              generation: generation.replaceAll("-", ""),
-              eventCount: messages.length,
-              digest: digestTranscriptRecords(messages),
-              title: chat.title,
-              updatedAt: chat.updatedAt,
-            };
-            const installed = await patchSessionEntryCore(
-              target,
-              (current) =>
-                owns(current) &&
-                current.protectedSdkJournal?.generation === generation &&
-                current.updatedAt === entry.updatedAt &&
-                current.protectedShareDisclosureEpoch === entry.protectedShareDisclosureEpoch
-                  ? { protectedShareDisclosureEpoch: pin.epoch }
-                  : null,
-              {
-                preserveActivity: true,
-                requireWriteSuccess: true,
-                skipMaintenance: true,
-                workerGuard: { assertCurrent: authority.assertCurrent },
-              },
-            );
-            if (installed?.protectedShareDisclosureEpoch !== pin.epoch) {
-              unavailable(
-                "The service could not confirm the committed share cutoff. Try sharing again.",
-              );
-            }
-            authority.assertCurrent();
-            const result = await publish(pin);
-            const current = await readEntry(authority, id);
-            if (
-              !owns(current) ||
-              current.protectedShareDisclosureEpoch !== pin.epoch ||
-              current.protectedSdkJournal?.generation !== generation
-            ) {
-              unavailable(
-                "The service could not verify the refreshed chat share. Try sharing again.",
-              );
-            }
-            return result;
-          }
-          const { generation, maxSeq } = await readSessionTranscriptWatermarkAsync(target);
-          const { eventCount, maxSeq: statsSeq } = await readTranscriptStatsAsync(target);
-          const events =
-            generation && maxSeq === statsSeq
-              ? await readDurableTranscriptPrefix(target, { generation, eventCount })
-              : undefined;
-          if (!generation || !events) {
+          if (!entry.protectedSdkJournal) {
             throw new ProtectedError(
               409,
               "share_cutoff_unavailable",
               "No committed chat history is available to share.",
             );
           }
-          const { title, updatedAt } = summary(entry);
-          const pin = {
+          const generation = entry.protectedSdkJournal.generation;
+          const { chat } = await readWithUsage(authority, id, entry);
+          const messages = shareMessages(chat.messages);
+          if (!messages.length) {
+            throw new ProtectedError(
+              409,
+              "share_cutoff_unavailable",
+              "No committed chat history is available to share.",
+            );
+          }
+          const pin: ProtectedChatSharePin = {
+            source: "sdk-journal",
             epoch: randomUUID(),
-            generation,
-            eventCount,
-            digest: digestTranscriptRecords(events),
-            title,
-            updatedAt,
+            generation: generation.replaceAll("-", ""),
+            eventCount: messages.length,
+            digest: digestTranscriptRecords(messages),
+            title: chat.title,
+            updatedAt: chat.updatedAt,
           };
-          let cutoffCommitted = false;
-          await patchSessionEntryCore(
+          const installed = await patchSessionEntryCore(
             target,
             (current) =>
               owns(current) &&
-              current.updatedAt === updatedAt &&
-              current.displayName === entry.displayName &&
+              current.protectedSdkJournal?.generation === generation &&
+              current.updatedAt === entry.updatedAt &&
               current.protectedShareDisclosureEpoch === entry.protectedShareDisclosureEpoch
                 ? { protectedShareDisclosureEpoch: pin.epoch }
                 : null,
@@ -3579,43 +3355,26 @@ export function createProtectedChats(options: {
               preserveActivity: true,
               requireWriteSuccess: true,
               skipMaintenance: true,
-              workerGuard: {
-                assertCurrent: authority.assertCurrent,
-                shouldCommitIf: {
-                  kind: "transcript",
-                  sessionId: id,
-                  generation,
-                  leafEntryId: null,
-                },
-              },
-              onCommitted: (committed, predicate) => {
-                cutoffCommitted =
-                  committed.protectedShareDisclosureEpoch === pin.epoch &&
-                  predicate?.watermark.maxSeq === maxSeq;
-              },
+              workerGuard: { assertCurrent: authority.assertCurrent },
             },
           );
-          if (!cutoffCommitted) {
+          if (installed?.protectedShareDisclosureEpoch !== pin.epoch) {
             unavailable(
               "The service could not confirm the committed share cutoff. Try sharing again.",
             );
           }
           authority.assertCurrent();
-          // A failed shared write must leave the native epoch in place: the old view cannot match it.
           const result = await publish(pin);
           const current = await readEntry(authority, id);
-          const retained = await readDurableTranscriptPrefix(target, pin);
           if (
             !owns(current) ||
             current.protectedShareDisclosureEpoch !== pin.epoch ||
-            !retained ||
-            !readVerifiedTranscriptPrefix(retained, pin)
+            current.protectedSdkJournal?.generation !== generation
           ) {
             unavailable(
               "The service could not verify the refreshed chat share. Try sharing again.",
             );
           }
-          authority.assertCurrent();
           return result;
         },
       });
@@ -4031,8 +3790,7 @@ export function createProtectedChats(options: {
       authority: ProtectedChatAuthority,
       parentId: string,
       input: { requestId: string; title?: string; selectedAgentId?: string },
-      reserveTranscript?: (bytes: number) => void,
-      journal?: Pick<Parameters<typeof forkSdkJournal>[0], "authority" | "files" | "scripts">,
+      journal: Pick<Parameters<typeof forkSdkJournal>[0], "authority" | "files" | "scripts">,
     ): Promise<{ chat: ProtectedChatSummary; created: boolean }> {
       authority.assertCurrent();
       const requested = await readEntry(authority, parentId);
@@ -4082,69 +3840,8 @@ export function createProtectedChats(options: {
           createdVia: "plugin",
           createdActor: { type: "human", source: "profile", id: authority.profileId },
         };
-        if (liveParent.protectedSdkJournal || journal) {
-          if (!journal) {
-            throw new ProtectedError(503, "unavailable", "Journal fork storage is unavailable.");
-          }
-          await forkSdkJournal({ ...journal, entry, parent: liveParent });
-          return { chat: summary(entry), created: true };
-        }
-        const source = resolveParentForkSourceTranscript(
-          await loadTranscriptEvents({
-            ...scope(authority, parent.sessionId),
-            sessionId: parent.sessionId,
-          }),
-          "last-completed",
-        );
-        const forkEvents = source
-          ? buildForkedChildTranscriptEvents({
-              parentSessionFile: formatSqliteSessionFileMarker({
-                agentId,
-                sessionId: parent.sessionId,
-                storePath,
-              }),
-              source,
-              targetSessionId: id,
-            })
-          : [];
-        const inherited = projectTranscriptSource(entry, forkEvents).chat.messages;
-        const last = inherited.at(-1);
-        if (!last) {
-          throw new ProtectedError(
-            422,
-            "side_unavailable",
-            "Send a message in this chat before starting a side chat.",
-          );
-        }
-        entry.protectedSideForkedAt = {
-          messageId: last.id,
-          messageCount: inherited.length,
-          eventCount: forkEvents.length,
-        };
-        const result = await createSessionEntryWithTranscript(
-          scope(authority, id),
-          ({ existingEntry }) => {
-            authority.assertCurrent();
-            if (existingEntry) {
-              return { ok: false, error: "Chat identity collision" };
-            }
-            reserveTranscript?.(
-              forkEvents.reduce<number>(
-                (bytes, event) =>
-                  bytes +
-                  Buffer.byteLength(JSON.stringify(canonicalizeTranscriptEventMedia(event))),
-                0,
-              ),
-            );
-            return { ok: true, entry, transcriptEvents: forkEvents };
-          },
-          { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
-        );
-        authority.assertCurrent();
-        if (!result.ok) {
-          throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
-        }
-        return { chat: summary(result.entry), created: true };
+        await forkSdkJournal({ ...journal, entry, parent: liveParent });
+        return { chat: summary(entry), created: true };
       });
     },
     /** Copies chosen side replies into the parent as one message; no model call. */
@@ -4153,8 +3850,7 @@ export function createProtectedChats(options: {
       sideId: string,
       input: { requestId: string; messageIds: string[]; note?: string },
       // Wraps only a new append, so a replay never needs storage admission.
-      withStorage: <T>(append: () => Promise<T>) => Promise<T> = (append) => append(),
-      appendJournal?: (
+      appendJournal: (
         parentId: string,
         edit: { operationId: string; message: Omit<ProtectedMessage, "id" | "role"> },
         admittedTurn?: ProtectedChatWriteAdmission,
@@ -4169,16 +3865,13 @@ export function createProtectedChats(options: {
       const parentEntry = await readEntry(authority, parentId);
       return await withTrackedChatWrite(authority, parentEntry, async (admittedTurn) => {
         const parent = await readEntry(authority, parentId);
-        if (appendJournal && !parent.protectedSdkJournal && !parent.protectedSdkJournalPending) {
+        if (!parent.protectedSdkJournal && !parent.protectedSdkJournalPending) {
           throw new ProtectedError(
             409,
             "chat_conflict",
             "The parent chat is not ready for a returned reply.",
           );
         }
-        const source = parent.protectedSdkJournal
-          ? undefined
-          : await readTranscriptSource(authority, parentId, parent);
         const takeReceipt = async (messageId: string) => {
           const { chat } = await readWithUsage(authority, parentId);
           const message = chat.messages.find((candidate) => candidate.id === messageId);
@@ -4195,17 +3888,8 @@ export function createProtectedChats(options: {
         const journalPrior = parent.protectedSdkJournal?.importedIdentities?.find(
           ([, identity]) => identity.delivery?.operationId === idempotencyKey,
         )?.[1];
-        const prior = source?.events.find(
-          (event) =>
-            isRecord(event) &&
-            isRecord(event.message) &&
-            event.message.idempotencyKey === idempotencyKey,
-        );
         if (journalPrior) {
           return await takeReceipt(journalPrior.id);
-        }
-        if (prior && isRecord(prior) && typeof prior.id === "string") {
-          return await takeReceipt(prior.id);
         }
         const own = (await readWithUsage(authority, sideId)).chat.messages;
         const chosen = new Set(input.messageIds);
@@ -4238,55 +3922,15 @@ export function createProtectedChats(options: {
           input.note,
           widgets.map((widget) => widget.title),
         );
-        if (parent.protectedSdkJournal || (appendJournal && parent.protectedSdkJournalPending)) {
-          if (!appendJournal) {
-            throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
-          }
-          const receipt = await appendJournal(
-            parentId,
-            {
-              operationId: idempotencyKey,
-              message: { text, status: "complete", sideNote: { chatId: sideId, title }, widgets },
-            },
-            admittedTurn,
-          );
-          return await takeReceipt(receipt.messageId);
-        }
-        const message = {
-          role: "assistant",
-          content: [
-            {
-              type: "text",
-              text,
-            },
-          ],
-          api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-          provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-          model: sideReturnModel,
-          usage: makeZeroUsageSnapshot(),
-          stopReason: "stop",
-          timestamp: Date.now(),
-          protectedSideNote: { chatId: sideId, title },
-          protectedSideWidgets: widgets,
-        } satisfies SessionTranscriptAssistantMessage & {
-          protectedSideNote: { chatId: string; title: string };
-          protectedSideWidgets: Widget[];
-        };
-        const saved = await withStorage(() =>
-          appendExactAssistantMessageToSessionTranscript({
-            ...scope(authority, parentId),
-            expectedSessionId: parentId,
-            expectedLifecycleRevision: parent.lifecycleRevision ?? null,
-            idempotencyKey,
-            message,
-            assertCurrent: authority.assertCurrent,
-          }),
+        const receipt = await appendJournal(
+          parentId,
+          {
+            operationId: idempotencyKey,
+            message: { text, status: "complete", sideNote: { chatId: sideId, title }, widgets },
+          },
+          admittedTurn,
         );
-        authority.assertCurrent();
-        if (!saved.ok) {
-          throw new ProtectedError(500, "save_failed", "The reply could not be sent.");
-        }
-        return await takeReceipt(saved.messageId);
+        return await takeReceipt(receipt.messageId);
       });
     },
     async selectAgent(
@@ -4426,7 +4070,6 @@ export function createProtectedChats(options: {
             if (result.deletedEntry) {
               onDeleted?.(selected.id);
               sdkProjection.clear({ profileId: authority.profileId, chatId: selected.id });
-              await options.retireIdleNativeChat?.(authority.profileId, selected.id);
             }
             authority.assertCurrent();
             if (!result.deletedEntry) {

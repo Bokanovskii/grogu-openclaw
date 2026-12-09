@@ -482,7 +482,7 @@ export function withActivityFile(
   return activity;
 }
 
-function copyActivityFile(from: ProtectedActivity, to: ProtectedActivity) {
+export function copyActivityFile(from: ProtectedActivity, to: ProtectedActivity) {
   const fileId = activityFileIds.get(from);
   if (fileId) {
     activityFileIds.set(to, fileId);

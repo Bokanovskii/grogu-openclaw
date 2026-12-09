@@ -1920,11 +1920,12 @@ reason, and observed timing or HTTP status after checking chat privacy. It sends
 the owner a rate-limited notification without chat or member details.
 Owner turn telemetry can include a short `errorDiagnostic`. A private worker
 refusal records the fixed reason and, for a bound worker reply, the control
-operation. A native Copilot SDK error records the failure phase, SDK code, HTTP
-status, and up to 300 bytes of exception text, when available. The host masks
-credentials before it saves the text. It withholds exception text when a tool
-ran or the diagnostic identifies a tool or arguments. Other errors can record the error class, status,
-last decoded event, registered tool, and safe code locations.
+operation. Native Copilot diagnostics contain the exception name and message,
+plus the provider status and code when available. The worker masks credentials
+before sending the Copilot diagnostic.
+For an unexpected error during native send, the owner record includes the
+error class, status when available, last decoded event and registered tool, and safe
+code locations. It omits arbitrary exception text and full stack paths.
 Native tool dispatch has no cumulative call limit. It reports an unavailable
 tool or a repeated call ID separately. Repeated calls do not run again.
 The diagnostic is only included for the owner's own chats in this reader. It
@@ -3092,11 +3093,12 @@ complete goals without native delivery operations. Managed passes use the
 result-scoped staging contract below. The ordinary binding does not provision
 or schedule managed Research.
 
-Service startup provisions Research for existing active human members. The first
-admitted `/me` request provisions it for a newly bound member. Development
-identities receive no Research automation. Both paths use the same native
-creation operation as `GET /research`, which returns
-`{automationId,version,enabled,managed}`.
+Service startup provisions Research for approved member profiles, including the
+isolated owner-test profile. `GET /me` does not create or recover Research or
+Main. A newly bound member can open `GET /research` to provision Research
+through the same native creation operation; it returns
+`{automationId,version,enabled,managed}`. Development identities cannot open
+this endpoint.
 If one member lacks space for Main or Research storage, admission remains pending
 for that member. The shared scheduler still serves other eligible members.
 The same reconciliation provisions Personal Connections for the owner while the
@@ -4005,10 +4007,9 @@ On the macOS host, the operator can read up to 20 recent timing records with
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run turn-timings`.
 Append a request UUID to read the latest matching record in the retained runtime
 log, including records outside the recent window. Exact lookup asks the running
-service to read retained evidence for that run. The command returns validated
-timings, request UUIDs, outcomes, tool names, and bounded tool metadata. For a
-failed SDK turn, it can also return the private `sdkErrorDiagnostic`. Do not share
-that field in release logs. The command prints nothing if no record matches.
+service to read retained calls through its state worker. The command returns validated
+timings, request UUIDs, outcomes, tool names and bounded tool metadata. It does not
+return prompts, tool arguments or output. It prints nothing if no record matches.
 
 `workerFailure` records refusals and control disconnects during native startup.
 `native.exchange` means the workspace opened but the chat worker did not become
@@ -6210,37 +6211,20 @@ Existing installations need this runtime command and the updated maintenance and
 control helpers before the automatic gates are available.
 Do not treat this child-recovery check as a complete release acceptance test.
 
-After each release, run a small live check in the isolated owner test lane.
-Run the two commands in order and use a new private witness for each command.
+After the protected host is ready, run the production request matrix in a
+serial Release window with the ordinary service-token test member:
 
 ```sh
 node scripts/alcove-production-matrix.mjs \
-  --owner-test --owner-tools --model github-copilot/gpt-6-luna \
-  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC --witness NEW_PRIVATE_LUNA_JSON
-node scripts/alcove-production-matrix.mjs \
-  --owner-test --model github-copilot/claude-haiku-5.5 \
-  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC --witness NEW_PRIVATE_HAIKU_JSON
-```
-
-Run the full production request matrix only for model or runtime routing
-changes, or on request. Run it in a serial Release window:
-
-```sh
-node scripts/alcove-production-matrix.mjs \
-  --owner-test --owner-tools --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
+  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
   --witness NEW_PRIVATE_JSON
 ```
 
-The grant gives the test member access to the owner's Copilot catalog.
-The runner makes sure that the grant uses the ordinary test member's storage.
-Owner tools and connections still act on the owner's data.
-It checks each admitted model in the live catalog in a new and resumed chat.
-With `--owner-tools`, it checks one tool call per model in a separate disposable chat.
-The tool prints a test code and does not read or change the owner's data.
-It records streamed replies, saved replies, latency, and fixture deletion.
-Use `--model PROVIDER/ID --tools` without `--owner-test` for the public tool cases.
-Keep the private witness outside the repository.
-If a fixture does not settle, reconcile it before another run.
+Use `--model PROVIDER/ID --tools` for the separate public tool cases with an
+admitted model. The runner verifies actual streamed and saved replies, measured
+latency, tool activity where available, and fixture deletion. Keep the
+permission-restricted witness outside the repository. Stop on an unsettled
+fixture and reconcile that fixture before another run.
 
 Record refused, failed, and uncovered cases separately. A listed model that
 cannot start a turn is not verified. The ordinary member cannot use the
@@ -6249,7 +6233,7 @@ rules to fill gaps in this matrix.
 
 ### Production warm path
 
-Run the warm path check for runtime routing changes or on request.
+After each release, run the warm path check in the same serial Release window.
 A warm worker is a signed-in worker with tools ready when Send claims it. Use the
 isolated owner test lane, which has owner permissions but uses the test member's
 storage. Do not use the owner's real Main chat.
@@ -6265,15 +6249,11 @@ Mac. The check reads exact turn timing records on GroguBot. Keep the private
 witness outside the repository. If a fixture does not settle, reconcile its
 exact identifiers from the witness before another run.
 
-The check sends with Luna and Claude Haiku 5.5 in fresh, resumed, Main, and side
+The check sends with Luna and Claude Haiku in fresh, resumed, Main, and side
 chats. It also changes the model, reasoning level, and context size on the same
 chat in both directions. Each chat needs an exact `nativeHotClaimed` mark and
 tool registration. These records do not show whether Send waited for preparation.
-The client records the first token, first reasoning token, and first text token separately.
-The check uses the catalog's default reasoning level for each model.
-If a model uses `off`, the check does not require a reasoning token.
-If the target model has no context size control, the check removes the previous explicit size.
-An isolated
+The client records the first reasoning and text tokens separately. An isolated
 automation must finish without a spare or resident worker claim. If any required
 case fails or lacks evidence, fail the release.
 
@@ -6348,14 +6328,11 @@ them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixt
 If you select `sharing-http.test.ts` or run the full suite, build Research Topics
 first with `npm run build --prefix grogu/plugins/research-topics`.
 
-Storage-limited `/me` admission creates each member's private Main conversation.
-Keep that exact chat in storage rows, exports, and retained usage assertions.
-Use known chat IDs, not list order. Negotiated requests need the caller's own
-profile ID from `/me`, including foreign-chat requests that expect `404`.
-The quota fixture measures Main storage and the one-time `/artifacts`
-initialization charge through `/storage/chats`. It adds only those baselines
-to the original discretionary budgets and proves repeated initialization adds
-no charge. Do not remove Main or raise discretionary quotas to pass qualification.
+`/me` does not create Main or Research. Open Main through `/conversations/main`
+and use its returned chat ID. Use known chat IDs, not list order. Negotiated
+requests need the caller's own profile ID from `/me`, including foreign-chat
+requests that expect `404`. Measure quota fixtures through `/storage/chats`
+without raising the discretionary budgets.
 
 For protocol qualification, canonicalize the original TypeBox schemas with
 `Reflect.ownKeys` before removing explicitly allowed optional fields from the
@@ -6372,7 +6349,7 @@ PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
   bash grogu/protected/test-http-isolated.sh --preflight --file http.test.ts
 ```
 
-By default the launcher runs all five fixture files. To run a focused case, add
+The default gate includes the owner Copilot native warm matrix. To run a focused case, add
 `--file` with the file that owns it, as a path or a file name. Repeat `--file`
 to select more than one. An unknown name fails before any check runs. Other
 arguments, such as `--test-name-pattern`, reach the Node test runner unchanged:
@@ -6432,116 +6409,6 @@ env -i PATH="$PATH" HOME="$PWD/.artifacts" \
 The fixture uses only its synthetic provider key. The deferred-Main case proves
 native linked delivery and restart replay without another Research turn.
 It does not prove live provider behavior or production provisioning.
-
-#### Paired conversation fixture
-
-`conversations-fixture.ts` serves the native protected API with synthetic
-members and a loopback model provider. It is not an operator Gateway. It creates
-private, task-owned state; it never loads personal or installed member data.
-An optional reviewed client build is served by the normal static-client owner.
-Build Research Topics as described above, then launch with the supported Node:
-
-```sh
-node --experimental-test-module-mocks --import ./scripts/tsx.mjs \
-  grogu/protected/conversations-fixture.ts --allow-synthetic-fixture \
-  --port 19991 --client-root /absolute/path/to/reviewed/client/dist \
-  --ready .artifacts/conversations-ready.json
-```
-
-Use a free, unprivileged loopback port and a **new** ready-file path. Omit
-`--client-root` for an API-only host. Add `--verify-only` for native HTTP proof
-followed by cleanup. Use an external hard deadline for startup and cleanup.
-Its resulting ready file is marked `stopped` and is not a usable serving host.
-A task-owned Node test driver can call `startConversationsFixture`, await
-`verifyConversationsFixture`, and stop the fixture in `finally`. Run that driver
-with `--test-force-exit` and a test timeout to bound unfinished cleanup.
-Run bounded checks through the host's heavy
-queue, but do not occupy that queue with a long-lived serving fixture.
-
-The private ready file contains `origin`, `members` (owner, recipient, outsider;
-each with `profileId`, `headers`, and `mainChatId`), `seed`, `controls`, and
-`runtime` (`head`, `dirtyDigest`, `pid`). `synthetic` is true; `client` is
-`served` or `api-only`. Do not commit or publish its capability header.
-The seed identifies the actual public producer, active topic, intake chat, and
-evidence-completed retained outcome with its exact Main anchor. It also creates
-51 confirmed member-closed outcomes and 45 native user/assistant history turns.
-These are quota-admitted outcomes, not a fabricated archive or a retention cap.
-The public producer is paused after its actual owner/follower alerts arrive.
-This fixture admits up to 50 chats per member; other sharing fixtures retain
-their five-chat default. Native byte and file quotas still apply.
-
-Send control requests to `origin + controls.path` with `controls.headers` and
-JSON content type. The request must have a Content-Length of 1-16,384 bytes.
-These controls are private fixture capabilities, not production API routes.
-
-| Action          | Request fields                                                                                                         | Response                                                                             |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `script`        | `text`, `calls: [{name, arguments}]`, optional `hold`                                                                  | `scriptId`                                                                           |
-| `script-status` | `scriptId`                                                                                                             | `started`, `completed`                                                               |
-| `wait-script`   | `scriptId`                                                                                                             | `started`, `completed`, `stopped`                                                    |
-| `release`       | `scriptId`                                                                                                             | `started`                                                                            |
-| `scenario`      | `name: desktop`, `phone`, or `api`                                                                                     | Seed fields plus `scene`, `activeTopicId`, `status`                                  |
-| `research`      | `member: owner`, `recipient`, or `outsider`; `mode: check` or `complete`; optional `scene: desktop`, `phone`, or `api` | `enabled`, `modelRequests`, `completedModelRequests`, native `topics` and `outcomes` |
-| `restart`       | None                                                                                                                   | `restarted`, total `modelRequests`                                                   |
-| `stats`         | None                                                                                                                   | Total `modelRequests`, recorded `errors`                                             |
-
-Scripts match the actual member turn's text. They allow at most eight
-automation/Research calls, 2,048 text characters, and 64 scripts per host.
-The native turn must advertise and authorize every requested tool. An empty
-call list produces a normal synthetic discussion reply. `hold: true` blocks
-the provider until `release`. `wait-script` observes actual provider entry,
-not durable turn completion; also await the native stream's completion.
-Nonempty scripts report actual tool results, not invented receipts.
-
-Scenes admit distinct native topics (`fixture-scene-desktop`,
-`fixture-scene-phone`, `fixture-scene-api`) and return their exact
-`researchCategory` tag. Admitting one scene never closes or updates another
-scene or the shared baseline topic. Replaying a consumed scene returns
-`status: closed`; it never recreates that topic. Pass the corresponding `scene`
-on Research controls to use native `due.category` exact-tag selection; omission
-keeps the unfiltered native selection used by startup and older controls.
-Create a separate completion topic through an authorized member turn after closing the scene:
-`research_topics` with `action: add`, a distinct `id`, `title`, and
-`completionRule`, plus `tags: [researchCategory]` from that scene's response.
-Steering uses `action: update`, the topic `id`, numeric
-`expectedRevision`, and nested `changes`, such as `{brief: "Requested steering"}`.
-Public topic revisions are strings; the model tool requires a number.
-
-`research` needs no script. Synthetic automation definitions and the injected
-managed Research owner use five-second native schedules. Production Research
-keeps its thirty-minute default. The fixture uses real wall time and awaits
-actual scheduled callbacks. It does not shift clocks, replace the scheduler
-factory, or mock SDK modules.
-The synthetic responder executes native checks or completion, stages delivery,
-and reads actual receipts/outcomes. A paused record stays paused and returns
-`enabled: false, modelRequests: 0`. Scenario, Research, and restart controls
-reject concurrent lifecycle actions with `fixture_busy` (409).
-
-Research starts paused after seed preparation. Before a controlled pass, read
-`GET /research`, prepare the responder's `mode` and `scene` through the Research
-control while paused (zero model calls), and resume its `automationId` through
-the native automation PATCH with `If-Match: version` and `{enabled: true}`.
-An edit that leaves the saved model and schedule unchanged does not select
-them again. Alcove validates settings that the edit changes or enables.
-Call the same Research control to await the pass. After the pass, read the
-current version and pause the same record with `{enabled: false}`. The Research
-control never resumes a paused record.
-
-Measured Research callbacks count completed SQLite writer-broker requests,
-not SQL statements or proven disk writes. Attribution reports at most eight
-top request classes from a histogram capped at 32 keys. Above 500 requests,
-the fixture stops through native cleanup and fails the operation. Startup,
-retained-outcome seed preparation, runtime, and cleanup counts stay separate.
-The initial completion pass requires four started and four completed synthetic
-model requests. Successful cleanup reports its final completed-request count.
-
-`restart` closes and reopens the protected application and native owners in
-the same process, preserving the prepared-model lifetime. It does not restart
-Node or an installed service. Reserve one serving host for one measured browser
-phase; do not run concurrent mutating API smoke against it. Stop the exact
-`runtime.pid` with SIGTERM after all consumers finish. Successful native cleanup
-removes owned state and marks the ready export stopped; cleanup failures retain
-unfinished state and report the error. No HTTP stop action exists.
 
 `grogu/protected/http-streaming.test.ts` is a network-free owning-boundary proof
 with real isolated profile/chat storage and deterministic stub output. Run it

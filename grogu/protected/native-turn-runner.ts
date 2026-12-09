@@ -68,7 +68,6 @@ export function createNativeProtectedTurns(options: {
       : {}),
     scriptAvailability: warmBroker.availability,
     stopScripts: warmBroker.closeTurn,
-    requiresMainJournal: true as const,
     mainJournalWorker: { openNativeCopilot: warmBroker.openNativeCopilot },
     canPrimeNativeChatWarm: warmBroker.canPrimeHot,
     requestNativeChatWarm(
@@ -129,7 +128,8 @@ export function createNativeProtectedTurns(options: {
         throw new ProtectedError(422, "model_unavailable", "Choose Sparky or GitHub Copilot.");
       }
       const { config } = options;
-      if (!turn.prepareMainJournal) {
+      const journal = turn.prepareMainJournal;
+      if (!journal) {
         throw new ProtectedError(503, "unavailable", "The native chat journal is unavailable.");
       }
       const accessToken =
@@ -348,12 +348,11 @@ export function createNativeProtectedTurns(options: {
                     { toolMeta: getPluginToolMeta },
                   );
                   turn.markStep("nativeToolsReady");
-                  const journal = turn.prepareMainJournal;
-                  const onFirstMessage = journal?.onFirstMessage;
+                  const onFirstMessage = journal.onFirstMessage;
                   const memory = memberMemory;
                   return runNativeProtectedTurn({
                     turn:
-                      journal && onFirstMessage && memory
+                      onFirstMessage && memory
                         ? {
                             ...turn,
                             prepareMainJournal: {
@@ -364,10 +363,9 @@ export function createNativeProtectedTurns(options: {
                               },
                             },
                           }
-                        : turn,
+                        : { ...turn, prepareMainJournal: journal },
                     scriptBroker: warmBroker,
                     scriptSession,
-                    history: [],
                     systemPrompt,
                     tools,
                     sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,

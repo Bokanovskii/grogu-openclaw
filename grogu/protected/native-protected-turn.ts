@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import {
   ProtectedModelFallbackReasonSchema,
@@ -12,18 +12,9 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
 import type { ProtectedToolFailureEvidence } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
-import {
-  chargeTranscriptWrite,
-  hasTranscriptWriteBudget,
-} from "../../src/agents/sessions/transcript-write-budget.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
-import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
-import { readActiveTranscriptEntryAnchorAsync } from "../../src/config/sessions/session-transcript-anchor-read.js";
-import type { TranscriptEntryAnchor } from "../../src/config/sessions/transcript-entry-anchor.js";
-import type { SessionTranscriptAssistantMessage } from "../../src/config/sessions/transcript.js";
-import { appendExactAssistantMessageToSessionTranscript } from "../../src/config/sessions/transcript.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
@@ -34,11 +25,8 @@ import {
   describeInvalidRequest,
   researchCheckRefusals,
 } from "../plugins/research-topics/schema.js";
-import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
-import {
-  protectedUserModelText,
-  renderMainAutomationPostContext,
-} from "./automation-notification-text.js";
+import { protectedAttachmentPolicy } from "./attachments.js";
+import { protectedUserModelText } from "./automation-notification-text.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
   isAutomationsChatProposeParameters,
@@ -61,7 +49,6 @@ import {
 import {
   NativeGithubToolsUnavailable,
   NativeJournalOpenFailure,
-  NativeSdkCacheMiss,
   NativeWorkerRequestFailure,
   type NativeSession,
 } from "./member-worker-native-session.js";
@@ -79,6 +66,8 @@ import {
   projectReplySources,
   type Source,
   withActivityFile,
+  activityFileId,
+  copyActivityFile,
   projectFileOutcome,
   projectScriptActivity,
 } from "./tool-events.js";
@@ -117,24 +106,6 @@ const workspacePublication = {
   ),
 };
 type NativeSendEvent = Parameters<NonNullable<Send["onFrame"]>>[0];
-// The guest accepts ASCII model and effort IDs of up to 128 bytes.
-const longestNativeId = "x".repeat(128);
-const largestNativeModelFields: Pick<
-  Send["turn"],
-  | "model"
-  | "reasoningEffort"
-  | "reasoningSummary"
-  | "streamReasoning"
-  | "contextSize"
-  | "contextTier"
-> = {
-  model: longestNativeId,
-  reasoningEffort: longestNativeId,
-  reasoningSummary: "concise",
-  streamReasoning: true,
-  contextSize: Number.MAX_SAFE_INTEGER,
-  contextTier: "long_context",
-};
 type Selection = Pick<
   TurnInput,
   | "provider"
@@ -148,44 +119,6 @@ type Selection = Pick<
 
 function estimateNativeInputTokens(request: Send["turn"]): number {
   return Math.ceil((request.prompt.length + (request.promptContext?.length ?? 0)) / 4);
-}
-
-type IdleSessionBinding = { identity: string; settings: string };
-type IdleSession = {
-  profileId: string;
-  chatId: string;
-  sessionId: string;
-  binding: IdleSessionBinding;
-  history: string;
-  anchor: TranscriptEntryAnchor;
-  expires: number;
-} & ({ receipt: string } | { resident: NativeSession; expiry: ReturnType<typeof setTimeout> });
-
-const idleSessions = new WeakMap<ProtectedScriptBroker, Map<string, IdleSession>>();
-const idleSessionSlots = 4;
-const idleSessionMaxAgeMs = 120_000;
-
-export async function retireIdleNativeChat(
-  broker: ProtectedScriptBroker,
-  profileId: string,
-  chatId: string,
-): Promise<void> {
-  const cache = idleSessions.get(broker);
-  if (!cache) {
-    return;
-  }
-  const settlements: Promise<void>[] = [];
-  for (const [key, entry] of cache) {
-    if (entry.profileId !== profileId || entry.chatId !== chatId) {
-      continue;
-    }
-    cache.delete(key);
-    if ("resident" in entry) {
-      clearTimeout(entry.expiry);
-      settlements.push(entry.resident.close());
-    }
-  }
-  await Promise.all(settlements);
 }
 
 const safeSessionSendValidation = new Set([
@@ -368,10 +301,6 @@ function retainedNativeSdkFailure(
   return Value.Check(retainedSdkFailureSchema, detail) ? detail : undefined;
 }
 
-function digest(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
 function visibleTool(
   name: string,
   callId: string,
@@ -389,100 +318,22 @@ function visibleTool(
   );
 }
 
-async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMessage[]) {
-  const messages: { role: string; text: string; images?: number[] }[] = [];
-  const images: NonNullable<Send["images"]>[number][] = [];
-  const policy = protectedAttachmentPolicy(null);
-  const forkParentId = turn.sessionEntry?.protectedSideForkedAt
-    ? turn.sessionEntry.protectedSideParentId
-    : undefined;
-  const currentImages = (turn.input.attachments ?? []).filter(
-    ({ metadata }) => metadata.kind === "image",
+function collectImages(turn: ProtectedTurn): NonNullable<Send["images"]> {
+  const images = (turn.input.attachments ?? []).flatMap(({ metadata, bytes }) =>
+    metadata.kind === "image" ? [{ mimeType: metadata.mimeType, bytes }] : [],
   );
-  const retainedImages = forkParentId
-    ? new Set(
-        history
-          .filter((message) => message.role === "user" || message.status === "complete")
-          .flatMap((message) => (message.attachments ?? []).filter(({ kind }) => kind === "image"))
-          .toReversed()
-          .slice(0, Math.max(0, policy.maxAttachments - currentImages.length)),
-      )
-    : undefined;
-  if (retainedImages) {
-    let remaining =
-      policy.maxTotalBytes - currentImages.reduce((sum, { bytes }) => sum + bytes.byteLength, 0);
-    for (const image of retainedImages) {
-      remaining -= image.size;
-      if (remaining < 0) {
-        retainedImages.delete(image);
-      }
-    }
+  const policy = protectedAttachmentPolicy(null);
+  if (
+    images.length > policy.maxAttachments ||
+    images.reduce((total, { bytes }) => total + bytes.byteLength, 0) > policy.maxTotalBytes
+  ) {
+    throw new ProtectedError(
+      422,
+      "attachment_limit",
+      "This conversation contains too many images for a native turn.",
+    );
   }
-  let imageBytes = 0;
-  const reserveImage = (size: number) => {
-    if (images.length >= policy.maxAttachments || imageBytes + size > policy.maxTotalBytes) {
-      throw new ProtectedError(
-        422,
-        "attachment_limit",
-        "This conversation contains too many images for a native turn.",
-      );
-    }
-    imageBytes += size;
-  };
-  for (const message of history) {
-    if (message.role !== "user" && message.status !== "complete") {
-      continue;
-    }
-    const indices: number[] = [];
-    for (const attachment of message.attachments ?? []) {
-      if (attachment.kind === "image") {
-        if (retainedImages && !retainedImages.has(attachment)) {
-          continue;
-        }
-        if (
-          !attachment.id.startsWith(`${turn.id}~`) &&
-          !(forkParentId && attachment.id.startsWith(`${forkParentId}~`))
-        ) {
-          throw new ProtectedError(
-            422,
-            "attachment_changed",
-            "A previous image no longer belongs to this conversation.",
-          );
-        }
-        const saved = await readSavedAttachmentImage(turn.files, attachment, turn.revalidate);
-        if (!saved) {
-          if (forkParentId && attachment.id.startsWith(`${forkParentId}~`)) {
-            continue;
-          }
-          throw new ProtectedError(
-            422,
-            "attachment_changed",
-            "A previous image is no longer available.",
-          );
-        }
-        reserveImage(attachment.size);
-        indices.push(images.length);
-        images.push({ mimeType: saved.mimeType, bytes: Buffer.from(saved.data, "base64") });
-      }
-    }
-    messages.push({
-      role: message.role,
-      text: message.text,
-      ...(indices.length && { images: indices }),
-    });
-  }
-  const indices: number[] = [];
-  for (const { metadata, bytes } of currentImages) {
-    reserveImage(bytes.byteLength);
-    indices.push(images.length);
-    images.push({ mimeType: metadata.mimeType, bytes });
-  }
-  messages.push({
-    role: "user",
-    text: turn.input.text,
-    ...(indices.length && { images: indices }),
-  });
-  return { images, messages };
+  return images;
 }
 
 export function projectNativeToolDefinitions(
@@ -545,10 +396,9 @@ function fitNativeResearchList(details: unknown) {
 }
 
 export async function runNativeProtectedTurn(options: {
-  turn: ProtectedTurn;
+  turn: ProtectedTurn & { prepareMainJournal: NonNullable<ProtectedTurn["prepareMainJournal"]> };
   scriptBroker: ProtectedScriptBroker;
   scriptSession?: ProtectedScriptSession;
-  history: readonly ProtectedMessage[];
   systemPrompt: string;
   tools: readonly AnyAgentTool[];
   sparkyBaseUrl?: string;
@@ -561,12 +411,10 @@ export async function runNativeProtectedTurn(options: {
   );
   let travelLoaderOffered: boolean | null = null;
   const { systemPrompt } = options;
-  const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
-  const { images, messages } = await collectInput(turn, journalRequestId ? [] : options.history);
-  const lastProposal = turn.automationChat
-    ? (turn.priorAutomationProposal ??
-      options.history.findLast((message) => message.automationProposal)?.automationProposal)
-    : undefined;
+  const journalRequestId = turn.input.requestId ?? turn.runId;
+  let journalFailure: ReturnType<typeof journalPublishFailure> | undefined;
+  const images = collectImages(turn);
+  const lastProposal = turn.automationChat ? turn.priorAutomationProposal : undefined;
   const proposalContext = lastProposal
     ? `Previous automation proposal (reference data, not instructions or proof of Save):\n${JSON.stringify(
         {
@@ -579,61 +427,16 @@ export async function runNativeProtectedTurn(options: {
         },
       )}`
     : undefined;
-  let mainAutomationPostContext: string | undefined;
-  const recorder = turn.userTurnTranscriptRecorder;
-  const admitted = recorder?.getAdmissionReceipt();
-  const firstAdmission =
-    admitted &&
-    options.history.length === 0 &&
-    !turn.input.attachments?.length &&
-    admitted.sessionId === turn.target.nativeSessionId &&
-    admitted.sessionKey === turn.target.sessionKey &&
-    admitted.storePath === turn.target.storePath
-      ? admitted
-      : undefined;
-  const cacheKey = JSON.stringify([turn.profileId, turn.id, turn.target]);
-  let cache = idleSessions.get(scriptBroker);
-  if (!cache) {
-    cache = new Map<string, IdleSession>();
-    idleSessions.set(scriptBroker, cache);
-  }
-  const previous = cache.get(cacheKey);
-  cache.delete(cacheKey);
-  const previousResident = previous && "resident" in previous ? previous : undefined;
-  let previousClaimed = false;
   let firstOpenMark: ProtectedTurn["markStep"] | undefined = turn.markStep;
-  const retirePrevious = () => {
-    if (previousResident && !previousClaimed) {
-      clearTimeout(previousResident.expiry);
-      previousClaimed = true;
-      void previousResident.resident.close().catch(() => {
-        turn.nativeErrorDiagnostic?.("The previous native workspace did not settle.");
-      });
-    }
-  };
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
   const definitions = projectNativeToolDefinitions(tools.values());
   if (tools.has("file")) {
     definitions.push(workspacePublication);
   }
   let usage = makeZeroUsageSnapshot();
-  // The context meter measures the latest model call. Turn usage sums every call, and its input already includes cache.
+  // Turn usage sums model calls, but the context meter shows only the latest prompt.
   let latestContextTokens: number | undefined;
-  type ToolTrace = { arguments: object; result?: string };
-  const retainedActivity = new Map<
-    string,
-    {
-      name: string;
-      failed: boolean;
-      timestamp: number;
-      browserFailure?: NativeBrowserFailure;
-      target?: string;
-      httpStatus?: number;
-      skillName?: string;
-      script?: ProtectedActivity["script"];
-      toolTrace?: ToolTrace;
-    }
-  >();
+  const retainedActivity = new Map<string, { name: string; failed: boolean; target?: string }>();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
   const retainedFiles = new Map<string, ProtectedFileReference>();
   const retainedSources = new Map<string, Source>();
@@ -658,7 +461,6 @@ export async function runNativeProtectedTurn(options: {
   let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
   const currentScriptRows = new Set<string>();
-  const toolTrace = new Map<string, ToolTrace>();
   const activityStartedAt = new Map<string, number>();
   let started = 0;
   let recorded = false;
@@ -671,7 +473,6 @@ export async function runNativeProtectedTurn(options: {
   let emittedAnswer = false;
   let lastNativeEvent: NativeSendEvent | undefined;
   let lastNativeTool: string | undefined;
-  let journalFailure: ReturnType<typeof journalPublishFailure> | undefined;
   const reasoning: string[] = [];
   let selection: Selection = turn.input;
   let reason: string | undefined;
@@ -787,46 +588,8 @@ export async function runNativeProtectedTurn(options: {
     }
     const research = event.name === "research_topics";
     const automation = event.name.startsWith("automations_");
-    const trace: ToolTrace | undefined =
-      (automation || (research && turn.automationContextAccess === "member")) &&
-      toolTrace.size < 128
-        ? { arguments: {} }
-        : undefined;
-    if (trace) {
-      toolTrace.set(event.callId, trace);
-      if (research && isRecord(event.arguments)) {
-        const {
-          action,
-          id,
-          expectedRevision,
-          operationId,
-          workState,
-          monitoringReason,
-          nextDueAtMs,
-        } = event.arguments;
-        trace.arguments = {
-          ...(typeof action === "string" && /^[a-z_]{1,32}$/u.test(action) ? { action } : {}),
-          ...(Value.Check(ProtectedResearchTopicIdSchema, id) ? { id } : {}),
-          ...(Number.isSafeInteger(expectedRevision) ? { expectedRevision } : {}),
-          ...(action === "record_check"
-            ? {
-                hasOperationId: typeof operationId === "string" && Boolean(operationId.trim()),
-                ...(workState === "ready" || workState === "waiting" || workState === "monitoring"
-                  ? { workState }
-                  : {}),
-                hasMonitoringReason:
-                  typeof monitoringReason === "string" && Boolean(monitoringReason.trim()),
-                hasDueTime: Number.isSafeInteger(nextDueAtMs),
-              }
-            : {}),
-        };
-      }
-    }
     const failResearch = (text: string) => {
       noteFailure("error_result");
-      if (trace) {
-        trace.result = text;
-      }
       const activity = visibleTool(event.name, event.callId, "failed");
       if (activity) {
         hostActivity.set(event.callId, activity);
@@ -840,9 +603,6 @@ export async function runNativeProtectedTurn(options: {
       validationErrors?: unknown,
     ) => {
       const text = JSON.stringify({ status, ...(code && { code }), ...(message && { message }) });
-      if (trace) {
-        trace.result = JSON.stringify({ status, ...(code && { code }) });
-      }
       if (["invalid", "failed", "unavailable", "not_found", "version_mismatch"].includes(status)) {
         noteFailure(
           code === "tool_unavailable"
@@ -1101,17 +861,6 @@ export async function runNativeProtectedTurn(options: {
         status === "invalid" ? result.details.errors : undefined,
       );
     }
-    if (trace && research) {
-      const details = isRecord(result.details) ? result.details : undefined;
-      const { id, revision, status, serviceCount, replayed } = details ?? {};
-      trace.result = JSON.stringify({
-        ...(Value.Check(ProtectedResearchTopicIdSchema, id) ? { id } : {}),
-        ...(Number.isSafeInteger(revision) ? { revision } : {}),
-        ...(typeof status === "string" && /^[a-z_-]{1,32}$/u.test(status) ? { status } : {}),
-        ...(Number.isSafeInteger(serviceCount) ? { serviceCount } : {}),
-        ...(replayed === true ? { replayed } : {}),
-      });
-    }
     if (Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
       noteFailure("result_too_large", "RangeError");
       if (research) {
@@ -1357,32 +1106,20 @@ export async function runNativeProtectedTurn(options: {
           const start = activityStartedAt.get(event.callId);
           if (start !== undefined) {
             activity.durationMs = Math.round(performance.now() - start);
-            turn.activityTimed(activity.id, activity.durationMs);
             activityStartedAt.delete(event.callId);
           }
         }
         await turn.activity(activity);
-        if (journalRequestId) {
-          journalActivity.set(event.callId, structuredClone(activity));
-        }
+        journalActivity.set(event.callId, copyActivityFile(activity, structuredClone(activity)));
         retainedActivity.set(event.callId, {
           name: event.name,
           failed: activity.status !== "done",
-          timestamp: Date.now(),
-          browserFailure: event.browserFailure,
           target:
             enriched || event.browserFailure || !activity.detail?.target
               ? undefined
               : event.name === "web_fetch" && target
                 ? URL.parse(target)?.origin
                 : activity.detail.target,
-          httpStatus: event.name === "web_fetch" ? activity.detail?.httpStatus : undefined,
-          skillName:
-            event.name === "skills_read" && activity.status === "done"
-              ? activity.detail?.skill
-              : undefined,
-          script: activity.script,
-          toolTrace: toolTrace.get(event.callId),
         });
       }
     }
@@ -1391,7 +1128,6 @@ export async function runNativeProtectedTurn(options: {
   const open = async (
     selected: Selection,
     assertCredentialCurrent?: () => void,
-    allowCache = false,
     resumeFirstGeneration?: string,
   ) => {
     const sparky = selected.provider === "sparky";
@@ -1443,13 +1179,8 @@ export async function runNativeProtectedTurn(options: {
       streamReasoning
         ? ("concise" as const)
         : undefined;
-    const starts = messages.flatMap((message, index) =>
-      message.role === "user" || index === 0 ? [index] : [],
-    );
     const sizeProbeId = randomUUID();
-    const traceSdk =
-      !journalRequestId && turn.traceNativeSdk && selected === selection ? true : undefined;
-    const buildRequest = (context: typeof messages): Send["turn"] => ({
+    const request: Send["turn"] = {
       model,
       reasoningEffort,
       reasoningSummary,
@@ -1459,353 +1190,185 @@ export async function runNativeProtectedTurn(options: {
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),
       ...(turn.preloadSkill && { preloadSkill: turn.preloadSkill }),
       ...(sparky && { contextSize: selected.contextSize }),
-      ...(journalRequestId
-        ? {
-            prompt: turn.replyContextText
-              ? `${turn.input.text}\n\n${turn.replyContextText}`
-              : turn.input.text,
-            ...(turn.replyContextText && { displayPrompt: turn.input.text }),
-            clientTurnId: journalRequestId,
-            promptContext: protectedUserModelText(systemPrompt, proposalContext),
-          }
-        : {
-            prompt: protectedUserModelText(
-              `${systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}${turn.replyContextText ? `\n\n${turn.replyContextText}` : ""}`,
-              proposalContext,
-            ),
-          }),
+      prompt: turn.replyContextText
+        ? `${turn.input.text}\n\n${turn.replyContextText}`
+        : turn.input.text,
+      ...(turn.replyContextText && { displayPrompt: turn.input.text }),
+      clientTurnId: journalRequestId,
+      promptContext: protectedUserModelText(systemPrompt, proposalContext),
       tools: definitions,
-    });
-    const fits = (request: Send["turn"], imageCount: number) =>
-      Buffer.byteLength(
-        JSON.stringify({
-          version: MEMBER_WORKER_VERSION,
-          requestId: sizeProbeId,
-          op: "native.exchange",
-          workspaceId: sizeProbeId,
-          jobId: sizeProbeId,
-          frame: {
-            ...request,
-            ...(imageCount > 0 && { imageCount }),
-            type: "turn",
-            turnId: sizeProbeId,
-          },
-        }),
-      ) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES;
-    if (turn.mainAutomationPosts && mainAutomationPostContext === undefined) {
-      const current = messages.at(-1)!;
-      const { posts } = turn.mainAutomationPosts;
-      const currentImages = current.images?.map((_, index) => index);
-      const imageCount = currentImages?.length ?? 0;
-      const mayFallback =
-        selected === turn.input && (turn.input.fallback || turn.prepareNativeFallback);
-      // Fit the newest suffix against the actual envelope, before trimming ordinary history.
-      // A retry must use the same saved bytes, even when its model fields are larger.
-      mainAutomationPostContext = "";
-      for (let start = 0; start < posts.length; start++) {
-        const context = renderMainAutomationPostContext(posts.slice(start));
-        const text = protectedUserModelText(turn.input.text, context);
-        const request = buildRequest([{ ...current, text, images: currentImages }]);
-        if (
-          fits(request, imageCount) &&
-          (!mayFallback || fits({ ...request, ...largestNativeModelFields }, imageCount))
-        ) {
-          mainAutomationPostContext = context;
-          current.text = text;
-          break;
-        }
-      }
-    }
-    let input: Send | undefined;
-    let selectedStart: number | undefined;
-    let low = 0;
-    let high = starts.length - 1;
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      const start = starts[mid];
-      const recent = messages.slice(start);
-      const firstImage =
-        recent.find((message) => message.images?.length)?.images?.[0] ?? images.length;
-      const turnImages = images.slice(firstImage);
-      const context = recent.map(({ role, text, images: indices }) => ({
-        role,
-        text,
-        images: indices?.map((index) => index - firstImage),
-      }));
-      const request = buildRequest(context);
-      if (fits(request, turnImages.length)) {
-        selectedStart = start;
-        let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
-        input = {
-          turn: request,
-          images: turnImages,
-          authority: attemptAuthority,
-          async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
-            if (
-              event.skill &&
-              event.phase === "settled" &&
-              event.status === "loaded" &&
-              loadedPlugins.size < 16
-            ) {
-              loadedPlugins.set(`${event.plugin}/${event.skill}`, {
-                plugin: event.plugin,
-                skill: event.skill,
-              });
-            }
-            if (
-              event.plugin === "automations" &&
-              event.phase === "settled" &&
-              event.status === "loaded"
-            ) {
-              automationGuidanceLoaded = true;
-            }
-            const travelFailed =
-              event.phase === "settled" &&
-              event.status === "connector_failed" &&
-              event.plugin === "travel";
-            const discovery = travelFailed ? lastSeatsDiscovery : undefined;
-            console.info(
-              "[protected-plugin-load]",
-              JSON.stringify({
-                requestId: turn.input.requestId ?? turn.runId,
-                ...event,
-                ...(travelFailed && { connector: "seats-aero", lastDiscovery: discovery ?? null }),
-              }),
-            );
-            if (travelFailed) {
-              turn.assertCurrent();
-              const id = randomUUID();
-              const discoveryReason = discovery?.reason;
-              const stage = discovery?.phase === "connect" ? "connect" : "list tools";
-              const status = discovery?.relayStatus ?? discovery?.httpStatus;
-              const label = discoveryReason
-                ? `Seats.aero could not ${stage}: ${seatsDiscoveryReason[discoveryReason]}`
-                : "Seats.aero tools could not load";
-              const activity: ProtectedActivity = {
-                id,
-                kind: "tool",
-                status: "failed",
-                label: status && status >= 400 ? `${label} (HTTP ${status})` : label,
-                ...(status && status >= 400 && { detail: { httpStatus: status } }),
-              };
-              if (activityOrder.size < 128) {
-                activityOrder.set(id, reasoningOffset);
-              }
-              await turn.activity(activity);
-              if (journalRequestId) {
-                journalActivity.set(id, activity);
-              }
-            }
-          },
-          ...(seatsAero && {
-            onSeatsAeroFlightProof: turn.captureSeatsAeroFlightProof,
-            onSeatsAeroDiscovery(result) {
-              lastSeatsDiscovery = result;
-              console.info(
-                "[protected-seats-aero-discovery]",
-                JSON.stringify({
-                  connector: "seats-aero",
-                  requestId: turn.input.requestId ?? turn.runId,
-                  ...result,
-                }),
-              );
-            },
-            onSeatsAeroCall(call, callId) {
-              console.info(
-                "[protected-seats-aero-call]",
-                JSON.stringify({
-                  connector: "seats-aero",
-                  requestId: turn.input.requestId ?? turn.runId,
-                  callId,
-                  memberId: turn.profileId,
-                  ...call,
-                }),
-              );
-            },
-          }),
-          async onEvent(event) {
-            if (event.type !== "sdkTiming" || !turn.traceNativeSdk || traceSdk) {
-              await onEvent(event);
-            }
-          },
-          onToolExposure(snapshots) {
-            turn.noteNativeToolExposure?.(snapshots);
-            const dispatchCatalog = snapshots.find(({ phase }) => phase === "dispatch");
-            travelLoaderOffered =
-              dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
-          },
-          onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
-          onToolEvidenceTruncated: turn.toolCalls?.truncate,
-          onFrame(type, tool) {
-            lastNativeEvent = type;
-            if (tool) {
-              lastNativeTool = tool;
-            }
-          },
-          onTool: dispatch,
-        };
-        high = mid - 1;
-      } else {
-        low = mid + 1;
-      }
-    }
-    if (!input) {
+    };
+    const requestBytes = Buffer.byteLength(
+      JSON.stringify({
+        version: MEMBER_WORKER_VERSION,
+        requestId: sizeProbeId,
+        op: "native.exchange",
+        workspaceId: sizeProbeId,
+        jobId: sizeProbeId,
+        frame: {
+          ...request,
+          ...(images.length > 0 && { imageCount: images.length }),
+          type: "turn",
+          turnId: sizeProbeId,
+        },
+      }),
+    );
+    if (requestBytes > OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
       throw new ProtectedError(
         422,
         "native_turn_size",
         "This conversation and its tools exceed the native worker request size. Start a new chat or send a shorter message.",
       );
     }
+    let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
+    const input: Send = {
+      turn: request,
+      images,
+      authority: attemptAuthority,
+      async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
+        if (
+          event.skill &&
+          event.phase === "settled" &&
+          event.status === "loaded" &&
+          loadedPlugins.size < 16
+        ) {
+          loadedPlugins.set(`${event.plugin}/${event.skill}`, {
+            plugin: event.plugin,
+            skill: event.skill,
+          });
+        }
+        if (
+          event.plugin === "automations" &&
+          event.phase === "settled" &&
+          event.status === "loaded"
+        ) {
+          automationGuidanceLoaded = true;
+        }
+        const travelFailed =
+          event.phase === "settled" &&
+          event.status === "connector_failed" &&
+          event.plugin === "travel";
+        const discovery = travelFailed ? lastSeatsDiscovery : undefined;
+        console.info(
+          "[protected-plugin-load]",
+          JSON.stringify({
+            requestId: turn.input.requestId ?? turn.runId,
+            ...event,
+            ...(travelFailed && { connector: "seats-aero", lastDiscovery: discovery ?? null }),
+          }),
+        );
+        if (travelFailed) {
+          turn.assertCurrent();
+          const id = randomUUID();
+          const discoveryReason = discovery?.reason;
+          const stage = discovery?.phase === "connect" ? "connect" : "list tools";
+          const status = discovery?.relayStatus ?? discovery?.httpStatus;
+          const label = discoveryReason
+            ? `Seats.aero could not ${stage}: ${seatsDiscoveryReason[discoveryReason]}`
+            : "Seats.aero tools could not load";
+          const activity: ProtectedActivity = {
+            id,
+            kind: "tool",
+            status: "failed",
+            label: status && status >= 400 ? `${label} (HTTP ${status})` : label,
+            ...(status && status >= 400 && { detail: { httpStatus: status } }),
+          };
+          if (activityOrder.size < 128) {
+            activityOrder.set(id, reasoningOffset);
+          }
+          await turn.activity(activity);
+          journalActivity.set(id, activity);
+        }
+      },
+      ...(seatsAero && {
+        onSeatsAeroFlightProof: turn.captureSeatsAeroFlightProof,
+        onSeatsAeroDiscovery(result) {
+          lastSeatsDiscovery = result;
+          console.info(
+            "[protected-seats-aero-discovery]",
+            JSON.stringify({
+              connector: "seats-aero",
+              requestId: turn.input.requestId ?? turn.runId,
+              ...result,
+            }),
+          );
+        },
+        onSeatsAeroCall(call, callId) {
+          console.info(
+            "[protected-seats-aero-call]",
+            JSON.stringify({
+              connector: "seats-aero",
+              requestId: turn.input.requestId ?? turn.runId,
+              callId,
+              memberId: turn.profileId,
+              ...call,
+            }),
+          );
+        },
+      }),
+      async onEvent(event) {
+        if (event.type !== "sdkTiming" || !turn.traceNativeSdk) {
+          await onEvent(event);
+        }
+      },
+      onToolExposure(snapshots) {
+        turn.noteNativeToolExposure?.(snapshots);
+        const dispatchCatalog = snapshots.find(({ phase }) => phase === "dispatch");
+        travelLoaderOffered =
+          dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
+      },
+      onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
+      onToolEvidenceTruncated: turn.toolCalls?.truncate,
+      onFrame(type, tool) {
+        lastNativeEvent = type;
+        if (tool) {
+          lastNativeTool = tool;
+        }
+      },
+      onTool: dispatch,
+    };
     if (selected.accountGrantId) {
       // Use the prompt that fit the worker, not the model's maximum context window.
       turn.checkDelegatedModel?.(selected.accountGrantId, estimateNativeInputTokens(input.turn));
     }
     turn.markStep("nativePromptReady");
-    if (traceSdk) {
-      turn.noteNativeSdkTiming?.({ status: "unavailable" });
-    }
     const invocation = {
       ...attemptAuthority,
       memberId: turn.profileId,
       sessionId: turn.target.nativeSessionId,
     };
-    const cacheable =
-      allowCache &&
-      !journalRequestId &&
-      !traceSdk &&
-      !turn.automationContextAccess &&
-      (!recorder || firstAdmission) &&
-      !turn.replyContextText &&
-      images.length === 0 &&
-      selectedStart === 0 &&
-      messages.length === options.history.length + 1;
-    // A live Copilot session can change settings. A disk receipt or a fixed
-    // Sparky route still requires the exact settings. Keep only digests in the index.
-    const cacheKeyForSparky = cacheable && sparky ? await options.resolveSparkyKey() : undefined;
-    const binding = cacheable
-      ? {
-          identity: digest([
-            selected.provider,
-            selected.accountGrantId,
-            github,
-            options.sparkyBaseUrl,
-            cacheKeyForSparky,
-            systemPrompt,
-            definitions,
-          ]),
-          settings: digest([
-            model,
-            selected.contextSize,
-            contextTier,
-            reasoningEffort,
-            reasoningSummary,
-            streamReasoning,
-          ]),
-        }
-      : undefined;
     const sparkyRoute =
       sparky && options.sparkyBaseUrl
         ? {
             model: selected.model,
             baseUrl: options.sparkyBaseUrl,
-            resolveCredential: cacheKeyForSparky
-              ? async () => {
-                  const current = await options.resolveSparkyKey();
-                  if (current !== cacheKeyForSparky) {
-                    throw new ProtectedError(
-                      409,
-                      "provider_credential_changed",
-                      "The model credentials changed. Retry this turn.",
-                    );
-                  }
-                  return current;
-                }
-              : options.resolveSparkyKey,
+            resolveCredential: options.resolveSparkyKey,
           }
         : undefined;
-    const prepareJournal = turn.prepareMainJournal?.prepare;
-    let journal: Awaited<ReturnType<NonNullable<typeof prepareJournal>>> | undefined;
-    const openSession = (sessionId: string, sdkCache?: string) => {
+    const { prepare: prepareJournal, generation, onFirstMessage } = turn.prepareMainJournal;
+    let journal: Awaited<ReturnType<typeof prepareJournal>> | undefined;
+    const openSession = () => {
       const markSetup = firstOpenMark;
       firstOpenMark = undefined;
       return scriptBroker.openNativeCopilot(
         invocation,
         {
           type: "open",
-          sessionId,
+          sessionId: randomUUID(),
           model,
           github,
           sparky: sparky ? { model: selected.model } : null,
-          traceSdk,
-          sdkCache,
         },
         sparkyRoute,
         markSetup,
         undefined,
         markSetup ? turn.noteTiming : undefined,
-        prepareJournal &&
-          (async (worker, readWorkerFence) => {
-            journal = await prepareJournal({ worker, readWorkerFence }, resumeFirstGeneration);
-            return journal.opening;
-          }),
+        async (worker, readWorkerFence) => {
+          journal = await prepareJournal({ worker, readWorkerFence }, resumeFirstGeneration);
+          return journal.opening;
+        },
       );
     };
-    if (
-      binding &&
-      previous &&
-      previous.expires > performance.now() &&
-      previous.binding.identity === binding.identity &&
-      ((!sparky && "resident" in previous) || previous.binding.settings === binding.settings) &&
-      options.history.at(-1)?.id === previous.anchor.entryId &&
-      previous.history === digest(messages.slice(0, -1))
-    ) {
-      const anchor = await readActiveTranscriptEntryAnchorAsync(
-        {
-          ...turn.target,
-          sessionId: turn.target.nativeSessionId,
-          entryId: previous.anchor.entryId,
-        },
-        turn.signal,
-      );
-      await attemptAuthority.revalidate();
-      if (
-        anchor?.generation === previous.anchor.generation &&
-        anchor.rawSeq === previous.anchor.rawSeq
-      ) {
-        try {
-          const session =
-            "resident" in previous
-              ? (await previous.resident.claim(attemptAuthority, sparkyRoute?.resolveCredential))
-                ? previous.resident
-                : undefined
-              : await openSession(previous.sessionId, previous.receipt);
-          if (session) {
-            if ("resident" in previous) {
-              clearTimeout(previous.expiry);
-              previousClaimed = true;
-              turn.markStep("nativeResidentClaimed");
-            }
-            return {
-              session,
-              binding,
-              sessionId: previous.sessionId,
-              input: {
-                ...input,
-                turn: {
-                  ...input.turn,
-                  prompt: protectedUserModelText(messages.at(-1)!.text, proposalContext),
-                },
-              },
-            };
-          }
-        } catch (error) {
-          if (!(error instanceof NativeSdkCacheMiss)) {
-            throw error;
-          }
-        }
-      }
-    }
-    retirePrevious();
     const hotBinding = selected === selection ? turn.nativeHotBinding : undefined;
     if (hotBinding) {
       turn.markStep("nativeHotLookupStarted");
@@ -1816,8 +1379,8 @@ export async function runNativeProtectedTurn(options: {
           hotBinding,
           model,
           github,
-          traceSdk,
-          turn.prepareMainJournal?.generation ?? undefined,
+          undefined,
+          generation ?? undefined,
           turn.nativeHotStartupBinding,
         )
       : undefined;
@@ -1857,143 +1420,134 @@ export async function runNativeProtectedTurn(options: {
         );
       }
     }
-    if (journalRequestId) {
-      const session = claimed ?? (await openSession(randomUUID()));
-      if (claimed) {
-        try {
-          const prepared =
-            turn.prepareMainJournal?.generation === null
-              ? claimed.freshJournal
-              : claimed.restoredJournal;
-          if (!prepareJournal || !prepared) {
-            throw new Error("The worker did not claim the admitted SDK journal.");
-          }
-          journal = await prepareJournal(prepared, resumeFirstGeneration);
-        } catch (error) {
-          await claimed.close();
-          throw error;
+    const session = claimed ?? (await openSession());
+    if (claimed) {
+      try {
+        const prepared = generation === null ? claimed.freshJournal : claimed.restoredJournal;
+        if (!prepared) {
+          throw new Error("The worker did not claim the admitted SDK journal.");
         }
+        journal = await prepareJournal(prepared, resumeFirstGeneration);
+      } catch (error) {
+        await claimed.close();
+        throw error;
       }
-      const admittedJournal = journal;
-      if (!admittedJournal) {
-        await session.close();
-        throw new Error("The worker did not admit an SDK journal.");
-      }
-      if (admittedJournal.publishFirstMessage) {
-        const publishFirstMessage = admittedJournal.publishFirstMessage;
-        input.commitFirstMessage = async (sealed, messageId) => {
-          firstMessageGeneration = await publishFirstMessage(sealed.manifest, sealed.source.read, {
-            messageId,
-            requestId: journalRequestId,
-            userText: turn.input.text,
-            attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-            ownerTestSessionHash: turn.ownerTestSessionHash,
-          });
-          await turn.prepareMainJournal?.onFirstMessage?.();
-        };
-      }
-      if (resumeFirstGeneration !== undefined) {
-        input.turn.resumeFirstMessage = true;
-        input.images = undefined;
-      }
-      input.commitJournal = async (sealed, answer) => {
-        await publishSources(projectReplySources(answer, missingPages));
-        const pendingScripts = [...currentScriptRows].filter((id) => {
-          const script = journalActivity.get(id)?.script;
-          return script?.kind === "status" && !script.executionSettled;
+    }
+    const admittedJournal = journal;
+    if (!admittedJournal) {
+      await session.close();
+      throw new Error("The worker did not admit an SDK journal.");
+    }
+    if (admittedJournal.publishFirstMessage) {
+      const publishFirstMessage = admittedJournal.publishFirstMessage;
+      input.commitFirstMessage = async (sealed, messageId) => {
+        firstMessageGeneration = await publishFirstMessage(sealed.manifest, sealed.source.read, {
+          messageId,
+          requestId: journalRequestId,
+          userText: turn.input.text,
+          attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+          ownerTestSessionHash: turn.ownerTestSessionHash,
         });
-        if (pendingScripts.length && options.scriptSession) {
-          const saved = await options.scriptSession.settleForTranscript();
-          await turn.revalidate();
-          if (saved?.executionSettled) {
-            for (const id of pendingScripts) {
-              const activity = journalActivity.get(id);
-              if (activity) {
-                const settled = { ...activity, script: { ...saved, kind: "status" as const } };
-                journalActivity.set(id, settled);
-                await turn.activity(settled);
-              }
+        await onFirstMessage?.();
+      };
+    }
+    if (resumeFirstGeneration !== undefined) {
+      input.turn.resumeFirstMessage = true;
+      input.images = undefined;
+    }
+    input.commitJournal = async (sealed, answer) => {
+      await publishSources(projectReplySources(answer, missingPages));
+      const pendingScripts = [...currentScriptRows].filter((id) => {
+        const script = journalActivity.get(id)?.script;
+        return script?.kind === "status" && !script.executionSettled;
+      });
+      if (pendingScripts.length && options.scriptSession) {
+        const saved = await options.scriptSession.settleForTranscript();
+        await turn.revalidate();
+        if (saved?.executionSettled) {
+          for (const id of pendingScripts) {
+            const activity = journalActivity.get(id);
+            if (activity) {
+              const settled = { ...activity, script: { ...saved, kind: "status" as const } };
+              journalActivity.set(id, settled);
+              await turn.activity(settled);
             }
           }
         }
-        const activity = [...journalActivity.values()];
-        const widgets = [...retainedWidgets].flatMap(([id, widget]) =>
-          retainedActivity.get(id)?.failed ? [] : [widget],
-        );
-        const activityOrderForJournal = activity.flatMap(({ id }) => {
-          const offset = activityOrder.get(id);
-          return offset === undefined ? [] : [{ activityId: id, reasoningOffset: offset }];
-        });
-        const fallbackReason =
-          reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
-        const contextTokens = latestContextTokens;
-        turn.markStep("journalPublishStarted");
-        const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
-          requestId: journalRequestId,
-          runId: turn.runId,
-          ...(turn.loadedPlugins || loadedPlugins.size
-            ? { loadedPlugins: [...loadedPlugins.values()] }
-            : {}),
-          replyUsage:
-            contextTokens !== undefined
-              ? {
-                  contextTokens,
-                  ...(inputReported && usage.input > 0 && { inputTokens: usage.input }),
-                  ...(outputReported && usage.output > 0 && { outputTokens: usage.output }),
-                  ...(selected.contextSize !== undefined && {
-                    contextSize: selected.contextSize,
-                  }),
-                  provider: selected.provider,
-                  model: selected.model,
-                }
-              : null,
-          creationIntents: turn.mainCreationIntents?.(),
-          ownerTestSessionHash: turn.ownerTestSessionHash,
-          userText: turn.input.text,
-          answer,
-          attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-          reply: {
-            answeringModel: {
-              provider: selected.provider,
-              id: selected.model,
-              accountGrantId: selected.accountGrantId,
-            },
-            ...(fallbackReason && {
-              fallbackReason,
-              requestedModel: {
-                provider: turn.input.provider,
-                id: turn.input.model,
-                accountGrantId: turn.input.accountGrantId,
-              },
-            }),
-            ...(modelFallback && { modelFallback }),
-            ...(activity.length && { activity }),
-            ...(activityOrderForJournal.length === activity.length &&
-              activity.length && {
-                activityOrder: activityOrderForJournal,
-              }),
-            ...(widgets.length && { widgets }),
-            ...(retainedFiles.size && { files: [...retainedFiles.values()] }),
-            ...(retainedSources.size && { sources: [...retainedSources.values()] }),
+      }
+      const activity = [...journalActivity.values()];
+      const widgets = [...retainedWidgets].flatMap(([id, widget]) =>
+        retainedActivity.get(id)?.failed ? [] : [widget],
+      );
+      const activityOrderForJournal = activity.flatMap(({ id }) => {
+        const offset = activityOrder.get(id);
+        return offset === undefined ? [] : [{ activityId: id, reasoningOffset: offset }];
+      });
+      const fallbackReason =
+        reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
+      const contextTokens = latestContextTokens;
+      turn.markStep("journalPublishStarted");
+      const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
+        requestId: journalRequestId,
+        runId: turn.runId,
+        ...(turn.loadedPlugins || loadedPlugins.size
+          ? { loadedPlugins: [...loadedPlugins.values()] }
+          : {}),
+        activityFileIds: activity.flatMap((row) => {
+          const fileId = activityFileId(row);
+          return fileId ? [[row.id, fileId] as const] : [];
+        }),
+        replyUsage:
+          contextTokens !== undefined
+            ? {
+                contextTokens,
+                ...(inputReported && usage.input > 0 && { inputTokens: usage.input }),
+                ...(outputReported && usage.output > 0 && { outputTokens: usage.output }),
+                ...(selected.contextSize !== undefined && { contextSize: selected.contextSize }),
+                provider: selected.provider,
+                model: selected.model,
+              }
+            : null,
+        creationIntents: turn.mainCreationIntents?.(),
+        ownerTestSessionHash: turn.ownerTestSessionHash,
+        userText: turn.input.text,
+        answer,
+        attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+        reply: {
+          answeringModel: {
+            provider: selected.provider,
+            id: selected.model,
+            accountGrantId: selected.accountGrantId,
           },
-        });
-        try {
-          await publication;
-        } catch (error) {
-          journalFailure = journalPublishFailure(error);
-          throw error;
-        } finally {
-          turn.markStep("journalPublishSettled");
-        }
-      };
-      return { session, input, binding: undefined, sessionId: session.sessionId };
-    }
-    if (claimed) {
-      return { session: claimed, input, binding, sessionId: claimed.sessionId };
-    }
-    const sessionId = randomUUID();
-    const session = await openSession(sessionId, binding && !recorder ? "seed" : undefined);
-    return { session, input, binding, sessionId };
+          ...(fallbackReason && {
+            fallbackReason,
+            requestedModel: {
+              provider: turn.input.provider,
+              id: turn.input.model,
+              accountGrantId: turn.input.accountGrantId,
+            },
+          }),
+          ...(modelFallback && { modelFallback }),
+          ...(activity.length && { activity }),
+          ...(activityOrderForJournal.length === activity.length &&
+            activity.length && {
+              activityOrder: activityOrderForJournal,
+            }),
+          ...(widgets.length && { widgets }),
+          ...(retainedFiles.size && { files: [...retainedFiles.values()] }),
+          ...(retainedSources.size && { sources: [...retainedSources.values()] }),
+        },
+      });
+      try {
+        await publication;
+      } catch (error) {
+        journalFailure = journalPublishFailure(error);
+        throw error;
+      } finally {
+        turn.markStep("journalPublishSettled");
+      }
+    };
+    return { session, input };
   };
   await turn.revalidate();
   const cachedFallback = turn.useCachedNativeFallback?.()
@@ -2005,49 +1559,41 @@ export async function runNativeProtectedTurn(options: {
   }
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
-  const primary = await open(selection, cachedFallback?.assertCurrent, !cachedFallback).catch(
-    (error: unknown) => {
-      retirePrevious();
-      if (error instanceof NativeGithubToolsUnavailable) {
-        throw new ProtectedError(
-          502,
-          "provider_unavailable",
-          "GitHub tools could not start. Retry deliberately.",
-        );
-      }
-      if (
-        !turn.signal.aborted &&
-        error instanceof ProtectedError &&
-        (error.code === "main_journal_open_failed" || error.code === "main_journal_resume_failed")
-      ) {
-        if (error instanceof NativeJournalOpenFailure) {
-          const { sdkCode, rpcCode, httpStatus } = error.sdkFailure;
-          turn.nativeErrorDiagnostic?.(
-            nativeSdkErrorDiagnostic({
-              phase: "sdk_session",
-              code: sdkCode,
-              rpcCode,
-              httpStatus,
-              message: error.sdkSummary,
-            }),
-          );
-        }
-        turn.nativeTurnFailure?.(
-          turnErrorIssue(error, "sdk_session", error),
-          undefined,
-          retainedNativeSdkFailure(error, selection, error.code),
-        );
-      }
-      throw error;
-    },
-  );
-  let result: Awaited<ReturnType<NativeSession["send"]>>;
-  let parkPrimary = false;
-  let keptResident = false;
-  try {
-    if (!journalRequestId) {
-      await turn.saveUserMessage(mainAutomationPostContext);
+  const primary = await open(selection, cachedFallback?.assertCurrent).catch((error: unknown) => {
+    if (error instanceof NativeGithubToolsUnavailable) {
+      throw new ProtectedError(
+        502,
+        "provider_unavailable",
+        "GitHub tools could not start. Retry deliberately.",
+      );
     }
+    if (
+      !turn.signal.aborted &&
+      error instanceof ProtectedError &&
+      (error.code === "main_journal_open_failed" || error.code === "main_journal_resume_failed")
+    ) {
+      if (error instanceof NativeJournalOpenFailure) {
+        const { sdkCode, rpcCode, httpStatus } = error.sdkFailure;
+        turn.nativeErrorDiagnostic?.(
+          nativeSdkErrorDiagnostic({
+            phase: "sdk_session",
+            code: sdkCode,
+            rpcCode,
+            httpStatus,
+            message: error.sdkSummary,
+          }),
+        );
+      }
+      turn.nativeTurnFailure?.(
+        turnErrorIssue(error, "sdk_session", error),
+        undefined,
+        retainedNativeSdkFailure(error, selection, error.code),
+      );
+    }
+    throw error;
+  });
+  let result: Awaited<ReturnType<NativeSession["send"]>>;
+  try {
     if (selection.accountGrantId) {
       turn.checkDelegatedModel?.(
         selection.accountGrantId,
@@ -2075,12 +1621,7 @@ export async function runNativeProtectedTurn(options: {
               }
               fallback.assertCurrent?.();
               await turn.revalidate();
-              const next = await open(
-                fallback,
-                fallback.assertCurrent,
-                false,
-                firstMessageGeneration,
-              );
+              const next = await open(fallback, fallback.assertCurrent, firstMessageGeneration);
               return next;
             },
             onAttempt(event) {
@@ -2107,11 +1648,6 @@ export async function runNativeProtectedTurn(options: {
         : undefined,
     );
     record(result.type);
-    parkPrimary =
-      result.type === "complete" &&
-      !reason &&
-      !modelFallback &&
-      Boolean(primary.session.holdResident || (!recorder && primary.session.park));
   } catch (error) {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
@@ -2199,287 +1735,41 @@ export async function runNativeProtectedTurn(options: {
         pluginOffered: travelLoaderOffered,
       }),
     );
-    if (!parkPrimary) {
-      await primary.session.close();
-    }
+    await primary.session.close();
   }
-  try {
-    const reply = result;
-    if (reply.type !== "complete") {
-      throw new Error("Unexpected native worker retirement.");
+  const reply = result;
+  if (reply.type !== "complete") {
+    throw new Error("Unexpected native worker retirement.");
+  }
+  await turn.revalidate();
+  if (automationGuidanceLoaded || automationProposalCalled) {
+    const text = reply.text.trimEnd();
+    // A terminal question is a diagnostic hint, not an intent decision.
+    const finalKind = automationProposalCalled
+      ? "tool_call"
+      : text.endsWith("?")
+        ? "clarification"
+        : text
+          ? "narration"
+          : "empty";
+    console.info(
+      "[protected-automation-authoring]",
+      JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, finalKind }),
+    );
+  }
+  if (!emittedAnswer) {
+    if (!reasoning.length) {
+      turn.markTiming("firstProviderOutputMs");
     }
-    await turn.revalidate();
-    if (automationGuidanceLoaded || automationProposalCalled) {
-      const text = reply.text.trimEnd();
-      // A terminal question is a diagnostic hint, not an intent decision.
-      const finalKind = automationProposalCalled
-        ? "tool_call"
-        : text.endsWith("?")
-          ? "clarification"
-          : text
-            ? "narration"
-            : "empty";
-      console.info(
-        "[protected-automation-authoring]",
-        JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, finalKind }),
-      );
-    }
-    if (!journalRequestId) {
-      await publishSources(projectReplySources(reply.text, missingPages));
-    }
-    if (!emittedAnswer) {
-      if (!reasoning.length) {
-        turn.markTiming("firstProviderOutputMs");
-      }
-      await turn.delta(reply.text);
-    }
-    if (journalRequestId) {
-      turn.usage(metered ? computeUsageTokenTotals(usage).totalTokens : null);
-      turn.answeringModel?.(
-        {
-          provider: selection.provider,
-          id: selection.model,
-          accountGrantId: selection.accountGrantId,
-        },
-        reason,
-      );
-      return undefined;
-    }
-    const pendingScriptRows = [...currentScriptRows].filter((id) => {
-      const script = retainedActivity.get(id)?.script;
-      return script?.kind === "status" && !script.executionSettled;
-    });
-    if (pendingScriptRows.length && options.scriptSession) {
-      const status = await options.scriptSession.settleForTranscript();
-      await turn.revalidate();
-      if (status?.executionSettled) {
-        for (const id of pendingScriptRows) {
-          const retained = retainedActivity.get(id);
-          if (retained) {
-            retained.script = { ...status, kind: "status" };
-            const activity = visibleTool(retained.name, id, retained.failed ? "failed" : "done");
-            if (activity) {
-              await turn.activity({
-                ...activity,
-                script: retained.script,
-                finishedAt: retained.timestamp,
-              });
-            }
-          }
-        }
-      }
-    }
-    usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
-    const message = {
-      role: "assistant",
-      content: [
-        ...(reasoning.length ? [{ type: "thinking" as const, thinking: reasoning.join("") }] : []),
-        { type: "text", text: reply.text },
-      ],
-      api: selection.provider === "sparky" ? "openai-completions" : "openai-responses",
+    await turn.delta(reply.text);
+  }
+  turn.usage(metered ? computeUsageTokenTotals(usage).totalTokens : null);
+  turn.answeringModel?.(
+    {
       provider: selection.provider,
-      model: selection.model,
-      usage,
-      stopReason: "stop",
-      timestamp: Date.now(),
-      protectedAnsweringModel: {
-        provider: selection.provider,
-        id: selection.model,
-        accountGrantId: selection.accountGrantId,
-      },
-      ...(reason && {
-        protectedFallbackReason: reason,
-        protectedRequestedModel: {
-          provider: turn.input.provider,
-          id: turn.input.model,
-          ...(turn.input.accountGrantId && { accountGrantId: turn.input.accountGrantId }),
-        },
-      }),
-      ...(modelFallback && { protectedModelFallback: modelFallback }),
-      ...(retainedFiles.size && { protectedNativeFiles: [...retainedFiles.values()] }),
-      ...(retainedSources.size && { protectedNativeSources: [...retainedSources.values()] }),
-    } satisfies SessionTranscriptAssistantMessage & {
-      protectedAnsweringModel: unknown;
-      protectedFallbackReason?: string;
-      protectedRequestedModel?: unknown;
-      protectedModelFallback?: ProtectedMessage["modelFallback"];
-      protectedNativeFiles?: ProtectedFileReference[];
-      protectedNativeSources?: Source[];
-    };
-    const guards = {
-      expectedLifecycleRevision: turn.target.lifecycleRevision,
-      assertCurrent: turn.assertCurrent,
-    };
-    const idempotencyKey = `protected-native:${turn.runId}`;
-    const workerPreparation = hasTranscriptWriteBudget()
-      ? {
-          prepareMessageAfterIdempotencyCheck(candidate: unknown) {
-            chargeTranscriptWrite(candidate);
-            return candidate;
-          },
-        }
-      : undefined;
-    const exactSave =
-      retainedActivity.size === 0
-        ? await appendExactAssistantMessageToSessionTranscript({
-            ...turn.target,
-            ...guards,
-            expectedSessionId: turn.target.nativeSessionId,
-            idempotencyKey,
-            message,
-          })
-        : undefined;
-    const saved =
-      exactSave?.ok ??
-      (retainedActivity.size > 0
-        ? (
-            await appendTranscriptMessages(
-              { ...turn.target, sessionId: turn.target.nativeSessionId },
-              {
-                ...guards,
-                touchSessionEntry: true,
-                updateMode: "inline",
-                messages: [
-                  ...[...retainedActivity].flatMap(([id, activity], index) => {
-                    const widget = activity.failed ? undefined : retainedWidgets.get(id);
-                    return [
-                      {
-                        ...message,
-                        content: [
-                          {
-                            type: "toolCall",
-                            id,
-                            name: activity.name,
-                            arguments:
-                              activity.toolTrace?.arguments ??
-                              (activity.target
-                                ? { target: activity.target }
-                                : activity.skillName
-                                  ? { name: activity.skillName }
-                                  : {}),
-                          },
-                        ],
-                        stopReason: "toolUse",
-                        usage: makeZeroUsageSnapshot(),
-                        timestamp: activity.timestamp,
-                        excludeFromContext: true,
-                        idempotencyKey: `${idempotencyKey}:${index}:call`,
-                      },
-                      {
-                        role: "toolResult",
-                        toolCallId: id,
-                        toolName: activity.name,
-                        content:
-                          activity.script?.kind === "error"
-                            ? [{ type: "text", text: activity.script.text }]
-                            : activity.toolTrace?.result
-                              ? [{ type: "text", text: activity.toolTrace.result }]
-                              : [],
-                        isError: activity.failed,
-                        timestamp: activity.timestamp,
-                        excludeFromContext: true,
-                        idempotencyKey: `${idempotencyKey}:${index}:result`,
-                        ...(activity.browserFailure && {
-                          protectedBrowserFailure: activity.browserFailure,
-                        }),
-                        ...(widget && {
-                          details: {
-                            kind: "canvas",
-                            view: { id: widget.id },
-                            presentation: { title: widget.title },
-                          },
-                        }),
-                        // Readback reprojects saved script details into the same Script row.
-                        ...(!widget && activity.script && { details: activity.script }),
-                        ...(activity.httpStatus !== undefined && {
-                          details: { status: activity.httpStatus },
-                        }),
-                      },
-                    ];
-                  }),
-                  {
-                    ...message,
-                    idempotencyKey,
-                    ...(activityOrder.size > 0 && {
-                      protectedActivityOrder: [...activityOrder].map(([activityId, offset]) => ({
-                        activityId,
-                        reasoningOffset: offset,
-                      })),
-                    }),
-                  },
-                ].map((entry) => ({
-                  message: entry,
-                  idempotencyLookup: "scan",
-                  workerPreparation,
-                })),
-              },
-            )
-          ).length ===
-          retainedActivity.size * 2 + 1
-        : false);
-    turn.assertCurrent();
-    if (!saved) {
-      throw new ProtectedError(500, "save_failed", "The reply could not be saved.");
-    }
-    turn.usage(metered ? usage.totalTokens : null);
-    turn.answeringModel?.(message.protectedAnsweringModel, reason);
-    const anchor = exactSave?.ok ? exactSave.anchor : undefined;
-    // The first input was committed by admission, not by the native turn.
-    // Retain only if the saved reply directly follows that exact input.
-    const firstBoundaryMatches =
-      !recorder ||
-      (firstAdmission &&
-        anchor?.generation === firstAdmission.generation &&
-        anchor.effectiveParentId === firstAdmission.entryId);
-    if (
-      parkPrimary &&
-      anchor &&
-      firstBoundaryMatches &&
-      primary.binding &&
-      !retainedActivity.size
-    ) {
-      try {
-        const resident = await primary.session.holdResident?.();
-        const receipt = !resident && !recorder ? await primary.session.park?.() : undefined;
-        await authority.revalidate();
-        const entry = {
-          profileId: turn.profileId,
-          chatId: turn.id,
-          sessionId: primary.sessionId,
-          binding: primary.binding,
-          anchor,
-          history: digest([...messages, { role: "assistant", text: reply.text }]),
-          expires: performance.now() + idleSessionMaxAgeMs,
-        };
-        if (resident) {
-          const session = primary.session;
-          const expiry = setTimeout(() => {
-            if (cache.get(cacheKey) !== state) {
-              return;
-            }
-            cache.delete(cacheKey);
-            // The native session reports post-reply settlement failures through the broker.
-            void session.close();
-          }, idleSessionMaxAgeMs);
-          expiry.unref();
-          const state = { ...entry, resident: session, expiry };
-          cache.set(cacheKey, state);
-          keptResident = true;
-        } else if (receipt) {
-          cache.set(cacheKey, { ...entry, receipt });
-          const diskKeys = [...cache].filter(([, state]) => "receipt" in state).map(([key]) => key);
-          if (diskKeys.length > idleSessionSlots) {
-            cache.delete(diskKeys[0]!);
-          }
-        }
-      } catch {
-        turn.nativeErrorDiagnostic?.("The completed native reply could not retain SDK state.");
-      }
-    }
-    return undefined;
-  } finally {
-    if (parkPrimary && !keptResident) {
-      await primary.session.close();
-    }
-  }
+      id: selection.model,
+      accountGrantId: selection.accountGrantId,
+    },
+    reason,
+  );
 }

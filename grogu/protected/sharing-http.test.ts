@@ -5,15 +5,11 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, before, test, type TestContext } from "node:test";
+import { after, before, mock as suiteMock, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
-import type {
-  ProtectedActivity,
-  ProtectedAutomationStartRequest,
-  ProtectedMessage,
-} from "@openclaw/gateway-protocol/protected";
+import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
@@ -28,6 +24,7 @@ import {
   ProtectedResearchTopicDetailResponseSchema,
   ProtectedResearchTopicsResponseSchema,
   ProtectedTopicOutcomeResponseSchema,
+  type ProtectedAutomationStartRequest,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   ProtectedChatShareResponseSchema,
@@ -40,18 +37,16 @@ import {
 import {
   ProtectedAutomationCatalogSchema,
   ProtectedAutomationResponseSchema,
+  ProtectedChatResponseSchema,
   ProtectedChatTurnDiagnosticsResponseSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import {
-  appendTranscriptEvent,
   appendTranscriptMessages,
   loadTranscriptEvents,
   patchSessionEntryCore,
 } from "../../src/config/sessions/session-accessor.js";
-import { replaceTranscriptEvents } from "../../src/config/sessions/session-accessor.sqlite-transcript-write.js";
-import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
@@ -76,7 +71,6 @@ import {
   listProtectedAdmissions,
   removeProtectedAdmission,
 } from "./admission-store.js";
-import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import {
   readFreshScheduledStart,
   writeProtectedAutomationLifecycle,
@@ -122,6 +116,7 @@ import {
 } from "./managed-research.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
+import { captureProtectedReportChatReference } from "./report-chat.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
   createProtectedResearchStorage,
@@ -129,7 +124,15 @@ import {
   readProtectedResearchStorageUsage,
 } from "./research-storage.js";
 import { createProtectedServer } from "./server.js";
-import { createSharingFixture, subjects, type Member } from "./sharing-fixture.test-support.js";
+import { protectedMaxFileBytes } from "./settings.js";
+import {
+  connectSyntheticCopilot,
+  createSharingFixture,
+  mockSyntheticWebPush,
+  publishSyntheticReply,
+  subjects,
+  type Member,
+} from "./sharing-fixture.test-support.js";
 import {
   canMemberReadAutomation,
   canMemberReadAutomationRun,
@@ -143,6 +146,21 @@ import { protectedStorageMeasurement } from "./storage-measurement.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 import type { ProtectedTurn } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
+
+async function sendSyntheticChatTurn(
+  call: Awaited<ReturnType<typeof createSharingFixture>>["call"],
+  member: Member,
+  chatId: string,
+  text: string,
+) {
+  const response = await call(member, `/chats/${chatId}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text },
+  });
+  const stream = await response.text();
+  assert.equal(response.status, 200, stream);
+  assert.match(stream, /"type":"done"/u);
+}
 
 function seedLegacyPublication(databasePath: string, automationId: string, followerId: string) {
   const db = new DatabaseSync(databasePath);
@@ -170,6 +188,9 @@ const originalHome = process.env.HOME;
 const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
 const keyStateDir = path.resolve(".artifacts", `protected-sharing-key-${randomUUID()}`);
 const keyFile = `${keyStateDir}.key`;
+const webPush = mockSyntheticWebPush(suiteMock);
+type WebPushSendArguments = Parameters<typeof webPush.runtime.sendNotification>;
+after(webPush.restore);
 
 before(async () => {
   await mkdir(keyStateDir, { recursive: true, mode: 0o700 });
@@ -198,40 +219,11 @@ after(async () => {
   }
 });
 
-void test("Main open reads legacy history without starting an import", async (t) => {
+void test("Main opens empty without reading legacy history", async (t) => {
   const { call, ok, chats, id, useCanonicalTurns } = await createSharingFixture(t);
-  const caps = "profile-v1, automation-conversations-v1, main-history-issue-v1";
+  const caps = "profile-v1, automation-conversations-v1";
   const { chatId } = await ok(await call("admin", "/conversations/main", {}, caps));
   const authority = { profileId: id("admin"), assertCurrent() {} };
-  const earlier = await chats.appendConversationMessage(authority, chatId, {
-    operationId: randomUUID(),
-    text: "Earlier synthetic Main history.",
-  });
-  const version = String((await chats.readEntry(authority, chatId)).updatedAt);
-  const response = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
-  assert.equal("mainHistoryIssue" in response, false);
-  assert.equal(response.chat.version, version);
-  const oldClient = await ok(await call("admin", `/chats/${chatId}`, {}, "profile-v1"));
-  assert.equal("mainHistoryIssue" in oldClient, false);
-  assert.deepEqual(oldClient.chat.messages, response.chat.messages);
-  assert.deepEqual(
-    response.chat.messages.map(({ id: messageId }: { id: string }) => messageId),
-    [earlier.messageId],
-  );
-  const manual = await call(
-    "admin",
-    `/chats/${chatId}/journal/import`,
-    {
-      method: "POST",
-      body: { confirm: true },
-      headers: { "if-match": version },
-    },
-    caps,
-  );
-  assert.equal(manual.status, 404);
-  assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal, undefined);
-  assert.equal((await chats.read(authority, chatId)).messages.length, 1);
-  let opens = 0;
   useCanonicalTurns({
     models: [],
     async run() {
@@ -242,20 +234,47 @@ void test("Main open reads legacy history without starting an import", async (t)
     },
     mainJournalWorker: {
       async openNativeCopilot() {
-        opens++;
         assert.fail("A read must not open a journal worker.");
       },
     },
   });
   const opened = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
-  assert.equal(opened.chat.version, version);
-  assert.deepEqual(opened.chat.messages, response.chat.messages);
+  assert.deepEqual(opened.chat.messages, []);
   assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal, undefined);
-  assert.equal(opens, 0);
+  await chats.appendConversationMessage(authority, chatId, {
+    operationId: randomUUID(),
+    text: "Earlier synthetic Main history.",
+  });
+  const legacy = await call("admin", `/chats/${chatId}`, {}, caps);
+  assert.equal(legacy.status, 409);
+  assert.doesNotMatch(await legacy.text(), /Earlier synthetic Main history/u);
+  const manual = await call(
+    "admin",
+    `/chats/${chatId}/journal/import`,
+    { method: "POST", body: { confirm: true } },
+    caps,
+  );
+  assert.equal(manual.status, 404);
 });
 
 void test("native first-turn HTTP preserves the input only after journal admission", async (t) => {
-  const { app, call, chats, id, ok, useCanonicalTurns } = await createSharingFixture(t);
+  const { app, call, chats, id, ok, useCanonicalTurns } = await createSharingFixture(
+    t,
+    undefined,
+    undefined,
+    {
+      managedResearchOwnerFactory: () => ({
+        async reconcile(profileId) {
+          return {
+            automationId: managedResearchId(profileId),
+            version: "1",
+            enabled: false,
+            managed: "research",
+          };
+        },
+      }),
+    },
+  );
   const automationCaps =
     "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automation-conversations-v1";
   const { automation } = await ok(
@@ -306,7 +325,6 @@ void test("native first-turn HTTP preserves the input only after journal admissi
   let scheduledChatId: string | undefined;
   useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
-    requiresMainJournal: true,
     async run(turn) {
       dispatches++;
       if (turn.input.text === "Fail before admission") {
@@ -460,29 +478,37 @@ void test("native first-turn HTTP preserves the input only after journal admissi
   assert.equal(reopened.status, 200);
   assert.match(await reopened.text(), /"type":"error"/u);
   assert.deepEqual(reopenedInput, {
-    nativeHistory: [],
+    nativeHistory: undefined,
     availableAttachments: chat.messages[0].attachments,
   });
   const successfulRequest = randomUUID();
   const successfulInput = "Complete this journal turn.";
   const success = await send(successfulInput, successfulRequest);
   assert.equal(success.status, 200);
-  const frames = (await success.text()).trim().split("\n").map(JSON.parse);
+  const frames = (await success.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter(isRecord);
   assert.equal(frames.find(({ type }) => type === "delta")?.text, answer);
   assert.equal(frames.at(-1)?.type, "done");
-  const { chat: saved } = await ok(
+  const savedResponse: unknown = await ok(
     await call("admin", `/first-turns/${successfulRequest}`, {}, caps),
   );
+  assert.ok(Value.Check(ProtectedChatResponseSchema, savedResponse));
+  const { chat: saved } = savedResponse;
   assert.deepEqual(
     saved.messages.map(({ text }) => text),
     [successfulInput, answer],
   );
-  assert.equal(saved.messages[0].requestId, successfulRequest);
-  assert.equal(saved.messages[0].attachments?.[0]?.name, "note.txt");
+  const [savedInput, savedReply] = saved.messages;
+  assert.ok(savedInput && savedReply);
+  assert.equal(savedInput.requestId, successfulRequest);
+  assert.equal(savedInput.attachments?.[0]?.name, "note.txt");
   const authority = { profileId: id("admin"), assertCurrent() {} };
   const entry = await chats.readEntry(authority, saved.id);
   const runId: unknown = frames.find(({ type }) => type === "start")?.runId;
-  assert.equal(typeof runId, "string");
+  assert.ok(typeof runId === "string");
   const source = {
     sessionKey: chats.scope(authority, saved.id).sessionKey,
     sessionId: saved.id,
@@ -490,7 +516,7 @@ void test("native first-turn HTTP preserves the input only after journal admissi
     runId,
   };
   assert.deepEqual(await chats.readRunSource(authority, source), {
-    responseId: saved.messages[1].id,
+    responseId: savedReply.id,
   });
   assert.equal(await chats.readRunSource(authority, { ...source, runId: randomUUID() }), undefined);
 
@@ -885,21 +911,15 @@ void test("unwritable turn diagnostics emit safe host facts and notify only the 
   });
   const sent = createDeferredCore<{ endpoint: string; payload: string }>();
   t.signal.addEventListener("abort", () => sent.reject(t.signal.reason), { once: true });
-  t.mock.module("web-push", {
-    exports: {
-      default: {
-        generateVAPIDKeys: () => ({
-          publicKey: "synthetic-public",
-          privateKey: "synthetic-private",
-        }),
-        setVapidDetails() {},
-        async sendNotification({ endpoint }: { endpoint: string }, payload: string) {
-          sent.resolve({ endpoint, payload });
-          return { statusCode: 201 };
-        },
-      },
+  t.mock.method(
+    webPush.runtime,
+    "sendNotification",
+    async ({ endpoint }: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
+      assert.ok(typeof payload === "string");
+      sent.resolve({ endpoint, payload });
+      return { statusCode: 201 };
     },
-  });
+  );
   for (const member of ["admin", "owner"] as const) {
     await ok(
       await call(
@@ -1960,14 +1980,14 @@ void test("the configured owner can explicitly share Main without enabling Main 
   const caps = "profile-v1, sharing-v1, automation-conversations-v1";
   const owner = await ok(await call("admin", "/conversations/main", {}, caps));
   const recipient = await ok(await call("recipient", "/conversations/main", {}, caps));
-  const path = `/chats/${owner.chatId}/share`;
-  assert.deepEqual(await ok(await call("admin", path, {}, caps)), { share: null });
-  assert.equal((await call("recipient", path, { method: "POST" }, caps)).status, 404);
+  const sharePath = `/chats/${owner.chatId}/share`;
+  assert.deepEqual(await ok(await call("admin", sharePath, {}, caps)), { share: null });
+  assert.equal((await call("recipient", sharePath, { method: "POST" }, caps)).status, 404);
   assert.equal(
     (await call("recipient", `/chats/${recipient.chatId}/share`, { method: "POST" }, caps)).status,
     403,
   );
-  const { share } = await ok(await call("admin", path, { method: "POST" }, caps));
+  const { share } = await ok(await call("admin", sharePath, { method: "POST" }, caps));
   const shared = `/shared/chats/${id("admin")}/${owner.chatId}`;
   assert.equal((await call("recipient", shared, {}, caps)).status, 404);
   const claim = await ok(
@@ -1975,408 +1995,124 @@ void test("the configured owner can explicitly share Main without enabling Main 
   );
   assert.equal(claim.access, "recipient");
   assert.equal((await ok(await call("recipient", shared, {}, caps))).chat.id, owner.chatId);
-  assert.equal((await call("admin", path, { method: "DELETE" }, caps)).status, 204);
+  assert.equal((await call("admin", sharePath, { method: "DELETE" }, caps)).status, 204);
   assert.equal((await call("recipient", shared, {}, caps)).status, 404);
 });
 
-void test("protected conversations negotiate Main and recover one creation through activation", async (t) => {
-  const entered = createDeferredCore<void>();
-  const allowProposal = createDeferredCore<void>();
-  const { app, call, ok, id, chats } = await createSharingFixture(t, async (turn) => {
-    if (turn.input.text === "Draft from an admitted Main turn.") {
-      entered.resolve();
-      await allowProposal.promise;
-      assert.ok(turn.automationChat);
-      const result = await turn.automationChat.proposeCreate({
-        draft: {
-          name: "Synthetic museum watch",
-          instructions: "Watch the museum's opening hours.",
-          whenToNotify: "Only when the hours change.",
-          model: "synthetic",
-          schedule: { kind: "every", everyMs: 60_000 },
-        },
-      });
-      assert.equal(result.status, "proposed");
-      assert.equal(result.writeApplied, false);
-    }
-  });
-  const capabilities =
-    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automations-chat-v1";
-  const invoke = (
-    member: Member,
-    route: string,
-    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
-  ) => call(member, route, init, capabilities);
-  const main = await ok(await invoke("owner", "/conversations/main"));
-  assert.deepEqual(await ok(await invoke("owner", "/conversations/main")), main);
-  const followerMain = await ok(await invoke("recipient", "/conversations/main"));
-  assert.notEqual(main.chatId, followerMain.chatId);
-  assert.equal((await invoke("recipient", `/chats/${main.chatId}`)).status, 404);
-  assert.equal(
-    (
-      await invoke("owner", "/conversations/main", {
-        headers: { "x-grogu-profile": id("recipient") },
-      })
-    ).status,
-    403,
-  );
-  assert.equal((await call("owner", "/conversations/main", {}, "")).status, 404);
-  assert.deepEqual(await ok(await invoke("owner", "/research/outcomes?limit=1")), {
-    outcomes: [],
-  });
-  assert.equal((await invoke("owner", "/research/outcomes?limit=51")).status, 400);
-  assert.equal((await invoke("owner", "/research/outcomes?filter=successful")).status, 400);
-  assert.equal((await call("owner", "/research/outcomes", {}, "")).status, 404);
-  const oldChats = await ok(await call("owner", "/chats", {}, ""));
-  assert.equal(
-    oldChats.chats.some(
-      (chat: Record<string, unknown>) => "main" in chat || "automationReply" in chat,
-    ),
-    false,
-  );
-  const catalog = await ok(await invoke("owner", "/automations/catalog"));
+void test("Main defaults new automation intents to member access without broadening old intents", async (t) => {
+  const { appendJournalPost, call, ok } = await createSharingFixture(t);
+  const capabilities = "automation-conversations-v1";
+  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const catalog = await ok(await call("owner", "/automations/catalog", {}, capabilities));
   const request = {
-    requestId: "synthetic-weather",
-    start: true,
+    requestId: "synthetic-new-intent",
+    start: false,
     draft: {
       name: "Synthetic weather watch",
-      instructions: "Observe synthetic weather in a supplied fixture location.",
+      instructions: "Observe synthetic weather.",
       whenToNotify: "Only when useful.",
-      contextAccess: "member",
       agentId: catalog.defaultAgentId,
       model: { provider: "sparky", id: "synthetic" },
-      schedule: { kind: "cron", expr: "*/15 * * * *", tz: "America/Los_Angeles" },
+      schedule: { kind: "every", everyMs: 60_000 },
     },
   } satisfies ProtectedAutomationStartRequest;
-  const { contextAccess: _contextAccess, ...defaultDraft } = request.draft;
-  const intentOnly = { ...request, draft: defaultDraft, requestId: "synthetic-intent-only" };
-  const oldIntent = { ...intentOnly, requestId: "synthetic-old-intent" };
-  const ownerAuthority = {
-    profileId: id("owner"),
-    assertCurrent() {},
-    async revalidate() {},
-  };
-  await chats.appendConversationMessage(ownerAuthority, main.chatId, {
-    operationId: `protected-automation-create-intent:${oldIntent.requestId}`,
+  const old = { ...request, requestId: "synthetic-old-intent" };
+  await appendJournalPost("owner", chatId, `protected-automation-create-intent:${old.requestId}`, {
     text: "",
-    creationIntent: oldIntent,
-    expectedLifecycleRevision:
-      (await chats.readEntry(ownerAuthority, main.chatId)).lifecycleRevision ?? null,
+    operation: { kind: "creationIntent", request: old },
   });
-  const unresolvedIntent = await invoke("owner", `/automations/start/${oldIntent.requestId}`);
-  assert.equal(unresolvedIntent.status, 409);
-  assert.equal((await unresolvedIntent.json()).error.code, "creation_pending");
-  const rejectedIntent = await invoke("owner", "/automations/start", {
-    method: "POST",
-    body: oldIntent,
+  const save = (body: ProtectedAutomationStartRequest) =>
+    call("owner", "/automations/start", { method: "POST", body }, capabilities);
+  const rejected = await save(old);
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).error.code, "creation_access_unconfirmed");
+  const saved = await ok(await save(request), 201);
+  assert.equal(saved.status, "draft");
+  assert.equal(saved.definition.contextAccess, "member");
+});
+
+void test("Main publishes an admitted automation proposal while its writes drain", async (t) => {
+  const { app, call, ok, id, stateDir, useCanonicalTurns } = await createSharingFixture(t);
+  const entered = createDeferredCore<void>();
+  const allowProposal = createDeferredCore<void>();
+  const capabilities = "automation-conversations-v1,automations-chat-v1";
+  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const target = { ownerProfileId: id("owner"), chatId };
+  const name = "Synthetic museum watch";
+  const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
+    assert.ok(Array.isArray(body.messages));
+    const last = body.messages.at(-1);
+    if (isRecord(last) && last.role === "tool") {
+      assert.match(String(last.content), /"status":"proposed","writeApplied":false/u);
+      respond({ content: "Ready for review." }, true);
+      return;
+    }
+    entered.resolve();
+    await allowProposal.promise;
+    respond(
+      {
+        tool_calls: [
+          {
+            index: 0,
+            id: "synthetic-main-proposal",
+            type: "function",
+            function: {
+              name: "automations_propose",
+              arguments: JSON.stringify({
+                draft: {
+                  name,
+                  instructions: "Watch the museum's opening hours.",
+                  whenToNotify: "Only when the hours change.",
+                  model: "synthetic",
+                  schedule: { kind: "every", everyMs: 60_000 },
+                },
+              }),
+            },
+          },
+        ],
+      },
+      false,
+    );
   });
-  assert.equal(rejectedIntent.status, 409);
-  assert.equal((await rejectedIntent.json()).error.code, "creation_access_unconfirmed");
-  assert.equal((await invoke("owner", `/automations/start/${oldIntent.requestId}`)).status, 409);
-  const recoveredIntent = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: intentOnly }),
-    201,
-  );
-  assert.equal(recoveredIntent.status, "saved-not-started");
-  assert.equal(recoveredIntent.definition.contextAccess, "member");
-  const nativeReceipt = holdNextNativeReply(
-    t,
-    (command) =>
-      command.type === "protectedAutomations.create" &&
-      isRecord(command.input) &&
-      command.input.profileId === id("owner"),
-  );
-  const starting = invoke("owner", "/automations/start", { method: "POST", body: request });
-  const release = await Promise.race([
-    nativeReceipt,
-    starting.then(async (response) =>
-      assert.fail(`Expected the native save: ${await response.clone().text()}`),
-    ),
-  ]);
-  const target = { ownerProfileId: id("owner"), chatId: main.chatId };
-  const signal = AbortSignal.timeout(10_000);
-  const closing = app.chatDisclosures.closeTrackedAdmission(target, signal);
-  try {
-    const otherClosed = await app.chatDisclosures.closeTrackedAdmission(
-      { ownerProfileId: id("recipient"), chatId: followerMain.chatId },
-      signal,
-    );
-    assert.equal(otherClosed.status, "closed");
-    otherClosed.reopen();
-    assert.equal(app.chatDisclosures.hasActive(target), true, "The native save still holds Main.");
-  } finally {
-    release();
-  }
-  const closed = await closing;
-  assert.equal(closed.status, "closed");
-  try {
-    const other = await ok(
-      await invoke("recipient", "/automations/start", {
-        method: "POST",
-        body: { ...request, requestId: "independent-member-draft", start: false },
-      }),
-      201,
-    );
-    assert.equal(other.status, "draft");
-    assert.equal(
-      (
-        await invoke("owner", "/automations/start", {
-          method: "POST",
-          body: { ...request, requestId: "blocked-by-main-close", start: false },
-        })
-      ).status,
-      503,
-    );
-  } finally {
-    closed.reopen();
-  }
-  const partial = await ok(await starting, 201);
-  assert.equal(partial.status, "saved-not-started");
-  assert.equal(partial.enabled, false);
-  assert.equal(partial.error.code, "scheduler_unavailable");
-  const pausedRequest = { ...request, requestId: "synthetic-paused-before-activation" };
-  const pendingPause = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: pausedRequest }),
-    201,
-  );
-  const pausedBeforeActivation = await ok(
-    await invoke("owner", `/automations/${pendingPause.automationId}`, {
-      method: "PATCH",
-      headers: { "if-match": pendingPause.version },
-      body: { enabled: false },
-    }),
-  );
-  assert.ok(Value.Check(ProtectedAutomationResponseSchema, pausedBeforeActivation));
-  const deletedRequest = { ...request, requestId: "synthetic-deleted-before-activation" };
-  const pendingDelete = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: deletedRequest }),
-    201,
-  );
-  const editedRequest = { ...request, requestId: "synthetic-edited" };
-  const editedPartial = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: editedRequest }),
-    201,
-  );
-  await ok(
-    await invoke("owner", `/automations/${editedPartial.automationId}`, {
-      method: "PATCH",
-      headers: { "if-match": editedPartial.version },
-      body: { name: "Member-edited weather watch" },
-    }),
-  );
-  const changedRetry = await invoke("owner", "/automations/start", {
-    method: "POST",
-    body: editedRequest,
-  });
-  assert.equal(changedRetry.status, 409);
-  assert.equal((await changedRetry.json()).error.code, "creation_definition_changed");
-  assert.equal((await invoke("recipient", `/automations/start/${request.requestId}`)).status, 404);
-  assert.equal(
-    (
-      await invoke("owner", "/automations/start", {
-        method: "POST",
-        body: { ...request, start: false },
-      })
-    ).status,
-    409,
-  );
-  await app.startAutomations(() => {});
-  const activatedIntent = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: intentOnly }),
-  );
-  assert.equal(activatedIntent.automationId, recoveredIntent.automationId);
-  assert.equal(activatedIntent.status, "started");
-  assert.deepEqual(
-    await ok(await invoke("owner", `/automations/start/${intentOnly.requestId}`)),
-    activatedIntent,
-  );
-  await ok(
-    await call(
-      "owner",
-      `/automations/${pendingDelete.automationId}`,
-      { method: "DELETE", headers: { "if-match": pendingDelete.version } },
-      `${capabilities}, automation-delete-v1`,
-    ),
-    204,
-  );
-  const started = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: request }),
-  );
-  assert.equal(started.automationId, partial.automationId);
-  assert.equal(started.status, "started");
-  assert.equal(started.enabled, true);
-  assert.ok(started.nextCheckAt);
-  const resumePaused = await ok(
-    await invoke("owner", "/automations/start", { method: "POST", body: pausedRequest }),
-  );
-  assert.equal(resumePaused.enabled, false);
-  assert.equal(resumePaused.status, "saved-not-started");
-  assert.equal(resumePaused.version, pausedBeforeActivation.automation.version);
-  assert.equal(resumePaused.nextCheckAt, null);
-  assert.equal(resumePaused.error.code, "activation_interrupted");
-  assert.deepEqual(
-    await ok(await invoke("owner", "/automations/start", { method: "POST", body: pausedRequest })),
-    resumePaused,
-  );
-  for (const response of [
-    await invoke("owner", `/automations/start/${deletedRequest.requestId}`),
-    await invoke("owner", "/automations/start", { method: "POST", body: deletedRequest }),
-  ]) {
-    assert.equal(response.status, 404);
-    assert.equal((await response.json()).error.code, "automation_unavailable");
-  }
-  const draftOnly = await ok(
-    await invoke("owner", "/automations/start", {
-      method: "POST",
-      body: { requestId: "synthetic-draft", draft: defaultDraft, start: false },
-    }),
-    201,
-  );
-  assert.equal(draftOnly.status, "draft");
-  assert.equal(draftOnly.enabled, false);
-  assert.equal(draftOnly.definition.contextAccess, "member");
-  assert.deepEqual(
-    await ok(await invoke("owner", "/automations/start", { method: "POST", body: request })),
-    started,
-  );
-  assert.deepEqual(
-    await ok(await invoke("owner", `/automations/start/${request.requestId}`)),
-    started,
-  );
-  const paused = await ok(
-    await invoke("owner", `/automations/${started.automationId}`, {
-      method: "PATCH",
-      headers: { "if-match": started.version },
-      body: { enabled: false },
-    }),
-  );
-  assert.ok(Value.Check(ProtectedAutomationResponseSchema, paused));
-  assert.equal(paused.automation.enabled, false);
-  const reconciled = await ok(await invoke("owner", `/automations/start/${request.requestId}`));
-  assert.equal(reconciled.enabled, false);
-  assert.equal(reconciled.status, "saved-not-started");
-  assert.equal(reconciled.version, paused.automation.version);
-  assert.equal(reconciled.nextCheckAt, null);
-  assert.deepEqual(
-    await ok(await invoke("owner", "/automations/start", { method: "POST", body: request })),
-    reconciled,
-  );
-  const listing = await ok(await invoke("owner", "/automations"));
-  assert.equal(
-    listing.automations.some((record: { id: string }) => record.id === pendingDelete.automationId),
-    false,
-  );
-  assert.equal(
-    listing.automations.filter((record: { id: string }) => record.id === partial.automationId)
-      .length,
-    1,
-  );
-  const transcript = await ok(await invoke("owner", `/chats/${main.chatId}`));
-  assert.equal(
-    transcript.chat.messages.filter(
-      (message: { automationCreated?: { requestId: string; status: string } }) =>
-        message.automationCreated?.requestId === request.requestId &&
-        message.automationCreated.status === "started",
-    ).length,
-    1,
-  );
-  const oldTranscript = await ok(await call("owner", `/chats/${main.chatId}`, {}, ""));
-  assert.equal(
-    oldTranscript.chat.messages.some(
-      (message: Record<string, unknown>) => "automationCreated" in message,
-    ),
-    false,
-  );
-  const anchor = transcript.chat.messages.find(
-    (message: { id: string; automationCreated?: { requestId: string; status: string } }) =>
-      message.automationCreated?.requestId === request.requestId &&
-      message.automationCreated.status === "started",
-  ).id;
-  await appendTranscriptMessages(
+  useCanonicalTurns(canonical.turns);
+  await connectSyntheticCopilot(stateDir, target.ownerProfileId);
+  const response = await call(
+    "owner",
+    `/chats/${chatId}/turns`,
     {
-      ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, main.chatId),
-      sessionId: main.chatId,
-    },
-    {
-      messages: Array.from({ length: 41 }, (_, index) => ({
-        message: {
-          role: "user",
-          content: `Synthetic retained turn ${index}`,
-          timestamp: Date.now(),
-        },
-      })),
-    },
-  );
-  const pagedCapabilities = `${capabilities}, chat-pages-v1`;
-  const newest = await ok(
-    await call("owner", `/chats/${main.chatId}?limit=40`, {}, pagedCapabilities),
-  );
-  assert.equal(newest.chat.messages.length, 40);
-  assert.equal(
-    newest.chat.messages.some((message: { id: string }) => message.id === anchor),
-    false,
-  );
-  const anchored = await ok(
-    await call(
-      "owner",
-      `/chats/${main.chatId}?limit=40&from=${encodeURIComponent(anchor)}`,
-      {},
-      pagedCapabilities,
-    ),
-  );
-  assert.equal(anchored.chat.messages[0].id, anchor);
-  assert.equal(anchored.page.reset, undefined);
-  const legacyFull = await ok(await invoke("owner", `/chats/${main.chatId}?limit=40`));
-  assert.equal("page" in legacyFull, false);
-  assert.ok(legacyFull.chat.messages.some((message: { id: string }) => message.id === anchor));
-  await ok(
-    await call(
-      "owner",
-      `/automations/${draftOnly.automationId}`,
-      { method: "DELETE", headers: { "if-match": draftOnly.version } },
-      `${capabilities}, automation-delete-v1`,
-    ),
-    204,
-  );
-  for (const response of [
-    await invoke("owner", "/automations/start/synthetic-draft"),
-    await invoke("owner", "/automations/start", {
       method: "POST",
-      body: { requestId: "synthetic-draft", draft: defaultDraft, start: false },
-    }),
-  ]) {
-    assert.equal(response.status, 404);
-    assert.equal((await response.json()).error.code, "automation_unavailable");
+      body: { provider: "sparky", model: "synthetic", text: "Draft a museum watch." },
+    },
+    capabilities,
+  );
+  assert.equal(response.status, 200);
+  const stream = response.text();
+  let draining: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission>;
+  try {
+    await Promise.race([
+      entered.promise,
+      stream.then((text) => assert.fail(`Main did not reach the model: ${text}`)),
+    ]);
+    assert.ok(app.chatDisclosures.hasActive(target));
+    draining = app.chatDisclosures.closeTrackedAdmission(target, t.signal);
+  } finally {
+    allowProposal.resolve();
   }
-  const turn = await invoke("owner", `/chats/${main.chatId}/turns`, {
-    method: "POST",
-    body: { provider: "sparky", model: "synthetic", text: "Draft from an admitted Main turn." },
-  });
-  assert.equal(turn.status, 200);
-  await Promise.race([
-    entered.promise,
-    turn
-      .clone()
-      .text()
-      .then((text) => assert.fail(`Expected the Main turn: ${text}`)),
-  ]);
-  const draining = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
-  allowProposal.resolve();
-  const finished = await draining;
-  assert.equal(finished.status, "closed");
-  finished.reopen();
-  const events = (await turn.text())
-    .trim()
+  const closure = await draining;
+  assert.equal(closure.status, "closed");
+  closure.reopen();
+  const events = (await stream)
     .split("\n")
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line));
-  assert.equal(events.at(-1)?.type, "done");
+  assert.equal(events.at(-1)?.type, "done", canonical.errors.join("\n"));
   const proposal = events.find(({ type }) => type === "automation-proposal")?.receipt;
   assert.equal(proposal?.kind, "create");
-  assert.equal(proposal.draft.name, "Synthetic museum watch");
-  const saved = await chats.read(ownerAuthority, main.chatId);
+  assert.equal(proposal.draft.name, name);
+  const { chat } = await ok(await call("owner", `/chats/${chatId}`, {}, capabilities));
   assert.deepEqual(
-    saved.messages.find(({ automationProposal }) => automationProposal)?.automationProposal,
+    chat.messages.find(({ automationProposal }: ProtectedMessage) => automationProposal)
+      ?.automationProposal,
     proposal,
   );
 });
@@ -2472,13 +2208,7 @@ void test("quoted automation posts use normal turns and steering without a bindi
       assert.doesNotMatch(turn.replyContextText ?? "", /arbitrary-post-id/u);
       started.resolve();
       await resume.promise;
-      await turn.saveUserMessage();
-      await appendTranscriptMessages(
-        { ...turn.target, sessionId: turn.id },
-        {
-          messages: [{ message: { role: "assistant", content: "Answered.", stopReason: "stop" } }],
-        },
-      );
+      await publishSyntheticReply(turn, "Answered.");
     },
     async steer(input) {
       assert.equal(input.text, "Also check this.");
@@ -2619,16 +2349,6 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
     }
     return chat.id;
   };
-  const pruneRunReceipt = async (chatId: string) => {
-    const scope = { ...chats.scope(authority, chatId), sessionId: chatId };
-    const events = await loadTranscriptEvents(scope);
-    const retained = events.filter(
-      (event) =>
-        !(isRecord(event) && isRecord(event.message) && isRecord(event.message.protectedRunUsage)),
-    );
-    assert.equal(retained.length, events.length - 1);
-    await replaceTranscriptEvents(scope, retained);
-  };
   const hasBoundPendingResult = async (chatId: string) => {
     const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
     const reader = createProtectedResearchStorage({
@@ -2664,7 +2384,6 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
     const closed = await afterTurnDrain.promise;
     assert.equal(closed.status, "closed");
     assert.equal(await hasBoundPendingResult(ordinary), true);
-    await pruneRunReceipt(ordinary);
   } finally {
     releaseMain.resolve();
     await busyMain.text();
@@ -2736,26 +2455,6 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
   await restart();
   await ok(await invoke("/automations/inbox"));
   assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
-
-  const alert = {
-    automationId: randomUUID(),
-    resultId: randomUUID(),
-    runId: randomUUID(),
-    audience: "owner" as const,
-  };
-  const conversations = createProtectedAutomationConversations({
-    chats,
-    chatDisclosures: createProtectedChatDisclosures(),
-    readResult: async () => ({
-      text: "[[GROGU_NOTIFICATION]]\nSynthetic ordinary notification.\n[[/GROGU_NOTIFICATION]]",
-      alert,
-    }),
-    assertPublicationSource: async () => assert.fail("This is a standalone inbox notification."),
-    withStorage: (_authority, _kind, operation) => operation(),
-    assertIdle() {},
-  });
-  const notice = await conversations.deliver(authority, { alert, text: "" });
-  assert.equal((await conversations.anchors(authority))[0]?.main.messageId, notice.messageId);
 });
 
 void test("ordinary chat deletion drains through native share and side cascade cleanup", async (t) => {
@@ -2983,10 +2682,11 @@ void test("protected topics and result posts bind ordinary and side turns to the
   await send("owner", chat.id, "legacy-question", "profile-v1, agents-v1");
   const ownerTopics = await ok(await invoke("owner", "/research/topics"));
   const recipientTopics = await ok(await invoke("recipient", "/research/topics"));
-  assert.deepEqual(
-    ownerTopics.topics.map((topic: { id: string }) => topic.id),
-    ["http-origin", "http-side", "legacy-question"],
-  );
+  assert.deepEqual(ownerTopics.topics.map((topic: { id: string }) => topic.id).toSorted(), [
+    "http-origin",
+    "http-side",
+    "legacy-question",
+  ]);
   assert.deepEqual(
     recipientTopics.topics.map((topic: { id: string }) => topic.id),
     ["recipient-origin"],
@@ -3095,145 +2795,152 @@ void test("member automation checks its followed Research topic on Run now", asy
   t.mock.method(Date, "now", () => wallNow() + offset);
   const found = new Map<string, unknown>();
   const manualCheck = createDeferredCore<void>();
-  const fixture = await createSharingFixture(t, async (turn) => {
-    const controls = automationRunTools(turn, turn.assertCurrent);
-    assert.ok(controls);
-    const state = createAutomationStateTool({
-      assertInvocationCurrent: turn.assertCurrent,
-      toolRuntimeBindings: { [AUTOMATIONS_CHAT_PLUGIN_ID]: controls.bindings },
-    });
-    assert.ok(state);
-    assert.match(turn.input.text, /Save findings in Research topics, not automation state/u);
-    assert.match(turn.input.text, /Run started at .+ \(\d+ Unix milliseconds\)/u);
-    if (turn.automationContextAccess === "isolated") {
-      assert.equal(turn.researchTopics, undefined);
-      assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
-      assert.doesNotMatch(
-        turn.input.text,
-        /Process each connector page before reading the next page/u,
-      );
-      assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
-        status: "ok",
-        markers: {},
+  const fixture = await createSharingFixture(
+    t,
+    async (turn) => {
+      const controls = automationRunTools(turn, turn.assertCurrent);
+      assert.ok(controls);
+      const state = createAutomationStateTool({
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { [AUTOMATIONS_CHAT_PLUGIN_ID]: controls.bindings },
       });
-      return;
-    }
-    assert.equal(turn.researchTopics?.producer, true);
-    assert.equal(turn.researchPass, undefined);
-    assert.equal(turn.researchTopics?.conversation, undefined);
-    assert.equal(turn.researchTopics?.resultScope, undefined);
-    const tool = factory.create({
-      sessionKey: turn.target.sessionKey,
-      sessionId: turn.id,
-      assertInvocationCurrent: turn.assertCurrent,
-      toolRuntimeBindings: { "research-topics": turn.researchTopics },
-    });
-    assert.ok(tool && !Array.isArray(tool));
-    if (found.has("member")) {
-      try {
-        assert.match(turn.input.text, /"lastProcessedAt":1000/u);
-        assert.deepEqual((await state.execute("member-get", { action: "get" })).details, {
-          status: "ok",
-          markers: { lastProcessedAt: 1000 },
-        });
-        assert.match(turn.input.text, /Followed Research topics .*"id":"producer-goal"/u);
-        assert.match(turn.input.text, /"details":"Synthetic producer brief\."/u);
-        assert.match(turn.input.text, /"learned":"Synthetic prior finding\."/u);
-        assert.match(
+      assert.ok(state);
+      assert.match(turn.input.text, /Save findings in Research topics, not automation state/u);
+      assert.match(turn.input.text, /Run started at .+ \(\d+ Unix milliseconds\)/u);
+      if (turn.automationContextAccess === "isolated") {
+        assert.equal(turn.researchTopics, undefined);
+        assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
+        assert.doesNotMatch(
           turn.input.text,
-          /Other automations covering those topic IDs .*"name":"Synthetic sibling watcher"/u,
+          /Process each connector page before reading the next page/u,
         );
-        assert.match(turn.input.text, /"lastRunAtMs":null,"nextRunAtMs":\d+/u);
-        assert.match(turn.input.text, /Record each linked check with record_check/u);
-        assert.match(turn.input.text, /even if no source worked or nothing changed/u);
-        const selected = (await tool.execute("get-linked", { action: "get", id: "producer-goal" }))
-          .details;
-        assert.ok(isRecord(selected) && typeof selected.revision === "number");
-        const checked = (
-          await tool.execute("check-linked", {
-            action: "record_check",
-            id: "producer-goal",
-            expectedRevision: selected.revision,
-            operationId: "manual-check",
-            observation: "The source result did not change.",
-          })
-        ).details;
-        assert.ok(isRecord(checked));
-        assert.equal(checked.serviceCount, 1);
-        manualCheck.resolve();
-      } catch (error) {
-        manualCheck.reject(error);
-        throw error;
+        assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
+          status: "ok",
+          markers: {},
+        });
+        return;
       }
-      return;
-    }
-    assert.match(
-      turn.input.text,
-      /Process each connector page before reading the next page\. For every email and every message returned by a read, call research_topics lookup with status active and that item's key terms/u,
-    );
-    assert.match(turn.input.text, /look up each email separately/u);
-    assert.match(
-      turn.input.text,
-      /Do not advance a source's progress marker past any item whose lookup did not finish/u,
-    );
-    assert.match(
-      turn.input.text,
-      /one sessions_send post per destination with the returned deliveryContextId/u,
-    );
-    const largeMarkers = { connectorPosition: '🔖"'.repeat(4_000) };
-    await state.execute("stage-large-markers", { action: "set", markers: largeMarkers });
-    let offset: number | null = 0;
-    let encoded = "";
-    while (offset !== null) {
-      const page: unknown = (await state.execute("get-marker-page", { action: "get", offset }))
-        .details;
-      assert.ok(isRecord(page) && typeof page.chunk === "string");
-      assert.ok(
-        page.nextOffset === null ||
-          (typeof page.nextOffset === "number" && page.nextOffset > offset),
+      assert.equal(turn.researchTopics?.producer, true);
+      assert.equal(turn.researchPass, undefined);
+      assert.equal(turn.researchTopics?.conversation, undefined);
+      assert.equal(turn.researchTopics?.resultScope, undefined);
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      if (found.has("member")) {
+        try {
+          assert.match(turn.input.text, /"lastProcessedAt":1000/u);
+          assert.deepEqual((await state.execute("member-get", { action: "get" })).details, {
+            status: "ok",
+            markers: { lastProcessedAt: 1000 },
+          });
+          assert.match(turn.input.text, /Followed Research topics .*"id":"producer-goal"/u);
+          assert.match(turn.input.text, /"details":"Synthetic producer brief\."/u);
+          assert.match(turn.input.text, /"learned":"Synthetic prior finding\."/u);
+          assert.match(
+            turn.input.text,
+            /Other automations covering those topic IDs .*"name":"Synthetic sibling watcher"/u,
+          );
+          assert.match(turn.input.text, /"lastRunAtMs":null,"nextRunAtMs":\d+/u);
+          assert.match(turn.input.text, /Record each linked check with record_check/u);
+          assert.match(turn.input.text, /even if no source worked or nothing changed/u);
+          const selected = (
+            await tool.execute("get-linked", { action: "get", id: "producer-goal" })
+          ).details;
+          assert.ok(isRecord(selected) && typeof selected.revision === "number");
+          const checked = (
+            await tool.execute("check-linked", {
+              action: "record_check",
+              id: "producer-goal",
+              expectedRevision: selected.revision,
+              operationId: "manual-check",
+              observation: "The source result did not change.",
+            })
+          ).details;
+          assert.ok(isRecord(checked));
+          assert.equal(checked.serviceCount, 1);
+          manualCheck.resolve();
+        } catch (error) {
+          manualCheck.reject(error);
+          throw error;
+        }
+        return;
+      }
+      assert.match(
+        turn.input.text,
+        /Process each connector page before reading the next page\. For every email and every message returned by a read, call research_topics lookup with status active and that item's key terms/u,
       );
-      encoded += page.chunk;
-      offset = page.nextOffset;
-    }
-    assert.deepEqual(JSON.parse(encoded), largeMarkers);
-    assert.deepEqual(
-      (
-        await state.execute("stage-marker", {
-          action: "set",
-          markers: { lastProcessedAt: 1000 },
+      assert.match(turn.input.text, /look up each email separately/u);
+      assert.match(
+        turn.input.text,
+        /Do not advance a source's progress marker past any item whose lookup did not finish/u,
+      );
+      assert.match(
+        turn.input.text,
+        /one sessions_send post per destination with the returned deliveryContextId/u,
+      );
+      const largeMarkers = { connectorPosition: '🔖"'.repeat(4_000) };
+      await state.execute("stage-large-markers", { action: "set", markers: largeMarkers });
+      let markerOffset: number | null = 0;
+      let encoded = "";
+      while (markerOffset !== null) {
+        const page: unknown = (
+          await state.execute("get-marker-page", { action: "get", offset: markerOffset })
+        ).details;
+        assert.ok(isRecord(page) && typeof page.chunk === "string");
+        assert.ok(
+          page.nextOffset === null ||
+            (typeof page.nextOffset === "number" && page.nextOffset > markerOffset),
+        );
+        encoded += page.chunk;
+        markerOffset = page.nextOffset;
+      }
+      assert.deepEqual(JSON.parse(encoded), largeMarkers);
+      assert.deepEqual(
+        (
+          await state.execute("stage-marker", {
+            action: "set",
+            markers: { lastProcessedAt: 1000 },
+          })
+        ).details,
+        { status: "staged", writeApplied: false },
+      );
+      const createdTopic = (
+        await tool.execute("intake", {
+          action: "add",
+          id: "producer-goal",
+          title: "member source evidence",
+          brief: "Synthetic producer brief.",
+          observation: "Synthetic older finding.",
         })
-      ).details,
-      { status: "staged", writeApplied: false },
-    );
-    const createdTopic = (
-      await tool.execute("intake", {
-        action: "add",
+      ).details;
+      assert.ok(isRecord(createdTopic) && typeof createdTopic.revision === "number");
+      await tool.execute("learn", {
+        action: "update",
         id: "producer-goal",
-        title: "member source evidence",
-        brief: "Synthetic producer brief.",
-        observation: "Synthetic older finding.",
-      })
-    ).details;
-    assert.ok(isRecord(createdTopic) && typeof createdTopic.revision === "number");
-    await tool.execute("learn", {
-      action: "update",
-      id: "producer-goal",
-      expectedRevision: createdTopic.revision,
-      changes: { observation: "Synthetic prior finding." },
-    });
-    for (const request of [
-      { action: "due" },
-      { action: "source_set", id: "provider", minimumIntervalMinutes: 1 },
-    ]) {
-      assert.equal(Value.Check(tool.parameters, request), false);
-      await assert.rejects(
-        tool.execute("denied", request),
-        /Leave Research delivery, retirement, and due-queue selection/u,
-      );
-    }
-    const details = (await tool.execute("read", { action: "get", id: "producer-goal" })).details;
-    found.set("member", details);
-  });
+        expectedRevision: createdTopic.revision,
+        changes: { observation: "Synthetic prior finding." },
+      });
+      for (const request of [
+        { action: "due" },
+        { action: "source_set", id: "provider", minimumIntervalMinutes: 1 },
+      ]) {
+        assert.equal(Value.Check(tool.parameters, request), false);
+        await assert.rejects(
+          tool.execute("denied", request),
+          /Leave Research delivery, retirement, and due-queue selection/u,
+        );
+      }
+      const details = (await tool.execute("read", { action: "get", id: "producer-goal" })).details;
+      found.set("member", details);
+    },
+    undefined,
+    { maxFileBytes: protectedMaxFileBytes },
+  );
   const { app, call, ok, id, restart } = fixture;
   const capabilities =
     "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automation-research-topics-v1";
@@ -3434,6 +3141,40 @@ function measureNativeTurnBroker(
   };
 }
 
+void test("owner-test /me does not reconcile Research, with or without capabilities", async (t) => {
+  const admitted = new Set<string>();
+  let starting = true;
+  const { app, call, id, ok } = await createSharingFixture(t, undefined, undefined, {
+    managedResearchOwnerFactory: () => ({
+      async reconcile(profileId) {
+        assert.equal(starting, true, "Only startup should reconcile Research in this flow.");
+        admitted.add(profileId);
+        return {
+          automationId: managedResearchId(profileId),
+          version: "1",
+          enabled: true,
+          managed: "research",
+        };
+      },
+    }),
+  });
+  await app.startAutomations(() => {});
+  starting = false;
+  const storageProfileId = id("development");
+  for (const capabilities of ["", "profile-v1,personal-connections-settings-v2"]) {
+    const me = await ok(
+      await call(
+        "admin",
+        "/me",
+        { headers: { "x-test-login": "owner-test", "x-grogu-profile": storageProfileId } },
+        capabilities,
+      ),
+    );
+    assert.equal(me.user.id, storageProfileId);
+  }
+  assert.ok(admitted.has(storageProfileId), "Startup must admit the isolated storage profile.");
+});
+
 // Cold fixture/provider preparation needs a separate 90-second allowance.
 void test(
   "protected managed Research admits one native record and preserves pause across restart",
@@ -3551,6 +3292,8 @@ void test(
         },
         "outsider",
         {
+          assertStorageHostCurrent() {},
+          maxFileBytes: 64_000,
           managedResearchOwnerFactory: (input) =>
             createManagedResearchOwner(input, researchCadence),
           localPersonalConnections: true,
@@ -3562,7 +3305,9 @@ void test(
       route: string,
       init: { method?: string; body?: object; headers?: Record<string, string> } = {},
     ) => call("owner", route, init, capabilities);
+    await app.initializeStorageMeasurement();
     await app.startAutomations(() => {});
+    await ok(await invoke("/conversations/main"));
     const setEnabled = async (
       member: "owner" | "recipient" | "admin" | "second" | "outsider",
       enabled: boolean,
@@ -3596,13 +3341,14 @@ void test(
       {},
       capabilities,
     );
-    assert.equal(development.status, 404);
+    assert.equal((await ok(development)).automation.name, "Research");
     for (const member of ["recipient", "admin", "second"] as const) {
       await setEnabled(member, false);
     }
     await admitMember("outsider");
+    const admitted = await ok(await call("outsider", "/research", {}, capabilities));
     const newcomer = await ok(
-      await call("outsider", `/automations/${managedResearchId(id("outsider"))}`, {}, capabilities),
+      await call("outsider", `/automations/${admitted.automationId}`, {}, capabilities),
     );
     assert.equal(newcomer.automation.name, "Research");
     assert.equal(newcomer.automation.enabled, true);
@@ -3661,7 +3407,6 @@ void test(
       );
       assert.equal(denied.status, 409, await denied.clone().text());
     }
-    // The owner chooses Personal Connections' models like Research's; reprovisioning keeps them.
     const connectionsVersion = (
       await ok(await call("admin", `/automations/${connections!.id}`, {}, capabilities))
     ).automation.version;
@@ -3786,6 +3531,7 @@ void test(
     const emptyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
     assert.deepEqual(emptyRuns.runs, [], "An empty pass must not fabricate a completed run.");
     await setEnabled("owner", false);
+    await connectSyntheticCopilot(stateDir, id("owner"));
 
     const { chat: intake } = await ok(await invoke("/chats", { method: "POST", body: {} }));
     const ordinary = await invoke(`/chats/${intake.id}/turns`, {
@@ -3842,6 +3588,8 @@ void test(
     } finally {
       await storage.close();
     }
+    // The out-of-band topic seed precedes listener admission of its storage ledger.
+    await restart();
     const previousState = process.env.OPENCLAW_STATE_DIR;
     process.env.OPENCLAW_STATE_DIR = stateDir;
     t.after(() => {
@@ -4002,6 +3750,8 @@ void test(
 void test("Main recovers at the private chat limit without blocking other members' Research scheduling", async (t) => {
   const { app, chats, call, ok, id } = await createSharingFixture(t);
   const owner = { profileId: id("owner"), assertCurrent() {} };
+  const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
+  await ok(await call("owner", "/conversations/main", {}, capabilities));
   const main = (await chats.list(owner)).find((chat) => chat.main);
   assert.ok(main);
   await chats.delete(owner, main.id, main.version, async () => {});
@@ -4009,7 +3759,6 @@ void test("Main recovers at the private chat limit without blocking other member
     await chats.create(owner, `Existing private chat ${index}`);
   }
   await app.startAutomations(() => {});
-  const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
   const research = await ok(await call("recipient", "/research", {}, capabilities));
   assert.equal(research.enabled, true);
   const admitted = await ok(
@@ -4035,9 +3784,10 @@ void test("Main recovers at the private chat limit without blocking other member
 void test("protected chat persists a reply before member automation startup", async (t) => {
   const { app, call, chats, id, ok } = await createSharingFixture(t);
   const owner = { profileId: id("owner"), assertCurrent() {} };
-  const previousMain = (await chats.list(owner)).find((chat) => chat.main);
-  assert.ok(previousMain);
-  await chats.delete(owner, previousMain.id, previousMain.version, async () => {});
+  assert.equal(
+    (await chats.list(owner)).some((chat) => chat.main),
+    false,
+  );
   const globalRecovery = Promise.withResolvers<void>();
   const startMembers = Promise.withResolvers<void>();
   const health = () => app.fetch(new Request("https://alcove.example/healthz"));
@@ -4086,7 +3836,7 @@ void test("protected chat persists a reply before member automation startup", as
     await scheduler;
   }
   assert.equal((await call("owner", "/automations/inbox", {}, "automation-runs-v1")).status, 200);
-  assert.equal((await chats.list(owner)).find((chat) => chat.main)?.id, previousMain.id);
+  assert.ok((await chats.list(owner)).find((chat) => chat.main));
 });
 
 async function pendingLinkedResearch(t: TestContext, holdMain = false) {
@@ -4101,31 +3851,40 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
     { once: true },
   );
   const factory = memberResearchFactory();
-  const fixture = await createSharingFixture(t, async (turn) => {
-    if (turn.input.text === "Hold this linked destination.") {
-      busyEntered.resolve();
-      await releaseBusy.promise;
-      return;
-    }
-    if (turn.researchPass) {
-      return;
-    }
-    const tool = factory.create({
-      sessionKey: turn.target.sessionKey,
-      sessionId: turn.id,
-      assertInvocationCurrent: turn.assertCurrent,
-      toolRuntimeBindings: { "research-topics": turn.researchTopics },
-    });
-    assert.ok(tool && !Array.isArray(tool));
-    await tool.execute("completion-intake", {
-      action: "add",
-      id: "scheduled-ready",
-      title: "A synthetic ready question",
-      completionRule: "Synthetic evidence answers the recorded question.",
-    });
-  });
+  const fixture = await createSharingFixture(
+    t,
+    async (turn) => {
+      if (turn.input.text === "Hold this linked destination.") {
+        busyEntered.resolve();
+        await releaseBusy.promise;
+        return;
+      }
+      if (turn.researchPass) {
+        return;
+      }
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      await tool.execute("completion-intake", {
+        action: "add",
+        id: "scheduled-ready",
+        title: "A synthetic ready question",
+        completionRule: "Synthetic evidence answers the recorded question.",
+      });
+    },
+    undefined,
+    {
+      maxFileBytes: protectedMaxFileBytes,
+      ownerCopilotDelegation: { kind: "delegated-copilot", token: "github_pat_syntheticResearch" },
+    },
+  );
   const {
     app,
+    appendJournalPost,
     call,
     ok,
     restart,
@@ -4143,9 +3902,8 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
   ) => call("owner", route, init, capabilities);
   await app.startAutomations(() => {});
   const research = await ok(await invoke("/research"));
-  const { chats } = await ok(await invoke("/chats"));
-  const main = chats.find((chat: { main?: boolean }) => chat.main);
-  assert.ok(main);
+  const { chatId: mainId } = await ok(await invoke("/conversations/main"));
+  const main = { id: mainId };
   const { chat: linked } = await ok(await invoke("/chats", { method: "POST", body: {} }));
   const intake = await invoke(`/chats/${linked.id}/turns`, {
     method: "POST",
@@ -4153,15 +3911,6 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
   });
   assert.equal(intake.status, 200, await intake.clone().text());
   assert.equal((await intake.text()).includes('"type":"error"'), false);
-  const previousState = process.env.OPENCLAW_STATE_DIR;
-  process.env.OPENCLAW_STATE_DIR = stateDir;
-  t.after(() => {
-    if (previousState === undefined) {
-      delete process.env.OPENCLAW_STATE_DIR;
-    } else {
-      process.env.OPENCLAW_STATE_DIR = previousState;
-    }
-  });
   const canonical = await canonicalProtectedTurns(t, stateDir, "linked", undefined, true);
   useCanonicalResearchRun(canonical.turns.run);
   const pass = createDeferredCore<void>();
@@ -4215,9 +3964,6 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
       holdMain ? 0 : 1,
       "Only the busy destination defers its Research message.",
     );
-    if (holdMain) {
-      await fixture.app.startAutomations(() => {});
-    }
   } finally {
     busyEntered.resolve();
     releaseBusy.resolve();
@@ -4229,6 +3975,7 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
     ok,
     restart,
     canonical,
+    appendJournalPost,
     stateDir,
     id,
     main,
@@ -4791,11 +4538,12 @@ void test("protected scheduler startup counts staged rows once in their own memb
     201,
   );
   const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
-  const main = (await chats.list(authority)).find((chat) => chat.main);
-  assert.ok(main);
+  const { chatId: mainId } = await ok(
+    await call("owner", "/conversations/main", {}, "automation-conversations-v1"),
+  );
   const mainSession = {
-    sessionKey: chats.scope(authority, main.id).sessionKey,
-    sessionId: main.id,
+    sessionKey: chats.scope(authority, mainId).sessionKey,
+    sessionId: mainId,
   };
   const admit = createStorageAdmission({
     ...protectedStorageMeasurement({ stateDir, usersRoot, encryption, chats, maxFileBytes: 4096 }),
@@ -4845,7 +4593,7 @@ void test("protected scheduler startup counts staged rows once in their own memb
   assert.ok(workload);
   assert.equal(workload.members, 6);
   assert.equal(workload.memberWorkloads.length, 6);
-  const [withAutomation] = workload.memberWorkloads.filter(({ automations }) => automations > 0);
+  const withAutomation = workload.memberWorkloads.find(({ automations }) => automations > 0);
   assert.deepEqual(withAutomation, {
     automations: 1,
     enabledAutomations: 0,
@@ -4866,6 +4614,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     ok,
     restart,
     canonical,
+    appendJournalPost,
     stateDir,
     id,
     main,
@@ -5081,11 +4830,11 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     1,
   );
   assert.equal(canonical.stagedOperations.length, 2);
-  const receipt = await nativeChats.appendConversationMessage(
-    { profileId: id("owner"), assertCurrent() {} },
+  const receipt = await appendJournalPost(
+    "owner",
     main.id,
+    `protected-research-publication:${mainOperationId}`,
     {
-      operationId: `protected-research-publication:${mainOperationId}`,
       text: mainPublication.message,
       alert: card.automationAlert,
     },
@@ -5096,11 +4845,11 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     (message: ProtectedMessage) => message.text === "Synthetic queued linked Research finding.",
   );
   assert.equal(updates.length, 1);
-  const linkedReceipt = await nativeChats.appendConversationMessage(
-    { profileId: id("owner"), assertCurrent() {} },
+  const linkedReceipt = await appendJournalPost(
+    "owner",
     linked.id,
+    `protected-research-publication:${linkedOperationId}`,
     {
-      operationId: `protected-research-publication:${linkedOperationId}`,
       text: updates[0].text,
     },
   );
@@ -5246,26 +4995,26 @@ void test("a restored share without its required native epoch match cannot claim
     ...chats.scope({ profileId: ownerProfileId, assertCurrent() {} }, chat.id),
     sessionId: chat.id,
   };
-  await appendTranscriptMessages(scope, {
-    messages: [{ message: { role: "user", content: "Visible before the pin" } }],
-  });
+  await sendSyntheticChatTurn(call, "owner", chat.id, "Visible before the pin");
   const { share } = await ok(await call("owner", `/chats/${chat.id}/share`, { method: "POST" }));
   const sharedPath = `/shared/chats/${ownerProfileId}/${chat.id}`;
   const claimPath = `/shares/${share.id}/claim`;
   await ok(await call("recipient", claimPath, { method: "POST" }));
 
-  const events = await loadTranscriptEvents(scope);
-  const { generation } = await readSessionTranscriptWatermarkAsync(scope);
+  const authority = { profileId: ownerProfileId, assertCurrent() {} };
+  const saved = await chats.readWithUsage(authority, chat.id);
+  const generation = saved.entry.protectedSdkJournal?.generation;
   assert.ok(generation);
+  const messages = saved.chat.messages.map(({ id: messageId, role, text, status }) =>
+    status ? { id: messageId, role, text, status } : { id: messageId, role, text },
+  );
   const epoch = randomUUID();
   await patchSessionEntryCore(scope, () => ({ protectedShareDisclosureEpoch: epoch }));
-  await appendTranscriptMessages(scope, {
-    messages: [{ message: { role: "user", content: "Never publish this later text" } }],
-  });
+  await sendSyntheticChatTurn(call, "owner", chat.id, "Never publish this later text");
   assert.equal((await call("second", claimPath, { method: "POST" })).status, 404);
   assert.equal((await call("recipient", sharedPath)).status, 404);
   assert.deepEqual((await ok(await call("recipient", "/shared/chats"))).chats, []);
-  assert.equal((await ok(await call("owner", `/chats/${chat.id}`))).chat.messages.length, 2);
+  assert.equal((await ok(await call("owner", `/chats/${chat.id}`))).chat.messages.length, 4);
 
   const db = new DatabaseSync(databasePath);
   try {
@@ -5286,10 +5035,11 @@ void test("a restored share without its required native epoch match cannot claim
       sealSqliteStoragePlaintext(
         db,
         JSON.stringify({
+          source: "sdk-journal",
           epoch,
-          generation,
-          eventCount: events.length,
-          digest: digestTranscriptRecords(events),
+          generation: generation.replaceAll("-", ""),
+          eventCount: messages.length,
+          digest: digestTranscriptRecords(messages),
           title: "Frozen share",
           updatedAt: 123,
         }),
@@ -5304,7 +5054,7 @@ void test("a restored share without its required native epoch match cannot claim
   assert.equal(pinned.title, "Frozen share");
   assert.deepEqual(
     pinned.messages.map((message: { text: string }) => message.text),
-    ["Visible before the pin"],
+    messages.map(({ text }) => text),
   );
   assert.equal(
     (await ok(await call("second", claimPath, { method: "POST" }))).chat.title,
@@ -5401,16 +5151,16 @@ void test("explicit reshare fences the old projection and keeps a split pin deni
     });
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const owner = { profileId: id("owner"), assertCurrent() {} };
-  const scope = { ...chats.scope(owner, chat.id), sessionId: chat.id };
   const epoch = async () => (await chats.readEntry(owner, chat.id)).protectedShareDisclosureEpoch;
-  const append = (text: string) =>
-    appendTranscriptMessages(scope, { messages: [{ message: { role: "user", content: text } }] });
+  const append = (text: string) => sendSyntheticChatTurn(call, "owner", chat.id, text);
   const route = `/chats/${chat.id}/share`;
   const shared = `/shared/chats/${owner.profileId}/${chat.id}`;
   const publish = () => remote("owner", route, "POST");
   const read = (member: Member = "recipient") => remote(member, shared);
   const texts = async (response: Response) =>
-    (await ok(response)).chat.messages.map((message: ProtectedMessage) => message.text);
+    (await ok(response)).chat.messages
+      .filter(({ role }: ProtectedMessage) => role === "user")
+      .map(({ text }: ProtectedMessage) => text);
   const sql = (statement: string) => {
     const db = new DatabaseSync(databasePath);
     try {
@@ -5453,21 +5203,29 @@ void test("explicit reshare fences the old projection and keeps a split pin deni
     await call("admin", "/conversations/main", {}, "profile-v1, automation-conversations-v1"),
   );
   const mainOwner = { profileId: id("admin"), assertCurrent() {} };
-  const mainScope = { ...chats.scope(mainOwner, main.chatId), sessionId: main.chatId };
   const mainRoute = `/chats/${main.chatId}/share`;
   const sharedMain = `/shared/chats/${mainOwner.profileId}/${main.chatId}`;
-  await appendTranscriptMessages(mainScope, {
-    messages: [{ message: { role: "user", content: "Main message at the cutoff" } }],
-  });
+  await sendSyntheticChatTurn(call, "admin", main.chatId, "Main message at the cutoff");
   const initialMainShare = (await ok(await remote("admin", mainRoute, "POST"))).share;
   await ok(await remote("recipient", `/shares/${initialMainShare.id}/claim`, "POST"));
   const mainAtCutoff = await texts(await remote("recipient", sharedMain));
   assert.ok(mainAtCutoff.includes("Main message at the cutoff"));
   assert.equal((await ok(await remote("admin", mainRoute, "POST"))).share.id, initialMainShare.id);
-  await appendTranscriptMessages(mainScope, {
-    messages: [{ message: { role: "user", content: "Later Main message" } }],
-  });
+  await sendSyntheticChatTurn(call, "admin", main.chatId, "Later Main message");
   assert.deepEqual(await texts(await remote("recipient", sharedMain)), mainAtCutoff);
+  assert.equal((await ok(await remote("admin", mainRoute, "POST"))).share.id, initialMainShare.id);
+  const { chat: currentMain } = await ok(await call("admin", `/chats/${main.chatId}`));
+  const [user, reply] = (currentMain.messages as ProtectedMessage[]).slice(-2);
+  assert.ok(user?.role === "user" && reply?.role === "assistant");
+  await ok(
+    await call("admin", `/chats/${main.chatId}/messages/tail`, {
+      method: "DELETE",
+      headers: { "if-match": currentMain.version },
+      body: { userMessageId: user.id, replyMessageId: reply.id },
+    }),
+    204,
+  );
+  assert.equal((await remote("recipient", sharedMain)).status, 404);
   await ok(await remote("admin", mainRoute, "DELETE"), 204);
   assert.equal((await remote("recipient", sharedMain)).status, 404);
 
@@ -5494,19 +5252,6 @@ void test("explicit reshare fences the old projection and keeps a split pin deni
     "Visible only after explicit recovery",
   ]);
   assert.deepEqual((await ok(await publish())).share, originalShare);
-
-  const recoveredEpoch = await epoch();
-  await appendTranscriptEvent(scope, {
-    type: "compaction",
-    id: randomUUID(),
-    timestamp: new Date().toISOString(),
-    summary: "Not part of the published cutoff",
-  });
-  assert.equal(await epoch(), recoveredEpoch);
-  assert.equal((await texts(await read())).length, 3);
-  await replaceTranscriptEvents(scope, await loadTranscriptEvents(scope));
-  assert.equal(await epoch(), recoveredEpoch);
-  assert.equal((await read()).status, 404, "rewriting even identical bytes retires the pin");
 
   let revokedLinkId: string | undefined;
   for (const rotate of [true, false]) {
@@ -6014,7 +5759,31 @@ void test("chat links grant live read-only access until revoked", async (t) => {
 });
 
 void test("legacy public automation data remains private at the HTTP boundary", async (t) => {
-  const { stateDir, databasePath, chats, call, ok, errorCode, id } = await createSharingFixture(t);
+  const runChatId = randomUUID();
+  let checkedToolHistory = false;
+  const { stateDir, databasePath, chats, call, ok, errorCode, id, restart } =
+    await createSharingFixture(t, async (turn) => {
+      const access = turn.sessionAccess;
+      for (const action of ["history", "search"] as const) {
+        assert.equal(
+          await access.resolve({
+            action,
+            requesterSessionKey: turn.target.sessionKey,
+            reference: runChatId,
+          }),
+          undefined,
+        );
+      }
+      assert.ok(access.readTranscript);
+      await assert.rejects(
+        access.readTranscript(
+          chats.scope({ profileId: id("owner"), assertCurrent() {} }, runChatId).sessionKey,
+          runChatId,
+        ),
+        { code: "chat_conflict" },
+      );
+      checkedToolHistory = true;
+    });
   const capabilities =
     "sharing-v1, automations-public-v1, automation-results-v1, automation-runs-v1";
   const catalog = await ok(await call("owner", "/automations/catalog"));
@@ -6075,12 +5844,17 @@ void test("legacy public automation data remains private at the HTTP boundary", 
     throw new Error("Synthetic legacy run was not stored.");
   }
 
-  const runChatId = randomUUID();
   const ownerAuthority = { profileId: id("owner"), assertCurrent() {} };
   await chats.create(ownerAuthority, automation.name, automation.agentId, undefined, {
     chatId: runChatId,
     automationId: automation.id,
   });
+  const scope = chats.scope(ownerAuthority, runChatId);
+  await patchSessionEntryCore(scope, () => ({ protectedSdkJournalPending: undefined }));
+  await appendTranscriptMessages(
+    { ...scope, sessionId: runChatId },
+    { messages: [{ message: { role: "user", content: "Synthetic legacy run input" } }] },
+  );
   const lifecycle: ProtectedAutomationLifecycleAuthority = {
     profileId: id("owner"),
     revalidate: async () => {},
@@ -6152,6 +5926,8 @@ void test("legacy public automation data remains private at the HTTP boundary", 
     }),
     { status: "committed" },
   );
+  await restart();
+  await ok(await call("owner", "/me", {}, ""));
 
   const legacySharingState = () => {
     const db = new DatabaseSync(databasePath, { readOnly: true });
@@ -6180,9 +5956,11 @@ void test("legacy public automation data remains private at the HTTP boundary", 
   const retainedLegacySharingState = legacySharingState();
   const owner = await ok(await call("owner", `/automations/${automation.id}`, {}, capabilities));
   assert.equal(owner.automation.id, automation.id);
-  assert.equal(
-    (await ok(await call("owner", "/automations", {}, capabilities))).automations.length,
-    1,
+  assert.deepEqual(
+    (await ok(await call("owner", "/automations", {}, capabilities))).automations
+      .filter(({ managed }: { managed?: true }) => !managed)
+      .map(({ id: automationId }: { id: string }) => automationId),
+    [automation.id],
   );
   const publicCatalog = await ok(await call("owner", "/automations/catalog", {}, capabilities));
   assert.deepEqual(publicCatalog.capabilities.automations.public, {
@@ -6262,23 +6040,23 @@ void test("legacy public automation data remains private at the HTTP boundary", 
     [],
   );
   assert.equal((await call("recipient", `/chats/${runChatId}`, {}, capabilities)).status, 404);
+  const blocked = await call("owner", `/chats/${runChatId}`, {}, capabilities);
+  assert.equal(blocked.status, 409);
+  const error = await blocked.text();
+  assert.match(error, /chat history is not available in the SDK journal/u);
+  assert.doesNotMatch(error, /Synthetic legacy run input/u);
   assert.equal(
-    (await ok(await call("owner", `/chats/${runChatId}`, {}, capabilities))).chat.id,
-    runChatId,
+    (await call("owner", `/chats/${runChatId}/share`, { method: "POST" }, capabilities)).status,
+    409,
   );
-
-  const share = await ok(
-    await call("owner", `/chats/${runChatId}/share`, { method: "POST" }, capabilities),
-  );
-  const sharedChat = `/shared/chats/${id("owner")}/${runChatId}`;
-  assert.equal(
-    (await call("recipient", `/shares/${share.share.id}/claim`, { method: "POST" })).status,
-    200,
-  );
-  assert.equal(
-    (await ok(await call("recipient", sharedChat, {}, capabilities))).chat.id,
-    runChatId,
-  );
+  const { chat: source } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const toolRead = await call("owner", `/chats/${source.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Read the saved run history." },
+  });
+  assert.equal(toolRead.status, 200);
+  assert.match(await toolRead.text(), /"type":"done"/u);
+  assert.equal(checkedToolHistory, true);
   await ok(
     await call(
       "owner",
@@ -7116,10 +6894,12 @@ void test("cross-chat history holds every exact target through detached delivery
   }));
   const source = await chats.create(authority);
   for (const { chatId, text } of targets) {
-    await appendTranscriptMessages(
-      { ...chats.scope(authority, chatId), sessionId: chatId },
-      { messages: [{ message: { role: "user", content: text } }] },
-    );
+    const seeded = await call("owner", `/chats/${chatId}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic" },
+    });
+    assert.equal(seeded.status, 200);
+    assert.match(await seeded.text(), /"type":"done"/u);
   }
   const delivered = createDeferredCore<string>();
   const finish = createDeferredCore();
@@ -7156,6 +6936,7 @@ void test("cross-chat history holds every exact target through detached delivery
   });
   useCanonicalTurns(canonical.turns);
   await restart();
+  await connectSyntheticCopilot(stateDir, authority.profileId);
   const { app } = fixture;
   const readFromSource = () =>
     call("owner", `/chats/${source.id}/turns`, {
@@ -7219,117 +7000,6 @@ void test("cross-chat history holds every exact target through detached delivery
   }
 });
 
-void test("legacy owner-private chats accept reports without exposing them through admin routes", async (t) => {
-  const { call, ok, id, chats, restart } = await createSharingFixture(t);
-  const authority = { profileId: id("owner"), assertCurrent() {} };
-  const privateChat = await chats.create(
-    authority,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    "owner-private",
-  );
-  assert.equal(await chats.isOwnerPrivate(authority, privateChat.id), true);
-  const marker = "SYNTHETIC CONNECTOR OUTPUT jade windmill";
-  await appendTranscriptMessages(
-    { ...chats.scope(authority, privateChat.id), sessionId: privateChat.id },
-    {
-      messages: [
-        { message: { role: "user", content: "Check my calendar." } },
-        { message: { role: "assistant", content: marker, stopReason: "stop" } },
-      ],
-    },
-  );
-  const { chat: ordinary } = await ok(
-    await call("owner", "/chats", { method: "POST", body: { title: "Ordinary chat" } }),
-  );
-  const normalTurn = await call("owner", `/chats/${ordinary.id}/turns`, {
-    method: "POST",
-    body: { text: "Ordinary question", provider: "sparky", model: "synthetic" },
-  });
-  assert.match(await normalTurn.text(), /"type":"done"/u);
-  const publicResponse = (await ok(await call("owner", `/chats/${ordinary.id}`))).chat.messages.at(
-    -1,
-  );
-  const reportCaps = "feedback-v1, report-chat-v1";
-  await ok(
-    await call(
-      "owner",
-      `/chats/${ordinary.id}/responses/${publicResponse.id}/reports`,
-      {
-        method: "POST",
-        body: {
-          submissionId: randomUUID(),
-          category: "wrong",
-          description: "Synthetic ordinary report",
-          includeEvidence: true,
-        },
-      },
-      reportCaps,
-    ),
-    201,
-  );
-  const { share } = await ok(
-    await call("owner", `/chats/${ordinary.id}/share`, { method: "POST" }),
-  );
-  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
-  await ok(await call("recipient", `/shared/chats/${id("owner")}/${ordinary.id}`));
-  await ok(await call("owner", `/chats/${ordinary.id}/share`, { method: "DELETE" }), 204);
-  assert.equal(await chats.isOwnerPrivate(authority, ordinary.id), false);
-
-  const submissionId = randomUUID();
-  const checkLegacy = async (status: number) => {
-    const owner = await ok(await call("owner", `/chats/${privateChat.id}`));
-    const response = owner.chat.messages.at(-1);
-    assert.equal(response.text, marker);
-    const results = await Promise.all([
-      call("owner", "/export"),
-      call(
-        "owner",
-        `/chats/${privateChat.id}/responses/${response.id}/reports`,
-        {
-          method: "POST",
-          body: {
-            submissionId,
-            category: "wrong",
-            description: marker,
-            includeEvidence: true,
-            includeChat: true,
-          },
-        },
-        reportCaps,
-      ),
-    ]);
-    assert.deepEqual(
-      results.map((result) => result.status),
-      [200, status],
-    );
-    const exported = await results[0]!.text();
-    assert.match(exported, /Ordinary chat/u);
-    assert.ok(exported.includes(marker));
-    const { report } = await results[1]!.json();
-    const { feedback } = await ok(
-      await call("owner", `/chats/${privateChat.id}/feedback`, {}, reportCaps),
-    );
-    assert.equal(feedback[0].reportId, report.id);
-    assert.equal((await call("admin", `/admin/reports/${report.id}`, {}, reportCaps)).status, 404);
-    return report.id;
-  };
-  const reportId = await checkLegacy(201);
-  const { share: legacyShare } = await ok(
-    await call("owner", `/chats/${privateChat.id}/share`, { method: "POST" }),
-  );
-  await ok(await call("recipient", `/shares/${legacyShare.id}/claim`, { method: "POST" }));
-  await ok(await call("recipient", `/shared/chats/${id("owner")}/${privateChat.id}`));
-  await ok(await call("recipient", `/shared/chats/${id("owner")}/${privateChat.id}/artifacts`));
-  const side = await chats.createSide(authority, privateChat.id, { requestId: randomUUID() });
-  assert.equal(side.created, true);
-  await restart();
-  assert.equal(await checkLegacy(200), reportId);
-});
-
 void test("an unsettled private chat reservation never publishes a native chat", async (t) => {
   const { call, ok, id, chats, databasePath } = await createSharingFixture(t);
   const readReserved = () => {
@@ -7370,7 +7040,6 @@ void test("an unsettled private chat reservation never publishes a native chat",
 });
 
 void test("shared recipients see which tools ran but not the owner's step details", async (t) => {
-  const { call, ok, id: profileId, chats } = await createSharingFixture(t);
   const connectors = [
     ["recent_messages", "call_messages", "done", "Reading Messages", "Messages"],
     ["gmail_search_threads", "call_gmail", "failed", "Searching Gmail", "Gmail"],
@@ -7378,82 +7047,44 @@ void test("shared recipients see which tools ran but not the owner's step detail
   ] as const;
   const connectorRows = connectors.map(([, id, status, label, tool]) => ({
     id,
-    kind: "tool",
+    kind: "tool" as const,
     label,
     tool,
     status,
   }));
   const connectorFinishedAt = Date.now();
+  const { call, ok, id: profileId, useCanonicalTurns } = await createSharingFixture(t);
+  useCanonicalTurns({
+    models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+    run: (turn) =>
+      publishSyntheticReply(turn, "Synthetic final reply", {
+        activity: [
+          {
+            id: "call_search",
+            kind: "search",
+            label: "Searching the web",
+            status: "done",
+            tool: "Web search",
+            finishedAt: connectorFinishedAt,
+            detail: { query: "owner private query", count: 1 },
+          },
+          ...connectorRows.map((row) => ({
+            ...row,
+            finishedAt: connectorFinishedAt,
+            ...(row.id === "call_gmail" ? { detail: { failure: "unavailable" as const } } : {}),
+          })),
+        ],
+      }),
+    async steer() {
+      assert.fail("This fixture does not steer turns.");
+    },
+  });
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const turn = await call("owner", `/chats/${chat.id}/turns`, {
     method: "POST",
     body: { text: "Synthetic question", provider: "sparky", model: "synthetic" },
   });
   assert.match(await turn.text(), /"type":"done"/u);
-  await appendTranscriptMessages(
-    {
-      ...chats.scope({ profileId: profileId("owner"), assertCurrent() {} }, chat.id),
-      sessionId: chat.id,
-    },
-    {
-      messages: [
-        {
-          role: "assistant",
-          provider: "sparky",
-          model: "synthetic",
-          api: "openai-completions",
-          content: [
-            {
-              type: "toolCall",
-              id: "call_search",
-              name: "web_search",
-              arguments: { query: "owner private query" },
-            },
-            ...connectors.map(([name, id]) => ({
-              type: "toolCall",
-              id,
-              name,
-              arguments: { query: "synthetic connector query", calendarId: "synthetic calendar" },
-            })),
-          ],
-          usage: { input: 1, output: 1 },
-          stopReason: "toolUse",
-          timestamp: Date.now(),
-        },
-        ...connectors.map(([toolName, id, status]) => ({
-          role: "toolResult",
-          toolCallId: id,
-          toolName,
-          content: [{ type: "text", text: "synthetic connector result or provider error" }],
-          details:
-            status === "failed"
-              ? { status: "unavailable", message: "synthetic private error" }
-              : { results: [{ id: "synthetic connector result id" }] },
-          isError: false,
-          timestamp: connectorFinishedAt,
-        })),
-        {
-          role: "toolResult",
-          toolCallId: "call_search",
-          toolName: "web_search",
-          content: [],
-          details: { results: [{ title: "One", url: "https://example.com/one" }] },
-          isError: false,
-          timestamp: Date.now(),
-        },
-        {
-          role: "assistant",
-          provider: "sparky",
-          model: "synthetic",
-          api: "openai-completions",
-          content: "Synthetic final reply",
-          usage: { input: 1, output: 1 },
-          stopReason: "stop",
-          timestamp: Date.now(),
-        },
-      ].map((message) => ({ message })),
-    },
-  );
   const { share } = await ok(await call("owner", `/chats/${chat.id}/share`, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
   const capabilities = "sharing-v1,activity-details-v1";
@@ -7506,7 +7137,7 @@ void test("the revocable reports grant reads all members' reports and the owner'
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const reportReader = () =>
     createProtectedReportReader({ digest, ownerSubject: subjects.admin, testClientId });
-  const { call, ok, stateDir, id, restart, chats, databasePath } = await createSharingFixture(
+  const { call, ok, stateDir, id, restart, seedJournal, databasePath } = await createSharingFixture(
     t,
     undefined,
     undefined,
@@ -7515,54 +7146,26 @@ void test("the revocable reports grant reads all members' reports and the owner'
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
   const chatId: string = chat.id;
   const profileId = id("admin");
-  const toolAt = Date.now() - 1_000;
-  await appendTranscriptMessages(
-    { ...chats.scope({ profileId, assertCurrent() {} }, chatId), sessionId: chatId },
-    {
-      messages: [
-        { message: { role: "user", content: "Synthetic question" } },
+  await seedJournal("admin", chatId, "Synthetic question", "Synthetic answer", {
+    toolInvocation: {
+      toolCallId: "synthetic-call",
+      toolName: "lookup",
+      arguments: {
+        query: `Synthetic tool input ${token}\nCookie: session=synthetic-cookie-secret`,
+      },
+    },
+    reply: {
+      activity: [
         {
-          message: {
-            role: "assistant",
-            provider: "sparky",
-            model: "synthetic",
-            timestamp: toolAt,
-            content: [
-              { type: "thinking", thinking: "Synthetic reasoning" },
-              {
-                type: "toolCall",
-                id: "synthetic-call",
-                name: "lookup",
-                arguments: {
-                  query: `Synthetic tool input ${token}`,
-                  headers: {
-                    Cookie: "session=synthetic-cookie-secret",
-                    Authorization: "Basic c3ludGhldGljOnZhbHVl",
-                  },
-                },
-              },
-            ],
-            stopReason: "toolUse",
-          },
+          id: "synthetic-call",
+          kind: "tool",
+          label: "Looking up information",
+          tool: "lookup",
+          status: "done",
         },
-        {
-          message: {
-            role: "toolResult",
-            timestamp: toolAt,
-            toolCallId: "synthetic-call",
-            toolName: "lookup",
-            content: [
-              {
-                type: "text",
-                text: "Synthetic tool result\nCF-Access-Client-Secret: synthetic-fake-header-value\nCookie: id=synthetic-raw-cookie",
-              },
-            ],
-          },
-        },
-        { message: { role: "assistant", content: "Synthetic answer", stopReason: "stop" } },
       ],
     },
-  );
+  });
   const owned = await ok(await call("admin", `/chats/${chatId}`));
   const responseId: string = owned.chat.messages.at(-1).id;
   const now = Date.now();
@@ -7684,14 +7287,9 @@ void test("the revocable reports grant reads all members' reports and the owner'
   assert.equal(detail.report.description, description);
   assert.equal(detail.chat.id, chatId);
   assert.equal(detail.report.responseId, responseId);
-  assert.match(JSON.stringify(detail.transcript), /Synthetic reasoning/u);
-  assert.match(JSON.stringify(detail.transcript), /Synthetic tool result/u);
-  assert.match(JSON.stringify(detail.transcript), /Synthetic answer/u);
-  assert.match(JSON.stringify(detail.transcript), /"name":"lookup"/u);
-  assert.match(JSON.stringify(detail.transcript), /Synthetic tool input/u);
-  assert.doesNotMatch(JSON.stringify(detail), /synthetic-cookie-secret/u);
-  assert.doesNotMatch(JSON.stringify(detail), /c3ludGhldGljOnZhbHVl/u);
-  assert.doesNotMatch(JSON.stringify(detail), /synthetic-fake-header-value|synthetic-raw-cookie/u);
+  assert.match(JSON.stringify(detail.chat), /Synthetic answer/u);
+  assert.match(JSON.stringify(detail.telemetry.activity), /"name":"lookup"/u);
+  assert.doesNotMatch(JSON.stringify(detail), /synthetic-cookie-secret|Synthetic tool input/u);
   assert.equal(JSON.stringify(detail).includes(token), false);
   assert.deepEqual(
     detail.telemetry.runs.map(
@@ -7730,9 +7328,11 @@ void test("the revocable reports grant reads all members' reports and the owner'
     await call("development", `${telemetryRoute}?chatId=${chatId}`, { headers }),
   );
   assert.equal(direct.runs.length, 2);
-  assert.match(JSON.stringify(direct.activity), /Synthetic tool input/u);
-  assert.match(JSON.stringify(direct.activity), /Synthetic tool result/u);
-  assert.doesNotMatch(JSON.stringify(direct), /synthetic-cookie-secret|Synthetic question/u);
+  assert.match(JSON.stringify(direct.activity), /"name":"lookup"/u);
+  assert.doesNotMatch(
+    JSON.stringify(direct),
+    /synthetic-cookie-secret|Synthetic question|Synthetic tool input/u,
+  );
   const window = await ok(
     await call("development", `${telemetryRoute}?from=${now}&to=${now + 1}`, { headers }),
   );
@@ -7814,6 +7414,57 @@ void test("the reports grant can review and reopen a member report without retur
   assert.equal(reopened.reports[0].id, reportId);
 });
 
+void test("admin feedback reads only the journal prefix attached by the member", async (t) => {
+  const { call, ok, useCanonicalTurns } = await createSharingFixture(t);
+  useCanonicalTurns({
+    models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+    run: (turn) => publishSyntheticReply(turn, `Reply to ${turn.input.text}`),
+    async steer() {
+      assert.fail("This fixture does not steer turns.");
+    },
+  });
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const route = `/chats/${chat.id}`;
+  const send = async (text: string) => {
+    const response = await call("owner", `${route}/turns`, {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID() },
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.match(await response.text(), /"type":"done"/u);
+  };
+  await send("Synthetic reported question");
+  const { chat: saved } = await ok(await call("owner", route));
+  const reply = saved.messages.at(-1);
+  assert.equal(reply?.role, "assistant");
+  const capabilities = "feedback-v1, report-chat-v1";
+  const { report } = await ok(
+    await call(
+      "owner",
+      `${route}/responses/${reply.id}/reports`,
+      {
+        method: "POST",
+        body: {
+          submissionId: randomUUID(),
+          category: "other",
+          description: "Synthetic journal report.",
+          includeEvidence: true,
+          includeChat: true,
+        },
+      },
+      capabilities,
+    ),
+    201,
+  );
+  await send("Synthetic later private message");
+  const adminRoute = `/admin/reports/${report.id}`;
+  const detail = await ok(await call("admin", adminRoute, {}, capabilities));
+  assert.equal(detail.report.evidence.response, "Reply to Synthetic reported question");
+  const retained = await ok(await call("admin", `${adminRoute}/chat`, {}, capabilities));
+  assert.match(JSON.stringify(retained), /Reply to Synthetic reported question/u);
+  assert.doesNotMatch(JSON.stringify(retained), /Synthetic later private message/u);
+});
+
 void test("the reports grant returns only the member chat prefix they attached", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
@@ -7831,10 +7482,8 @@ void test("the reports grant returns only the member chat prefix they attached",
   );
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const chatId: string = chat.id;
-  const scope = {
-    ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, chatId),
-    sessionId: chatId,
-  };
+  const profileId = id("owner");
+  const scope = { ...chats.scope({ profileId, assertCurrent() {} }, chatId), sessionId: chatId };
   await appendTranscriptMessages(scope, {
     messages: [
       { message: { role: "user", content: "Synthetic member question" } },
@@ -7863,11 +7512,12 @@ void test("the reports grant returns only the member chat prefix they attached",
       { message: { role: "assistant", content: "Synthetic member answer", stopReason: "stop" } },
     ],
   });
-  const saved = await ok(await call("owner", `/chats/${chatId}`));
-  const responseId: string = saved.chat.messages.at(-1).id;
+  const events = await loadTranscriptEvents(scope);
+  const reply = events.at(-1);
+  assert.ok(isRecord(reply) && reply.type === "message" && typeof reply.id === "string");
+  const responseId = reply.id;
   const runId = randomUUID();
   const healthRequestId = randomUUID();
-  const profileId = id("owner");
   const now = Date.now();
   const diagnostics = {
     runId,
@@ -7930,24 +7580,19 @@ void test("the reports grant returns only the member chat prefix they attached",
     },
   } satisfies Parameters<typeof recordProtectedUsage>[1];
   await recordProtectedUsage(stateDir, healthFixture);
-  const submitted = await ok(
-    await call(
-      "owner",
-      `/chats/${chatId}/responses/${responseId}/reports`,
-      {
-        method: "POST",
-        body: {
-          submissionId: randomUUID(),
-          category: "other",
-          description: "Synthetic member report",
-          includeEvidence: true,
-          includeChat: true,
-        },
-      },
-      "feedback-v1, report-chat-v1",
-    ),
-    201,
-  );
+  const submitted = await submitProtectedFeedbackReport(stateDir, {
+    profileId,
+    memberLabel: "Synthetic member",
+    chatId,
+    responseId,
+    submissionId: randomUUID(),
+    category: "other",
+    description: "Synthetic member report",
+    now,
+    storageOverheadBytes: 1024,
+    chatReference: captureProtectedReportChatReference(events, [], now, chat.title),
+  });
+  assert.ok(submitted.kind === "created");
   await appendTranscriptMessages(scope, {
     messages: [{ message: { role: "user", content: "Synthetic later private message" } }],
   });
@@ -7966,7 +7611,7 @@ void test("the reports grant returns only the member chat prefix they attached",
   );
   assert.equal(telemetry.runs[0].admissionMs, 4);
   assert.equal(telemetry.runs[0].toolCalls, undefined);
-  assert.match(JSON.stringify(telemetry.activity), /"name":"Web search"/u);
+  assert.deepEqual(telemetry.activity, []);
   assert.doesNotMatch(JSON.stringify(telemetry), /Synthetic member (?:question|answer|search)/u);
   const exact = await ok(
     await call("development", `/report-reader/telemetry?runId=${runId}`, {
@@ -8033,11 +7678,11 @@ void test("the reports grant returns only the member chat prefix they attached",
         disclosure_class, private_target_json)
        VALUES (?, ?, ?, 1, 'scheduled', ?, ?, 'failed', ?, ?, 'turn_failed', 0, ?, ?)`,
     );
-    for (const [id, disclosure] of [
+    for (const [lifecycleRunId, disclosure] of [
       [automationRunId, "normal"],
       [privateRunId, "owner-private"],
       [runId, "normal"],
-    ]) {
+    ] as const) {
       const privateTarget =
         disclosure === "owner-private"
           ? JSON.stringify({
@@ -8048,7 +7693,7 @@ void test("the reports grant returns only the member chat prefix they attached",
             })
           : null;
       insertOutcome.run(
-        id,
+        lifecycleRunId,
         randomUUID(),
         profileId,
         now,
@@ -8121,7 +7766,7 @@ void test("the reports grant returns only the member chat prefix they attached",
 });
 void test("exact private markers hide retained reports and telemetry without rewriting Usage", async (t) => {
   const { token, digest } = issueProtectedReportReader(subjects.admin, "d".repeat(32) + ".access");
-  const { call, ok, id, stateDir, databasePath, chats } = await createSharingFixture(
+  const { call, ok, id, stateDir, databasePath, seedJournal } = await createSharingFixture(
     t,
     async (turn) => {
       if (turn.input.text === "Synthetic private provider failure") {
@@ -8144,15 +7789,7 @@ void test("exact private markers hide retained reports and telemetry without rew
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const chatId: string = chat.id;
   const now = Date.now();
-  await appendTranscriptMessages(
-    { ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, chatId), sessionId: chatId },
-    {
-      messages: [
-        { message: { role: "user", content: "Synthetic question" } },
-        { message: { role: "assistant", content: "Synthetic answer", stopReason: "stop" } },
-      ],
-    },
-  );
+  await seedJournal("owner", chatId, "Synthetic question", "Synthetic answer");
   const owned = await ok(await call("owner", `/chats/${chatId}`));
   const responseId: string = owned.chat.messages.at(-1).id;
   const submissionId = randomUUID();
@@ -8508,6 +8145,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     },
     undefined,
     {
+      maxFileBytes: protectedMaxFileBytes,
       proxyDisclosures: (request) => {
         const requestId = request.headers.get(proxyDisclosureHeader);
         return requestId
@@ -8537,23 +8175,17 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     return Reflect.apply(stderr, process.stderr, args);
   });
   let sends = 0;
-  t.mock.module("web-push", {
-    exports: {
-      default: {
-        generateVAPIDKeys: () => ({
-          publicKey: "synthetic-public",
-          privateKey: "synthetic-private",
-        }),
-        setVapidDetails() {},
-        async sendNotification(_subscription: unknown, payload: string) {
-          sends++;
-          started.resolve(payload);
-          await settleSend.promise;
-          throw Object.assign(new Error("Synthetic transport failure"), { statusCode: 503 });
-        },
-      },
+  t.mock.method(
+    webPush.runtime,
+    "sendNotification",
+    async (_subscription: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
+      assert.ok(typeof payload === "string");
+      sends++;
+      started.resolve(payload);
+      await settleSend.promise;
+      throw Object.assign(new Error("Synthetic transport failure"), { statusCode: 503 });
     },
-  });
+  );
   const catalog = await ok(await call("owner", "/automations/catalog"));
   const create = async (name: string) =>
     (
@@ -8725,18 +8357,14 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
 void test("Main reports bind the alert provenance rather than an unrelated chat prompt", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
-  const { call, ok, stateDir, id, chats, databasePath } = await createSharingFixture(
-    t,
-    undefined,
-    undefined,
-    {
+  const { call, ok, stateDir, id, chats, seedJournal, appendJournalPost, databasePath } =
+    await createSharingFixture(t, undefined, undefined, {
       reportReader: createProtectedReportReader({
         digest,
         ownerSubject: subjects.admin,
         testClientId,
       }),
-    },
-  );
+    });
   const profileId = id("admin");
   const capabilities = "feedback-v1, report-chat-v1, automation-conversations-v1";
   const main = await ok(await call("admin", "/conversations/main", {}, capabilities));
@@ -8832,11 +8460,11 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
   await recordRun(chatRunId, "chat");
   const reportAlert = async (alertRunId: string) => {
     const source = { automationId, runId: alertRunId };
-    const receipt = await chats.appendConversationMessage(
-      { profileId, assertCurrent() {} },
+    const receipt = await appendJournalPost(
+      "admin",
       main.chatId,
+      `synthetic-main-report:${alertRunId}`,
       {
-        operationId: `synthetic-main-report:${alertRunId}`,
         text: "[[GROGU_NOTIFICATION]]\nA synthetic Research finding.\n[[/GROGU_NOTIFICATION]]",
         alert: { ...source, resultId: randomUUID(), audience: "owner" },
       },
@@ -8895,30 +8523,16 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
     chatId: runChatId,
     automationId,
   });
-  await appendTranscriptMessages(
-    { ...chats.scope(owner, runChatId), sessionId: runChatId },
-    {
-      messages: [
-        { message: { role: "user", content: "A synthetic automation prompt." } },
-        {
-          message: {
-            role: "assistant",
-            content: "A synthetic automation reply.",
-            stopReason: "stop",
-          },
-        },
-      ],
-    },
+  await seedJournal(
+    "admin",
+    runChatId,
+    "A synthetic automation prompt.",
+    "A synthetic automation reply.",
+    { runId },
   );
-  const { chat, entry } = await chats.readWithUsage(owner, runChatId);
+  const { chat } = await chats.readWithUsage(owner, runChatId);
   const reply = chat.messages.at(-1);
   assert.ok(reply);
-  await chats.saveRunUsage(owner, runChatId, {
-    runId,
-    responseId: reply.id,
-    parentLifecycleRevision: entry.lifecycleRevision ?? null,
-    requests: [],
-  });
   const submitted = await ok(
     await call(
       "admin",

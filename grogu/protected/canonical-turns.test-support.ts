@@ -5,11 +5,13 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { onAgentEvent } from "../../src/infra/agent-events.js";
-import { createCanonicalProtectedTurns } from "./embedded-turns.test-support.js";
-import { createProtectedMemberMemory } from "./member-memory.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import { protectedOpenClawConfig } from "./settings.js";
-import type { FixtureCleanup } from "./sharing-fixture.test-support.js";
+import {
+  syntheticSparkyJournalWorker,
+  type FixtureCleanup,
+} from "./sharing-fixture.test-support.js";
 
 export const priorResearchMarker = "SYNTHETIC_PRIOR_RESEARCH_REPORT";
 
@@ -25,15 +27,10 @@ export async function canonicalProtectedTurns(
   completion: "active" | "main" | "linked" = "active",
   responder?: SyntheticModelResponder,
   notify = false,
-  memoryFlushTranscriptBytes?: number,
   includeMainConnectors = false,
-  toolHosts?:
-    | (Pick<Parameters<typeof createCanonicalProtectedTurns>[0], "browser" | "scripts"> & {
-        nativeDispatcher?: never;
-      })
-    | (Pick<Parameters<typeof createNativeProtectedTurns>[0], "scripts"> & {
-        nativeDispatcher: "public";
-      }),
+  toolHosts?: Pick<Parameters<typeof createNativeProtectedTurns>[0], "scripts"> & {
+    nativeDispatcher: "public";
+  },
   modelId = "synthetic",
 ) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -398,9 +395,6 @@ export async function canonicalProtectedTurns(
       compaction: {
         ...config.agents?.defaults?.compaction,
         ...(includeMainConnectors ? { keepRecentTokens: 32 } : {}),
-        ...(memoryFlushTranscriptBytes === undefined
-          ? {}
-          : { memoryFlush: { forceFlushTranscriptBytes: memoryFlushTranscriptBytes } }),
       },
     },
   };
@@ -446,11 +440,6 @@ export async function canonicalProtectedTurns(
     allowGatewaySubagentBinding: false,
     defaultWorkspaceDir: workspaceDir,
   });
-  const memberMemory =
-    memoryFlushTranscriptBytes === undefined ? undefined : createProtectedMemberMemory();
-  if (memberMemory) {
-    t.after(() => memberMemory.close());
-  }
   const turnOptions = {
     config,
     workspaceDir,
@@ -464,11 +453,15 @@ export async function canonicalProtectedTurns(
       },
     ],
     resolveSparkyKey: async () => "synthetic-proof-key",
-    memberMemory,
-  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
-  const turns = toolHosts?.nativeDispatcher
-    ? createNativeProtectedTurns({ ...turnOptions, scripts: toolHosts.scripts })
-    : createCanonicalProtectedTurns({ ...turnOptions, ...toolHosts });
+  } satisfies Omit<Parameters<typeof createNativeProtectedTurns>[0], "scripts">;
+  const scripts = toolHosts?.scripts ?? {
+    ...createProtectedScriptBroker({
+      enabled: false,
+      onCleanupError: (error) => assert.fail(String(error)),
+    }),
+    ...syntheticSparkyJournalWorker(`http://127.0.0.1:${address.port}/v1`, "synthetic-proof-key"),
+  };
+  const turns = createNativeProtectedTurns({ ...turnOptions, scripts });
   return {
     requests,
     modelBaseUrl: config.models.providers?.sparky?.baseUrl,

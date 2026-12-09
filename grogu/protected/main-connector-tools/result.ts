@@ -1,7 +1,10 @@
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import type { MainConnectorReadOutcome, MainConnectorToolName } from "./contract.ts";
 
-export function countMainConnectorResult(name: MainConnectorToolName, text: string) {
+export function countMainConnectorResult(
+  name: MainConnectorToolName,
+  text: string,
+): number | undefined {
   const collection =
     name === "gmail_search_threads"
       ? "threads"
@@ -9,17 +12,17 @@ export function countMainConnectorResult(name: MainConnectorToolName, text: stri
         ? "messages"
         : undefined;
   if (!collection) {
-    return;
+    return undefined;
   }
   let page: unknown;
   try {
     page = JSON.parse(text);
   } catch {
     // An unstructured result has no measurable row count.
-    return;
+    return undefined;
   }
   if (!page || typeof page !== "object") {
-    return;
+    return undefined;
   }
   const rows =
     collection === "threads"
@@ -29,9 +32,7 @@ export function countMainConnectorResult(name: MainConnectorToolName, text: stri
       : "messages" in page
         ? page.messages
         : undefined;
-  if (Array.isArray(rows) && rows.length <= 50) {
-    return rows.length;
-  }
+  return Array.isArray(rows) && rows.length <= 50 ? rows.length : undefined;
 }
 
 export function serializeMainConnectorResult(outcome: MainConnectorReadOutcome) {

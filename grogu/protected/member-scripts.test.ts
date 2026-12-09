@@ -179,7 +179,7 @@ test("native journal routing refuses unsupported, older or replaced media before
   }
 });
 
-test("native Main Send claims the journal restored in place of an idle default spare", async (t) => {
+test("native Main Send uses a restored spare and refills the empty slot after settlement", async (t) => {
   const bootGeneration = randomUUID();
   const sdkSessionId = randomUUID();
   const leaseId = randomUUID();
@@ -187,7 +187,7 @@ test("native Main Send claims the journal restored in place of an idle default s
   const scope = invocation().scope;
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
   const operations: string[] = [];
-  let emptyJob: string | undefined;
+  const emptyJobs = new Set<string>();
   const data = Buffer.from("abc");
   const digest = createHash("sha256").update(data).digest("hex");
   const fixtureFiles = [
@@ -205,8 +205,7 @@ test("native Main Send claims the journal restored in place of an idle default s
         assert.equal(request.expectedBootGeneration, bootGeneration);
         if (!request.journal?.restore) {
           assert.ok(request.journal);
-          assert.equal(emptyJob, undefined);
-          emptyJob = request.jobId;
+          emptyJobs.add(request.jobId);
           return { accepted: true };
         }
         assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
@@ -219,7 +218,7 @@ test("native Main Send claims the journal restored in place of an idle default s
         operations.push("claimed");
         return { claimed: true };
       case "native.exchange":
-        if (request.jobId === emptyJob) {
+        if (emptyJobs.has(request.jobId)) {
           return {
             admitted: true,
             frame:
@@ -249,7 +248,7 @@ test("native Main Send claims the journal restored in place of an idle default s
         }
         return { admitted: true, frame: null };
       case "workspace.status":
-        if (request.jobId !== emptyJob) {
+        if (!emptyJobs.has(request.jobId)) {
           operations.push("worker settled");
         }
         return {
@@ -364,7 +363,7 @@ test("native Main Send claims the journal restored in place of an idle default s
     true,
   );
   await setImmediate();
-  assert.ok(emptyJob);
+  assert.equal(emptyJobs.size, 1);
   assert.deepEqual(errors, []);
   const journal = {
     generation,
@@ -423,6 +422,7 @@ test("native Main Send claims the journal restored in place of an idle default s
       },
     });
     assert.deepEqual(answer, { type: "complete", text: "Synthetic reply." });
+    assert.equal(emptyJobs.size, 1, "The replacement must not compete with the restored Send.");
     assert.deepEqual(operations, [
       "events.jsonl",
       "workspace.yaml",
@@ -436,6 +436,17 @@ test("native Main Send claims the journal restored in place of an idle default s
     ]);
   } finally {
     await session.close();
+  }
+  await setImmediate();
+  const next = await broker.takeReadyHot(scope, "binding", "fixture", github);
+  assert.equal(next.outcome, "ready");
+  try {
+    assert.equal(emptyJobs.size, 2);
+    assert.ok(next.session.freshJournal);
+    assert.equal(next.session.restoredJournal, undefined);
+    assert.deepEqual(errors, []);
+  } finally {
+    await next.session.close();
   }
 });
 

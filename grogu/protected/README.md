@@ -205,8 +205,9 @@ Focus and typing hints reuse a compatible own-account startup spare, including
 one still preparing. They do not restart it under a new chat binding.
 Ordinary claims start a background replacement as soon as the guest confirms
 custody, including when a hint arrived during the claim. They also refill
-after a confirmed guest refusal once the refused workspace settles. Main waits for a new
-hint so it does not prepare the journal generation that Send just consumed. Unused spares
+after a confirmed guest refusal once the refused workspace settles. A restored
+session refills with an empty spare after the turn settles, without reopening
+the journal generation that Send consumed or replacing a newer hint. Unused spares
 follow the worker's ten-minute
 native idle lifecycle; automations and Research do not create or claim them.
 If a foreground open is in progress, the broker keeps the latest warm hint

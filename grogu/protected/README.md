@@ -4054,6 +4054,14 @@ The worker removes the raw trace and sends only fixed phase names and elapsed ti
 `sdkSendMs` marks the call to the SDK, `firstPublicDeltaMs` marks the first
 nonblank reasoning or answer delta forwarded by the worker, and
 `firstPublicTextMs` marks the first nonblank answer delta forwarded by the worker.
+The exact `turn-timings REQUEST_ID` output can also include `replyRepeatEvidence`.
+It reports adjacent repeated words in the first 64 Ki UTF-16 code units at the
+Sparky response, unjoined SDK messages, and saved reply boundaries. It reports
+at most eight repeated words and counts up to 128 final SDK messages in the
+reply. An absent boundary was not observed. When Sparky makes several requests,
+the provider field reports the largest repeat in any observed response. These
+facts diagnose repetition; they do not include reply text or prove which model
+request supplied a particular saved sentence.
 For a fresh journal, `sdkSendMs` precedes the SDK's first-message admission.
 `firstMessageSaveStartedMs` and `firstMessageSavedMs` mark the SDK save, and
 `firstMessageAcknowledgedMs` marks when the worker receives the host's reply.

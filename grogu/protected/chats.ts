@@ -74,6 +74,7 @@ import {
   isHiddenSdkJournalOperation,
   projectSdkJournal,
   type SdkJournalImportedMessage,
+  type SdkJournalProjection,
   sdkJournalTailBoundary,
   verifySdkJournalAppend,
 } from "./sdk-journal-projection.js";
@@ -1602,6 +1603,9 @@ export function createProtectedChats(options: {
             activityFileIds?: SdkJournalImportedMessage["activityFileIds"];
             userText: string;
             answer: string;
+            noteReplyRepeat?: (
+              facts: NonNullable<SdkJournalProjection["replyRepeatEvidence"]>,
+            ) => void;
             attachments?: ProtectedMessage["attachments"];
             reply?: Pick<
               ProtectedMessage,
@@ -1652,11 +1656,14 @@ export function createProtectedChats(options: {
                 },
               );
             }
-            return await custody.publish(manifest, readFile, async (records) => {
+            let replyRepeatEvidence: SdkJournalProjection["replyRepeatEvidence"];
+            const committed = await custody.publish(manifest, readFile, async (records) => {
               const projected = await projectSdkJournal(
                 chatId,
                 records,
                 previous?.importedIdentities && new Map(previous.importedIdentities),
+                undefined,
+                expected.noteReplyRepeat ? expected.requestId : undefined,
               );
               const [user, assistant] = projected.messages.slice(-2);
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
@@ -1695,6 +1702,7 @@ export function createProtectedChats(options: {
                 throw new JournalProjectionMismatch("attachments");
               }
               await authority.revalidate();
+              replyRepeatEvidence = projected.replyRepeatEvidence;
               return [
                 ...(previous?.importedIdentities ?? []),
                 ...(!hasAdmittedFirstMessage
@@ -1739,6 +1747,10 @@ export function createProtectedChats(options: {
                 ],
               ];
             });
+            if (replyRepeatEvidence) {
+              expected.noteReplyRepeat?.(replyRepeatEvidence);
+            }
+            return committed;
           } finally {
             custody.settle();
           }

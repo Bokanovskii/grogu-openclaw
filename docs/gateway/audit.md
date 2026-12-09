@@ -612,6 +612,11 @@ boundaries alongside the operator behavior above:
 - Ask before changing reader scope, default-off collection, retained fields,
   the 30-day cutoff, maintenance/row bounds, or schema/protocol contracts.
 
+Separately from the audit ledger, Alcove native chat timing can record capped
+reply-repeat counts and booleans for the existing timing readers. The owner
+approved this text-free diagnostic. It does not retain reply text, tool
+arguments, or change reader access or retention.
+
 ## Related
 
 - [Audit records CLI](/cli/audit)

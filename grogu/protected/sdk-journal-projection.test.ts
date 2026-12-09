@@ -107,6 +107,50 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
   }
 });
 
+test("counts repeated words before joining final SDK messages and after save for the exact reply", async () => {
+  const events = [
+    {
+      type: "user.message",
+      id: "old",
+      data: { messageId: "older", clientTurnId: "old-request", content: "Older input" },
+    },
+    {
+      type: "assistant.message",
+      id: "old-answer",
+      data: {
+        originatingMessageId: "older",
+        content: "one two three four five six seven eight one two three four five six seven eight",
+      },
+    },
+    {
+      type: "user.message",
+      id: "user",
+      data: { messageId: "u", clientTurnId: "request", content: "Help?" },
+    },
+    {
+      type: "assistant.message",
+      id: "a",
+      data: { originatingMessageId: "u", content: "Try four useful local resources" },
+    },
+    {
+      type: "assistant.message",
+      id: "b",
+      data: { originatingMessageId: "u", content: "... four useful local resources nearby." },
+    },
+  ];
+  const result = await projectSdkJournal(
+    chatId,
+    events.map((event) => ({ event })),
+    undefined,
+    undefined,
+    "request",
+  );
+  assert.deepEqual(result.replyRepeatEvidence, {
+    sdkFinal: { messagesJoined: 2, repeatSeam: true, repeatedWords: 4 },
+    saved: { repeatSeam: false, repeatedWords: 0 },
+  });
+});
+
 test("the first SDK checkpoint keeps the saved input without a failed reply", async () => {
   const limit = {
     type: "session.error",

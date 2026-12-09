@@ -17,6 +17,7 @@ import {
   type NativeToolExposure,
 } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
+import type { ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 import type { RetainedSdkFailure } from "./turn-diagnostics.js";
 type Phase =
@@ -229,12 +230,20 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let warmWorkerFailure: ProtectedWorkerStartFailure | undefined;
   let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
+  let replyRepeatEvidence: ReplyRepeatEvidence | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
   const calls = new Map<string, { started: number; evidence: ProtectedToolCall }>();
   let truncated = false;
   return {
+    noteReplyRepeat(facts: ReplyRepeatEvidence) {
+      const provider = replyRepeatEvidence?.provider;
+      replyRepeatEvidence = { ...replyRepeatEvidence, ...facts };
+      if (provider && facts.provider && provider.repeatedWords > facts.provider.repeatedWords) {
+        replyRepeatEvidence.provider = provider;
+      }
+    },
     toolCalls: {
       start(id: string, tool: string, inputBytes?: number) {
         const prior = calls.get(id);
@@ -472,6 +481,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(nativeSdk ? { nativeSdk } : {}),
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
+          ...(replyRepeatEvidence ? { replyRepeatEvidence } : {}),
         }),
       );
       return {

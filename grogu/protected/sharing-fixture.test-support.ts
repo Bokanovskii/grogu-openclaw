@@ -57,6 +57,8 @@ type SyntheticJournalOpening = Awaited<
   >
 >;
 
+type SyntheticToolInvocation = { toolCallId: string; toolName: string; arguments: object };
+
 const syntheticJournalWorker = () => ({
   bootGeneration: randomUUID(),
   workspaceId: randomUUID(),
@@ -324,13 +326,22 @@ export async function admitSyntheticReply(
   return async (
     answer: string,
     reply?: Parameters<SyntheticJournalCheckpoint["publish"]>[2]["reply"],
-    metadata?: Pick<
+    {
+      toolInvocation,
+      ...metadata
+    }: Pick<
       Parameters<SyntheticJournalCheckpoint["publish"]>[2],
       "activityFileIds" | "replyUsage"
-    >,
+    > & {
+      toolInvocation?: SyntheticToolInvocation;
+    } = {},
   ) => {
     const turnId = randomUUID();
     append("assistant.turn_start", { turnId });
+    if (toolInvocation) {
+      append("tool.execution_start", { ...toolInvocation, turnId });
+      append("tool.execution_complete", { toolCallId: toolInvocation.toolCallId, success: true });
+    }
     append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
     append("assistant.turn_end", { turnId });
     await checkpoint.publish(manifest(), read, {
@@ -624,9 +635,11 @@ export async function createSharingFixture(
       {
         runId = randomUUID(),
         reply,
+        toolInvocation,
       }: {
         runId?: string;
         reply?: Parameters<SyntheticJournalCheckpoint["publish"]>[2]["reply"];
+        toolInvocation?: SyntheticToolInvocation;
       } = {},
     ) {
       const authority = { profileId: id(member), assertCurrent() {}, async revalidate() {} };
@@ -654,7 +667,7 @@ export async function createSharingFixture(
               }),
           },
         });
-        await publish(answer, reply);
+        await publish(answer, reply, { toolInvocation });
       } finally {
         files.dispose();
       }

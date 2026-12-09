@@ -2288,7 +2288,7 @@ for (const saveDrafts of [false, true]) {
     const ownerSubject = "00000000-0000-4000-8000-000000000001";
     const memberSubject = "00000000-0000-4000-8000-000000000002";
     const allowed = new Set([ownerSubject, memberSubject]);
-    const expiresAt = Date.now() + 60_000;
+    const expiresAt = Date.now() + 120_000;
     let started = Promise.withResolvers<string>();
     const transportStarted = Promise.withResolvers<AbortSignal>();
     const lateRead = Promise.withResolvers<{ content: [{ type: "text"; text: string }] }>();

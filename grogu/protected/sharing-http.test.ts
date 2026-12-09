@@ -3743,7 +3743,10 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
       });
     },
     undefined,
-    { maxFileBytes: protectedMaxFileBytes },
+    {
+      maxFileBytes: protectedMaxFileBytes,
+      ownerCopilotDelegation: { kind: "delegated-copilot", token: "github_pat_syntheticResearch" },
+    },
   );
   const {
     app,
@@ -6951,12 +6954,19 @@ void test("the revocable reports grant reads all members' reports and the owner'
   const chatId: string = chat.id;
   const profileId = id("admin");
   await seedJournal("admin", chatId, "Synthetic question", "Synthetic answer", {
+    toolInvocation: {
+      toolCallId: "synthetic-call",
+      toolName: "lookup",
+      arguments: {
+        query: `Synthetic tool input ${token}\nCookie: session=synthetic-cookie-secret`,
+      },
+    },
     reply: {
       activity: [
         {
           id: "synthetic-call",
           kind: "tool",
-          label: `Synthetic tool input ${token}\nCookie: session=synthetic-cookie-secret`,
+          label: "Looking up information",
           tool: "lookup",
           status: "done",
         },
@@ -7315,7 +7325,6 @@ void test("the reports grant returns only the member chat prefix they attached",
   const responseId = reply.id;
   const runId = randomUUID();
   const healthRequestId = randomUUID();
-  const profileId = id("owner");
   const now = Date.now();
   const diagnostics = {
     runId,
@@ -7476,11 +7485,11 @@ void test("the reports grant returns only the member chat prefix they attached",
         disclosure_class, private_target_json)
        VALUES (?, ?, ?, 1, 'scheduled', ?, ?, 'failed', ?, ?, 'turn_failed', 0, ?, ?)`,
     );
-    for (const [id, disclosure] of [
+    for (const [lifecycleRunId, disclosure] of [
       [automationRunId, "normal"],
       [privateRunId, "owner-private"],
       [runId, "normal"],
-    ]) {
+    ] as const) {
       const privateTarget =
         disclosure === "owner-private"
           ? JSON.stringify({
@@ -7491,7 +7500,7 @@ void test("the reports grant returns only the member chat prefix they attached",
             })
           : null;
       insertOutcome.run(
-        id,
+        lifecycleRunId,
         randomUUID(),
         profileId,
         now,

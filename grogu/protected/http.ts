@@ -120,7 +120,6 @@ import {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import type { ProtectedReplyPost } from "../../packages/gateway-protocol/src/protected-fields.js";
 import {
-  PROTECTED_AUTOMATION_MODELS_CAPABILITY,
   PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
   PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
@@ -1383,7 +1382,7 @@ export function createProtectedHttp(options: {
     },
   ) => {
     const catalog = catalogFor(request);
-    if (!catalog || !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)) {
+    if (!catalog) {
       return catalog;
     }
     const personalModels = modelAccounts.available()
@@ -1414,14 +1413,12 @@ export function createProtectedHttp(options: {
     sessionHash: string,
     confinedTestTurn: boolean,
   ) =>
-    hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)
-      ? JSON.stringify([
-          profileId,
-          sessionHash,
-          hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY),
-          confinedTestTurn,
-        ])
-      : undefined;
+    JSON.stringify([
+      profileId,
+      sessionHash,
+      hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY),
+      confinedTestTurn,
+    ]);
   const readPreparedAutomationModels = (key: string | undefined) => {
     if (!key) {
       return undefined;
@@ -5109,9 +5106,7 @@ export function createProtectedHttp(options: {
               ...(latestMessage?.createdAt !== undefined && { createdAt: latestMessage.createdAt }),
               ...(diagnostics && { diagnostics }),
               ...(modelFallback && { modelFallback }),
-              ...((hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) ||
-                hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)) &&
-              answeringModel
+              ...(answeringModel
                 ? { answeringModel, ...(fallbackReason ? { fallbackReason } : {}) }
                 : {}),
             });
@@ -6214,7 +6209,7 @@ export function createProtectedHttp(options: {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "X-Alcove-Capabilities": `${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},${PROTECTED_AUTOMATION_MODELS_CAPABILITY},${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY}`,
+        "X-Alcove-Capabilities": `${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY}`,
       },
       body: JSON.stringify({
         requestId: runId,
@@ -6726,17 +6721,6 @@ export function createProtectedHttp(options: {
         "Update Alcove before opening this delegated automation.",
       );
     }
-    if (
-      !forTool &&
-      record.model.provider !== "sparky" &&
-      !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)
-    ) {
-      throw new ProtectedError(
-        409,
-        "automation_models_unavailable",
-        "Update Alcove before opening this automation.",
-      );
-    }
     const includeModelSettings = hasClientCapability(
       request.headers,
       PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
@@ -6752,9 +6736,7 @@ export function createProtectedHttp(options: {
         ? { researchTopicIds }
         : {}),
       ...(includeModelSettings && contextSize !== undefined ? { contextSize } : {}),
-      ...(hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
-      fallbackModel &&
-      (!fallbackModel.accountGrantId || includeDelegation)
+      ...(fallbackModel && (!fallbackModel.accountGrantId || includeDelegation)
         ? {
             fallbackModel: includeModelSettings
               ? fallbackModel
@@ -10664,17 +10646,13 @@ export function createProtectedHttp(options: {
           }
         }
         // A saved fallback reply always carries its reason, the model that answered and the model that started
-        // the turn. Other replies keep answeringModel only for older model-account clients that did not ask for
-        // fallback-only details.
+        // the turn. Other replies keep answeringModel only for clients that did not ask for fallback-only details.
         const fallbackOnly = hasClientCapability(
           request.headers,
           PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
         );
-        const showLegacyModel =
-          hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) ||
-          hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY);
         for (const message of chat.messages) {
-          if (!message.fallbackReason && (fallbackOnly || !showLegacyModel)) {
+          if (!message.fallbackReason && fallbackOnly) {
             delete message.answeringModel;
             delete message.requestedModel;
           }
@@ -12229,18 +12207,12 @@ export function createProtectedHttp(options: {
       const withPublication = async (
         automations: StoredAutomationRecord[],
       ): Promise<ProtectedAutomationRecord[]> => {
-        const modelEligible = hasClientCapability(
-          request.headers,
-          PROTECTED_AUTOMATION_MODELS_CAPABILITY,
-        )
-          ? automations
-          : automations.filter((automation) => automation.model.provider === "sparky");
         const eligibleAutomations = hasClientCapability(
           request.headers,
           PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
         )
-          ? modelEligible
-          : modelEligible.filter(
+          ? automations
+          : automations.filter(
               (automation) =>
                 !automation.model.accountGrantId && !automation.fallbackModel?.accountGrantId,
             );
@@ -12873,8 +12845,8 @@ export function createProtectedHttp(options: {
         if (!record) {
           throw new ProtectedError(
             409,
-            "automation_models_unavailable",
-            "Update Alcove before opening this automation.",
+            "model_account_delegation_unavailable",
+            "Update Alcove before opening this delegated automation.",
           );
         }
         assertCurrent();

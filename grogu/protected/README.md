@@ -296,8 +296,8 @@ The report labels spans that started before Send as `warm` and later spans as
 and request capture within model request preparation. An absent span is not a
 zero-duration phase. Ordinary warm-ups do not collect SDK traces.
 
-Clients negotiate `automations-models-v1` for personal primary models and
-one optional `fallbackModel: {provider, id, accountGrantId?}`.
+Automations accept personal primary models and one optional
+`fallbackModel: {provider, id, accountGrantId?}`, and reads always return both.
 The catalog reports `capabilities.automations.models: true` independently of connected accounts.
 Sparky remains the default. Existing definitions have no fallback.
 Both models must be available to the member, and `fallbackModel: null` clears a patch.

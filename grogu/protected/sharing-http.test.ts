@@ -14,6 +14,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { Value } from "typebox/value";
+import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
   ProtectedAutomationLifecycleListResponseSchema,
   PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
@@ -193,6 +194,26 @@ const keyFile = `${keyStateDir}.key`;
 const webPush = mockSyntheticWebPush(suiteMock);
 type WebPushSendArguments = Parameters<typeof webPush.runtime.sendNotification>;
 after(webPush.restore);
+// Synthetic Copilot accounts back journals only; their model list must stay off the network.
+const copilotCatalog = suiteMock.module(
+  new URL("../../extensions/github-copilot/api.ts", import.meta.url).href,
+  {
+    namedExports: {
+      ...copilotApi,
+      async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+        return {
+          apiKey: githubToken,
+          source: "fixture",
+          baseUrl: "https://api.individual.githubcopilot.com",
+        };
+      },
+      async fetchCopilotModelCatalog() {
+        return [];
+      },
+    },
+  },
+);
+after(() => copilotCatalog.restore());
 
 before(async () => {
   await mkdir(keyStateDir, { recursive: true, mode: 0o700 });

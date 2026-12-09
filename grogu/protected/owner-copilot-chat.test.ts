@@ -13,7 +13,6 @@ import type {
 } from "@openclaw/gateway-protocol/protected";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
-  PROTECTED_AUTOMATION_MODELS_CAPABILITY,
   PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
   PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
@@ -1796,9 +1795,7 @@ async function prepareNativeTurns(
     for (const text of ["First synthetic question.", "What was the first question?"]) {
       const first = !timedChatId;
       if (!first) {
-        const { models } = await ok(
-          await call("admin", "/automations/catalog", {}, PROTECTED_AUTOMATION_MODELS_CAPABILITY),
-        );
+        const { models } = await ok(await call("admin", "/automations/catalog"));
         assert.ok(models.some(({ id }: { id: string }) => id === copilotModel));
         expectPreparedProposalModels = true;
       }
@@ -1818,8 +1815,8 @@ async function prepareNativeTurns(
           },
         },
         first
-          ? `activity-details-v1,activity-timing-v1,first-turn-v1,${PROTECTED_AUTOMATION_MODELS_CAPABILITY}`
-          : `activity-details-v1,activity-timing-v1,${PROTECTED_AUTOMATION_MODELS_CAPABILITY}`,
+          ? "activity-details-v1,activity-timing-v1,first-turn-v1"
+          : "activity-details-v1,activity-timing-v1",
       );
       assert.equal(response.status, 200);
       const events = (await response.text())
@@ -2624,6 +2621,31 @@ async function prepareNativeTurns(
     assert.equal(sawIsolatedTurn, true);
     assert.equal(claimedJobs.size, beforeAutomationClaims, "Scheduled runs never claim a spare.");
     assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
+    const fallbackModel = { provider: "github-copilot", id: copilotModel };
+    const { automation: beforeFallback } = await ok(
+      await call("admin", `/automations/${automation.id}`, {}, capabilities),
+    );
+    await ok(
+      await call(
+        "admin",
+        `/automations/${automation.id}`,
+        {
+          method: "PATCH",
+          headers: { "if-match": beforeFallback.version },
+          body: { fallbackModel },
+        },
+        capabilities,
+      ),
+    );
+    const { automation: withFallback } = await ok(
+      await call("admin", `/automations/${automation.id}`, {}, capabilities),
+    );
+    assert.deepEqual(withFallback.fallbackModel, fallbackModel);
+    const { automations: listed } = await ok(await call("admin", "/automations", {}, capabilities));
+    assert.deepEqual(
+      listed.find(({ id }: { id: string }) => id === automation.id)?.fallbackModel,
+      fallbackModel,
+    );
     const { chat: researchSide } = await ok(
       await call(
         "admin",

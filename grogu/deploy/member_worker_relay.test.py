@@ -702,10 +702,11 @@ class FramingTest(unittest.TestCase):
 
     def test_warm_journal_claims_fresh_or_restored_state_once(self):
         for restore in (False, True):
-            with self.subTest(restore=restore):
-                self._assert_warm_journal_claim(restore)
+            for unbound in (False, True):
+                with self.subTest(restore=restore, unbound=unbound):
+                    self._assert_warm_journal_claim(restore, unbound)
 
-    def _assert_warm_journal_claim(self, restore):
+    def _assert_warm_journal_claim(self, restore, unbound):
         with tempfile.TemporaryDirectory() as temp, \
                 patch.object(files_module, "UID", os.getuid()), \
                 patch.object(files_module, "GID", os.getgid()), \
@@ -724,8 +725,41 @@ class FramingTest(unittest.TestCase):
                                                        memberKey=REQUEST_ID, priority="warm"))["opened"])
             scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
             journal = {"sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": restore}
-            self.assertTrue(relay.dispatch(request("native.start", **scope, journal=journal))["accepted"])
+            self.assertTrue(relay.dispatch(request(
+                "native.start", **scope, journal={"leaseId": TRANSFER_ID} if unbound else journal,
+            ))["accepted"])
             self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
+            job = workspace.job
+            job.state = "running"
+            channel = MagicMock(side_effect=[
+                *([{"type": "accountPrepared"}] if unbound else []),
+                {"type": "ready", "prepareSdk": True, "retainedState": True},
+                None,
+            ])
+            job.native_channel = SimpleNamespace(admitted=True, exchange=channel)
+            opening = {"type": "open", "sessionId": WORKSPACE_ID, "model": "gpt-6-luna",
+                       "github": None, "sparky": None, "prepareSdk": True}
+            if unbound:
+                opening["journalRestore"] = restore
+                opening["github"] = {"kind": "member-oauth", "token": "gho_fixture"}
+                bind = request("native.journal.bind", **scope, **journal)
+                self.assertEqual(relay.dispatch(bind)["error"], "not-ready")
+                preparation = request("native.exchange", **scope, frame={
+                    "type": "prepareAccount", "github": opening["github"],
+                })
+                self.assertEqual(relay.dispatch(preparation)["frame"], {"type": "accountPrepared"})
+                self.assertEqual(relay.dispatch(preparation)["error"], "not-ready")
+                self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
+                self.assertEqual(relay.dispatch({**bind, "leaseId": WORKSPACE_ID})["error"],
+                                 "not-ready")
+                self.assertTrue(relay.dispatch(bind)["bound"])
+                self.assertEqual(relay.dispatch(bind)["error"], "not-ready")
+                self.assertEqual(relay.dispatch(request("native.exchange", **scope, frame={
+                    **opening, "journalRestore": not restore,
+                }))["error"], "not-ready")
+                if restore:
+                    self.assertEqual(relay.dispatch(request("native.exchange", **scope,
+                                                            frame=opening))["error"], "not-ready")
             for name in ("events.jsonl", "workspace.yaml"):
                 chunk = {"data": "YWJj", "totalBytes": 3, "eof": True}
                 restore_request = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
@@ -737,15 +771,9 @@ class FramingTest(unittest.TestCase):
                     self.assertEqual(restored["nextOffset"], 3)
                 else:
                     self.assertEqual(restored["error"], "not-ready")
-            job = workspace.job
-            self.assertTrue(job.journal_ready.is_set())
-            job.journal.begin()
-            job.state = "running"
-            channel = MagicMock(side_effect=[{"type": "ready", "prepareSdk": True,
-                                              "retainedState": True}, None])
-            job.native_channel = SimpleNamespace(admitted=True, exchange=channel)
-            opening = {"type": "open", "sessionId": WORKSPACE_ID, "model": "gpt-6-luna",
-                       "github": None, "sparky": None, "prepareSdk": True}
+            if not unbound:
+                self.assertTrue(job.journal_ready.is_set())
+                job.journal.begin()
             turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna", "prompt": "fixture",
                     "tools": [], "clientTurnId": TRANSFER_ID}
             if not restore:

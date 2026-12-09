@@ -2605,6 +2605,79 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
   }
 });
 
+test("an account-prepared worker opens exactly one journal with the prepared account", async (t) => {
+  const model = "gpt-6-luna";
+  const github = { kind: "member-oauth", token: "gho_syntheticfixture" };
+  const opening = {
+    type: "open",
+    sessionId: randomUUID(),
+    model,
+    github,
+    sparky: null,
+    prepareSdk: true,
+    journalRestore: true,
+  };
+  for (const mismatch of [false, true]) {
+    await t.test(
+      mismatch ? "refuses another account" : "restores the selected journal",
+      async (subtest) => {
+        const directory = await mkdtemp(join(tmpdir(), "native-account-prepared-"));
+        subtest.after(() => rm(directory, { recursive: true, force: true }));
+        subtest.mock.method(CopilotClient.prototype, "start", async () => {});
+        subtest.mock.method(CopilotClient.prototype, "stop", async () => {});
+        const list = subtest.mock.method(CopilotClient.prototype, "listModels", async () => [
+          { id: model },
+        ]);
+        const reopen = subtest.mock.method(
+          CopilotClient.prototype,
+          "resumeSession",
+          async (id, config) => {
+            assert.equal(id, opening.sessionId);
+            assert.equal(config.configDirectory, directory);
+            assert.deepEqual(config.mcp.disabledServers, ["github", "github-mcp-server"]);
+            return {
+              disconnect: async () => {},
+              rpc: {
+                model: { list: async () => ({ list: [{ id: model }] }) },
+                mcp: { list: async () => ({ servers: [] }) },
+                tools: { initializeAndValidate: async () => ({}) },
+                sessions: { save: async () => ({}) },
+              },
+            };
+          },
+        );
+        subtest.mock.method(CopilotClient.prototype, "createSession", async () =>
+          assert.fail("Account preparation must not create an SDK session."),
+        );
+        subtest.mock.getter(CopilotClient.prototype, "rpc", () => ({
+          sessions: { save: async () => ({}) },
+        }));
+        const { send, receive, worker } = await nativeSocketFixture(subtest, {
+          retainedState: { directory, journal: true, unbound: true },
+        });
+        const completed = worker.then(
+          () => ({ closed: true }),
+          (error) => ({ error }),
+        );
+        send({ type: "prepareAccount", github });
+        assert.deepEqual(await Promise.race([receive(), completed]), { type: "accountPrepared" });
+        assert.equal(list.mock.callCount(), 1);
+        assert.equal(reopen.mock.callCount(), 0);
+        send(mismatch ? { ...opening, github: { ...github, token: "gho_otherfixture" } } : opening);
+        if (mismatch) {
+          await assert.rejects(worker, /Invalid native session admission/);
+          assert.equal(reopen.mock.callCount(), 0);
+        } else {
+          assert.equal((await Promise.race([receive(), completed])).type, "ready");
+          assert.equal(reopen.mock.callCount(), 1);
+          send({ type: "close" });
+          await worker;
+        }
+      },
+    );
+  }
+});
+
 test("prepared Sparky verifies its registered model without calling the provider", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-sparky-prepare-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

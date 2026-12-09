@@ -42,6 +42,8 @@ class WarmWorkspace:
     preempted: bool = False
     opening_sdk: bool = False
     sdk_ready: bool = False
+    preparing_account: bool = False
+    account_prepared: bool = False
 
 
 def independent_inference(request):
@@ -151,7 +153,7 @@ class Relay:
             warm = self.warm.get(identity)
             if warm is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
                 starting = op == "native.start" and request.get("sdkCache") in (None, "seed")
-                restoring = op == "native.journal.restore" and not warm.opening_sdk
+                restoring = op in ("native.journal.bind", "native.journal.restore") and not warm.opening_sdk
                 if (not (starting or restoring)
                         or time.monotonic() >= workspace.last_used + IDLE_SECONDS):
                     raise Refused("not-ready")
@@ -178,6 +180,13 @@ class Relay:
             if "jobId" in request and not execution:
                 if job is None or job.identity != request["jobId"]:
                     raise Refused("not-found")
+                if op == "native.journal.bind":
+                    with job.lock:
+                        job._require_current(workspace, request["jobId"])
+                        if warm is None or not warm.account_prepared or job.journal is None:
+                            raise Refused("not-ready")
+                        job.journal.bind(request["leaseId"], request["sessionId"], request["restore"])
+                        return {"bound": True}
                 if op in ("native.journal.restore", "native.journal.read", "native.journal.manifest"):
                     with job.lock:
                         if job.journal is None or job.cancel.is_set():
@@ -254,6 +263,8 @@ class Relay:
                     raise Refused("not-ready")
                 job = Job(self.engine, workspace, request, networkless=op != "workspace.execute")
                 if "journal" in request:
+                    if "sessionId" not in request["journal"] and warm is None:
+                        raise Refused("not-ready")
                     job.journal = NativeJournalTransfer(workspace.mount / "stage" / "sdk", request["journal"])
                     if job.journal.ready():
                         job.journal_ready.set()
@@ -352,10 +363,15 @@ class Relay:
                     return {"admitted": False, "frame": None}
                 outbound = request["frame"]
                 warm = self.warm.get(workspace.identity)
+                preparing_account = outbound is not None and outbound["type"] == "prepareAccount"
+                unbound_journal = job.journal is not None and "sessionId" not in job.request["journal"]
+                if preparing_account and (warm is None or not unbound_journal or warm.preparing_account
+                                          or job.journal.phase != "unbound"):
+                    raise Refused("not-ready")
                 if warm is not None:
                     if time.monotonic() >= workspace.last_used + IDLE_SECONDS:
                         raise Refused("not-ready")
-                    if outbound is not None and (
+                    if outbound is not None and not preparing_account and (
                             outbound["type"] != "open" or outbound.get("prepareSdk") is not True
                             or warm.opening_sdk):
                         raise Refused("not-ready")
@@ -367,6 +383,13 @@ class Relay:
                     raise Refused("not-ready")
                 if job.journal is not None and outbound is not None:
                     kind = outbound["type"]
+                    if kind == "open":
+                        if unbound_journal:
+                            if (warm is None or not warm.account_prepared or not job.journal.ready()
+                                    or outbound.get("journalRestore") is not (job.journal.phase == "restore")):
+                                raise Refused("not-ready")
+                        elif "journalRestore" in outbound:
+                            raise Refused("not-ready")
                     if job.journal_fork_turn is not None and (
                             not job.journal_forked or kind != "close"):
                         raise Refused("not-ready")
@@ -378,6 +401,8 @@ class Relay:
                             (outbound["sessionId"] != job.journal.session_id
                              or (outbound.get("prepareSdk") is True) != (warm is not None))):
                         raise Refused("not-ready")
+                    if kind == "open" and unbound_journal:
+                        job.journal.begin()
                     if kind == "firstMessageCommitted":
                         if (outbound["turnId"] != job.first_journal_turn
                                 or outbound["messageId"] != job.first_journal_message):
@@ -400,7 +425,10 @@ class Relay:
                 if job.sdk_park_turn is not None and not job.sdk_parked and outbound is not None:
                     raise Refused("not-ready")
                 if warm is not None and outbound is not None:
-                    warm.opening_sdk = True
+                    if preparing_account:
+                        warm.preparing_account = True
+                    else:
+                        warm.opening_sdk = True
                 if outbound is not None and outbound["type"] == "park":
                     resident = outbound.get("resident") is True
                     if (job.sdk_park_turn is not None
@@ -442,10 +470,17 @@ class Relay:
             job.native_admission_reported = True
             if warm is not None and frame is not None:
                 received_at = time.monotonic()
-                if (not isinstance(frame, dict) or not warm.opening_sdk or warm.sdk_ready
-                        or received_at >= workspace.last_used + IDLE_SECONDS):
+                if not isinstance(frame, dict) or received_at >= workspace.last_used + IDLE_SECONDS:
                     raise Refused("invalid-request")
-                if frame.get("type") == "ready" and frame.get("prepareSdk") is True:
+                if warm.preparing_account and not warm.account_prepared and not warm.opening_sdk:
+                    if frame == {"type": "accountPrepared"}:
+                        warm.account_prepared = True
+                        workspace.last_used = received_at
+                    elif frame != {"type": "prepareFailed", "phase": "model-catalog"}:
+                        raise Refused("invalid-request")
+                elif not warm.opening_sdk or warm.sdk_ready:
+                    raise Refused("invalid-request")
+                elif frame.get("type") == "ready" and frame.get("prepareSdk") is True:
                     warm.sdk_ready = True
                     # Spend the idle budget on prepared custody, not the SDK open exchange.
                     workspace.last_used = received_at

@@ -62,6 +62,19 @@ type Opening = Extract<NativeSessionFrame, { type: "open" }> & {
   traceSdk?: true;
   sdkCache?: string;
 };
+type NativeJournal = {
+  jobId: string;
+  leaseId: string;
+  restore?: {
+    files: SdkJournalSnapshotManifest["files"];
+    read: Parameters<ReturnType<typeof bindSdkJournalWorkerTransfer>["restore"]>[1];
+  };
+};
+type BoundNativeJournal = NativeJournal & {
+  sessionId: string;
+  model: string;
+  selectionAuthority: Pick<Authority, "assertCurrent" | "revalidate">;
+};
 type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
 type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
 type Output = Extract<
@@ -201,13 +214,11 @@ export async function openMemberWorkerNativeSession(options: {
   warm?: true;
   residentAdmission?: true;
   relayContextTiers?: boolean;
-  journal?: {
+  journal?: NativeJournal;
+  unboundJournal?: {
     jobId: string;
     leaseId: string;
-    restore?: {
-      files: SdkJournalSnapshotManifest["files"];
-      read: Parameters<ReturnType<typeof bindSdkJournalWorkerTransfer>["restore"]>[1];
-    };
+    bind(signal: AbortSignal, install: (bound: BoundNativeJournal) => Promise<void>): Promise<void>;
   };
   authority: Authority;
   markSetup?: ProtectedTurnTimer["at"];
@@ -222,18 +233,21 @@ export async function openMemberWorkerNativeSession(options: {
     settleWorkspace,
     warm,
     residentAdmission,
-    journal,
+    unboundJournal,
     onCleanupError,
   } = options;
   let openingAuthority: Authority | undefined = options.authority;
   let exchangeAuthority: Authority | undefined = openingAuthority;
-  const { traceSdk, sdkCache, ...opening } = options.opening;
+  const { traceSdk, sdkCache, ...initialOpening } = options.opening;
+  let opening = initialOpening;
+  let journal = options.journal;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
   let resolveCredential = options.sparky?.resolveCredential;
-  const jobId = journal?.jobId ?? randomUUID();
+  const jobId = journal?.jobId ?? unboundJournal?.jobId ?? randomUUID();
   const lifetime = new AbortController();
   const startupDeadline = AbortSignal.timeout(30_000);
-  const startSignal = AbortSignal.any([openingAuthority.signal, lifetime.signal, startupDeadline]);
+  const workspaceSignal = AbortSignal.any([openingAuthority.signal, lifetime.signal]);
+  let startSignal = AbortSignal.any([workspaceSignal, startupDeadline]);
   let closing: Promise<void> | undefined;
   let completedClose: Promise<void> | undefined;
   let replyComplete = false;
@@ -419,13 +433,15 @@ export async function openMemberWorkerNativeSession(options: {
   }
   try {
     const authority = openingAuthority;
+    let sdkOpenAuthority = authority;
     if (
       (opening.historyOnly && !journal) ||
-      (journal &&
+      ((journal || unboundJournal) &&
         (residentAdmission ||
           traceSdk ||
           sdkCache ||
-          Boolean(warm) !== Boolean(opening.prepareSdk)))
+          Boolean(warm) !== Boolean(opening.prepareSdk))) ||
+      (unboundJournal && (journal || !warm || !opening.github || opening.sparky))
     ) {
       throw unexpected();
     }
@@ -459,6 +475,7 @@ export async function openMemberWorkerNativeSession(options: {
             restore: Boolean(journal.restore),
           },
         }),
+        ...(unboundJournal && { journal: { leaseId: unboundJournal.leaseId } }),
       };
       try {
         parseMemberWorkerResponse(
@@ -488,16 +505,28 @@ export async function openMemberWorkerNativeSession(options: {
     }
     options.markSetup?.("nativeStartAccepted");
     options.onStartAccepted?.();
-    if (journal?.restore) {
+    const restoreJournal = async (admitted: NativeJournal, current = authority) => {
+      if (!admitted.restore) {
+        return;
+      }
       const transfer = bindSdkJournalWorkerTransfer({
         workspaceId,
         jobId,
-        leaseId: journal.leaseId,
+        leaseId: admitted.leaseId,
         signal: startSignal,
-        assertCurrent: authority.assertCurrent,
-        exchange: control.exchange,
+        assertCurrent: current.assertCurrent,
+        async exchange(operation, assertCurrent, signal) {
+          if (current !== authority) {
+            await current.revalidate();
+            signal?.throwIfAborted();
+          }
+          return control.exchange(operation, assertCurrent, signal);
+        },
       });
-      await transfer.restore(journal.restore.files, journal.restore.read);
+      await transfer.restore(admitted.restore.files, admitted.restore.read);
+    };
+    if (journal) {
+      await restoreJournal(journal);
     }
     try {
       for (;;) {
@@ -531,11 +560,73 @@ export async function openMemberWorkerNativeSession(options: {
       throw error;
     }
     options.markSetup?.("nativeWorkerReady");
+    if (unboundJournal && opening.github) {
+      let prepared = (
+        await exchange(
+          { type: "prepareAccount", github: opening.github },
+          authority,
+          startSignal,
+          null,
+        )
+      ).frame;
+      while (!prepared) {
+        await pause(50, undefined, { signal: startSignal });
+        prepared = (await exchange(null, authority, startSignal, null)).frame;
+      }
+      if (prepared.type === "prepareFailed") {
+        throw new NativeSparePreparationFailure(prepared.phase);
+      }
+      if (prepared.type !== "accountPrepared") {
+        throw unexpected();
+      }
+      await unboundJournal.bind(workspaceSignal, async (bound) => {
+        startSignal = AbortSignal.any([workspaceSignal, AbortSignal.timeout(30_000)]);
+        if (bound.leaseId !== unboundJournal.leaseId || bound.jobId !== jobId) {
+          throw unexpected();
+        }
+        sdkOpenAuthority = {
+          signal: workspaceSignal,
+          assertCurrent() {
+            authority.assertCurrent();
+            bound.selectionAuthority.assertCurrent();
+          },
+          async revalidate() {
+            await authority.revalidate();
+            await bound.selectionAuthority.revalidate();
+            authority.assertCurrent();
+            bound.selectionAuthority.assertCurrent();
+          },
+        };
+        exchangeAuthority = sdkOpenAuthority;
+        await sdkOpenAuthority.revalidate();
+        startSignal.throwIfAborted();
+        const bindRequest = {
+          ...envelope(),
+          op: "native.journal.bind" as const,
+          leaseId: bound.leaseId,
+          sessionId: bound.sessionId,
+          restore: Boolean(bound.restore),
+        };
+        parseMemberWorkerResponse(
+          bindRequest,
+          { bound: Type.Literal(true) },
+          await control.exchange(bindRequest, sdkOpenAuthority.assertCurrent, startSignal),
+        );
+        journal = bound;
+        opening = {
+          ...opening,
+          sessionId: bound.sessionId,
+          model: bound.model,
+          journalRestore: bindRequest.restore,
+        };
+        await restoreJournal(bound, sdkOpenAuthority);
+      });
+    }
     options.markSetup?.("nativeSdkOpenExchangeStarted");
     let event = (
       await exchange(
         { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
-        authority,
+        sdkOpenAuthority,
         startSignal,
         null,
         options.markSetup && (() => options.markSetup?.("nativeSdkOpenDispatched")),
@@ -547,7 +638,7 @@ export async function openMemberWorkerNativeSession(options: {
     }
     while (!event) {
       await pause(50, undefined, { signal: startSignal });
-      event = (await exchange(null, authority, startSignal, null)).frame;
+      event = (await exchange(null, sdkOpenAuthority, startSignal, null)).frame;
     }
     options.markSetup?.("nativeSdkOpenReceipt");
     if (
@@ -760,7 +851,7 @@ export async function openMemberWorkerNativeSession(options: {
           await mutateHistory({ type: "historyTruncate", turnId: randomUUID(), eventId });
         },
         async forkHistory(eventId?: string) {
-          if (!journal.restore || forkSessionId) {
+          if (!journal?.restore || forkSessionId) {
             throw unexpected();
           }
           await mutateHistory({ type: "historyFork", turnId: randomUUID(), eventId });
@@ -1302,6 +1393,7 @@ export async function openMemberWorkerNativeSession(options: {
               outbound = { type: "toolResult", turnId, callId: event.callId, text: result.text };
               break;
             }
+            case "accountPrepared":
             case "ready":
             case "parked":
             case "parkSkipped":

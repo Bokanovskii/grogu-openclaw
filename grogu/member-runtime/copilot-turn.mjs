@@ -746,7 +746,6 @@ export async function createNativeCopilotSession({
   let publishGeneratedImages;
   let navigationCall;
   let browserStarting;
-  let preparationPhase = "session";
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
   const journalProvider = {
@@ -952,29 +951,36 @@ export async function createNativeCopilotSession({
         void stop().catch(() => undefined);
       });
       try {
-        let started = performance.now();
-        preparationPhase = "model-catalog";
-        const { list } = await session.rpc.model.list();
-        const modelCatalogMs = Math.round(performance.now() - started);
-        preparationTiming = { modelCatalogMs };
-        sessionSignal.throwIfAborted();
-        if (!list.some((model) => model?.id === initialModel)) {
-          throw new Error("The admitted model is not in the session catalog.");
-        }
-        if (allowCopilotInference && !historyOnly) {
-          // SDK 2.0.4 prepares its MCP host even with GitHub disabled. Do that and
-          // build the catalog here, before the first message waits for both.
-          preparationPhase = "github-catalog";
-          started = performance.now();
-          await session.rpc.mcp.list();
-          preparationTiming.githubMcpMs = Math.round(performance.now() - started);
-          sessionSignal.throwIfAborted();
-          preparationPhase = "github-tools";
-          started = performance.now();
-          await session.rpc.tools.initializeAndValidate();
-          preparationTiming.githubToolsMs = Math.round(performance.now() - started);
-          sessionSignal.throwIfAborted();
-        }
+        const preparePhase = async (phase, run) => {
+          const started = performance.now();
+          try {
+            await run();
+            sessionSignal.throwIfAborted();
+            return Math.round(performance.now() - started);
+          } catch (error) {
+            sessionSignal.throwIfAborted();
+            throw new NativeCopilotPreparationFailure(phase, error);
+          }
+        };
+        const modelCatalog = preparePhase("model-catalog", async () => {
+          const { list } = await session.rpc.model.list();
+          if (!list.some((model) => model?.id === initialModel)) {
+            throw new Error("The admitted model is not in the session catalog.");
+          }
+        });
+        const prepareTools = async () => {
+          // SDK 2.0.4 needs its MCP host prepared before building the tool catalog.
+          const githubMcpMs = await preparePhase("github-catalog", () => session.rpc.mcp.list());
+          const githubToolsMs = await preparePhase("github-tools", () =>
+            session.rpc.tools.initializeAndValidate(),
+          );
+          return { githubMcpMs, githubToolsMs };
+        };
+        const [modelCatalogMs, toolTimings] = await Promise.all([
+          modelCatalog,
+          allowCopilotInference && !historyOnly ? prepareTools() : undefined,
+        ]);
+        preparationTiming = { modelCatalogMs, ...toolTimings };
       } finally {
         cancelPreparation[Symbol.dispose]();
       }
@@ -982,8 +988,12 @@ export async function createNativeCopilotSession({
     onOpenTiming?.({ ...openTiming, ...preparationTiming });
   } catch (error) {
     await stop();
-    if (prepareSdk && !sessionSignal.aborted) {
-      throw new NativeCopilotPreparationFailure(preparationPhase, error);
+    if (
+      prepareSdk &&
+      !sessionSignal.aborted &&
+      !(error instanceof NativeCopilotPreparationFailure)
+    ) {
+      throw new NativeCopilotPreparationFailure("session", error);
     }
     throw error;
   }

@@ -2254,7 +2254,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("cold, refused, and cancelled journal opens do not prepare a tool catalog", async (t) => {
+test("cold, refused, and cancelled journal opens do not publish warm readiness", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -2266,11 +2266,15 @@ test("cold, refused, and cancelled journal opens do not prepare a tool catalog",
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
+      const mcp = Promise.withResolvers();
+      const list = subtest.mock.fn(() => mcp.promise);
       subtest.mock.method(CopilotClient.prototype, "start", async () => {});
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {
         catalog.resolve({ list: [{ id: opening.model }] });
+        if (list.mock.callCount()) {
+          mcp.reject(new Error("SDK stopped during MCP preparation."));
+        }
       });
-      const list = subtest.mock.fn(() => assert.fail("Do not prepare MCP for this journal."));
       subtest.mock.method(CopilotClient.prototype, "createSession", async () =>
         assert.fail("Do not replace the restored journal with a new session."),
       );
@@ -2339,7 +2343,7 @@ test("cold, refused, and cancelled journal opens do not prepare a tool catalog",
         "github",
         "github-mcp-server",
       ]);
-      assert.equal(list.mock.callCount(), 0);
+      assert.equal(list.mock.callCount(), 1);
     });
   }
 });
@@ -2382,10 +2386,8 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
           calls.push({ method, at: clock });
           const stage = prep.indexOf(method);
           if (stage !== -1) {
-            assert.equal(clock, stage * 500, "The prior preparation RPC must have completed.");
             stages[stage].started.resolve();
             await stages[stage].finish.promise;
-            clock += 500;
           }
           switch (method) {
             case "session.model.list":
@@ -2460,21 +2462,26 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
           sparky: null,
           prepareSdk: true,
         });
-        for (const { started, finish } of stages) {
-          assert.equal(
-            await Promise.race([started.promise.then(() => "building"), readiness]),
-            "building",
-          );
-          finish.resolve();
-        }
+        await stages[0].started.promise;
         assert.deepEqual(
           calls,
-          prep.map((method, index) => ({ method, at: index * 500 })),
+          prep.slice(0, 2).map((method) => ({ method, at: 0 })),
+        );
+        clock = 500;
+        stages[1].finish.resolve();
+        await stages[2].started.promise;
+        clock = 1000;
+        stages[2].finish.resolve();
+        clock = 1500;
+        stages[0].finish.resolve();
+        assert.deepEqual(
+          calls,
+          prep.map((method, index) => ({ method, at: index < 2 ? 0 : 500 })),
         );
         const ready = await readiness;
         assert.equal(ready.prepareSdk, true);
         assert.equal(ready.openTiming?.guestOpenMs, 1500);
-        assert.equal(ready.openTiming?.githubToolsMs, 500);
+        assert.equal(ready.openTiming?.modelCatalogMs, 1500);
         const config = resume
           ? reopen.mock.calls[0].arguments[1]
           : create.mock.calls[0].arguments[0];

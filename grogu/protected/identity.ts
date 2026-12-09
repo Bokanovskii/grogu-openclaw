@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { ProtectedError } from "./errors.js";
 import {
+  protectedOwnerStorageHeader,
   protectedOwnerTestHeader,
   type createProtectedOwnerTestGrant,
 } from "./owner-test-grant.js";
@@ -217,8 +218,10 @@ export function createCloudflareAccessVerifier(options: {
       const { testClient, expiresAt } = verified;
       const ownerTestToken = request.headers.get(protectedOwnerTestHeader);
       const ownerTestGrant = ownerTestToken === null ? undefined : options.ownerTestGrant;
+      const ownerStorage = request.headers.get(protectedOwnerStorageHeader);
       if (
         (testClient && mode === "setup") ||
+        (ownerStorage !== null && (ownerStorage !== "owner" || ownerTestToken === null)) ||
         (ownerTestToken !== null &&
           (!ownerTestGrant ||
             !testClient ||
@@ -362,8 +365,11 @@ export function createCloudflareAccessVerifier(options: {
         issuer: issuer.origin,
         subject,
         kind: testClient && !ownerTestGrant ? ("development" as const) : ("human" as const),
-        // The owner test lane acts as the owner but stores its work in the test client's profile.
-        ...(ownerTestGrant ? { ownerTestLane: true as const, storageSubject: testSubject } : {}),
+        // The owner test lane acts as the owner. It stores its work in the test client's profile
+        // unless the request explicitly selects the owner's own storage.
+        ...(ownerTestGrant
+          ? { ownerTestLane: true as const, ...(!ownerStorage && { storageSubject: testSubject }) }
+          : {}),
         ...(mode === "setup" ? { email: lastRemoteRevalidationEmail } : {}),
         // A test client session follows its credential generation, not each short-lived assertion.
         // Its record never expires, so logout lasts until the credential rotates.
@@ -372,9 +378,11 @@ export function createCloudflareAccessVerifier(options: {
           ? createHash("sha256")
               .update(
                 // A distinct domain from the pre-split lane, whose sessions bound the owner profile.
-                ownerTestGrant
-                  ? "grogu-protected-owner-test-profile\0"
-                  : "grogu-protected-test-client\0",
+                ownerStorage
+                  ? "grogu-protected-owner-agent\0"
+                  : ownerTestGrant
+                    ? "grogu-protected-owner-test-profile\0"
+                    : "grogu-protected-test-client\0",
               )
               .update(testClient)
               .update("\0")

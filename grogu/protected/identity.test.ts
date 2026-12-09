@@ -10,6 +10,7 @@ import {
 import {
   createProtectedOwnerTestGrant,
   issueProtectedOwnerTestGrant,
+  protectedOwnerStorageHeader,
   protectedOwnerTestHeader,
 } from "./owner-test-grant.js";
 
@@ -165,6 +166,24 @@ void test("the owner test grant requires live Access and both admissions, with a
     ownerTest.sessionId,
   );
   assert.equal(verify.proofs.at(-1)?.get(protectedOwnerTestHeader), null);
+  const ownerStorage = (request: Request, value = "owner") => {
+    request.headers.set(protectedOwnerStorageHeader, value);
+    return request;
+  };
+  const genuineOwner = await verify(ownerStorage(withGrant(serviceRequest(serviceToken()))));
+  assert.equal(genuineOwner.subject, human);
+  assert.equal(genuineOwner.kind, "human");
+  assert.equal(genuineOwner.ownerTestLane, true);
+  assert.equal(genuineOwner.storageSubject, undefined);
+  assert.notEqual(genuineOwner.sessionId, ownerTest.sessionId);
+  assert.notEqual(genuineOwner.sessionId, ownerBrowser.sessionId);
+  await assert.rejects(verify(ownerStorage(serviceRequest(serviceToken()))), { status: 401 });
+  await assert.rejects(verify(ownerStorage(serviceRequest(token({ sub: human })))), {
+    status: 401,
+  });
+  await assert.rejects(verify(ownerStorage(withGrant(serviceRequest(serviceToken())), "test")), {
+    status: 401,
+  });
   await assert.rejects(verify(withGrant(serviceRequest(token({ sub: human })))), { status: 401 });
   await assert.rejects(
     verify(withGrant(serviceRequest(serviceToken(), { id: testClientId, secret: "wrong" }))),

@@ -52,7 +52,9 @@ If Sparky returns no final answer after all tools finish, the configured GPT-6
 Luna fallback can finish the reply in the same SDK session. Luna receives the
 tool results already in the session. It cannot call tools, and the service does
 not submit the original message again. The service saves the reply only if the
-fallback account still has permission.
+fallback account still has permission. The saved reply identifies Luna as the
+answering model, Sparky as the requested model, and `no_response` as the fallback
+reason.
 
 If Sparky already streamed provisional text, `answer-reset` precedes the first
 Luna delta. This event clears only the answer text. It leaves reasoning, tool

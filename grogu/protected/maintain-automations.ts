@@ -8,7 +8,7 @@ import {
   protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
 } from "../../packages/gateway-protocol/src/protected-automation.js";
-import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { createProtectedAgentCatalog } from "./agents.js";
 import {
   listProtectedAutomationLifecycleRuns,
   writeProtectedAutomationLifecycle,
@@ -109,7 +109,7 @@ export async function maintainProtectedAutomations(
     email,
     "automation maintenance",
     async ({ profileId, authority, assertCurrent, revalidate, recovery, openStorage }) => {
-      const agents = createProtectedAgentCatalog([protectedResearchAgent]);
+      const agents = createProtectedAgentCatalog();
       // Inspection stays offline; writes admit the member's own personal models like HTTP does.
       const personalModels =
         input.operation === "inspect"

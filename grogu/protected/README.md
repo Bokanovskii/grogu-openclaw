@@ -6002,9 +6002,8 @@ packaged skills, example prompts, and presentation hints can differ.
 
 - **Grogu** (`grogu`) is the default for new chats. Grogu lists Travel and can use `skills_read` to load
   its planning guidance and HTML template. This does not route to another agent.
-- `general` ("Just chat") and `research` are retired. They are not selectable
-  for new chats, but saved chats that use them keep
-  working. Chats that used Travel, or have no saved agent, now use Grogu.
+- Saved chats with a retired `general`, `research`, or `travel` selection now
+  use Grogu and keep their existing chat history.
 
 Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
 `sessions_search`, `sessions_history`, and `sessions_send`. They reach only the

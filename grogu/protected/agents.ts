@@ -89,29 +89,10 @@ const groguAgent: ProtectedAgentExtension = {
   examplePrompts: ["What can you help me with?"],
   presentation: { icon: "grogu", reasoningIndicator: "grogu-eater" },
 };
-const generalAgent: ProtectedAgentExtension = {
-  id: "general",
-  name: "Just chat",
-  description: "Ask general questions.",
-  instructions:
-    "Help with general questions and everyday tasks. This agent remains for older chats; new chats use Grogu.",
-  selectable: false,
-  presentation: { icon: "chat" },
-};
-
-export const protectedResearchAgent: ProtectedAgentExtension = {
-  id: "research",
-  name: "Research",
-  description: "Summarize sources the user selects.",
-  instructions: "Use concise, evidence-based summaries.",
-  selectable: false,
-  presentation: { icon: "book" },
-};
-
 export const defaultProtectedAgentId = groguAgent.id;
 
 export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentExtension[] = []) {
-  const candidates = [groguAgent, generalAgent, ...extensions];
+  const candidates = [groguAgent, ...extensions];
   const sharedSkills = [loadSkill(travelSkill.id, travelSkill.directory)];
   const ids = new Set<string>();
   const loaded = candidates.map((candidate) => {

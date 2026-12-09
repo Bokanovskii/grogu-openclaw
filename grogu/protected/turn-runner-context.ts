@@ -36,9 +36,7 @@ export function turnAgentTools(
   turn: ProtectedTurn,
   agent: Pick<ProtectedAgentDefinition, "tools">,
 ) {
-  const tools = turn.sessionAccess.memoryDisabled
-    ? agent.tools.filter((name) => name !== "sessions_send")
-    : agent.tools;
+  const { tools } = agent;
   if (turn.researchPass) {
     return tools.filter((name) => !name.startsWith("sessions_") || name === "sessions_send");
   }

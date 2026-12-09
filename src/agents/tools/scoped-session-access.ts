@@ -29,8 +29,6 @@ export type HostSessionAccess = {
   };
   /** Set only when the resolver enforces same-owner isolated-run visibility. */
   readonly isolatedAutomationRunReads?: true;
-  /** Excludes memory side effects for this turn and its children, not transcript compaction. */
-  readonly memoryDisabled?: true;
   readonly transcriptSearchMatch?: "prefix";
   /** Optional authoritative transcript for an admitted session using a different store. */
   readonly readTranscript?: (
@@ -68,10 +66,6 @@ export function getHostSessionAccess(): HostSessionAccess | undefined {
   const scope = hostSessionAccess.getStore();
   scope?.assertCurrent();
   return scope;
-}
-
-export function isHostSessionMemoryDisabled(): boolean {
-  return hostSessionAccess.getStore()?.memoryDisabled === true;
 }
 
 /** Settlement is accounting, not authority to write; it can outlive an aborted run. */

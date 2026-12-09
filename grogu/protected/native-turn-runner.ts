@@ -187,11 +187,7 @@ export function createNativeProtectedTurns(options: {
         const researchTopics = turn.researchTopics;
         const fileActions = turn.fileActions;
         scriptSession = openScriptSession(options.scripts, turn);
-        if (
-          options.memberMemory &&
-          turn.automationContextAccess !== "isolated" &&
-          !turn.sessionAccess.memoryDisabled
-        ) {
+        if (options.memberMemory && turn.automationContextAccess !== "isolated") {
           if (!turn.memoryFiles || !turn.sessionEntry) {
             throw new Error("Member memory requires admitted storage and a current session.");
           }

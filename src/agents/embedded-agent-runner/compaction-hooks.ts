@@ -18,7 +18,6 @@ import {
   estimateCompactedRequestTokens,
   type CompactionRequestBudget,
 } from "../sessions/compaction/request-budget.js";
-import { isHostSessionMemoryDisabled } from "../tools/scoped-session-access.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
 import { log } from "./logger.js";
 
@@ -150,10 +149,7 @@ export async function runPostCompactionSideEffects(params: PostCompactionSession
   const mode = params.config?.agents?.defaults?.compaction?.postIndexSync ?? "async";
   const started = createDeferredCore();
   const syncTask =
-    mode !== "off" &&
-    params.config &&
-    params.contextIsolation !== "isolated" &&
-    !isHostSessionMemoryDisabled()
+    mode !== "off" && params.config && params.contextIsolation !== "isolated"
       ? runPostCompactionSessionMemorySync(
           { ...params, config: params.config, sessionFile },
           started.resolve,

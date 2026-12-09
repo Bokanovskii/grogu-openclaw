@@ -6320,6 +6320,14 @@ rules to fill gaps in this matrix.
 
 ### Candidate proof lane
 
+For the seeded managed Research proof, use the candidate client's
+`observeScheduledResearch(automationId, deadlineMs)`. Pass the already-admitted
+Research ID and the absolute deadline after
+reserving cleanup time. It binds the scheduled run to the automation's armed
+`nextCheckAt` and requires ten minutes after that wake for the run to finish.
+It never uses Run now. A timeout preserves the last observed lifecycle status
+so an unadmitted check is not mistaken for a running or failed run.
+
 Before cutover, Release can prove the exact candidate host and guest against the
 owner's real accounts without touching production storage. Run it on Grogubot as
 the protected service user, from the reviewed candidate host checkout (with its

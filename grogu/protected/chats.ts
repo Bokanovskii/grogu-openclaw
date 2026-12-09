@@ -174,6 +174,7 @@ import {
   readVerifiedTranscriptPrefix,
   type TranscriptPrefix,
 } from "./transcript-prefix.js";
+import { JournalProjectionMismatch } from "./turn-diagnostics.js";
 
 export type ProtectedChatAuthority = {
   profileId: string;
@@ -2547,21 +2548,32 @@ export function createProtectedChats(options: {
                 !isDeepStrictEqual(
                   projected.messages.slice(0, hasAdmittedFirstMessage ? -1 : -2),
                   before?.messages ?? [],
-                ) ||
+                )
+              ) {
+                throw new JournalProjectionMismatch("history");
+              }
+              if (
                 user?.role !== "user" ||
                 user.text !== expected.userText ||
-                user.requestId !== expected.requestId ||
-                assistant?.role !== "assistant" ||
-                assistant.status !== "complete" ||
-                projected.lastNativeReplyText !== expected.answer ||
+                user.requestId !== expected.requestId
+              ) {
+                throw new JournalProjectionMismatch("user");
+              }
+              if (assistant?.role !== "assistant" || assistant.status !== "complete") {
+                throw new JournalProjectionMismatch("reply");
+              }
+              if (projected.lastNativeReplyText !== expected.answer) {
+                throw new JournalProjectionMismatch("terminal_text");
+              }
+              if (
                 !nativeUser ||
                 !nativeReply ||
-                !sdkJournalTailBoundary(projected, user.id, assistant.id) ||
-                !sameSdkJournalImages(user.attachments, expected.attachments)
+                !sdkJournalTailBoundary(projected, user.id, assistant.id)
               ) {
-                throw new Error(
-                  "The SDK journal did not preserve chat history and the completed turn.",
-                );
+                throw new JournalProjectionMismatch("tail");
+              }
+              if (!sameSdkJournalImages(user.attachments, expected.attachments)) {
+                throw new JournalProjectionMismatch("attachments");
               }
               await authority.revalidate();
               return [

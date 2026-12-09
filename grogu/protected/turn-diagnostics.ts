@@ -46,14 +46,31 @@ const journalPublishReasons = {
   "The SDK journal did not preserve chat history and the completed turn.": "projection_mismatch",
   "The SDK journal generation was not acknowledged.": "commit_not_acknowledged",
 } as const;
+const journalProjectionMismatches = [
+  "history",
+  "user",
+  "reply",
+  "terminal_text",
+  "tail",
+  "attachments",
+] as const;
+export class JournalProjectionMismatch extends Error {
+  constructor(readonly mismatch: (typeof journalProjectionMismatches)[number]) {
+    super("The SDK journal did not preserve chat history and the completed turn.");
+  }
+}
 const journalPublishFailureSchema = Type.Object(
   {
     phase: Type.Literal("journal_publish"),
     reason: Type.Enum([...Object.values(journalPublishReasons), "unknown"] as const),
+    mismatch: Type.Optional(Type.Enum(journalProjectionMismatches)),
   },
   { additionalProperties: false },
 );
 export function journalPublishFailure(error: unknown): Static<typeof journalPublishFailureSchema> {
+  if (error instanceof JournalProjectionMismatch) {
+    return { phase: "journal_publish", reason: "projection_mismatch", mismatch: error.mismatch };
+  }
   const message =
     error instanceof Error ? Object.getOwnPropertyDescriptor(error, "message")?.value : undefined;
   const known = Object.entries(journalPublishReasons).find(([text]) => text === message);

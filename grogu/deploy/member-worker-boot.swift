@@ -11,8 +11,13 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var overflow = false
   private var reportedReceipt = false
   private var reportedPanic = false
+  private var filesystemDiagnostics = 0
+  private var relayWindowStart: TimeInterval?
+  private var relayDiagnostics = 0
+  private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
+  private static let relayDiagnostic = #"^GROGU_WORKER_CLOSE:(invalid-peer|eof|timeout|invalid-frame|not-ready|refused|io)$"#
 
-  func consume(_ bytes: Data) -> [String] {
+  func consume(_ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [String] {
     lock.lock()
     defer { lock.unlock() }
     var reports: [String] = []
@@ -32,6 +37,22 @@ final class GuestDeathConsole: @unchecked Sendable {
         {
           reports.append(String(text.dropFirst("GROGU_WORKER_DEATH:".count)))
           reportedReceipt = true
+        } else if !overflow && filesystemDiagnostics < 32 && text.hasPrefix("GROGU_FSCK_"),
+          text.range(of: Self.filesystemDiagnostic, options: .regularExpression) != nil
+        {
+          reports.append(text)
+          filesystemDiagnostics += 1
+        } else if !overflow && text.hasPrefix("GROGU_WORKER_CLOSE:"),
+          text.range(of: Self.relayDiagnostic, options: .regularExpression) != nil
+        {
+          if relayWindowStart.map({ uptime - $0 >= 60 }) ?? true {
+            relayWindowStart = uptime
+            relayDiagnostics = 0
+          }
+          if relayDiagnostics < 16 {
+            reports.append(text)
+            relayDiagnostics += 1
+          }
         }
         line.removeAll(keepingCapacity: true)
         overflow = false

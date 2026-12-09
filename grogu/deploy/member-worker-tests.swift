@@ -20,6 +20,28 @@ precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:signal:9:reply:-\n".utf
 precondition(
   guestDeath.consume(Data("[   23.263] Kernel panic - not syncing: private detail\n".utf8))
     == ["kernel-panic"])
+precondition(guestDeath.consume(Data("GROGU_WORKER_CLOSE:private request\n".utf8)).isEmpty)
+precondition(
+  guestDeath.consume(Data("GROGU_WORKER_CLOSE:eof\nGROGU_FSCK_INODE:88540\nGROGU_FSCK_EXIT:1\n".utf8))
+    == ["GROGU_WORKER_CLOSE:eof", "GROGU_FSCK_INODE:88540", "GROGU_FSCK_EXIT:1"])
+let relayConsole = GuestDeathConsole()
+let burst = String(repeating: "GROGU_WORKER_CLOSE:eof\n", count: 70)
+precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
+precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])
+precondition(relayConsole.consume(Data("GROGU_WORKER_CLOSE:eof\n".utf8), uptime: 59).isEmpty)
+precondition(relayConsole.consume(Data("GROGU_WORKER_CLOSE:eof\n".utf8), uptime: 60) == ["GROGU_WORKER_CLOSE:eof"])
+
+do {
+  var sockets: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+  defer { close(sockets[0]) }
+  close(sockets[1])
+  var reconnected = false
+  let frame = prepareGuestDispatch({
+    try FramedSocket(sockets[0], seconds: 1).readFrame()
+  }, reconnect: { reconnected = true })
+  precondition(frame == nil && reconnected, "Pre-dispatch EOF must refuse the request for reconnect.")
+}
 
 var diskWarnings = GuestDiskWarnings()
 let mib = 1024 * 1024

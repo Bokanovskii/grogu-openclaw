@@ -249,14 +249,24 @@ export async function projectSdkJournal(
     }
     seen.add(event.id);
     const { data } = event;
+    // The SDK restores a saved first prompt before sending its unbound continuation.
+    const resumesFirstMessage =
+      event.type === "session.resume" &&
+      nativeFirstMessage &&
+      currentUserId !== undefined &&
+      !replyByUserId.has(currentUserId);
     if (
       (event.type === "user.message" && data.delivery !== "steering") ||
-      event.type === "session.resume" ||
+      (event.type === "session.resume" && !resumesFirstMessage) ||
       event.type === "session.shutdown"
     ) {
       currentUserId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
+    }
+    if (resumesFirstMessage) {
+      activeTurn = undefined;
+      reasoning.clear();
     }
     if (isRecord(data.fusion)) {
       continue;

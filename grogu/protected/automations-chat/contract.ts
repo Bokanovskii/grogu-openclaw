@@ -92,6 +92,21 @@ export const AutomationsChatProposeParametersSchema = node({
   draft: Type.Optional(AutomationsChatDraftSchema),
   edit: Type.Optional(AutomationsChatProposalEditSchema),
 });
+const fallbackPatchModel = AutomationsChatProposalPatchSchema.properties.fallbackModel;
+const nativeProposalEdit = node({
+  ...AutomationsChatProposalEditSchema.properties,
+  patch: node({
+    ...AutomationsChatProposalPatchSchema.properties,
+    // The native worker allows 16 JSON containers. Flatten the nullable object
+    // here without changing the validator used for submitted proposals.
+    fallbackModel: Type.Optional(
+      Type.Unsafe<Static<typeof fallbackPatchModel>>({
+        ...fallbackPatchModel.anyOf[0],
+        type: ["object", "null"],
+      }),
+    ),
+  }),
+});
 export function automationProposalParameters(modelIds: readonly string[]) {
   return node({
     draft: Type.Optional(
@@ -106,7 +121,7 @@ export function automationProposalParameters(modelIds: readonly string[]) {
         ),
       }),
     ),
-    edit: Type.Optional(AutomationsChatProposalEditSchema),
+    edit: Type.Optional(nativeProposalEdit),
   });
 }
 

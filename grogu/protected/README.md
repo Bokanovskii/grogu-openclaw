@@ -6327,6 +6327,11 @@ reserving cleanup time. It binds the scheduled run to the automation's armed
 `nextCheckAt` and requires ten minutes after that wake for the run to finish.
 It never uses Run now. A timeout preserves the last observed lifecycle status
 so an unadmitted check is not mistaken for a running or failed run.
+For a failed or skipped run, copy the observer's `failure` field into the
+durable proof receipt before pausing the automation or removing the disposable
+state. It records the run error code and timestamps, plus available provider
+reason, HTTP status, and up to four attempt outcomes. Do not export the raw run
+or diagnostic summaries, model IDs, or message text.
 
 Before cutover, Release can prove the exact candidate host and guest against the
 owner's real accounts without touching production storage. Run it on Grogubot as

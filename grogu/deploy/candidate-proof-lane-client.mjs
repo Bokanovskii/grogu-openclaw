@@ -4,6 +4,39 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
+/** @param {import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedTurnIssue} issue */
+function candidateIssue({ phase, reason, httpStatus, toolName }) {
+  return {
+    phase,
+    reason,
+    ...(httpStatus !== undefined && { httpStatus }),
+    ...(["web_search", "web_fetch", "research_topics", "tool_search"].includes(toolName ?? "") && {
+      toolName,
+    }),
+  };
+}
+
+/** @param {import("../../packages/gateway-protocol/src/protected-automation-results.js").ProtectedAutomationLifecycleRun} run */
+function candidateResearchFailure(run) {
+  const { errorCode, providerFailure, diagnostics, startedAtMs, finishedAtMs } = run;
+  return {
+    errorCode,
+    startedAtMs,
+    finishedAtMs,
+    ...(providerFailure && {
+      providerFailure: { reason: providerFailure.reason, httpStatus: providerFailure.httpStatus },
+    }),
+    ...(diagnostics && {
+      issue: candidateIssue(diagnostics.issue),
+      attempts: diagnostics.attempts.slice(-4).map(({ provider, durationMs, issue }) => ({
+        provider: provider === "sparky" || provider === "github-copilot" ? provider : "other",
+        durationMs,
+        issue: issue ? candidateIssue(issue) : undefined,
+      })),
+    }),
+  };
+}
+
 /** @param {{ base: string; origin: string; token: string; fetch?: typeof fetch;
  * clock?: { now: () => number; sleep: (ms: number) => Promise<unknown> } }} options */
 export function createCandidateLaneClient({
@@ -153,7 +186,11 @@ export function createCandidateLaneClient({
         if (run) {
           last = { nextCheckAt: automation.nextCheckAt, status: run.status };
           if (["succeeded", "failed", "skipped"].includes(run.status)) {
-            return { automationId: id, run };
+            return {
+              automationId: id,
+              run,
+              ...(run.status !== "succeeded" && { failure: candidateResearchFailure(run) }),
+            };
           }
         } else if (clock.now() >= nextCheckMs) {
           const { automation: current } = await read(path);

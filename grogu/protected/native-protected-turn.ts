@@ -470,6 +470,7 @@ export async function runNativeProtectedTurn(options: {
   let metered = false;
   let inputReported = true;
   let outputReported = true;
+  let cacheReadReported = false;
   let automationGuidanceLoaded = Boolean(turn.preloadSkill);
   let automationProposalCalled = false;
   let firstModelOutputMs: number | null = null;
@@ -526,7 +527,7 @@ export async function runNativeProtectedTurn(options: {
         timeToFirstReasoningMs: null,
         inputTokens: metered ? usage.input : null,
         outputTokens: metered ? usage.output : null,
-        cacheReadTokens: metered ? usage.cacheRead : null,
+        cacheReadTokens: metered && cacheReadReported ? usage.cacheRead : null,
         cacheWriteTokens: metered ? usage.cacheWrite : null,
         reasoningTokens: null,
       },
@@ -995,6 +996,7 @@ export async function runNativeProtectedTurn(options: {
       metered = true;
       inputReported &&= event.inputTokens !== undefined && event.inputTokens !== null;
       outputReported &&= event.outputTokens !== undefined && event.outputTokens !== null;
+      cacheReadReported ||= event.cacheReadTokens !== undefined;
       usage.input += event.inputTokens ?? 0;
       usage.output += event.outputTokens ?? 0;
       usage.cacheRead += event.cacheReadTokens ?? 0;
@@ -1658,6 +1660,7 @@ export async function runNativeProtectedTurn(options: {
               metered = false;
               inputReported = true;
               outputReported = true;
+              cacheReadReported = false;
               automationGuidanceLoaded = Boolean(turn.preloadSkill);
               automationProposalCalled = false;
               firstModelOutputMs = null;

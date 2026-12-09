@@ -6604,6 +6604,14 @@ This is a separate sign-in: existing connector permissions or approvals
 that are tied to a particular browser session do not transfer. The grant does not
 replace those checks. Use a dedicated journey chat; topic changes affect production.
 
+For unaltered production checks, the same grant can explicitly select the
+owner's own storage with `X-Grogu-Owner-Storage: owner`. The agent then reads and
+sends in the owner's real chats and Main, runs the owner's automations, and reads
+the owner's Health and memory, under a separate owner-agent session. Without the
+header, requests keep the isolated test profile. Either way, the lane cannot
+change sign-ins or the platform model setting, and it can truncate only turns
+it sent.
+
 During approved maintenance, stop the protected listener. From the MacBook
 checkout, issue (or rotate) the one grant directly into the MacBook Keychain:
 
@@ -6624,10 +6632,11 @@ credential helper. Use `node scripts/alcove-owner-test.mjs --origin
 https://chat.bokanovski.com list`, `read CHAT_ID`, or `turn CHAT_ID --provider
 PROVIDER --model MODEL` (prompt on stdin, response stream on stdout). Add
 `--server-account` to use the owner's saved model account, or `--capabilities`
-to set the journey's normal Alcove capability headers. Keep
+to set the journey's normal Alcove capability headers, and `--owner-storage` to
+use the owner's own storage. Keep
 chat output private. The listener logs a `protected-request` event tagged
-`testLane: "owner"` and `testProfile: true` for each request authenticated this
-way, a `protected-turn-started` event for each test-profile turn, and a
+`testLane: "owner"` for each request authenticated this way, with `testProfile`
+`true` for the isolated profile and `false` for owner storage, a `protected-turn-started` event for each test-profile turn, and a
 `native-connector-read` (or `native-connector-read-failed`) event with
 `testProfile: true` for each connector call. The markers contain no credentials,
 request path, or content.

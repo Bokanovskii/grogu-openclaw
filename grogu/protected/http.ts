@@ -8189,7 +8189,7 @@ export function createProtectedHttp(options: {
       }
       if (identity.ownerTestLane) {
         process.stderr.write(
-          `${JSON.stringify({ event: "protected-request", testLane: "owner", testProfile: true, at: Date.now() })}\n`,
+          `${JSON.stringify({ event: "protected-request", testLane: "owner", testProfile: identity.storageSubject !== undefined, at: Date.now() })}\n`,
         );
       }
       const rawCurrent = () => {

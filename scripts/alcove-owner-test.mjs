@@ -13,7 +13,8 @@ const usage = `Usage: node scripts/alcove-owner-test.mjs --origin HTTPS_ORIGIN
   read CHAT_ID                 Read a chat
   turn CHAT_ID --provider ID --model ID   Stream a turn (prompt from stdin)
   --server-account              Use the owner's saved server model account
-  --capabilities LIST          Set X-Alcove-Capabilities for the journey`;
+  --capabilities LIST          Set X-Alcove-Capabilities for the journey
+  --owner-storage              Use the owner's own chats, Main and automations`;
 
 function security(args, input) {
   return execFileSync("/usr/bin/security", args, {
@@ -46,6 +47,7 @@ async function main() {
       provider: { type: "string" },
       model: { type: "string" },
       "server-account": { type: "boolean" },
+      "owner-storage": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -97,6 +99,9 @@ async function main() {
     "X-Grogu-Test-Client-Secret": clientSecret,
     "X-Grogu-Owner-Test-Token": token,
   });
+  if (values["owner-storage"]) {
+    headers.set("X-Grogu-Owner-Storage", "owner");
+  }
   const capabilities = [values.capabilities, serverAccount && "model-accounts-server-v1"].filter(
     Boolean,
   );

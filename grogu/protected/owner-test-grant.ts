@@ -1,6 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const protectedOwnerTestHeader = "x-grogu-owner-test-token";
+/** With the grant, `owner` selects the owner's own storage instead of the test profile. */
+export const protectedOwnerStorageHeader = "x-grogu-owner-storage";
 export const protectedOwnerTestDigestPattern = /^[a-f0-9]{64}$/u;
 const tokenPattern = /^alcove_owner_test_[A-Za-z0-9_-]{43}$/u;
 

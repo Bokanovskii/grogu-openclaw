@@ -48,6 +48,7 @@ import {
   loadTranscriptEvents,
   patchSessionEntryCore,
   persistSessionTranscriptTurn,
+  withTranscriptWriteLock,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
@@ -3005,7 +3006,6 @@ export function createProtectedChats(options: {
             ) {
               throw conflict();
             }
-            await assertEmptyJournalSource(authority, entry);
             await authority.revalidate();
             let committed = false;
             await patchSessionEntryCore(
@@ -3048,6 +3048,20 @@ export function createProtectedChats(options: {
           }
           // Retire only after the new pointer is confirmed. The same plan can finish cleanup.
           await authority.revalidate();
+          if (detached || !journal) {
+            await withTranscriptWriteLock(
+              {
+                ...target,
+                sessionId: chatId,
+                expectedLifecycleRevision: lifecycleRevision,
+              },
+              ({ replaceEvents }) => {
+                authority.assertCurrent();
+                return replaceEvents([]);
+              },
+            );
+            await authority.revalidate();
+          }
           await retireSdkJournalGeneration(files, chatId, { generation });
           authority.assertCurrent();
           await patchSessionEntryCore(

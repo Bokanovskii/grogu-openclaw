@@ -24,6 +24,7 @@ import { createNotificationDecisionTool } from "./automations-chat/notification-
 import { ProtectedError } from "./errors.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 import type { OwnerAutomationTool } from "./member-worker-owner-inference.js";
+import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import type { ProtectedTurn } from "./turns.js";
 
 type AutomationControls = Pick<
@@ -175,6 +176,15 @@ export async function ownerScheduledTools(
             );
             if (bytes <= MEMBER_WORKER_TOOL_RESULT_BYTES) {
               return result;
+            }
+            if (isRecord(args) && args.action === "lookup") {
+              const compact = compactResearchLookupReply(result.details);
+              if (compact) {
+                return {
+                  content: [{ type: "text" as const, text: compact.text }],
+                  details: compact.details,
+                };
+              }
             }
             const details = isRecord(result.details) ? result.details : {};
             if (typeof details.id === "string" && typeof details.revision === "number") {

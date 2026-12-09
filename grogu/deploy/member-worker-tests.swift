@@ -530,6 +530,14 @@ try nativeExchange(nativeTurn).validateResponse(json([
 ]))
 var seatsTurn = nativeTurn
 seatsTurn["seatsAero"] = true
+_ = try nativeExchange(nativeTurn.merging([
+  "loadedPlugins": [["plugin": "travel", "skill": "award-flights"]],
+]) { _, new in new })
+expectRefusal {
+  _ = try nativeExchange(nativeTurn.merging([
+    "loadedPlugins": [["plugin": "travel", "skill": "../award-flights"]],
+  ]) { _, new in new })
+}
 let seatsExchange = try nativeExchange(seatsTurn)
 try seatsExchange.validateResponse(json([
   "version": workerVersion, "op": "native.exchange", "requestId": requestID,

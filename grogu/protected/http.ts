@@ -4592,6 +4592,9 @@ export function createProtectedHttp(options: {
                         )?.automationProposal,
                       }),
                     mainAutomationPosts: before.automationPosts,
+                    loadedPlugins: sessionEntry.protectedSdkJournal?.importedIdentities?.findLast(
+                      ([, message]) => message.loadedPlugins !== undefined,
+                    )?.[1].loadedPlugins,
                     ownerTestSessionHash: context.ownerTestSessionHash,
                     ...(context.ownerTestSessionHash &&
                       !context.first &&

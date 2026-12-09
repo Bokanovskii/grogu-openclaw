@@ -2516,6 +2516,7 @@ export function createProtectedChats(options: {
             requestId: string;
             runId?: string;
             creationIntents?: readonly ProtectedAutomationStartRequest[];
+            loadedPlugins?: SdkJournalImportedMessage["loadedPlugins"];
             ownerTestSessionHash?: string;
             replyUsage?: SdkJournalImportedMessage["replyUsage"];
             userText: string;
@@ -2601,6 +2602,7 @@ export function createProtectedChats(options: {
                     role: "assistant",
                     native: true,
                     runId: expected.runId,
+                    ...(expected.loadedPlugins && { loadedPlugins: expected.loadedPlugins }),
                     ...(expected.ownerTestSessionHash && {
                       ownerTestSessionHash: expected.ownerTestSessionHash,
                     }),

@@ -27,6 +27,7 @@ import {
   researchReadActions,
   researchCheckRefusals,
   researchReadResult,
+  researchUpdateReceipt,
   readTopicObservations,
   recordTopicObservations,
   requireTopicEnd,
@@ -277,9 +278,11 @@ class Ledger {
       const topicIds =
         request.action === "merge"
           ? [request.sourceId, request.id]
-          : "id" in request && !request.action.startsWith("source_")
-            ? [request.id]
-            : [];
+          : request.action === "update"
+            ? request.updates.map((update) => update.id)
+            : "id" in request && !request.action.startsWith("source_")
+              ? [request.id]
+              : [];
       for (const id of topicIds) {
         this.records.assertOpen(id);
       }
@@ -397,6 +400,132 @@ class Ledger {
     });
   }
 
+  private changeTopic(
+    request:
+      | Extract<Request, { action: "update" }>["updates"][number]
+      | Extract<Request, { action: "merge" }>,
+    now: number,
+    evidence: LedgerOperations["request"]["input"],
+    source?: { id: string; expectedRevision: number },
+  ) {
+    const { caller } = evidence;
+    const r = this.records;
+    const topic = r.topic(request.id);
+    r.expectRevision(topic, request.expectedRevision);
+    r.active(topic);
+    const { aliases, tags, sourceIds, sessionRefs, observation, newInformation, ...changes } =
+      request.changes;
+    if (changes.shortTitle !== undefined) {
+      changes.shortTitle = changes.shortTitle.trim();
+    }
+    if (newInformation && !observation) {
+      throw new Error("Describe the new information in observation before extending inactivity.");
+    }
+    if (
+      typeof changes.expiresAtMs === "number" &&
+      changes.completionRule === undefined &&
+      usesResearchInactivity(topic.completionRule)
+    ) {
+      changes.completionRule = researchDeadlineRule(topic.completionRule);
+    }
+    if (
+      usesResearchInactivity(topic.completionRule) &&
+      changes.completionRule !== undefined &&
+      !usesResearchInactivity(changes.completionRule) &&
+      changes.expiresAtMs === undefined
+    ) {
+      changes.expiresAtMs = null;
+    }
+    const ruleAfter =
+      changes.completionRule === undefined ? topic.completionRule : changes.completionRule;
+    const expiryAfter = changes.expiresAtMs === undefined ? topic.expiresAtMs : changes.expiresAtMs;
+    if (usesResearchInactivity(ruleAfter) && changes.expiresAtMs === null) {
+      throw new Error("The inactivity policy must keep its deadline.");
+    }
+    if (r.member && (changes.completionRule !== undefined || changes.expiresAtMs !== undefined)) {
+      requireTopicEnd({ completionRule: ruleAfter, expiresAtMs: expiryAfter });
+    }
+    if (r.member || usesResearchInactivity(ruleAfter)) {
+      const end = researchTopicEnd(
+        { ...topic, completionRule: ruleAfter, expiresAtMs: expiryAfter },
+        now,
+        newInformation,
+      );
+      if (end.completionRule !== ruleAfter) {
+        changes.completionRule = end.completionRule;
+      }
+      if (end.expiresAtMs !== expiryAfter) {
+        changes.expiresAtMs = end.expiresAtMs;
+      }
+    }
+    const existing = r.links(topic.id);
+    let links = { aliases, tags, sourceIds, sessionRefs };
+    let merged: Topic | undefined;
+    if (source) {
+      if (request.id === source.id) {
+        throw new Error("Merge requires two different topic ids.");
+      }
+      merged = r.topic(source.id);
+      r.expectRevision(merged, source.expectedRevision);
+      r.active(merged);
+      const retained = unionLinks(existing, r.links(merged.id));
+      links = unionLinks(retained, {
+        ...links,
+        sessionRefs: authorizedSessions(retained.sessionRefs, sessionRefs, caller),
+      });
+    } else {
+      links.sessionRefs = authorizedSessions(existing.sessionRefs, sessionRefs, caller);
+    }
+    parseRequest({
+      action: "update",
+      updates: [
+        {
+          id: topic.id,
+          expectedRevision: topic.revision,
+          changes: { ...changes, ...unionLinks(links) },
+        },
+      ],
+    });
+    const scheduling = schedule(topic, changes);
+    const mergedFinding = merged
+      ? Math.max(
+          topic.lastFindingAtMs ?? -1,
+          merged.lastFindingAtMs ?? -1,
+          merged.lastNotifiedAtMs ?? -1,
+        )
+      : -1;
+    r.setLinks(topic.id, links);
+    const result = r.bump(topic, now, {
+      ...changes,
+      ...scheduling,
+      ...(newInformation
+        ? { lastFindingAtMs: now }
+        : mergedFinding >= 0
+          ? { lastFindingAtMs: mergedFinding }
+          : {}),
+      ...(observation || merged || evidence.observationSource
+        ? {
+            observationsJson: recordTopicObservations(
+              now,
+              evidence.observationSource,
+              observation ??
+                (merged ? "Merged this topic with a related goal." : "Updated the topic."),
+              readTopicObservations(topic.observationsJson),
+              ...(merged ? [readTopicObservations(merged.observationsJson)] : []),
+            ),
+          }
+        : {}),
+      waitingSinceMs: scheduling.workState !== topic.workState ? now : topic.waitingSinceMs,
+      ...(merged ? { serviceCount: Math.max(topic.serviceCount, merged.serviceCount) } : {}),
+      ...(evidence.automationId !== undefined && { automationId: evidence.automationId }),
+    });
+    if (merged) {
+      r.delete(merged.id);
+      return { ...result, mergedId: merged.id, affectedSessionRefs: result.sessionRefs };
+    }
+    return result;
+  }
+
   private dispatch(
     request: Request,
     now: number,
@@ -409,11 +538,10 @@ class Ledger {
       case "get":
         return r.get(request.id);
       case "lookup": {
-        const terms = [...new Set(request.query.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [])]
-          .slice(0, 16)
-          .map((word) => `"${word}"`)
-          .join(" OR ");
         let candidates = query.selectFrom("topics").select(summaryColumns);
+        if (request.automationId !== undefined) {
+          candidates = candidates.where("topics.automationId", "=", request.automationId);
+        }
         if (request.status) {
           candidates = candidates.where("topics.status", "=", request.status);
         }
@@ -439,26 +567,46 @@ class Ledger {
             ),
           );
         }
-        const exact = executeSqliteQuerySync(
-          db,
-          candidates.where("topics.id", "=", request.query),
-        ).rows;
-        if (exact.length) {
-          return researchReadResult(request, exact, "id");
+        const limit = request.limit ?? (request.queries ? 8 : 20);
+        const topics = new Map<string, { id: string }>();
+        const keep = (rows: { id: string }[]) => {
+          for (const row of rows) {
+            topics.set(row.id, row);
+          }
+          return rows.map((row) => row.id);
+        };
+        if (!request.queries) {
+          keep(
+            executeSqliteQuerySync(
+              db,
+              candidates.orderBy("topics.updatedAtMs", "desc").limit(limit),
+            ).rows,
+          );
+          return { topics: [...topics.values()], results: [] };
         }
-        if (!terms) {
-          return researchReadResult(request, []);
-        }
-        const rows = executeSqliteQuerySync(
-          db,
-          candidates
-            .innerJoin("topic_search", "topic_search.topicId", "topics.id")
-            .where("topic_search.topic_search", "match", terms)
-            .orderBy("topic_search.rank")
-            .orderBy("topics.id")
-            .limit(request.limit ?? 8),
-        ).rows;
-        return researchReadResult(request, rows);
+        const results = request.queries.map((text) => {
+          const exact = executeSqliteQuerySync(db, candidates.where("topics.id", "=", text)).rows;
+          if (exact.length) {
+            return { query: text, match: "id" as const, ids: keep(exact) };
+          }
+          const terms = [...new Set(text.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [])]
+            .slice(0, 16)
+            .map((word) => `"${word}"`)
+            .join(" OR ");
+          const rows = terms
+            ? executeSqliteQuerySync(
+                db,
+                candidates
+                  .innerJoin("topic_search", "topic_search.topicId", "topics.id")
+                  .where("topic_search.topic_search", "match", terms)
+                  .orderBy("topic_search.rank")
+                  .orderBy("topics.id")
+                  .limit(limit),
+              ).rows
+            : [];
+          return { query: text, match: "terms" as const, ids: keep(rows) };
+        });
+        return { topics: [...topics.values()], results };
       }
       case "list": {
         const limit = request.limit ?? 20;
@@ -581,6 +729,7 @@ class Ledger {
           completionReason: null,
           ownerText: null,
           completedAtMs: null,
+          automationId: evidence.automationId ?? null,
         };
         executeSqliteQuerySync(db, query.insertInto("topics").values(row));
         r.setLinks(row.id, {
@@ -595,123 +744,23 @@ class Ledger {
         return r.get(row.id);
       }
       case "update":
-      case "merge": {
-        const topic = r.topic(request.id);
-        r.expectRevision(topic, request.expectedRevision);
-        r.active(topic);
-        const { aliases, tags, sourceIds, sessionRefs, observation, newInformation, ...changes } =
-          request.changes;
-        if (changes.shortTitle !== undefined) {
-          changes.shortTitle = changes.shortTitle.trim();
-        }
-        if (newInformation && !observation) {
-          throw new Error(
-            "Describe the new information in observation before extending inactivity.",
-          );
-        }
-        if (
-          typeof changes.expiresAtMs === "number" &&
-          changes.completionRule === undefined &&
-          usesResearchInactivity(topic.completionRule)
-        ) {
-          changes.completionRule = researchDeadlineRule(topic.completionRule);
-        }
-        if (
-          usesResearchInactivity(topic.completionRule) &&
-          changes.completionRule !== undefined &&
-          !usesResearchInactivity(changes.completionRule) &&
-          changes.expiresAtMs === undefined
-        ) {
-          changes.expiresAtMs = null;
-        }
-        const ruleAfter =
-          changes.completionRule === undefined ? topic.completionRule : changes.completionRule;
-        const expiryAfter =
-          changes.expiresAtMs === undefined ? topic.expiresAtMs : changes.expiresAtMs;
-        if (usesResearchInactivity(ruleAfter) && changes.expiresAtMs === null) {
-          throw new Error("The inactivity policy must keep its deadline.");
-        }
-        if (
-          r.member &&
-          (changes.completionRule !== undefined || changes.expiresAtMs !== undefined)
-        ) {
-          requireTopicEnd({ completionRule: ruleAfter, expiresAtMs: expiryAfter });
-        }
-        if (r.member || usesResearchInactivity(ruleAfter)) {
-          const end = researchTopicEnd(
-            { ...topic, completionRule: ruleAfter, expiresAtMs: expiryAfter },
-            now,
-            newInformation,
-          );
-          if (end.completionRule !== ruleAfter) {
-            changes.completionRule = end.completionRule;
-          }
-          if (end.expiresAtMs !== expiryAfter) {
-            changes.expiresAtMs = end.expiresAtMs;
-          }
-        }
-        const existing = r.links(topic.id);
-        let links = { aliases, tags, sourceIds, sessionRefs };
-        let merged: Topic | undefined;
-        if (request.action === "merge") {
-          if (request.id === request.sourceId) {
-            throw new Error("Merge requires two different topic ids.");
-          }
-          merged = r.topic(request.sourceId);
-          r.expectRevision(merged, request.sourceRevision);
-          r.active(merged);
-          const retained = unionLinks(existing, r.links(merged.id));
-          links = unionLinks(retained, {
-            ...links,
-            sessionRefs: authorizedSessions(retained.sessionRefs, sessionRefs, caller),
-          });
-        } else {
-          links.sessionRefs = authorizedSessions(existing.sessionRefs, sessionRefs, caller);
-        }
-        parseRequest({
-          action: "update",
-          id: topic.id,
-          expectedRevision: topic.revision,
-          changes: { ...changes, ...unionLinks(links) },
+        return {
+          topics: request.updates.map((update, index) => {
+            try {
+              return researchUpdateReceipt(this.changeTopic(update, now, evidence));
+            } catch (error) {
+              throw new Error(
+                `updates.${index} (${update.id}): ${error instanceof Error ? error.message : String(error)}`,
+                { cause: error },
+              );
+            }
+          }),
+        };
+      case "merge":
+        return this.changeTopic(request, now, evidence, {
+          id: request.sourceId,
+          expectedRevision: request.sourceRevision,
         });
-        const scheduling = schedule(topic, changes);
-        const mergedFinding = merged
-          ? Math.max(
-              topic.lastFindingAtMs ?? -1,
-              merged.lastFindingAtMs ?? -1,
-              merged.lastNotifiedAtMs ?? -1,
-            )
-          : -1;
-        r.setLinks(topic.id, links);
-        const result = r.bump(topic, now, {
-          ...changes,
-          ...scheduling,
-          ...(newInformation
-            ? { lastFindingAtMs: now }
-            : mergedFinding >= 0
-              ? { lastFindingAtMs: mergedFinding }
-              : {}),
-          ...(observation || merged || evidence.observationSource
-            ? {
-                observationsJson: recordTopicObservations(
-                  now,
-                  evidence.observationSource,
-                  observation ??
-                    (merged ? "Merged this topic with a related goal." : "Updated the topic."),
-                  readTopicObservations(topic.observationsJson),
-                  ...(merged ? [readTopicObservations(merged.observationsJson)] : []),
-                ),
-              }
-            : {}),
-          waitingSinceMs: scheduling.workState !== topic.workState ? now : topic.waitingSinceMs,
-          ...(merged ? { serviceCount: Math.max(topic.serviceCount, merged.serviceCount) } : {}),
-        });
-        if (merged) {
-          r.delete(merged.id);
-          return { ...result, mergedId: merged.id, affectedSessionRefs: result.sessionRefs };
-        }
-        return result;
-      }
       case "reopen": {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
@@ -790,9 +839,9 @@ class Ledger {
           const linked = unionLinks({ sessionRefs }, { sessionRefs: [caller] }).sessionRefs;
           parseRequest({
             action: "update",
-            id: topic.id,
-            expectedRevision: topic.revision,
-            changes: { sessionRefs: linked },
+            updates: [
+              { id: topic.id, expectedRevision: topic.revision, changes: { sessionRefs: linked } },
+            ],
           });
           r.setLinks(topic.id, { sessionRefs: linked });
         }

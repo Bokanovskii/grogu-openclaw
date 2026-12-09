@@ -34,6 +34,7 @@ const aliases = Type.Array(nonblank(160), { maxItems: 32 });
 const tags = Type.Array(nonblank(80), { maxItems: 32 });
 const sessionRefs = Type.Array(sessionRef, { maxItems: 64 });
 const notesLimit = 2_000;
+export const researchBatchLimit = 20;
 const observation = Type.Optional(nonblank(1_000));
 const scheduling = {
   workState: Type.Optional(workState),
@@ -77,18 +78,26 @@ export const requestSchema = Type.Union([
   object({ action: Type.Literal("get"), id }),
   object({
     action: Type.Literal("lookup"),
-    query: nonblank(500),
+    queries: Type.Optional(
+      Type.Array(nonblank(500), { minItems: 1, maxItems: researchBatchLimit }),
+    ),
+    automationId: Type.Optional(nonblank(128)),
     status: Type.Optional(status),
     sessionKey: Type.Optional(session.sessionKey),
     category: Type.Optional(nonblank(80)),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
   }),
   object({ action: Type.Literal("add"), id, ...topicFields, title: nonblank(240) }),
   object({
     action: Type.Literal("update"),
-    id,
-    expectedRevision: revision,
-    changes: object({ ...topicFields, newInformation: Type.Optional(Type.Literal(true)) }),
+    updates: Type.Array(
+      object({
+        id,
+        expectedRevision: revision,
+        changes: object({ ...topicFields, newInformation: Type.Optional(Type.Literal(true)) }),
+      }),
+      { minItems: 1, maxItems: researchBatchLimit },
+    ),
   }),
   object({
     action: Type.Literal("merge"),
@@ -212,15 +221,22 @@ const shortTitleGuidance =
   "Use a plain Research title of 2–5 words, such as Fed December decision. Put longer descriptions in brief.";
 
 export function requireShortResearchTitle(request: Request): void {
-  const title =
+  const titles =
     request.action === "add"
-      ? request.title
-      : request.action === "update" || request.action === "merge"
-        ? request.changes.title
-        : undefined;
-  if (title === undefined) {
-    return;
+      ? [request.title]
+      : request.action === "merge"
+        ? [request.changes.title]
+        : request.action === "update"
+          ? request.updates.map((update) => update.changes.title)
+          : [];
+  for (const title of titles) {
+    if (title !== undefined) {
+      requireShortTitle(title);
+    }
   }
+}
+
+function requireShortTitle(title: string) {
   const words = title.trim().split(/\s+/u);
   if (
     /[\r\n\u2028\u2029]/u.test(title) ||
@@ -296,16 +312,41 @@ export function requireResearchTopic<T>(topic: T | undefined, topicId: string): 
   return topic;
 }
 
-export function researchReadResult(
-  request: Request,
-  rows: readonly { id: string }[],
-  match: "id" | "terms" = "terms",
-): unknown {
+export function researchUpdateReceipt(
+  topic: Pick<
+    Topic,
+    | "id"
+    | "revision"
+    | "status"
+    | "title"
+    | "workState"
+    | "completionRule"
+    | "expiresAtMs"
+    | "nextDueAtMs"
+  >,
+) {
+  return {
+    id: topic.id,
+    revision: topic.revision,
+    status: topic.status,
+    title: topic.title,
+    workState: topic.workState,
+    completionRule: topic.completionRule,
+    expiresAtMs: topic.expiresAtMs,
+    nextDueAtMs: topic.nextDueAtMs,
+  };
+}
+
+export function researchReadResult(request: Request, rows: readonly { id: string }[]): unknown {
   switch (request.action) {
     case "get":
       return requireResearchTopic(rows[0], request.id);
     case "lookup":
-      return { topics: rows, match };
+      // Only reached for a ledger with no rows yet; matches the worker's empty batch shape.
+      return {
+        topics: [],
+        results: (request.queries ?? []).map((query) => ({ query, match: "terms", ids: [] })),
+      };
     case "due":
       return { topics: rows };
     case "list":
@@ -360,6 +401,8 @@ export type Topic = {
   completionReason: string | null;
   ownerText: string | null;
   completedAtMs: number | null;
+  /** Producer automation that last added, updated, or merged this topic. */
+  automationId: string | null;
 };
 export type Source = {
   id: string;
@@ -600,6 +643,8 @@ export type LedgerOperations = {
       now: number;
       caller?: Pick<SessionRef, "sessionKey" | "sessionId">;
       observationSource?: TopicObservationSource;
+      /** The producer automation whose add/update/merge marks the topic as its own. */
+      automationId?: string;
       mainSession?: Pick<SessionRef, "sessionKey" | "sessionId">;
       verifiedReceipt?: CompletionReceipt;
     };
@@ -727,6 +772,18 @@ export function describeInvalidRequest(value: unknown, showUnknownNames = true):
         !Array.isArray(fieldValue)
       ) {
         inspect(field, fieldValue, join(where, name));
+      } else if (Type.IsArray(field) && Type.IsObject(field.items) && Array.isArray(fieldValue)) {
+        // Batched items get the same field-level detail as a single object.
+        const at = join(where, name);
+        const itemShape = field.items;
+        check(Type.Array(Type.Unknown(), { ...field, items: undefined }), fieldValue, at);
+        fieldValue.forEach((item: unknown, index) => {
+          if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+            inspect(itemShape, item, join(at, String(index)));
+          } else {
+            check(itemShape, item, join(at, String(index)));
+          }
+        });
       } else {
         check(field, fieldValue, join(where, name));
       }
@@ -759,24 +816,39 @@ export function parseRequest(value: unknown): Request {
   if (!Check(requestSchema, value)) {
     throw new Error(describeInvalidRequest(value));
   }
-  const fields =
-    value.action === "add"
-      ? value
-      : value.action === "update" || value.action === "merge"
-        ? value.changes
-        : undefined;
-  if (fields?.brief !== undefined && Buffer.byteLength(fields.brief, "utf8") > 65_536) {
-    throw new Error("Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.");
-  }
-  const notes = fields?.notes;
-  const notesLength = notes !== undefined && notes.length > notesLimit ? [...notes].length : 0;
-  if (notesLength > notesLimit) {
-    const field = value.action === "add" ? "notes" : "changes.notes";
-    const count = (n: number) => n.toLocaleString("en-US");
+  if (value.action === "lookup" && !value.queries && value.automationId === undefined) {
     throw new Error(
-      `Invalid research_topics ${value.action} arguments. ${field} is ${count(notesLength)} characters; limit ${count(notesLimit)}. ` +
-        "notes is a short summary that replaces the old one; move details and history to brief.",
+      "Invalid research_topics lookup arguments. Send queries, automationId, or both.",
     );
+  }
+  if (value.action === "update") {
+    const ids = new Set(value.updates.map((update) => update.id));
+    if (ids.size !== value.updates.length) {
+      throw new Error(
+        "Invalid research_topics update arguments. Each topic id may appear once in updates.",
+      );
+    }
+  }
+  const fields: [string, { brief?: string; notes?: string }][] =
+    value.action === "add"
+      ? [["notes", value]]
+      : value.action === "merge"
+        ? [["changes.notes", value.changes]]
+        : value.action === "update"
+          ? value.updates.map((update, index) => [`updates.${index}.changes.notes`, update.changes])
+          : [];
+  for (const [field, { brief, notes }] of fields) {
+    if (brief !== undefined && Buffer.byteLength(brief, "utf8") > 65_536) {
+      throw new Error("Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.");
+    }
+    const notesLength = notes !== undefined && notes.length > notesLimit ? [...notes].length : 0;
+    if (notesLength > notesLimit) {
+      const count = (n: number) => n.toLocaleString("en-US");
+      throw new Error(
+        `Invalid research_topics ${value.action} arguments. ${field} is ${count(notesLength)} characters; limit ${count(notesLimit)}. ` +
+          "notes is a short summary that replaces the old one; move details and history to brief.",
+      );
+    }
   }
   return value;
 }
@@ -858,10 +930,15 @@ export function requireTopicEnd(fields: Parameters<typeof hasTopicEnd>[0]) {
   }
 }
 
+const lookupDescription =
+  `lookup takes queries: up to ${researchBatchLimit} search texts or exact ids, matched by title/aliases/summary (limit per query, default 8, max 50). ` +
+  "Put every candidate search for this turn in one lookup call. automationId returns only topics that automation added or updated, alone or combined with queries. " +
+  "The result lists each topic once in topics, and results gives {query, match, ids} per query. ";
 const toolIntroduction =
   "Internal shared Research Topics owner; no routine ledger narration to the user. ";
 const sharedEditingDescription =
-  "add needs a new stable slug id and title. Set a concise shortTitle of at most 40 characters for new topics. update patches supplied fields inside changes and requires expectedRevision. " +
+  "add needs a new stable slug id and title. Set a concise shortTitle of at most 40 characters for new topics. " +
+  `update takes updates: up to ${researchBatchLimit} items of {id, expectedRevision, changes}; each patches only the supplied fields in changes. All items apply together or none do, and an error names the failing item. Batch related updates into one call. ` +
   "notes is a short lookup summary (max 2,000 characters); each write replaces it, so never append history; details and history go in brief. On conflict reread " +
   "and reconcile, never blindly replay. ";
 
@@ -887,7 +964,8 @@ const sourceBudgetDescription =
 
 export const toolDescription =
   toolIntroduction +
-  "lookup (default 8, max 20) finds bounded candidates by title/aliases/summary; category only filters lookup/due by tag, so label topics with tags. " +
+  lookupDescription +
+  "category only filters lookup/due by tag, so label topics with tags. " +
   "Review semantic equivalence in this turn, get the full brief, then add/update/merge. " +
   sharedEditingDescription +
   personalSessionsDescription +
@@ -910,7 +988,8 @@ export const toolDescription =
 export const memberToolDescription =
   toolIntroduction +
   `${shortTitleGuidance} ` +
-  "Encrypted MEMBER lookup supports exact id and text through a transient in-memory index. Use list/get/due; category filters lookup/due by exact tag. " +
+  lookupDescription +
+  "Use list/get/due; category filters lookup/due by exact tag. " +
   "Get the full brief before adding a distinct goal or updating a matching goal. If duplicate goals already exist, use the best match, leave the others unchanged, and do not report skipped consolidation. " +
   sharedEditingDescription +
   "New sessionRefs must be the host-bound originating conversation; existing refs survive updates. " +
@@ -931,6 +1010,8 @@ export const memberToolDescription =
 
 export const memberProducerToolDescription =
   "Bounded intake into this member's encrypted Research lane. Use list or lookup to find goals, then get, add, or update with new evidence, sources, and uncertainty. " +
+  lookupDescription +
+  "Topics this automation added or updated record its automation id; when your instructions give this automation's id, start with one lookup with that automationId and status active, and review those topics against the new evidence. " +
   `${shortTitleGuidance} ` +
   "Read, update, check, or request completion for any member topic. Follows are only for coordination. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +

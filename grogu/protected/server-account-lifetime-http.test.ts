@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
-import { nativeSendErrorDiagnostic } from "./native-protected-turn.js";
+import { memberToolSchema } from "../plugins/research-topics/schema.js";
+import { invalidToolArgumentField, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
 
 test("native send diagnostics retain useful metadata without copying input or stack paths", () => {
   const message = "Private prompt text.\n    at spoof (/tmp/dist/http.js:17:42)";
@@ -46,5 +47,17 @@ test("native send diagnostics include only fixed trusted sessions_send input err
       "sessions_send",
     ),
     /: Exception message withheld\.$/u,
+  );
+});
+
+test("invalid research arguments name the failing field of the requested action", () => {
+  const update = {
+    action: "update",
+    updates: [{ id: "topic-1", expectedRevision: 1, changes: { observation: "x".repeat(1_001) } }],
+  };
+  assert.equal(invalidToolArgumentField(memberToolSchema, update), "updates");
+  assert.equal(
+    invalidToolArgumentField(memberToolSchema, { action: "lookup", queries: [] }),
+    "queries",
   );
 });

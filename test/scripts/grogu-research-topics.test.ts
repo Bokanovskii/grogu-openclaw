@@ -307,8 +307,8 @@ describe("research_topics v2", () => {
       ).rejects.toThrow("link_session needs a conversation session");
       expect((await two.execute("list", { action: "list" })).details).toMatchObject({ topics: [] });
       expect(
-        (await two.execute("lookup-empty", { action: "lookup", query: "Nothing" })).details,
-      ).toEqual({ topics: [], match: "terms" });
+        (await two.execute("lookup-empty", { action: "lookup", queries: ["Nothing"] })).details,
+      ).toEqual({ topics: [], results: [{ query: "Nothing", match: "terms", ids: [] }] });
       expect((await two.execute("due-empty", { action: "due" })).details).toEqual({ topics: [] });
       expect((await two.execute("sources-empty", { action: "source_list" })).details).toEqual({
         sources: [],
@@ -481,9 +481,9 @@ describe("research_topics v2", () => {
       await expect(
         tool.execute("forge", {
           action: "update",
-          id: "topic",
-          expectedRevision: 1,
-          changes: { sessionRefs: [secondSession] },
+          updates: [
+            { id: "topic", expectedRevision: 1, changes: { sessionRefs: [secondSession] } },
+          ],
         }),
       ).rejects.toThrow("current caller");
       const link = { action: "link_session", id: "topic" };
@@ -613,9 +613,12 @@ describe("research_topics v2", () => {
       throw new Error("Missing emitted Research Topics schema");
     }
     for (const request of [
-      { action: "lookup", query: "train fares", limit: 8 },
+      { action: "lookup", queries: ["train fares"], limit: 8 },
       { action: "add", id: "train-fares", title: "Train fares" },
-      { action: "update", id: "train-fares", expectedRevision: 1, changes: { priority: "high" } },
+      {
+        action: "update",
+        updates: [{ id: "train-fares", expectedRevision: 1, changes: { priority: "high" } }],
+      },
     ]) {
       expect(Check(tool.parameters, request)).toBe(true);
       expect(parseRequest(request)).toEqual(request);
@@ -623,13 +626,18 @@ describe("research_topics v2", () => {
     for (const request of [
       {
         action: "lookup",
-        query: "train fares",
+        queries: ["train fares"],
         id: "noop",
         sessionId: "current",
         reason: "unused",
       },
       { action: "lookup", id: "train-fares" },
-      { action: "update", id: "train-fares", expectedRevision: 1, priority: "high" },
+      { action: "lookup", query: "train fares" },
+      { action: "update", id: "train-fares", expectedRevision: 1, changes: { priority: "high" } },
+      {
+        action: "update",
+        updates: [{ id: "train-fares", expectedRevision: 1, priority: "high" }],
+      },
     ]) {
       expect(Check(tool.parameters, request)).toBe(false);
       expect(() => parseRequest(request)).toThrow();
@@ -648,15 +656,24 @@ describe("research_topics v2", () => {
     expect(() =>
       parseRequest({
         action: "update",
-        id: "socks",
-        expectedRevision: 1,
-        changes: { category: "shopping", priority: "urgent" },
+        updates: [
+          {
+            id: "socks",
+            expectedRevision: 1,
+            changes: { category: "shopping", priority: "urgent" },
+          },
+        ],
       }),
     ).toThrow(
-      /Unknown: changes\.category .*Allowed in changes: title, .*\btags\b.*Invalid: changes\.priority must be one of "high", "normal", "low"\./,
+      /Unknown: updates\.0\.changes\.category .*Invalid: updates\.0\.changes\.priority must be one of "high", "normal", "low"\./,
     );
-    expect(() => parseRequest({ action: "lookup", query: "socks", limit: 21 })).toThrow(
-      new Error("Invalid research_topics lookup arguments. Invalid: limit must be <= 20."),
+    expect(() => parseRequest({ action: "lookup", queries: ["socks"], limit: 51 })).toThrow(
+      new Error("Invalid research_topics lookup arguments. Invalid: limit must be <= 50."),
+    );
+    expect(() => parseRequest({ action: "lookup", query: "socks" })).toThrow(
+      new Error(
+        "Invalid research_topics lookup arguments. Unknown: query. Allowed: queries, automationId, status, sessionKey, category, limit.",
+      ),
     );
     expect(() =>
       parseRequest({ action: "source_attempt", id: "socks", sourceId: "web-search.duckduckgo" }),
@@ -686,11 +703,14 @@ describe("research_topics v2", () => {
         type: "toolCall",
         id: "call",
         name: "research_topics",
-        arguments: { action: "update", id: "inbox", expectedRevision: 3, changes },
+        arguments: {
+          action: "update",
+          updates: [{ id: "inbox", expectedRevision: 3, changes }],
+        },
       });
       expect(() => parseRequest(args)).toThrow(
         new Error(
-          "Invalid research_topics update arguments. changes.notes is 2,263 characters; limit 2,000. " +
+          "Invalid research_topics update arguments. updates.0.changes.notes is 2,263 characters; limit 2,000. " +
             "notes is a short summary that replaces the old one; move details and history to brief.",
         ),
       );
@@ -719,17 +739,15 @@ describe("research_topics v2", () => {
     const cases: [unknown, string][] = [
       [
         { action: "update", id: "socks", ...flattened },
-        `Invalid research_topics update arguments. Missing: expectedRevision, changes. Unknown: ${unknownFields}. Allowed: id, expectedRevision, changes.`,
+        `Invalid research_topics update arguments. Missing: updates. Unknown: id, title, brief, why, notes, priority, purpose, origin, and 1 more. Allowed: updates.`,
       ],
       [
         {
           action: "update",
-          id: "socks",
-          expectedRevision: 1,
-          changes: { title: "Socks" },
+          updates: [{ id: "socks", expectedRevision: 1, changes: { title: "Socks" } }],
           ...flattened,
         },
-        `Invalid research_topics update arguments. Unknown: ${unknownFields}. Allowed: id, expectedRevision, changes.`,
+        `Invalid research_topics update arguments. Unknown: ${unknownFields}. Allowed: updates.`,
       ],
       [
         { action: "forget", id: "socks", expectedRevision: 1, ...flattened, reason: "bought" },
@@ -779,21 +797,28 @@ describe("research_topics v2", () => {
     expect(
       await other.run({
         action: "lookup",
-        query: "train journey",
+        queries: ["train journey"],
         category: "travel",
         sessionKey: firstSession.sessionKey,
       }),
     ).toMatchObject({ topics: [{ id: "rail", why: "Compare tickets" }] });
-    const candidates = await other.run({ action: "lookup", query: "rail" });
-    expect(candidates).toMatchObject({ topics: [{ id: "rail" }], match: "id" });
+    const candidates = await other.run({ action: "lookup", queries: ["rail"] });
+    expect(candidates).toMatchObject({
+      topics: [{ id: "rail" }],
+      results: [{ query: "rail", match: "id", ids: ["rail"] }],
+    });
     expect(JSON.stringify(candidates)).not.toContain("Private working brief");
     expect(
-      await other.run({ action: "lookup", query: "train", sessionKey: secondSession.sessionKey }),
+      await other.run({
+        action: "lookup",
+        queries: ["train"],
+        sessionKey: secondSession.sessionKey,
+      }),
     ).toMatchObject({ topics: [] });
-    expect(await other.run({ action: "lookup", query: '" OR NOT * : ()' })).toMatchObject({
+    expect(await other.run({ action: "lookup", queries: ['" OR NOT * : ()'] })).toMatchObject({
       topics: [],
     });
-    await expect(other.run({ action: "lookup", query: "train", limit: 21 })).rejects.toThrow(
+    await expect(other.run({ action: "lookup", queries: ["train"], limit: 51 })).rejects.toThrow(
       "Invalid research_topics",
     );
     await expect(other.run({ action: "add", id: "rail", title: "Overwrite" })).rejects.toThrow(
@@ -822,9 +847,13 @@ describe("research_topics v2", () => {
     });
     await ledger.run({
       action: "update",
-      id: "topic",
-      expectedRevision: 1,
-      changes: { brief: "Owner correction", priority: "high" },
+      updates: [
+        {
+          id: "topic",
+          expectedRevision: 1,
+          changes: { brief: "Owner correction", priority: "high" },
+        },
+      ],
     });
     await expect(
       ledger.run({
@@ -837,9 +866,7 @@ describe("research_topics v2", () => {
     await expect(
       ledger.run({
         action: "update",
-        id: "topic",
-        expectedRevision: 1,
-        changes: { brief: "Lost edit" },
+        updates: [{ id: "topic", expectedRevision: 1, changes: { brief: "Lost edit" } }],
       }),
     ).rejects.toThrow("revision changed");
     await expect(
@@ -859,7 +886,9 @@ describe("research_topics v2", () => {
     await expect(ledger.run({ action: "get", id: "topic" })).rejects.toThrow(
       "Unknown research topic",
     );
-    expect(await ledger.run({ action: "lookup", query: "Topic" })).toMatchObject({ topics: [] });
+    expect(await ledger.run({ action: "lookup", queries: ["Topic"] })).toMatchObject({
+      topics: [],
+    });
   });
 
   it("atomically merges reconciled content and all links, detects both revisions, and retains no source alias record", async () => {
@@ -886,9 +915,7 @@ describe("research_topics v2", () => {
     });
     await peer.run({
       action: "update",
-      id: "transport",
-      expectedRevision: 1,
-      changes: { notes: "New evidence" },
+      updates: [{ id: "transport", expectedRevision: 1, changes: { notes: "New evidence" } }],
     });
     const merge = {
       action: "merge",
@@ -920,22 +947,18 @@ describe("research_topics v2", () => {
     await expect(
       peer.run({
         action: "update",
-        id: "transport",
-        expectedRevision: 2,
-        changes: { notes: "Late write" },
+        updates: [{ id: "transport", expectedRevision: 2, changes: { notes: "Late write" } }],
       }),
     ).rejects.toThrow("Unknown research topic");
-    expect(await ledger.run({ action: "lookup", query: "rail fares" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", queries: ["rail fares"] })).toMatchObject({
       topics: [{ id: "trip" }],
     });
-    expect(await ledger.run({ action: "lookup", query: "transport" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", queries: ["transport"] })).toMatchObject({
       topics: [],
     });
     await ledger.run({
       action: "update",
-      id: "trip",
-      expectedRevision: 2,
-      changes: { sessionRefs: [] },
+      updates: [{ id: "trip", expectedRevision: 2, changes: { sessionRefs: [] } }],
     });
     expect(await ledger.run({ action: "get", id: "trip" })).toMatchObject({
       sessionRefs: [{ ...firstSession, messageId: "question" }, secondSession],
@@ -962,9 +985,7 @@ describe("research_topics v2", () => {
     for (const id of ["high-a", "high-b", "normal", "low"]) {
       await ledger.run({
         action: "update",
-        id,
-        expectedRevision: 1,
-        changes: { workState: "ready" },
+        updates: [{ id, expectedRevision: 1, changes: { workState: "ready" } }],
       });
     }
     let unit = 0;
@@ -1067,9 +1088,7 @@ describe("research_topics v2", () => {
     });
     await ledger.run({
       action: "update",
-      id: "watch",
-      expectedRevision: 1,
-      changes: { workState: "waiting" },
+      updates: [{ id: "watch", expectedRevision: 1, changes: { workState: "waiting" } }],
     });
     expect(await ledger.run({ action: "due" })).toEqual({ topics: [] });
     await expect(ledger.run({ action: "acquire", id: "watch" })).rejects.toThrow(
@@ -1128,9 +1147,7 @@ describe("research_topics v2", () => {
     for (const request of [
       {
         action: "update",
-        id: "topic",
-        expectedRevision: 2,
-        changes: { brief: "Changed after notice" },
+        updates: [{ id: "topic", expectedRevision: 2, changes: { brief: "Changed after notice" } }],
       },
       { action: "record_check", id: "topic", expectedRevision: 2, operationId: "too-late" },
       {
@@ -1221,9 +1238,7 @@ describe("research_topics v2", () => {
     expect(await ledger.run({ action: "due" })).toMatchObject({ topics: [{ id: "topic" }] });
     await ledger.run({
       action: "update",
-      id: "topic",
-      expectedRevision: 3,
-      changes: { brief: "Corrected evidence" },
+      updates: [{ id: "topic", expectedRevision: 3, changes: { brief: "Corrected evidence" } }],
     });
     await expect(
       ledger.run({
@@ -1367,7 +1382,7 @@ describe("research_topics v2", () => {
     });
     ledger.at(now + 60 * MINUTE);
     expect(await ledger.run({ action: "due" })).toMatchObject({ topics: [{ id: "active" }] });
-    expect(await ledger.run({ action: "lookup", query: "Known current fact" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", queries: ["Known current fact"] })).toMatchObject({
       topics: [{ id: "active" }, { id: "paused" }],
     });
     expect(

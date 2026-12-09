@@ -8,7 +8,7 @@ import {
   type ProtectedMessage,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
 import type { ProtectedToolFailureEvidence } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
@@ -191,6 +191,54 @@ function describeNativeSendError(error: unknown) {
     frames,
     inputError,
   };
+}
+
+/** Names the declared top-level field that failed validation, within the requested action's branch. */
+export function invalidToolArgumentField(parameters: TSchema, input: unknown) {
+  const branch = actionBranch(parameters, input);
+  return Value.Errors(branch, input)
+    .flatMap((error) => {
+      const property = error.instancePath.split("/")[1];
+      return property
+        ? [property]
+        : error.keyword === "required"
+          ? error.params.requiredProperties
+          : [];
+    })
+    .map((property) => declaredToolField(branch, property))
+    .find(Boolean);
+}
+
+/** Narrows `{ action }` discriminated tool schemas to the requested action's branch. */
+function actionBranch(schema: TSchema, input: unknown): TSchema {
+  if (!isRecord(input) || typeof input.action !== "string") {
+    return schema;
+  }
+  const visit = (node: unknown): TSchema | undefined => {
+    if (!isRecord(node)) {
+      return undefined;
+    }
+    if (
+      isRecord(node.properties) &&
+      isRecord(node.properties.action) &&
+      node.properties.action.const === input.action
+    ) {
+      return node as TSchema;
+    }
+    for (const key of ["allOf", "anyOf", "oneOf"]) {
+      const children = node[key];
+      if (Array.isArray(children)) {
+        for (const child of children) {
+          const found = visit(child);
+          if (found) {
+            return found;
+          }
+        }
+      }
+    }
+    return undefined;
+  };
+  return visit(schema) ?? schema;
 }
 
 function declaredToolField(parameters: unknown, field: string | undefined) {
@@ -680,20 +728,23 @@ export async function runNativeProtectedTurn(options: {
         toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
           ? isAutomationsChatProposeParameters(toolInput)
           : parameters && Value.Check(parameters, toolInput);
+      if (
+        (research || event.name === "file") &&
+        isRecord(toolInput) &&
+        typeof toolInput.action === "string" &&
+        /^[a-z_]{1,40}$/u.test(toolInput.action)
+      ) {
+        const { action, limit } = toolInput;
+        if (research && (action === "due" || action === "list" || action === "lookup")) {
+          researchReadAction = action;
+        }
+        toolEvidence?.note(evidenceId, {
+          operation: action,
+          ...(researchReadAction && typeof limit === "number" && { requestedLimit: limit }),
+        });
+      }
       if (!tool || !admittedArguments) {
-        const field =
-          parameters &&
-          Value.Errors(parameters, toolInput)
-            .flatMap((error) => {
-              const property = error.instancePath.split("/")[1];
-              return property
-                ? [property]
-                : error.keyword === "required"
-                  ? error.params.requiredProperties
-                  : [];
-            })
-            .map((property) => declaredToolField(parameters, property))
-            .find(Boolean);
+        const field = parameters && invalidToolArgumentField(parameters, toolInput);
         noteFailure(tool ? "invalid_arguments" : "unavailable", "ToolInputError", field);
         if (automation) {
           return automationOutcome(
@@ -716,21 +767,6 @@ export async function runNativeProtectedTurn(options: {
             "Invalid temporary script request. Check the required arguments and limits.",
           ) ?? "Invalid arguments for this tool.";
         return { type: "reply", text };
-      }
-      if (
-        (research || event.name === "file") &&
-        isRecord(toolInput) &&
-        typeof toolInput.action === "string" &&
-        /^[a-z_]{1,40}$/u.test(toolInput.action)
-      ) {
-        const { action, limit } = toolInput;
-        if (research && (action === "due" || action === "list" || action === "lookup")) {
-          researchReadAction = action;
-        }
-        toolEvidence?.note(evidenceId, {
-          operation: action,
-          ...(researchReadAction && typeof limit === "number" && { requestedLimit: limit }),
-        });
       }
       if (readWorkspaceFile && Value.Check(workspacePublication.parameters, toolInput)) {
         const { filename, attachToChat } = toolInput;

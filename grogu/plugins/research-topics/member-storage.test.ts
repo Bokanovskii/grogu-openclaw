@@ -177,9 +177,13 @@ describe("encrypted MEMBER research owner", () => {
     await expect(
       tool.execute("long-rename", {
         action: "update",
-        id: target.id,
-        expectedRevision: 1,
-        changes: { title: "Find all available dates for the local course" },
+        updates: [
+          {
+            id: target.id,
+            expectedRevision: 1,
+            changes: { title: "Find all available dates for the local course" },
+          },
+        ],
       }),
     ).rejects.toThrow(/2–5 words/u);
     await tool.execute("add-duplicate", duplicate);
@@ -235,9 +239,7 @@ describe("encrypted MEMBER research owner", () => {
     await expect(
       producer.execute("clear-end", {
         action: "update",
-        id: target.id,
-        expectedRevision: 1,
-        changes: { completionRule: null },
+        updates: [{ id: target.id, expectedRevision: 1, changes: { completionRule: null } }],
       }),
     ).rejects.toThrow(/concrete completionRule/u);
     await producer.execute("add-goal", {
@@ -261,9 +263,17 @@ describe("encrypted MEMBER research owner", () => {
     const nextDueAtMs = Date.now() + 60_000;
     await producer.execute("monitor", {
       action: "update",
-      id: target.id,
-      expectedRevision: 1,
-      changes: { workState: "monitoring", monitoringReason: "Check the schedule.", nextDueAtMs },
+      updates: [
+        {
+          id: target.id,
+          expectedRevision: 1,
+          changes: {
+            workState: "monitoring",
+            monitoringReason: "Check the schedule.",
+            nextDueAtMs,
+          },
+        },
+      ],
     });
     await expect(
       producer.execute("check", { ...check, expectedRevision: 2, workState: "monitoring" }),
@@ -431,13 +441,13 @@ describe("encrypted MEMBER research owner", () => {
       write(
         {
           action: "update",
-          id: "dated",
-          expectedRevision: 1,
-          changes: { expiresAtMs: now + 5 * day },
+          updates: [{ id: "dated", expectedRevision: 1, changes: { expiresAtMs: now + 5 * day } }],
         },
         now + day,
       ),
-    ).resolves.toMatchObject({ completionRule: null, expiresAtMs: now + 5 * day });
+    ).resolves.toMatchObject({
+      topics: [{ id: "dated", completionRule: null, expiresAtMs: now + 5 * day }],
+    });
   });
 
   it("retains topic-local observations stamped by chat and automation authority", async () => {
@@ -463,13 +473,17 @@ describe("encrypted MEMBER research owner", () => {
     await run(
       {
         action: "update",
-        id: "shared-watch",
-        expectedRevision: 1,
-        changes: {
-          shortTitle: "Winter training",
-          notes: "Use the provider forecast page.",
-          observation: "Checked the club again; no dates. Recheck next week.",
-        },
+        updates: [
+          {
+            id: "shared-watch",
+            expectedRevision: 1,
+            changes: {
+              shortTitle: "Winter training",
+              notes: "Use the provider forecast page.",
+              observation: "Checked the club again; no dates. Recheck next week.",
+            },
+          },
+        ],
       },
       admit,
       writer,
@@ -480,8 +494,11 @@ describe("encrypted MEMBER research owner", () => {
     const reader = open(filename);
     for (const query of ["avalanche", "training", "forecast", "permit", "snowsport"]) {
       await expect(
-        run({ action: "lookup", query, status: "active" }, admit, reader),
-      ).resolves.toMatchObject({ topics: [{ id: "shared-watch" }], match: "terms" });
+        run({ action: "lookup", queries: [query], status: "active" }, admit, reader),
+      ).resolves.toMatchObject({
+        topics: [{ id: "shared-watch" }],
+        results: [{ query, match: "terms", ids: ["shared-watch"] }],
+      });
     }
     await expect(run({ action: "get", id: "shared-watch" }, admit, reader)).resolves.toMatchObject({
       observations: [
@@ -494,6 +511,142 @@ describe("encrypted MEMBER research owner", () => {
       ],
     });
     expect(() => parseRequest({ ...input, observationSource: automation })).toThrow();
+  });
+
+  it("batches lookups and updates and finds the topics a producer automation owns", async () => {
+    let factory: OpenClawPluginToolFactory<2> | undefined;
+    researchPlugin.register(
+      createTestPluginApi({
+        id: "research-topics",
+        pluginConfig: { ledgerMode: "member" },
+        runtimeSource,
+        registerTool: (registration) => {
+          if (
+            typeof registration === "object" &&
+            "contextVersion" in registration &&
+            registration.contextVersion === 2
+          ) {
+            factory = registration;
+          }
+        },
+      }),
+    );
+    const filename = path.join(path.dirname(databasePath), "topic-batches.sqlite");
+    const source = (automationId: string) =>
+      ({ kind: "automation", automationId, runId: `${automationId}-run` }) as const;
+    const tool = (
+      owner: ResearchLedger,
+      binding: Omit<ResearchMemberBinding, "ledger" | "assertCurrent" | "withMutationAdmission">,
+    ) => {
+      const created = factory?.create({
+        ...caller,
+        assertInvocationCurrent: assertCurrent,
+        toolRuntimeBindings: {
+          "research-topics": {
+            ledger: owner,
+            assertCurrent,
+            withMutationAdmission: (operation) => operation(assertCurrent, admit),
+            ...binding,
+          } satisfies ResearchMemberBinding,
+        },
+      });
+      if (!created || Array.isArray(created)) {
+        throw new Error("Expected the registered Research tool");
+      }
+      return created;
+    };
+    const empty = open(path.join(path.dirname(databasePath), "topic-batches-empty.sqlite"));
+    await expect(run({ action: "lookup", queries: ["avalanche"] }, admit, empty)).resolves.toEqual({
+      topics: [],
+      results: [{ query: "avalanche", match: "terms", ids: [] }],
+    });
+    await empty.close();
+    const writer = open(filename);
+    const producer = tool(writer, {
+      producer: true,
+      observationSource: source("personal-connections"),
+      producerMainSession: async () => mainSession,
+      changeTopicFollow: () => true,
+    });
+    for (const [id, title] of [
+      ["ski-course", "Avalanche course booking"],
+      ["rail-fares", "Rail fare watch"],
+    ]) {
+      await producer.execute(`add-${id}`, {
+        action: "add",
+        id,
+        title,
+        completionRule: `${title} is confirmed.`,
+      });
+    }
+    await run(
+      { action: "add", id: "chat-topic", title: "Avalanche gear list", completionRule: "Done." },
+      admit,
+      writer,
+    );
+    // A managed research pass also runs as an automation, but does not take ownership.
+    await tool(writer, { observationSource: source("managed-research") }).execute("pass", {
+      action: "update",
+      updates: [{ id: "rail-fares", expectedRevision: 1, changes: { priority: "high" } }],
+    });
+    await writer.close();
+
+    const reader = open(filename);
+    await expect(
+      run({ action: "lookup", queries: ["avalanche", "ski-course", "zzz"] }, admit, reader),
+    ).resolves.toMatchObject({
+      topics: [{ id: "chat-topic" }, { id: "ski-course" }],
+      results: [
+        { query: "avalanche", match: "terms" },
+        { query: "ski-course", match: "id", ids: ["ski-course"] },
+        { query: "zzz", match: "terms", ids: [] },
+      ],
+    });
+    const owned = await run(
+      { action: "lookup", automationId: "personal-connections", status: "active" },
+      admit,
+      reader,
+    );
+    expect(owned).toMatchObject({ results: [] });
+    expect((owned as { topics: { id: string }[] }).topics.map(({ id }) => id).toSorted()).toEqual([
+      "rail-fares",
+      "ski-course",
+    ]);
+
+    await expect(
+      run(
+        {
+          action: "update",
+          updates: [
+            { id: "ski-course", expectedRevision: 1, changes: { priority: "high" } },
+            { id: "rail-fares", expectedRevision: 1, changes: { priority: "low" } },
+          ],
+        },
+        admit,
+        reader,
+      ),
+    ).rejects.toThrow(/^updates\.1 \(rail-fares\): /u);
+    await expect(run({ action: "get", id: "ski-course" }, admit, reader)).resolves.toMatchObject({
+      revision: 1,
+    });
+    await expect(
+      run(
+        {
+          action: "update",
+          updates: [
+            { id: "ski-course", expectedRevision: 1, changes: { priority: "high" } },
+            { id: "rail-fares", expectedRevision: 2, changes: { priority: "low" } },
+          ],
+        },
+        admit,
+        reader,
+      ),
+    ).resolves.toMatchObject({
+      topics: [
+        { id: "ski-course", revision: 2 },
+        { id: "rail-fares", revision: 3 },
+      ],
+    });
   });
 
   it("expires a waiting topic without treating its deadline as evidence or delivery", async () => {
@@ -785,7 +938,7 @@ describe("encrypted MEMBER research owner", () => {
         expect(bytes.includes(Buffer.from(secret)), `${filename}: ${secret}`).toBe(false);
       }
     }
-    await expect(run({ action: "lookup", query: "private-title" })).resolves.toMatchObject({
+    await expect(run({ action: "lookup", queries: ["private-title"] })).resolves.toMatchObject({
       topics: expect.arrayContaining([expect.objectContaining({ id: "encrypted" })]),
     });
     await ledger.close();
@@ -808,7 +961,7 @@ describe("encrypted MEMBER research owner", () => {
       "key",
     );
     ledger = open(databasePath);
-    await expect(run({ action: "lookup", query: "private-title" })).resolves.toMatchObject({
+    await expect(run({ action: "lookup", queries: ["private-title"] })).resolves.toMatchObject({
       topics: expect.arrayContaining([expect.objectContaining({ id: "encrypted" })]),
     });
     await expect(run({ action: "get", id: "encrypted" })).resolves.toMatchObject({
@@ -1314,9 +1467,7 @@ describe("encrypted MEMBER research owner", () => {
       run(
         {
           action: "update",
-          id: "quota",
-          expectedRevision: 1,
-          changes: { brief: "y".repeat(8_000) },
+          updates: [{ id: "quota", expectedRevision: 1, changes: { brief: "y".repeat(8_000) } }],
         },
         {
           ...admit,
@@ -1330,7 +1481,10 @@ describe("encrypted MEMBER research owner", () => {
     ).rejects.toThrow("Quota denied");
     await expect(
       run(
-        { action: "update", id: "quota", expectedRevision: 1, changes: { title: "Revoked write" } },
+        {
+          action: "update",
+          updates: [{ id: "quota", expectedRevision: 1, changes: { title: "Revoked write" } }],
+        },
         {
           ...admit,
           admit() {
@@ -1462,9 +1616,9 @@ describe("encrypted MEMBER research owner", () => {
     await expect(
       run({
         action: "update",
-        id: "quota",
-        expectedRevision: 1,
-        changes: { title: "Edit during partial Close" },
+        updates: [
+          { id: "quota", expectedRevision: 1, changes: { title: "Edit during partial Close" } },
+        ],
       }),
     ).rejects.toThrow("closing or closed");
     await expect(run({ action: "reopen", id: "quota", expectedRevision: 1 })).rejects.toThrow(

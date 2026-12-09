@@ -1621,17 +1621,13 @@ void test("protected Research pages encrypted member lanes with quota and retire
     await assert.rejects(
       request({
         action: "update",
-        id: "zz-goal",
-        expectedRevision: 1,
-        changes: { shortTitle: "X".repeat(41) },
+        updates: [{ id: "zz-goal", expectedRevision: 1, changes: { shortTitle: "X".repeat(41) } }],
       }),
       /shortTitle/u,
     );
     await request({
       action: "update",
-      id: "zz-goal",
-      expectedRevision: 1,
-      changes: { shortTitle: "X".repeat(40) },
+      updates: [{ id: "zz-goal", expectedRevision: 1, changes: { shortTitle: "X".repeat(40) } }],
     });
     const activityTime = Date.now();
     await request(
@@ -1788,9 +1784,13 @@ void test("protected Research pages encrypted member lanes with quota and retire
     await assert.rejects(
       request({
         action: "update",
-        id: "synthetic-goal",
-        expectedRevision: 1,
-        changes: { brief: "Unadmitted growth".repeat(100) },
+        updates: [
+          {
+            id: "synthetic-goal",
+            expectedRevision: 1,
+            changes: { brief: "Unadmitted growth".repeat(100) },
+          },
+        ],
       }),
       (error: unknown) => error instanceof ProtectedError && error.code === "quota_exceeded",
     );
@@ -3060,9 +3060,13 @@ void test("member automation checks its followed Research topic on Run now", asy
       }
       assert.match(
         turn.input.text,
-        /Process each connector page before reading the next page\. For every email and every message returned by a read, call research_topics lookup with status active and that item's key terms/u,
+        /First call research_topics lookup with automationId "[^"]+" and status active/u,
       );
-      assert.match(turn.input.text, /look up each email separately/u);
+      assert.match(
+        turn.input.text,
+        /Process each connector page before reading the next page\. For each page, call research_topics lookup once with status active and one query per email or message/u,
+      );
+      assert.match(turn.input.text, /give each email its own query/u);
       assert.match(
         turn.input.text,
         /Do not advance a source's progress marker past any item whose lookup did not finish/u,
@@ -3109,9 +3113,13 @@ void test("member automation checks its followed Research topic on Run now", asy
       assert.ok(isRecord(createdTopic) && typeof createdTopic.revision === "number");
       await tool.execute("learn", {
         action: "update",
-        id: "producer-goal",
-        expectedRevision: createdTopic.revision,
-        changes: { observation: "Synthetic prior finding." },
+        updates: [
+          {
+            id: "producer-goal",
+            expectedRevision: createdTopic.revision,
+            changes: { observation: "Synthetic prior finding." },
+          },
+        ],
       });
       for (const request of [
         { action: "due" },

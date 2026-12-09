@@ -5,11 +5,7 @@ import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 
 export function compactResearchLookupReply(result: unknown) {
-  if (
-    !isRecord(result) ||
-    !Array.isArray(result.topics) ||
-    (result.match !== "id" && result.match !== "terms")
-  ) {
+  if (!isRecord(result) || !Array.isArray(result.topics) || !Array.isArray(result.results)) {
     return undefined;
   }
   const topics = [];
@@ -28,7 +24,7 @@ export function compactResearchLookupReply(result: unknown) {
         : truncateUtf8Prefix(topic.title, 150);
     topics.push({ id: topic.id, title });
   }
-  const details = { topics, match: result.match, compact: true };
+  const details = { topics, results: result.results, compact: true };
   const text = JSON.stringify(details);
   if (Buffer.byteLength(text) < MEMBER_WORKER_TOOL_RESULT_BYTES) {
     return { text, details };

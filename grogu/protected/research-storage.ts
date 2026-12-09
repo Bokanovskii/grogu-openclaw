@@ -611,9 +611,9 @@ export function createProtectedResearchStorage(input: {
                 input: {
                   request: {
                     action: "update",
-                    id,
-                    expectedRevision: topic.revision,
-                    changes: { expiresAtMs: now },
+                    updates: [
+                      { id, expectedRevision: topic.revision, changes: { expiresAtMs: now } },
+                    ],
                   },
                   now,
                 },

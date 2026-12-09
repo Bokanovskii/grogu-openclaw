@@ -213,6 +213,7 @@ export const ProtectedTurnEventSchema = Type.Union([
     chatId: Type.Optional(id),
   }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
+  node({ type: Type.Literal("answer-reset") }),
   node({ type: Type.Literal("reasoning"), text: Type.String() }),
   node({ type: Type.Literal("activity"), ...ProtectedActivitySchema.properties }),
   node({ type: Type.Literal("sources"), sources: Type.Array(ProtectedSourceSchema) }),
@@ -704,9 +705,7 @@ export const isProtectedReturnSideChat = (
   value: unknown,
 ): value is Static<typeof ProtectedReturnSideChatSchema> =>
   Value.Check(ProtectedReturnSideChatSchema, value);
-export const isProtectedAccountName = (
-  value: unknown,
-): value is Static<typeof ProtectedAccountNameSchema> =>
+export const isProtectedAccountName = (value: unknown): value is ProtectedAccountName =>
   Value.Check(ProtectedAccountNameSchema, value);
 export const isProtectedDirectorySettings = (
   value: unknown,

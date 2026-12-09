@@ -1371,6 +1371,7 @@ test("a journal worker restores imported Main history and truncates only the sel
         type: "turn",
         turnId,
         clientTurnId: randomUUID(),
+        commitFirstMessage: true,
         model: "sparky/fixture",
         prompt: "Continue the compacted side chat.",
         tools: [],
@@ -1881,6 +1882,237 @@ test("native journal saves the first message before inference and continues it a
     final.some(
       ({ type, data }) => type === "assistant.turn_start" && data.turnId === assistant?.data.turnId,
     ),
+  );
+});
+
+test("a native Sparky turn hands its settled tool result to Luna without replay", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const prompt = "Use the synthetic fixture.";
+  const resultText = "The fixture contains 42.";
+  const answer = "The answer is 42.";
+  const lunaRequests = [];
+  const capi = createServer(async (req, res) => {
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify(
+          req.url === "/models"
+            ? {
+                object: "list",
+                data: [
+                  {
+                    id: "gpt-6-luna",
+                    name: "Synthetic Luna",
+                    vendor: "OpenAI",
+                    model_picker_enabled: true,
+                    supported_endpoints: ["/responses"],
+                    capabilities: {
+                      family: "gpt-6",
+                      type: "chat",
+                      tokenizer: "o200k_base",
+                      limits: { max_prompt_tokens: 60000, max_output_tokens: 4096 },
+                      supports: { streaming: true, tool_calls: true },
+                    },
+                  },
+                ],
+              }
+            : {},
+        ),
+      );
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) {
+      chunks.push(chunk);
+    }
+    lunaRequests.push(JSON.parse(Buffer.concat(chunks)));
+    const item = {
+      type: "message",
+      id: "msg_fixture",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: answer, annotations: [] }],
+    };
+    const response = {
+      id: "resp_fixture",
+      object: "response",
+      created_at: 1,
+      model: "gpt-6-luna",
+      status: "completed",
+      output: [item],
+      usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+    };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const event of [
+      { type: "response.created", response: { ...response, status: "in_progress", output: [] } },
+      { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
+      {
+        type: "response.output_text.delta",
+        item_id: item.id,
+        output_index: 0,
+        content_index: 0,
+        delta: answer,
+      },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response },
+    ]) {
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    }
+    res.end();
+  });
+  capi.listen(0, "127.0.0.1");
+  await once(capi, "listening");
+  t.after(() => capi.close());
+  const url = `http://127.0.0.1:${capi.address().port}`;
+  const create = CopilotClient.prototype.createSession;
+  t.mock.method(CopilotClient.prototype, "createSession", async function (config) {
+    const session = await create.call(this, config);
+    await session.rpc.options.update({ github: { copilotUrl: url } });
+    const setCredentials = session.rpc.gitHubAuth.setCredentials.bind(session.rpc.gitHubAuth);
+    t.mock.method(session.rpc.gitHubAuth, "setCredentials", ({ credentials }) =>
+      setCredentials({
+        credentials: {
+          ...credentials,
+          host: url,
+          copilotUser: { login: "synthetic", chat_enabled: true, endpoints: { api: url } },
+        },
+      }),
+    );
+    return session;
+  });
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
+  void worker.catch(() => {});
+  send({
+    type: "open",
+    sessionId,
+    model: "sparky/fixture",
+    github: null,
+    sparky: { model: "fixture" },
+  });
+  assert.equal((await receive()).type, "ready");
+  send({
+    type: "turn",
+    turnId,
+    clientTurnId: randomUUID(),
+    model: "sparky/fixture",
+    prompt,
+    tools: [
+      {
+        name: "research_topics",
+        description: "Read the fixture.",
+        parameters: { type: "object", additionalProperties: false },
+      },
+    ],
+  });
+  let toolCalls = 0;
+  let sparkyCalls = 0;
+  const chunks = [];
+  let final;
+  for (;;) {
+    const event = await receive();
+    if (event.type === "firstMessageSaved") {
+      assert.equal(sparkyCalls, 0);
+      send({ type: "firstMessageCommitted", turnId, messageId: event.messageId });
+    } else if (event.type === "sparkyRequest") {
+      chunks.push(Buffer.from(event.data, "base64"));
+      if (!event.last) {
+        continue;
+      }
+      const body = JSON.parse(Buffer.concat(chunks.splice(0)));
+      sparkyCalls++;
+      const tool = body.tools?.find(({ function: fn }) => fn.name === "research_topics");
+      if (sparkyCalls === 1) {
+        assert.ok(tool, "The primary request must offer the fixture tool");
+      }
+      const delta =
+        sparkyCalls === 1
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "fixture-call",
+                  type: "function",
+                  function: { name: tool?.function.name, arguments: "{}" },
+                },
+              ],
+            }
+          : { role: "assistant", reasoning_content: "The tool finished.", content: "" };
+      if (sparkyCalls === 2) {
+        assert.match(JSON.stringify(body.messages), /The fixture contains 42/u);
+      }
+      const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
+      const wire =
+        [
+          [delta, null],
+          [{}, sparkyCalls === 1 ? "tool_calls" : "stop"],
+        ]
+          .map(
+            ([part, finish_reason]) =>
+              `data: ${JSON.stringify({
+                id: `fixture-${sparkyCalls}`,
+                object: "chat.completion.chunk",
+                created: 1,
+                model: "fixture",
+                choices: [{ index: 0, delta: part, finish_reason }],
+              })}\n\n`,
+          )
+          .join("") + "data: [DONE]\n\n";
+      send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+      send({ ...frame, phase: "data", data: Buffer.from(wire).toString("base64") });
+      send({ ...frame, phase: "end" });
+    } else if (event.type === "tool") {
+      assert.equal(event.name, "research_topics");
+      toolCalls++;
+      send({ type: "toolResult", turnId, callId: event.callId, text: resultText });
+    } else if (event.type === "continuationReady") {
+      assert.equal(toolCalls, 1);
+      send({
+        type: "continueSettledTurn",
+        turnId,
+        selection: {
+          model: "gpt-6-luna",
+          github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
+        },
+      });
+    } else if (event.type === "complete") {
+      final = event;
+      break;
+    } else {
+      assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+    }
+  }
+  send({ type: "close" });
+  disconnect();
+  await worker;
+  assert.equal(sparkyCalls, 2);
+  assert.equal(toolCalls, 1);
+  assert.equal(lunaRequests.length, 1);
+  const [luna] = lunaRequests;
+  assert.equal(luna.model, "gpt-6-luna");
+  assert.deepEqual(luna.tools ?? [], []);
+  assert.match(JSON.stringify(luna.input), /The fixture contains 42/u);
+  assert.equal(
+    luna.input.filter((item) => item.role === "user" && JSON.stringify(item).includes(prompt))
+      .length,
+    1,
+  );
+  assert.equal(final.text, answer);
+  const events = (
+    await readFile(join(directory, "session-state", sessionId, "events.jsonl"), "utf8")
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(events.filter(({ type }) => type === "user.message").length, 1);
+  assert.equal(
+    events.find(({ id }) => id === final.continuationReplyEventId)?.data.content,
+    answer,
   );
 });
 

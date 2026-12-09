@@ -412,6 +412,8 @@ async function sendTurn(
     onContinuation,
     commitFirstMessage,
     resumeFirstMessage,
+    finishWithCurrentHistory,
+    onContinuationReply,
     native,
     replayEmptySparkyResponse,
   },
@@ -437,7 +439,9 @@ async function sendTurn(
   }
   let deliveryError;
   let abort;
-  const continueFirstMessage = Boolean(commitFirstMessage || resumeFirstMessage);
+  const continueSavedTurn = Boolean(
+    commitFirstMessage || resumeFirstMessage || finishWithCurrentHistory,
+  );
   // The first-message continuation starts only after the host acknowledges its saved input.
   let replaySafe = true;
   let noResponseReplaySafe = true;
@@ -557,8 +561,13 @@ async function sendTurn(
         pendingToolRequests = Boolean(event.data.toolRequests?.length);
         finalReplyText = pendingToolRequests ? undefined : event.data.content;
       }
-      if (continueFirstMessage && !event.checkpoint) {
-        if (event.type === "assistant.message" && !event.data.toolRequests?.length) {
+      if (continueSavedTurn && !event.checkpoint) {
+        if (
+          event.type === "assistant.message" &&
+          !event.ephemeral &&
+          !event.data.fusion &&
+          !event.data.toolRequests?.length
+        ) {
           continuationMessage = event;
         } else if (event.type === "session.error") {
           continuationError = Object.assign(new Error(event.data.message), {
@@ -640,16 +649,23 @@ async function sendTurn(
   if (!commitFirstMessage) {
     onSdkSend?.();
   }
-  if (continueFirstMessage) {
+  if (continueSavedTurn) {
     onContinuation?.();
   }
-  const sending = continueFirstMessage
-    ? session.rpc.sendMessages({ messages: [], clientTurnId, wait: true }).then(() => {
-        if (continuationError) {
-          throw continuationError;
-        }
-        return continuationMessage;
-      })
+  const sending = continueSavedTurn
+    ? session.rpc
+        .sendMessages({
+          messages: [],
+          clientTurnId,
+          wait: true,
+          ...(finishWithCurrentHistory && { maxToolTurns: 1 }),
+        })
+        .then(() => {
+          if (continuationError) {
+            throw continuationError;
+          }
+          return continuationMessage;
+        })
     : session.sendAndWait(
         {
           prompt,
@@ -708,6 +724,17 @@ async function sendTurn(
       undefined,
       toolWorkSettled || undefined,
     );
+  }
+  if (finishWithCurrentHistory) {
+    const reply = outcome.message;
+    if (
+      typeof reply?.id !== "string" ||
+      reply.data.originatingMessageId !== undefined ||
+      reply.data.content !== text
+    ) {
+      throw new Error("The SDK continuation did not return a bound journal event.");
+    }
+    onContinuationReply?.(reply.id);
   }
   return text;
 }
@@ -826,6 +853,7 @@ export async function createNativeCopilotSession({
   let session;
   let promptContext;
   let publishGeneratedImages;
+  let finishOnly = false;
   let navigationCall;
   let browserStarting;
   let runtimeStartMs = 0;
@@ -928,6 +956,12 @@ export async function createNativeCopilotSession({
               },
             }),
             onPreToolUse({ toolName, toolCallId }) {
+              if (finishOnly) {
+                return {
+                  permissionDecision: "deny",
+                  permissionDecisionReason: "Tools are disabled during reply recovery.",
+                };
+              }
               if (toolName === nativeImageTool && !publishGeneratedImages) {
                 return {
                   permissionDecision: "deny",
@@ -1247,6 +1281,7 @@ export async function createNativeCopilotSession({
       contextTier,
       onToolExposure,
       onBeforeFailureClose,
+      onRecoverSettledTurn,
       openSeats,
       loadedPlugins = [],
       onPluginLoad,
@@ -1266,7 +1301,7 @@ export async function createNativeCopilotSession({
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
       signal.throwIfAborted();
-      if (active) {
+      if (active || finishOnly) {
         throw new Error("Copilot already has an active turn.");
       }
       active = true;
@@ -1656,16 +1691,85 @@ export async function createNativeCopilotSession({
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
         await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
-        const failure =
+        let failure =
           error instanceof NativeCopilotRequestFailure || signal.aborted
             ? error
             : nativeRequestFailure(error, false);
-        currentTurn.abort();
         // A timeout does not stop SDK work. Retire before installing new tools.
         try {
           await onBeforeFailureClose?.();
+          if (
+            sparky &&
+            retainedState?.journal &&
+            turn.clientTurnId &&
+            failure.reason === "no_response" &&
+            failure.toolWorkSettled === true &&
+            onRecoverSettledTurn &&
+            !signal.aborted &&
+            !(await session.rpc.metadata.activity()).hasActiveWork
+          ) {
+            const fallback = await onRecoverSettledTurn(signal);
+            if (fallback) {
+              signal.throwIfAborted();
+              const fallbackToken = nativeGithubCredentialToken(fallback.github);
+              if (!fallbackToken) {
+                throw new Error("The SDK continuation requires an admitted Copilot credential.", {
+                  cause: error,
+                });
+              }
+              finishOnly = true;
+              publishGeneratedImages = undefined;
+              await session.setTools([]);
+              await session.rpc.options.update({
+                tools: { availableTools: [] },
+                inference: { defaultProvider: null },
+              });
+              const installed = await session.rpc.gitHubAuth.setCredentials({
+                credentials: { type: "token", host: "https://github.com", token: fallbackToken },
+              });
+              if (!installed.success) {
+                throw new Error("The SDK could not install the admitted Copilot credential.", {
+                  cause: error,
+                });
+              }
+              await session.rpc.options.update({
+                github: { capi: { enabled: true, enableWebSocketResponses: false } },
+              });
+              const applied = await session.rpc.model.switchTo({
+                modelId: fallback.model,
+                reasoningEffort: fallback.reasoningEffort ?? null,
+              });
+              if (
+                applied.deferred ||
+                applied.confirmation ||
+                applied.status === "confirmation_required" ||
+                (applied.modelId !== undefined && applied.modelId !== fallback.model)
+              ) {
+                throw new Error("The SDK could not select the admitted continuation model.", {
+                  cause: error,
+                });
+              }
+              const reply = await sendTurn(session, {
+                clientTurnId: turn.clientTurnId,
+                finishWithCurrentHistory: true,
+                onContinuationReply: fallback.onReply,
+                native: true,
+                signal,
+                onDelta: turn.onDelta,
+                onReasoning: streamReasoning ? turn.onReasoning : undefined,
+                onUsage: turn.onUsage,
+              });
+              completed = true;
+              return reply;
+            }
+          }
+        } catch (recoveryError) {
+          failure = signal.aborted ? recoveryError : nativeRequestFailure(recoveryError, false);
         } finally {
-          await close();
+          if (!completed) {
+            currentTurn.abort();
+            await close();
+          }
         }
         throw failure;
       } finally {

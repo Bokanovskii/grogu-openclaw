@@ -228,6 +228,46 @@ test("the first SDK checkpoint keeps the saved input without a failed reply", as
   ]);
 });
 
+test("a model continuation binds only its approved SDK answer to the original request", async () => {
+  const records = [
+    {
+      type: "user.message",
+      id: "prompt",
+      data: { messageId: "prompt-id", clientTurnId: "request-id", content: "Member text" },
+    },
+    { type: "assistant.turn_start", id: "start", data: { turnId: "0" } },
+    {
+      type: "assistant.message",
+      id: "narration",
+      data: { turnId: "0", originatingMessageId: "prompt-id", content: "Reading the thread." },
+    },
+    { type: "assistant.turn_end", id: "end", data: { turnId: "0" } },
+    { type: "assistant.turn_start", id: "continue", data: { turnId: "0" } },
+    { type: "assistant.message", id: "answer", data: { turnId: "0", content: "Luna answer" } },
+    { type: "assistant.turn_end", id: "done", data: { turnId: "0" } },
+  ].map((event) => ({ event }));
+  const identity = {
+    id: "answer",
+    role: "assistant",
+    native: true,
+    continuationOfRequestId: "request-id",
+  } as const;
+  const pending = await projectSdkJournal(chatId, records);
+  const projected = await projectSdkJournal(chatId, records, new Map([["answer", identity]]));
+  assert.deepEqual(projected.messages, [
+    pending.messages[0],
+    { id: "answer", role: "assistant", text: "Luna answer", status: "complete" },
+  ]);
+  assert.equal(sdkJournalTailBoundary(projected, "prompt-id", "answer"), "prompt");
+
+  const wrongRequest = await projectSdkJournal(
+    chatId,
+    records,
+    new Map([["answer", { ...identity, continuationOfRequestId: "older-request" }]]),
+  );
+  assert.deepEqual(wrongRequest.messages, pending.messages);
+});
+
 test("messages carry the journal time they were written, and none when it is unreadable", async () => {
   const result = await project([
     {

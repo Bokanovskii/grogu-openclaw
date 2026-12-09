@@ -300,6 +300,7 @@ def validate_request(value):
                 "historyFork": {"turnId"},
                 "historyTruncate": {"turnId", "eventId"},
                 "firstMessageCommitted": {"turnId", "messageId"},
+                "continueSettledTurn": {"turnId", "selection"},
                 "park": {"turnId"},
                 "close": set(),
             }.get(frame["type"])
@@ -310,8 +311,23 @@ def validate_request(value):
                         if frame["type"] == "turn" else set())
             if frame["type"] == "historyFork":
                 optional.add("eventId")
-            if frame["type"] == "prepareAccount":
-                github = frame.get("github")
+            github = None
+            if frame["type"] == "continueSettledTurn":
+                selection = frame.get("selection")
+                if selection is not None:
+                    if (not isinstance(selection, dict) or not {"model", "github"} <= set(selection)
+                            or not set(selection) <= {"model", "github", "reasoningEffort"}
+                            or selection["model"] != "gpt-6-luna"):
+                        raise Refused("invalid-request")
+                    if "reasoningEffort" in selection and (
+                            not isinstance(selection["reasoningEffort"], str)
+                            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", selection["reasoningEffort"])):
+                        raise Refused("invalid-request")
+                    github = selection["github"]
+            if frame["type"] == "prepareAccount" or (
+                    frame["type"] == "continueSettledTurn" and frame.get("selection") is not None):
+                if frame["type"] == "prepareAccount":
+                    github = frame.get("github")
                 if not isinstance(github, dict) or set(github) != {"kind", "token"}:
                     raise Refused("invalid-request")
                 kind, token = github["kind"], github["token"]
@@ -387,7 +403,7 @@ def validate_request(value):
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
                                  "historyImport", "historyImportChunk", "historyCompact",
                                  "historyTruncate", "historyFork", "workspaceFileRead",
-                                 "firstMessageCommitted"):
+                                 "firstMessageCommitted", "continueSettledTurn"):
                 handle(frame["turnId"])
             if frame["type"] == "firstMessageCommitted":
                 handle(frame["messageId"])

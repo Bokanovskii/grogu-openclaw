@@ -25,6 +25,7 @@ import {
   type NativeHistoryImportMessage,
   type NativeSessionEvent,
   type NativeSessionFrame,
+  type NativeSettledTurnSelection,
   type SeatsResponsePhase,
 } from "./member-worker-contract.js";
 import {
@@ -116,7 +117,11 @@ type TurnInput = {
   onSparkyReply?: Parameters<typeof exchangeNativeSparkyResponse>[7];
   onEvent(event: Output): void | Promise<void>;
   commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
-  commitJournal?(sealed: SealedSdkJournal, text: string): Promise<void>;
+  commitJournal?(
+    sealed: SealedSdkJournal,
+    text: string,
+    continuation?: { replyEventId: string; authority: Authority },
+  ): Promise<void>;
   onTool(
     event: Tool,
     signal: AbortSignal,
@@ -132,6 +137,9 @@ type Fallback = {
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
+  prepareContinuation?(): Promise<
+    { selection: NativeSettledTurnSelection; authority: Authority } | undefined
+  >;
   onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
 };
 export type NativeSession = {
@@ -1030,6 +1038,8 @@ export async function openMemberWorkerNativeSession(options: {
       let sparkyStreaming = false;
       let replaySafe = true;
       let timingReceived = false;
+      let continuationOffered = false;
+      let continuing: Awaited<ReturnType<NonNullable<Fallback["prepareContinuation"]>>>;
       let firstMessagePending = input.commitFirstMessage !== undefined;
       const { reasoningSummary, streamReasoning: requestedReasoning, ...turn } = input.turn;
       // Workers that only advertise summaries accept this setting for Luna alone.
@@ -1161,7 +1171,9 @@ export async function openMemberWorkerNativeSession(options: {
           }
           let event: NativeSessionEvent | null = deferred[0] ?? null;
           if (outbound || !event) {
-            const received = await exchange(outbound, current, signal, turnId);
+            const attempt = continuing?.authority ?? current;
+            const attemptSignal = continuing ? AbortSignal.any([signal, attempt.signal]) : signal;
+            const received = await exchange(outbound, attempt, attemptSignal, turnId);
             if (!received.admitted) {
               throw unexpected();
             }
@@ -1212,17 +1224,63 @@ export async function openMemberWorkerNativeSession(options: {
                 sparkyInput ||
                 sparkyOutput ||
                 seatsOutput ||
-                seatsPending.length
+                seatsPending.length ||
+                Boolean(event.continuationReplyEventId) !== Boolean(continuing)
               ) {
                 throw unexpected();
               }
               if (input.commitJournal && sealJournal) {
                 active = false;
-                await input.commitJournal(await sealJournal(), event.text);
+                const sealed = await sealJournal();
+                await continuing?.authority.revalidate();
+                continuing?.authority.assertCurrent();
+                await input.commitJournal(
+                  sealed,
+                  event.text,
+                  continuing && event.continuationReplyEventId
+                    ? {
+                        replyEventId: event.continuationReplyEventId,
+                        authority: continuing.authority,
+                      }
+                    : undefined,
+                );
               }
               replyComplete = true;
               completedTurnId = turnId;
               return { type: "complete", text: event.text } as const;
+            case "continuationReady":
+              if (
+                !opening.sparky ||
+                !journal ||
+                !input.turn.clientTurnId ||
+                firstMessagePending ||
+                sparkyInput ||
+                sparkyOutput ||
+                seatsOutput ||
+                seatsPending.length ||
+                continuationOffered
+              ) {
+                throw unexpected();
+              }
+              continuationOffered = true;
+              continuing = await fallback?.prepareContinuation?.();
+              if (continuing) {
+                await continuing.authority.revalidate();
+                signal.throwIfAborted();
+                continuing.authority.assertCurrent();
+                fallback?.onAttempt({
+                  reason: "no_response",
+                  status: null,
+                  primaryModel: input.turn.model,
+                  fallbackModel: continuing.selection.model,
+                });
+              }
+              outbound = {
+                type: "continueSettledTurn",
+                turnId,
+                selection: continuing?.selection ?? null,
+              };
+              break;
             case "requestFailed": {
               await closeSeatsOutput();
               const emptySparkyResponse = opening.sparky != null && event.reason === "no_response";
@@ -1235,6 +1293,7 @@ export async function openMemberWorkerNativeSession(options: {
                 },
                 !firstMessagePending &&
                   !input.turn.resumeFirstMessage &&
+                  !continuationOffered &&
                   replaySafe &&
                   event.replaySafe &&
                   (!emptySparkyResponse || sparkyRequests.size === 1) &&
@@ -1279,7 +1338,7 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "sparkyRequest": {
-              if (firstMessagePending) {
+              if (firstMessagePending || continuationOffered) {
                 throw unexpected();
               }
               if (
@@ -1325,10 +1384,14 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "pluginLoad":
+              if (continuationOffered) {
+                throw unexpected();
+              }
               await input.onPluginLoad?.(event);
               break;
             case "seatsRequest": {
               if (
+                continuationOffered ||
                 !turn.seatsAero ||
                 !input.onSeatsAeroCall ||
                 seatsRequests.has(event.requestId) ||
@@ -1346,6 +1409,9 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "tool": {
+              if (continuationOffered) {
+                throw unexpected();
+              }
               replaySafe = false;
               if (!tools.has(event.name)) {
                 throw new ProtectedError(

@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { alcoveProofFetch } from "./lib/alcove-proof-transport.mjs";
 
 const origin = "https://chat.bokanovski.com";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
@@ -158,7 +159,7 @@ async function main() {
     "X-Alcove-Capabilities":
       "profile-v1,model-accounts-server-v1,model-account-delegation-v1,automations-models-v1,activity-details-v1,reasoning-summary-v1,side-chats-v1,files-v1,artifacts-retention-v1,chat-attachments-v1",
   };
-  const health = await fetch(`${origin}/healthz`, {
+  const health = await alcoveProofFetch(`${origin}/healthz`, {
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),
     headers: { "CF-Access-Client-Id": client_id, "CF-Access-Client-Secret": client_secret },
@@ -173,7 +174,7 @@ async function main() {
   async function request(path, method, body, version, cutoff = deadline) {
     const remaining = Math.min(deadline, cutoff) - Date.now();
     requireFact(remaining > 1000, "The Release window ended; reconcile the private witness.");
-    return fetch(`${origin}/api/protected/v1/${path}`, {
+    return alcoveProofFetch(`${origin}/api/protected/v1/${path}`, {
       method: method ?? "GET",
       redirect: "manual",
       signal: AbortSignal.timeout(

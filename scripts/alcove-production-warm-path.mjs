@@ -6,6 +6,7 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { alcoveProofFetch, runAlcoveProofTransport } from "./lib/alcove-proof-transport.mjs";
 import { catalogSelection } from "./lib/alcove-warm-selection.mjs";
 
 const origin = "https://chat.bokanovski.com";
@@ -107,7 +108,7 @@ const call = (path, { method = "GET", body, version, plainTestClient } = {}) => 
   const requestHeaders = new Headers(headers);
   if (plainTestClient) requestHeaders.delete("X-Grogu-Owner-Test-Token");
   if (version) requestHeaders.set("If-Match", version);
-  return fetch(`${origin}/api/protected/v1${path}`, {
+  return alcoveProofFetch(`${origin}/api/protected/v1${path}`, {
     method,
     redirect: "error",
     cache: "no-store",
@@ -571,7 +572,7 @@ async function automationCase() {
 let stage = "preflight";
 try {
   assert.equal(liveHost(), host);
-  headers = loadHeaders();
+  headers = await runAlcoveProofTransport(loadHeaders);
   const me = await json("/me");
   emit({ host, isolatedOwnerTestHttp: me.status, isolatedOwnerTestError: me.error });
   assert(

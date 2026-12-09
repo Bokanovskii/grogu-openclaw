@@ -15,6 +15,7 @@ export const protectedMeCapabilities = node({
   accessInvites: Type.Optional(Type.Literal(true)),
   push: Type.Optional(Type.Literal(true)),
   pushStatus: Type.Optional(Type.Literal(true)),
+  ownerPushTest: Type.Optional(Type.Literal(true)),
   feedback: Type.Optional(Type.Boolean()),
   telemetry: Type.Optional(Type.Boolean()),
   ownerUsageV2: Type.Optional(Type.Literal(true)),

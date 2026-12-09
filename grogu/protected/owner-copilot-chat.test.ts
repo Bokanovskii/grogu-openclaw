@@ -1361,10 +1361,22 @@ async function prepareNativeTurns(
                         type: "usage",
                         turnId: turn.turnId,
                         transport: "http",
+                        ...(prompts.length > 1 && {
+                          cacheReadTokens: prompts.length === 2 ? 0 : 512,
+                        }),
                         websocketFallbackStartedThisCall: true,
                         websocketFallbackAfterMs: 2810,
                       },
                     };
+                  case 8:
+                    if (prompts.length === 3) {
+                      return {
+                        ...base,
+                        admitted: true,
+                        frame: { type: "usage", turnId: turn.turnId },
+                      };
+                    }
+                    break;
                 }
                 pending.delete(request.jobId);
                 return {
@@ -1917,6 +1929,10 @@ async function prepareNativeTurns(
       (record) => record.nativeSdkFirstTextMs !== undefined,
     );
     assert.equal(nativeTimings.length, 3);
+    assert.deepEqual(
+      nativeTimings.map((record) => record.modelCacheReadTokens),
+      [undefined, 0, 512],
+    );
     for (const record of nativeTimings) {
       assert.equal(record.nativeSdkFirstTextMs, 140);
       assert.equal(record.nativeFirstRequestWebSocket, 0);

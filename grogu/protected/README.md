@@ -4031,7 +4031,9 @@ between the two is time spent on reasoning or tool calls before any text; and th
 counts `modelInputTokens`, `modelOutputTokens`, `modelCacheReadTokens`, and
 `modelReasoningTokens`. A total is absent when no request measured it, and requests that
 run side by side overlap, so a total can exceed the turn's wall time. When a member-memory
-flush makes a model request of its own, these fields do not include it. `toolCalls` and
+flush makes a model request of its own, these fields do not include it. If no native SDK
+usage event reports a cache-read count, the field is omitted rather than recorded as
+zero. `toolCalls` and
 `toolMs` count the tool calls that finished, from their start to their result, across the turn;
 calls that run in parallel overlap. `searchMs` and `fetchMs` are the
 parts spent in web search and web fetch. These totals do not include arguments or results.

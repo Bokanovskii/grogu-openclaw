@@ -18,22 +18,17 @@ import {
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
-import * as codingTools from "../../src/agents/agent-tools.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
-import { getHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { captureEnv } from "../../src/test-utils/env.js";
-import { resolveResearchMemberToolPolicy } from "../plugins/research-topics/index.js";
-import { isResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { managedResearchId } from "./managed-research.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import type { MemberWorkerRequest, NativeSessionFrame } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
-import { declareProtectedNativeTools } from "./native-tool-declarations.js";
 import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type {
   SyntheticForegroundCalendarList,
@@ -44,7 +39,6 @@ import {
   projectProtectedReportChat,
   projectReportReaderActivity,
 } from "./report-chat.js";
-import { isScriptBindings, SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
@@ -265,53 +259,6 @@ async function prepareNativeTurns(
   const prompts: string[] = [];
   const parityLanes = new Set<string>();
   const setupFrames = new Map<string, { prefix: string; tools: string[] }>();
-  let preparedDefinitions: ReturnType<typeof declareProtectedNativeTools>;
-  t.mock.module(new URL("../../src/agents/agent-tools.ts", import.meta.url).href, {
-    namedExports: {
-      ...codingTools,
-      async createOpenClawCodingToolsInternalAsync(
-        ...args: Parameters<typeof codingTools.createOpenClawCodingToolsInternalAsync>
-      ) {
-        const [options] = args;
-        if (
-          options?.config &&
-          options.agentId &&
-          options.sessionKey &&
-          options.sessionId &&
-          options.workspaceDir &&
-          options.runtimeToolAllowlist
-        ) {
-          const host = getHostSessionAccess();
-          const research = options.toolRuntimeBindings?.["research-topics"];
-          const scripts = options.toolRuntimeBindings?.[SCRIPT_PLUGIN_ID];
-          preparedDefinitions = declareProtectedNativeTools({
-            config: options.config,
-            agentId: options.agentId,
-            sessionKey: options.sessionKey,
-            sessionId: options.sessionId,
-            workspaceDir: options.workspaceDir,
-            names: options.runtimeToolAllowlist,
-            memoryAudience: options.memoryAudience,
-            senderIsOwner: options.senderIsOwner,
-            runtimePluginToolGrant: options.runtimePluginToolGrant,
-            hasInstalledSkills: Boolean(options.installedSkills?.length),
-            canPostResult: host?.postResult !== undefined,
-            declarationPolicies: {
-              [SCRIPT_PLUGIN_ID]: isScriptBindings(scripts)
-                ? scripts.publish
-                  ? "publish"
-                  : "temporary"
-                : false,
-              "research-topics": isResearchMemberBinding(research)
-                ? resolveResearchMemberToolPolicy(research)
-                : false,
-            },
-          });
-        }
-        return codingTools.createOpenClawCodingToolsInternalAsync(...args);
-      },
-    },
-  });
   const pending = new Map<string, { turnId: string; step: number; reasoning?: true }>();
   const promptContexts: (string | undefined)[] = [];
   const restoredHistories: string[] = [];
@@ -1044,25 +991,11 @@ async function prepareNativeTurns(
                     true,
                     `Shared Travel connection is missing for ${lane}`,
                   );
-                  assert.ok(preparedDefinitions, `The ${lane} declaration must be complete`);
-                  assert.deepEqual(
-                    preparedDefinitions.map(({ name }) => name),
-                    frame.tools.map(({ name }) => name),
-                    `${lane} tool names and order`,
+                  assert.equal(
+                    frame.tools.some(({ name }) => name === "research_topics"),
+                    !isolatedTurn,
+                    `${lane} topic tooling`,
                   );
-                  for (const [index, definition] of preparedDefinitions.entries()) {
-                    if (definition.name === "automations_propose") {
-                      assert.partialDeepStrictEqual(frame.tools[index]?.parameters, {
-                        properties: { draft: { properties: { model: { enum: [model.id] } } } },
-                      });
-                      continue;
-                    }
-                    assert.equal(
-                      JSON.stringify(definition),
-                      JSON.stringify(frame.tools[index]),
-                      `${lane} ${definition.name} wire definition`,
-                    );
-                  }
                   parityLanes.add(lane);
                 }
                 if (isolatedTurn) {

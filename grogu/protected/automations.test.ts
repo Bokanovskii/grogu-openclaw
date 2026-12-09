@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Value } from "typebox/value";
 import type { ProtectedAutomationProposal } from "../../packages/gateway-protocol/src/protected-conversations.js";
@@ -32,6 +33,32 @@ const agents: ProtectedAgentCatalogDto = {
     { id: "grogu", name: "Grogu", description: "Synthetic agent", tools: [] },
   ],
 };
+
+void test("a native proposal edit preserves nullable fallback validation at worker wire depth", () => {
+  const schema = automationProposalParameters(["gpt-6-luna"]);
+  const wire = { frame: { tools: [{ name: "automations_propose", parameters: schema }] } };
+  function nestedContainers(value: unknown): number {
+    if (typeof value !== "object" || value === null) {
+      return 0;
+    }
+    return 1 + Math.max(0, ...Object.values(value).map(nestedContainers));
+  }
+  // Leave room for the native tool normalizer's model-choice schema.
+  assert.ok(nestedContainers(wire) <= 15);
+  for (const [fallbackModel, expected] of [
+    [null, true],
+    [{ provider: "github-copilot", id: "gpt-6-luna", thinking: "medium" }, true],
+    [{ provider: "unknown", id: "gpt-6-luna" }, false],
+    [{ provider: "sparky" }, false],
+    ["gpt-6-luna", false],
+  ] as const) {
+    const proposal = {
+      edit: { automationId: randomUUID(), expectedVersion: "1", patch: { fallbackModel } },
+    };
+    assert.equal(Value.Check(schema, proposal), expected);
+    assert.equal(isAutomationsChatProposeParameters(proposal), expected);
+  }
+});
 const model: ProtectedModel = {
   provider: "sparky",
   id: "synthetic-sparky",

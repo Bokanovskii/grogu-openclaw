@@ -7,6 +7,9 @@ import {
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 
 export const protectedToolCallLimit = 128;
+// research_topics lookup returns the union of up to this many queries, each
+// capped by the per-query limit (grogu/plugins/research-topics/schema.ts).
+const researchLookupBatchLimit = 20;
 
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const name = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" });
@@ -31,7 +34,9 @@ const call = Type.Object(
       ]),
     ),
     requestedLimit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
-    returnedCount: Type.Optional(Type.Integer({ minimum: 0, maximum: 50 })),
+    returnedCount: Type.Optional(
+      Type.Integer({ minimum: 0, maximum: researchLookupBatchLimit * 50 }),
+    ),
   },
   { additionalProperties: false },
 );
@@ -68,10 +73,10 @@ export function isProtectedToolEvidence(input: unknown): input is ProtectedToolE
       if (tool !== "research_topics" || !["due", "list", "lookup"].includes(operation)) {
         return false;
       }
-      const maximum = operation === "lookup" ? 20 : 50;
-      return (
-        (requestedLimit ?? 0) <= maximum && (returnedCount ?? 0) <= (requestedLimit ?? maximum)
-      );
+      if (operation === "lookup") {
+        return (returnedCount ?? 0) <= (requestedLimit ?? 50) * researchLookupBatchLimit;
+      }
+      return (requestedLimit ?? 0) <= 50 && (returnedCount ?? 0) <= (requestedLimit ?? 50);
     })
   );
 }

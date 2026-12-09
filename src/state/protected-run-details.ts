@@ -3,6 +3,30 @@ import { Value } from "typebox/value";
 
 export const protectedHealthRunLimit = 250;
 
+export const journalProjectionMismatches = [
+  "history",
+  "user",
+  "reply",
+  "terminal_text",
+  "tail",
+  "attachments",
+] as const;
+export const journalHistoryMismatchField = Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" });
+const journalHistoryMismatchRole = Type.Enum(["user", "assistant", "other", "missing"] as const);
+// Content-free position of a history mismatch; never message values.
+export const journalHistoryMismatchSchema = Type.Object(
+  {
+    beforeCount: Type.Integer({ minimum: 0 }),
+    projectedCount: Type.Integer({ minimum: 0 }),
+    firstDiff: Type.Integer({ minimum: 0 }),
+    beforeRole: journalHistoryMismatchRole,
+    projectedRole: journalHistoryMismatchRole,
+    fields: Type.Array(journalHistoryMismatchField, { maxItems: 16 }),
+  },
+  { additionalProperties: false },
+);
+export type JournalHistoryMismatch = Static<typeof journalHistoryMismatchSchema>;
+
 const schema = Type.Object(
   {
     conversation: Type.Optional(Type.Enum(["main", "side-chat"])),
@@ -18,6 +42,8 @@ const schema = Type.Object(
         {
           phase: Type.Literal("journal_publish"),
           reason: Type.String({ pattern: "^[a-z_]{1,40}$" }),
+          mismatch: Type.Optional(Type.Enum(journalProjectionMismatches)),
+          history: Type.Optional(journalHistoryMismatchSchema),
         },
         { additionalProperties: false },
       ),

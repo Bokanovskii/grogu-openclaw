@@ -5462,7 +5462,7 @@ export function createProtectedHttp(options: {
                 created: storedEntries.length > 0,
                 entries: storedEntries,
               });
-            } catch {
+            } catch (error) {
               telemetryMayBeMissing = true;
               if (telemetryReservation) {
                 try {
@@ -5489,7 +5489,13 @@ export function createProtectedHttp(options: {
                   );
                 }
               }
-              process.stderr.write("Protected usage could not be recorded for a completed run.\n");
+              process.stderr.write(
+                `Protected usage could not be recorded for a completed run (${
+                  error instanceof Error
+                    ? `${error.name}: ${redactSensitiveText(error.message, { mode: "tools" }).slice(0, 200)}`
+                    : "non-Error"
+                }).\n`,
+              );
             }
             if (diagnostics && telemetryMayBeMissing) {
               await logUnstoredTurnDiagnostics(

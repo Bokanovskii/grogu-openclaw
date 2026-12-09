@@ -167,9 +167,9 @@ keep one speculative workspace and SDK session per recently active member,
 as memory and disk permit. Compatible Copilot models share a spare for the
 same account and grant; Sparky spares remain bound to the model.
 It does not create a chat, send a provider turn, or start Playwright. Ordinary
-spares do not load a transcript. The spare checks the model catalog and prepares
-the SDK's GitHub MCP `web_search` catalog. Send binds the tools
-authorized for the current turn.
+spares do not load a transcript. Before reporting ready, a warm worker checks the
+model catalog, authenticates the SDK's GitHub MCP connection, and prepares the
+eager `web_search` catalog. Send binds the tools authorized for the current turn.
 
 After member admission, `/me` or opening an eligible chat can fully prepare
 an empty SDK session for the member's own Copilot account, even without a

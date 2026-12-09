@@ -34,6 +34,7 @@ export type ConnectorReadStage =
   | "retire-unconfirmed"
   | "read-failed"
   | "refresh-failed"
+  | "credential-unavailable"
   | "read-error-result"
   | "read-unsupported-content"
   | "read-too-large";

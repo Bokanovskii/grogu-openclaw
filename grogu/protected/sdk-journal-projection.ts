@@ -4,6 +4,7 @@ import type { ProtectedAttachment } from "../../packages/gateway-protocol/src/pr
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import type { ProtectedSdkJournalMessage } from "../../src/config/sessions/types.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
+import { joinCopilotAssistantText } from "../member-runtime/copilot-assistant-text.mjs";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-storage.js";
 import { copyActivityFile, withActivityFile } from "./tool-events.js";
@@ -407,7 +408,7 @@ export async function projectSdkJournal(
       const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
       if (prior) {
         lastMessageId = prior.id;
-        prior.text = prior.text ? `${prior.text}\n\n${data.content}` : data.content;
+        prior.text = joinCopilotAssistantText(prior.text, data.content);
         if (thought) {
           prior.reasoning = [prior.reasoning, thought].filter(Boolean).join("\n");
         }

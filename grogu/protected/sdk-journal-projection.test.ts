@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  createCopilotAssistantStream,
+  joinCopilotAssistantText,
+} from "../member-runtime/copilot-assistant-text.mjs";
+import {
   createSdkJournalProjectionCache,
   projectSdkJournal,
   sdkJournalTailBoundary,
@@ -12,6 +16,53 @@ const project = (events: unknown[]) =>
     chatId,
     events.map((event) => ({ event })),
   );
+
+test("continues an interrupted sentence without splitting normal answer paragraphs", async () => {
+  const chunks = [
+    ["a", "I can't submit anything on"],
+    ["a", "\n\n"],
+    ["b", "."],
+    ["b", "..your"],
+    ["b", " behalf."],
+    ["c", "A separate explanation."],
+  ] as const;
+  const stream = createCopilotAssistantStream();
+  const streamed = chunks.map(([id, chunk]) => stream.push(id, chunk)).join("") + stream.finish();
+  const result = await project([
+    {
+      type: "user.message",
+      id: "user",
+      data: { messageId: "u", clientTurnId: "r", content: "Help?" },
+    },
+    ...[
+      ["a", chunks[0][1] + chunks[1][1]],
+      ["b", chunks[2][1] + chunks[3][1] + chunks[4][1]],
+      ["c", chunks[5][1]],
+    ].map(([id, content]) => ({
+      type: "assistant.message",
+      id,
+      data: { originatingMessageId: "u", content },
+    })),
+  ]);
+  assert.equal(result.messages.length, 2);
+  assert.equal(
+    result.messages[1]?.text,
+    "I can't submit anything on your behalf.\n\nA separate explanation.",
+  );
+  assert.equal(streamed, result.messages[1]?.text);
+  const longPrefix = `...${" ".repeat(32)}`;
+  const expected = `A sentence on\n\n${longPrefix}your behalf.`;
+  assert.equal(joinCopilotAssistantText("A sentence on", longPrefix + "your behalf."), expected);
+  for (const pieces of [[longPrefix, "your behalf."], [longPrefix + "your behalf."]]) {
+    const fragmented = createCopilotAssistantStream();
+    assert.equal(
+      fragmented.push("a", "A sentence on") +
+        pieces.map((part) => fragmented.push("b", part)).join("") +
+        fragmented.finish(),
+      expected,
+    );
+  }
+});
 
 test("the first SDK checkpoint keeps the saved input without a failed reply", async () => {
   const limit = {

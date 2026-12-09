@@ -162,14 +162,14 @@ spares do not load a transcript. The spare checks the model catalog but does
 not wait for MCP discovery or tool initialization. Send binds the tools
 authorized for the current turn.
 
-After member admission, `/me` can prepare an empty spare in the background
-using the member's saved chat model. Opening a saved chat can use that slot to
-prepare its committed journal instead, including when an unused background
-spare already occupies the slot. These reads do not guess a model, use a
-delegated account, or wait for the spare. An explicit composer hint or a Send
-waiting for its spare takes precedence. Both Send routes can claim a
-compatible spare even if the client did not advertise `chat-warm-v1`. If no
-compatible spare is ready, the cold path still works.
+After member admission, `/me` or opening an eligible chat can start an unbound
+spare for the member's own Copilot account, even without a saved chat model.
+The spare prepares the account without choosing a model for Send. A saved
+Sparky default still primes Sparky. A saved Copilot default can use the slot to
+prepare a chat's committed journal. These reads do not use a delegated account
+or wait for the spare. An explicit composer hint or a Send waiting for its
+spare takes precedence. Both Send routes can claim a compatible spare without
+`chat-warm-v1`. If no compatible spare is ready, the cold path still works.
 
 For the member's own Copilot account, claiming a fresh or reopened journal
 starts refilling the unbound slot without waiting for the current turn to

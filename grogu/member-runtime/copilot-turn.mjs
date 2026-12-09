@@ -941,7 +941,7 @@ export async function createNativeCopilotSession({
         void stop().catch(() => undefined);
       });
       try {
-        const started = performance.now();
+        let started = performance.now();
         preparationPhase = "model-catalog";
         const { list } = await session.rpc.model.list();
         const modelCatalogMs = Math.round(performance.now() - started);
@@ -949,6 +949,20 @@ export async function createNativeCopilotSession({
         sessionSignal.throwIfAborted();
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
+        }
+        if (allowCopilotInference && !historyOnly) {
+          // SDK 2.0.4 prepares its MCP host even with GitHub disabled. Do that and
+          // build the catalog here, before the first message waits for both.
+          preparationPhase = "github-catalog";
+          started = performance.now();
+          await session.rpc.mcp.list();
+          preparationTiming.githubMcpMs = Math.round(performance.now() - started);
+          sessionSignal.throwIfAborted();
+          preparationPhase = "github-tools";
+          started = performance.now();
+          await session.rpc.tools.initializeAndValidate();
+          preparationTiming.githubToolsMs = Math.round(performance.now() - started);
+          sessionSignal.throwIfAborted();
         }
       } finally {
         cancelPreparation[Symbol.dispose]();

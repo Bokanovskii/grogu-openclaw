@@ -2216,7 +2216,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("an exact warm journal is ready after model validation without starting MCP or inference", async (t) => {
+test("an exact warm journal prepares the SDK catalog before Send without starting connectors or inference", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -2234,15 +2234,25 @@ test("an exact warm journal is ready after model validation without starting MCP
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {
         catalog.resolve({ list: [{ id: opening.model }] });
       });
-      const list = subtest.mock.fn(async () => assert.fail("Do not wait for MCP discovery."));
-      const initializeAndValidate = subtest.mock.fn(async () =>
-        assert.fail("Do not initialize tools before Send."),
-      );
+      const list = subtest.mock.fn(async () => {
+        assert.equal(mode, "ready");
+        clock += 20;
+      });
+      const initializeAndValidate = subtest.mock.fn(async () => {
+        assert.equal(list.mock.callCount(), 1);
+        clock += 30;
+      });
+      const sendAndWait = subtest.mock.fn(async () => {
+        assert.equal(initializeAndValidate.mock.callCount(), 1);
+        return { data: { content: "Synthetic warm reply." } };
+      });
       subtest.mock.method(CopilotClient.prototype, "createSession", async () =>
         assert.fail("Do not replace the restored journal with a new session."),
       );
       const resume = subtest.mock.method(CopilotClient.prototype, "resumeSession", async () => ({
         disconnect: async () => {},
+        setTools: async () => {},
+        on: () => () => {},
         rpc: {
           model: {
             list() {
@@ -2250,11 +2260,15 @@ test("an exact warm journal is ready after model validation without starting MCP
               started.resolve();
               return catalog.promise;
             },
+            switchTo: async () => ({ modelId: opening.model }),
           },
-          mcp: { list },
+          mcp: {
+            list,
+            startServer: () => assert.fail("Do not start optional connectors before use."),
+          },
           tools: { initializeAndValidate },
         },
-        sendAndWait: () => assert.fail("SDK preparation must not send a model request."),
+        sendAndWait,
       }));
       const directory = await mkdtemp(join(tmpdir(), "native-warm-journal-"));
       subtest.after(() => rm(directory, { recursive: true, force: true }));
@@ -2304,24 +2318,37 @@ test("an exact warm journal is ready after model validation without starting MCP
         clock += 70;
         catalog.resolve({ list: [{ id: opening.model }] });
         const result = await observed;
-        assert.equal(
-          list.mock.callCount(),
-          0,
-          "Journal readiness must not wait for MCP discovery.",
-        );
-        send({ type: "close" });
-        await worker;
-        assert.ifError(result.error);
-        assert.equal(result.frame.prepareSdk, true);
-        assert.equal(result.frame.openTiming?.modelCatalogMs, 70);
-        assert.equal(result.frame.openTiming?.guestOpenMs, 70);
+        try {
+          assert.ifError(result.error);
+          assert.equal(result.frame.prepareSdk, true);
+          assert.equal(list.mock.callCount(), 1);
+          assert.equal(initializeAndValidate.mock.callCount(), 1);
+          assert.equal(sendAndWait.mock.callCount(), 0);
+          assert.equal(result.frame.openTiming?.modelCatalogMs, 70);
+          assert.equal(result.frame.openTiming?.githubMcpMs, 20);
+          assert.equal(result.frame.openTiming?.githubToolsMs, 30);
+          send({
+            type: "turn",
+            turnId: "first",
+            model: opening.model,
+            prompt: "Continue.",
+            tools: [],
+          });
+          const reply = await receive();
+          assert.equal(reply.type, "complete");
+          assert.equal(reply.text, "Synthetic warm reply.");
+        } finally {
+          send({ type: "close" });
+          await worker;
+        }
       }
       assert.equal(resume.mock.callCount(), 1);
       assert.equal(resume.mock.calls[0].arguments[0], opening.sessionId);
       assert.equal(resume.mock.calls[0].arguments[1].configDirectory, directory);
       assert.deepEqual(resume.mock.calls[0].arguments[1].mcp?.disabledServers, ["github"]);
-      assert.equal(list.mock.callCount(), 0);
-      assert.equal(initializeAndValidate.mock.callCount(), 0);
+      assert.equal(list.mock.callCount(), mode === "ready" ? 1 : 0);
+      assert.equal(initializeAndValidate.mock.callCount(), mode === "ready" ? 1 : 0);
+      assert.equal(sendAndWait.mock.callCount(), mode === "ready" ? 1 : 0);
     });
   }
 });

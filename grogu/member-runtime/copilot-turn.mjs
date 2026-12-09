@@ -231,7 +231,7 @@ const nativeSystemMessage = {
       action: "replace",
       content: [
         "Use tool search for tools not already in context.",
-        `Available plugin skills: ${pluginCatalog}. Call load_plugin with the matching plugin name and skill ID before answering. Do not claim current availability without a live result.`,
+        `Available plugin skills: ${pluginCatalog}. Load the matching skill before answering or searching the web. Match the member's goal and preceding turns, not whether they named a plugin or connector. Do not claim current availability without a live result.`,
         "A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
         "If web_fetch returns an empty JavaScript shell or no readable page content, it has not read the rendered page. Unless access was denied, use Playwright to open the same URL in this turn and inspect its rendered content before answering. Search snippets alone do not verify that page's details.",
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
@@ -1346,7 +1346,7 @@ export async function createNativeCopilotSession({
         const activatedHostTools = new Set();
         const loadPlugin = {
           name: "load_plugin",
-          description: `Load a plugin skill and its available tools. Call again for a loaded skill's guidance. ${pluginCatalog}`,
+          description: `Load the skill matching the current request and preceding turns, even if the member did not name a connector. Call again for a loaded skill's guidance. ${pluginCatalog}`,
           defer: "never",
           parameters: {
             type: "object",

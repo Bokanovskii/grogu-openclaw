@@ -1,6 +1,6 @@
 ---
 name: Award flights
-description: Find Seats.aero award flights, miles, points transfers, deals, and upgrades.
+description: Load for flight recommendations or availability, including unqualified flight requests and follow-up origins or dates, plus award fares, miles, points, deals, and upgrades. The member need not name Seats.aero.
 connectors: [seats-aero]
 ---
 

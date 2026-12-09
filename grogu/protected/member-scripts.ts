@@ -172,7 +172,8 @@ type HotLease = {
   prime?: true;
   journalGeneration?: string;
   accountCurrent(): boolean;
-  refill(prime?: true): void;
+  refill(): void;
+  refillEmpty(): void;
   retire(): void;
   disarm(): void;
   session?: NativeSession;
@@ -1653,7 +1654,7 @@ export function createProtectedScriptBroker(options: {
         noteMiss("host-busy");
         return;
       }
-      const refill = (queuedPrime?: true) =>
+      const refill = (queuedPrime?: true, queuedJournal = journal) =>
         broker.requestHot(
           invocation,
           binding,
@@ -1661,7 +1662,7 @@ export function createProtectedScriptBroker(options: {
           github,
           traceSdk,
           sparky,
-          journal,
+          queuedJournal,
           queuedPrime,
           startupBinding,
         );
@@ -1734,7 +1735,8 @@ export function createProtectedScriptBroker(options: {
             throw error;
           }
         },
-        refill: (priority = lease.prime) => refill(priority),
+        refill: () => refill(lease.prime),
+        refillEmpty: () => refill(true, journal && { generation: null }),
         disarm: () => clearTimeout(timer),
         retire() {
           lease.disarm();
@@ -1900,6 +1902,12 @@ export function createProtectedScriptBroker(options: {
       hotLeases.delete(target);
       lease.disarm();
       const session = lease.session;
+      const refillEmptyIfIdle = () => {
+        if (!hotLeases.has(target) && !deferredHot.get(target)) {
+          lease.refillEmpty();
+        }
+      };
+      let refillAtClose = false;
       return {
         outcome: "ready",
         session: {
@@ -1910,11 +1918,18 @@ export function createProtectedScriptBroker(options: {
               if (claimed) {
                 drainDeferredHot();
               }
-              if (!hotLeases.has(target) && !deferredHot.get(target)) {
-                lease.refill(true);
-              }
+              refillEmptyIfIdle();
+            } else {
+              refillAtClose = claimed;
             }
             return claimed;
+          },
+          async close() {
+            await session.close();
+            if (refillAtClose) {
+              refillAtClose = false;
+              refillEmptyIfIdle();
+            }
           },
         },
       };

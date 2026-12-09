@@ -711,7 +711,7 @@ function observeTools(
       const nativeFetch =
         data.toolName === "web_fetch" && !data.mcpServerName && !data.mcpConfigServerName;
       const server = data.mcpConfigServerName ?? data.mcpServerName;
-      const webSearch = name === "web_search" && (!server || server === "github");
+      const webSearch = name === "web_search" && (!server || server === "github-mcp-server");
       calls.set(callId, {
         name,
         started: performance.now(),

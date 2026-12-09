@@ -36,6 +36,8 @@ const nativeBrowserTools = [
   "wait_for",
 ];
 const nativeImageTool = "image_generation";
+const nativeGithubServer = "github-mcp-server";
+const nativeGithubSearchToolset = "web_search";
 const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
 const nativeFetchNotFound = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 404\b/u;
 const nativeFetchJavaScriptOnly =
@@ -85,6 +87,8 @@ const nativeAssistantToolFilter = [
     "web_fetch",
   ].map((name) => `builtin:${name}`),
   "custom:*",
+  // The SDK's built-in GitHub MCP web_search. The SDK loads it up front, outside tool search.
+  "web_search",
   ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
 ];
 const travelDirectory = new URL("./travel/", import.meta.url);
@@ -832,7 +836,7 @@ export async function createNativeCopilotSession({
             configDirectory: retainedState.directory,
           }),
           github: {
-            ...(allowCopilotInference && { token }),
+            ...(github && { token, mcp: { additionalToolsets: [nativeGithubSearchToolset] } }),
             capi: allowCopilotInference
               ? { enabled: true, enableWebSocketResponses: false }
               : { enabled: false },
@@ -939,11 +943,9 @@ export async function createNativeCopilotSession({
                 : { kind: "approve-once" },
           },
         };
-    const sessionConfig = {
-      ...config,
-      // The native SDK lists the built-in integration as github-mcp-server.
-      mcp: { disabledServers: ["github", "github-mcp-server"] },
-    };
+    const sessionConfig = historyOnly
+      ? { ...config, mcp: { disabledServers: [nativeGithubServer] } }
+      : config;
     const sessionStarted = performance.now();
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {
@@ -1001,7 +1003,7 @@ export async function createNativeCopilotSession({
         };
         const [modelCatalogMs, toolTimings] = await Promise.all([
           modelCatalog,
-          allowCopilotInference && !historyOnly ? prepareTools() : undefined,
+          github && !historyOnly ? prepareTools() : undefined,
         ]);
         preparationTiming = { modelCatalogMs, ...toolTimings };
       } finally {

@@ -316,7 +316,7 @@ export function createNativeProtectedTurns(options: {
               withPluginRuntimeGenerationScope(runtime.snapshot, () =>
                 withHostSessionAccess(turn.sessionAccess, async () => {
                   const names = executionTools.filter(
-                    (name) => !["exec", "bash", "web_fetch"].includes(name),
+                    (name) => !["exec", "bash", "web_search", "web_fetch"].includes(name),
                   );
                   const codingToolOptions = {
                     config,

@@ -1116,6 +1116,7 @@ test("a confined Copilot history editor completes compaction without a Sparky re
     assert.equal(config.github.token, github.token);
     assert.equal(config.github.capi.enabled, true);
     assert.equal(config.github.mcp, undefined);
+    assert.deepEqual(config.mcp.disabledServers, ["github-mcp-server"]);
     assert.deepEqual(config.tools.availableTools, []);
     return { rpc: { history: { compact } }, async disconnect() {} };
   });
@@ -2441,10 +2442,7 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
       assert.equal(resume.mock.callCount(), 1);
       assert.equal(resume.mock.calls[0].arguments[0], opening.sessionId);
       assert.equal(resume.mock.calls[0].arguments[1].configDirectory, directory);
-      assert.deepEqual(resume.mock.calls[0].arguments[1].mcp?.disabledServers, [
-        "github",
-        "github-mcp-server",
-      ]);
+      assert.equal(resume.mock.calls[0].arguments[1].mcp, undefined);
       assert.equal(list.mock.callCount(), 1);
     });
   }
@@ -2587,7 +2585,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         const config = resume
           ? reopen.mock.calls[0].arguments[1]
           : create.mock.calls[0].arguments[0];
-        assert.deepEqual(config.mcp.disabledServers, ["github", "github-mcp-server"]);
+        assert.equal(config.mcp, undefined);
 
         const sentAt = clock;
         send({
@@ -2671,7 +2669,7 @@ test("an account-prepared worker opens exactly one journal with the prepared acc
           async (id, config) => {
             assert.equal(id, opening.sessionId);
             assert.equal(config.configDirectory, directory);
-            assert.deepEqual(config.mcp.disabledServers, ["github", "github-mcp-server"]);
+            assert.equal(config.mcp, undefined);
             return {
               disconnect: async () => {},
               rpc: {
@@ -2840,10 +2838,13 @@ async function checkNativeToolCatalog(t, provider) {
   });
   assert.equal((await receiveWhileRunning()).type, "ready");
   const config = createSession.mock.calls[0].arguments[0];
-  assert.equal(config.github.mcp, undefined);
-  assert.deepEqual(config.mcp.disabledServers, ["github", "github-mcp-server"]);
+  // web_search is the SDK's built-in GitHub MCP tool, for Copilot and Sparky sessions alike.
+  assert.equal(config.github.token, "github_pat_synthetic_not_a_token");
+  assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
+  assert.equal(config.mcp, undefined);
+  assert.ok(config.tools.availableTools.includes("web_search"));
   assert.deepEqual(
-    config.tools.availableTools.filter((name) => name.startsWith("mcp:github-")),
+    config.tools.availableTools.filter((name) => name.startsWith("mcp:github")),
     [],
   );
   assert.ok(!config.tools.availableTools.includes("mcp:*"));
@@ -2916,7 +2917,7 @@ async function checkNativeToolCatalog(t, provider) {
 }
 
 for (const provider of ["github-copilot", "sparky"]) {
-  test(`native ${provider} turns register the host catalog without GitHub MCP`, (t) =>
+  test(`native ${provider} turns register the host catalog with GitHub MCP web_search`, (t) =>
     checkNativeToolCatalog(t, provider));
 }
 
@@ -3600,6 +3601,27 @@ test("native web and Playwright activity crosses the socket without host wrapper
           toolTelemetry: { metrics: { httpStatusCode: 404 } },
         },
       });
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "github-search",
+          toolName: "web_search",
+          mcpServerName: "github-mcp-server",
+          mcpToolName: "web_search",
+          arguments: { query: "synthetic public query" },
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "github-search",
+          success: true,
+          result: {
+            content: "Synthetic search results.",
+            citableSources: [{ url: "https://example.test/github-search?tracking=private" }],
+          },
+        },
+      });
       for (const field of ["fixtureInput", "undeclaredField"]) {
         emit({
           type: "tool.execution_start",
@@ -3778,10 +3800,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   }
   assert.ok(openTiming.guestOpenMs >= openTiming.runtimeWaitMs);
   assert.ok(openTiming.guestOpenMs >= openTiming.sessionMs);
-  assert.deepEqual(createSession.mock.calls[0].arguments[0].mcp.disabledServers, [
-    "github",
-    "github-mcp-server",
-  ]);
+  assert.equal(createSession.mock.calls[0].arguments[0].mcp, undefined);
   const turnId = "web-turn";
   send({
     type: "turn",
@@ -3868,6 +3887,12 @@ test("native web and Playwright activity crosses the socket without host wrapper
     httpStatus: 404,
     toolFailure: { errorClass: "other", reason: "http_error" },
   });
+  const githubSearch = { type: "activity", turnId, callId: "github-search", name: "web_search" };
+  assert.deepEqual((await receiveActivity("running")).event, {
+    ...githubSearch,
+    status: "running",
+  });
+  assert.deepEqual((await receiveActivity("done")).event, { ...githubSearch, status: "done" });
   for (const field of ["fixtureInput", "undeclaredField"]) {
     const rejected = {
       type: "activity",
@@ -3978,6 +4003,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     missingPages: ["https://example.test/discontinued"],
     sources: [
       "https://example.test/verified",
+      "https://example.test/github-search",
       "https://example.test/research",
       "https://example.test/openai",
       "https://example.test/anthropic",
@@ -4160,7 +4186,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
         parameters: { type: "object", additionalProperties: false },
       },
       {
-        name: "web_search",
+        name: "public_lookup",
         description: "Search public web pages.",
         parameters: {
           type: "object",
@@ -4277,20 +4303,22 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     assert.ok(!sentAfterRead.includes(marker), "A file read injected workspace instructions.");
   }
   callTool(afterFileRead.requestId, "host-search", search.function.name, {
-    query: "web_search",
+    query: "public_lookup",
     limit: 1,
   })();
   const hostTool = await readRequest();
-  const webSearch = hostTool.body.tools.find(({ function: tool }) => tool.name === "web_search");
-  assert.ok(webSearch, "SDK tool search must load the turn-bound web search tool.");
+  const publicLookup = hostTool.body.tools.find(
+    ({ function: tool }) => tool.name === "public_lookup",
+  );
+  assert.ok(publicLookup, "SDK tool search must load the turn-bound public lookup tool.");
   const query = "synthetic public result";
-  callTool(hostTool.requestId, "public-search", webSearch.function.name, { query })();
+  callTool(hostTool.requestId, "public-search", publicLookup.function.name, { query })();
   let searchCall = await receive();
   while (searchCall.type === "activity" || searchCall.type === "usage") {
     searchCall = await receive();
   }
   assert.equal(searchCall.type, "tool");
-  assert.equal(searchCall.name, "web_search");
+  assert.equal(searchCall.name, "public_lookup");
   assert.deepEqual(searchCall.arguments, { query });
   const searchResult = "https://example.com/synthetic-public-result";
   send({ type: "toolResult", turnId, callId: searchCall.callId, text: searchResult });
@@ -4460,14 +4488,14 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       const firstResponse = response.sdkToolExposure.find(
         ({ phase }) => phase === "first-response",
       );
-      assert.deepEqual(firstResponse?.activatedTools, ["web_search"]);
+      assert.deepEqual(firstResponse?.activatedTools, ["public_lookup"]);
       const profile = firstResponse?.promptProfile;
       assert.ok(profile?.systemTokens > 0);
       assert.equal(profile.customInstructionTokens, 0);
       const grep = profile.tools.find(({ name }) => name === "grep");
       assert.ok(grep?.schemaBytes > 0 && grep.tokens > 0);
       assert.ok(
-        observed("tool-search")?.some(({ name }) => name === "web_search"),
+        observed("tool-search")?.some(({ name }) => name === "public_lookup"),
         "The SDK must report the tool-search catalog after activation.",
       );
       assert.ok(

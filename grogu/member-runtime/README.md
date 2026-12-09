@@ -57,10 +57,12 @@ The guest caps unmeasured admission at two workspaces and does not offer warm
 admission. Measure the rebuilt image on a disposable worker before qualifying
 it for warm admission. A receipt for an older image cannot qualify a rebuild.
 
-On the networked native route, the SDK owns `web_fetch`. The host provides
-`web_search`. The session can also search public pages through its guest browser.
-Before a GitHub-backed spare reports ready, it initializes the SDK's MCP host
-and tool catalog. SDK 2.0.4 does this work even with the GitHub server disabled.
+On the networked native route, the SDK owns `web_fetch` and `web_search`.
+`web_search` comes from the SDK's built-in GitHub MCP server
+(`github-mcp-server`), limited to its `web_search` toolset. The SDK loads it up
+front, outside tool search. The session can also search public pages through its
+guest browser. Before a GitHub-backed spare reports ready, it initializes the
+SDK's MCP host and tool catalog, which takes about 1.5 seconds.
 Moving it out of preparation added about two seconds to the first Send in
 live fresh chats, even when a warm worker was available.
 This preparation does not send a model request or attach optional connectors.
@@ -140,10 +142,9 @@ Playwright if the requested information is missing.
 The worker connects to the native socket before loading or starting the SDK.
 The relay still authenticates the exact container process at that socket.
 It creates the model session only after the host sends the bound open frame.
-The relay disables the SDK's built-in GitHub MCP integration before process
-startup. The shared session builder also disables both `github` and the SDK's
-`github-mcp-server` name on create and resume. These settings do not disable
-Copilot inference or host `web_search`.
+The shared session builder enables the SDK's GitHub MCP server with only the
+`web_search` toolset for every session that has a GitHub account, including
+Sparky sessions. History-only editors disable `github-mcp-server`.
 Scheduler-owned open requests can set `prepareSdk: true` to resolve the
 bound GitHub Copilot model from the session's account catalog. The worker
 checks the model and prepares the GitHub-backed tool catalog in parallel, then
@@ -462,9 +463,9 @@ draft pending those gates.
 
 # Native assistant tools
 
-Alcove uses the host's `web_search` tool with DuckDuckGo. The host does not share
-cached results across members. Native sessions disable the SDK's GitHub MCP
-server and keep the admitted Copilot credential for inference.
+Alcove's `web_search` is the SDK's GitHub MCP `web_search` tool, authenticated
+with the session's GitHub account. The host does not register its own
+`web_search`. Native sessions keep the admitted Copilot credential for inference.
 The session filter keeps SDK shell and file tools, host-approved tools, and
 the pinned Playwright catalog. The legacy disposable worker accepts only
 host-defined tools.

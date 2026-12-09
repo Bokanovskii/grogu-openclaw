@@ -133,9 +133,8 @@ it does not grant authorization.
 ### Protected automation conversations
 
 The `/protected` entry point exports the additive automation conversation schemas.
-Clients send `X-Alcove-Capabilities: automation-conversations-v1` and read
-`capabilities.conversations` from `/me` before using a feature. A schema export
-does not mean that the installed server supports its route. A false or absent
+Clients read `capabilities.conversations` from `/me` before using a feature. A
+schema export does not mean that the installed server supports its route. A false or absent
 capability keeps that feature unavailable.
 
 The server chooses Main and linked chat identities. Reply requests name a saved

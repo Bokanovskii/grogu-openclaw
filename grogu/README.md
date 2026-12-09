@@ -246,13 +246,10 @@ results. Detailed telemetry and reports count toward existing storage limits.
 The automation projection stores at most six count rows per active member per
 UTC day, with no row per run. It uses no external service.
 
-The feedback client opts in with `X-Alcove-Capabilities: feedback-v1`; `/me`
-adds feedback and owner-only telemetry capabilities only for that opt-in.
-Existing clients retain their original `/me` shape. Clients also sending
-`owner-usage-v2` receive the new report retention fields; configured owners
-receive `ownerUsageV2` and can request `days=all`. The All view uses UTC
-month or year buckets. Follow-up turn pages contain only detail rows and the
-next cursor. Clients that also send `owner-usage-coverage-v1` receive automation
+`/me` reports feedback capabilities, report retention fields, and owner-only
+telemetry capabilities. Configured owners receive `ownerUsageV2` and can request
+`days=all`. The All view uses UTC month or year buckets. Follow-up turn pages
+contain only detail rows and the next cursor. Owner usage includes automation
 counts in the People list and `providerRequests.sinceAt`. The date is the earliest retained timestamp for
 a turn with a recorded model request, independent of filters. It can be null.
 Earlier records can be missing. For large selections, the response includes the measurement
@@ -269,8 +266,8 @@ database and applying their 90-day pruning rule. The startup worker updates
 the version markers without rewriting retained records. Only roll back to
 a compatible build that keeps these records.
 
-Full-chat reports additionally require `report-chat-v1` in that capability
-header and explicit `includeChat:true` alongside `includeEvidence:true`.
+Full-chat reports additionally require explicit `includeChat:true` alongside
+`includeEvidence:true`.
 `GET /admin/reports/<id>/chat?cursor=<opaque>` returns up to 128 items per page;
 continue with `nextCursor` until it is `null`. The existing report-detail shape
 does not change. `capturedAt` identifies server capture time; an encrypted

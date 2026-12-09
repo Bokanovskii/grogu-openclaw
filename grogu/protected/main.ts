@@ -16,6 +16,7 @@ import {
   getStorageAlertAction,
   getTurnToolEvidenceRunId,
   ownerCopilotQualificationAction,
+  ownerGmailDelegationAction,
   seatsAeroLoginAction,
 } from "./deployment-control.js";
 import { readSettingsJson } from "./deployment-settings.js";
@@ -691,6 +692,8 @@ async function startProtectedRuntimeWithEntries({
         } finally {
           seatsAeroLoginActive = false;
         }
+      } else if (action === ownerGmailDelegationAction) {
+        result = ownerGmail ? await ownerGmail.delegateAccess(signal) : { status: "unavailable" };
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
         result = await app.drainUserRequests();

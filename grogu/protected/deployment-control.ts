@@ -32,6 +32,7 @@ import type { OnProtectedResponseSettled } from "./server.js";
 const acceptanceAction = "member-worker-acceptance";
 export const ownerCopilotQualificationAction = "qualify-owner-copilot";
 export const seatsAeroLoginAction = "seats-aero-login";
+export const ownerGmailDelegationAction = "owner-gmail-delegation";
 const turnToolEvidencePrefix = "turn-tool-evidence/";
 
 export function getTurnToolEvidenceRunId(action: string): string | undefined {
@@ -104,6 +105,7 @@ const actionsByTarget = {
     acceptanceAction,
     ownerCopilotQualificationAction,
     seatsAeroLoginAction,
+    ownerGmailDelegationAction,
     ...Object.keys(storageAlertActions),
   ],
   entry: ["begin", "ready", "status", "probe"],

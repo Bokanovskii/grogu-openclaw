@@ -240,7 +240,7 @@ async function serverAccountFixture(
     if (!headers.has("x-alcove-capabilities")) {
       headers.set(
         "x-alcove-capabilities",
-        "first-turn-v1, model-accounts-server-v1, model-context-v1, model-defaults-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automations-context-v1, automation-conversations-v1",
+        "first-turn-v1, model-accounts-server-v1, model-context-v1, model-defaults-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automation-conversations-v1",
       );
     }
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));

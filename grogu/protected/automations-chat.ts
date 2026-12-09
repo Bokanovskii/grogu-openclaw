@@ -167,11 +167,12 @@ export function createProtectedAutomationsChatBindings(input: {
         const validation = validateProtectedAutomationDraft(
           {
             ...draft,
-            contextAccess: draft.contextAccess ?? "member",
             model: { provider, id, ...(accountGrantId && { accountGrantId }) },
             ...(thinking && { thinking }),
           },
           catalog,
+          undefined,
+          { newDefinition: true },
         );
         if (!validation.valid) {
           return invalidProposal(validation.errors);

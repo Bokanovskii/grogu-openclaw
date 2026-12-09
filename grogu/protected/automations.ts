@@ -113,6 +113,7 @@ function isProtectedAutomationDraft(value: unknown): value is ProtectedAutomatio
 
 /** Automations always run as Grogu; legacy records keep their stored agent ID but run as Grogu. */
 export const protectedAutomationAgentId = "grogu";
+export const defaultNewAutomationContextAccess = "member";
 
 /** The automation catalog offers only the agent that automations run as. */
 export function protectedAutomationAgents<T extends { id: string }>(agents: readonly T[]): T[] {
@@ -160,6 +161,7 @@ export function createProtectedAutomationCatalog(input: {
     capabilities: {
       automations: {
         ...capabilities(input.persistenceAvailable ?? true),
+        contextAccess: true,
         ...(input.personalModelsAvailable ? { models: true } : {}),
       },
     },
@@ -185,7 +187,7 @@ export function validateProtectedAutomationDraft(
   retainedAgent?: Pick<ProtectedAgentCatalogDto["agents"][number], "id">,
   options?: {
     intraday?: boolean;
-    defaultContextAccess?: "isolated" | "member";
+    newDefinition?: true;
     retained?: { primaryModel: boolean; fallbackModel: boolean; schedule: boolean };
   },
 ): ProtectedAutomationDraftValidation {
@@ -258,10 +260,7 @@ export function validateProtectedAutomationDraft(
         catalogModel.accountGrantId === draft.model.accountGrantId,
     );
   if (draft) {
-    if (
-      (draft.contextAccess ?? options?.defaultContextAccess) === "isolated" &&
-      draft.researchTopicIds?.length
-    ) {
+    if (draft.contextAccess === "isolated" && draft.researchTopicIds?.length) {
       errors.push(
         error(
           "researchTopicIds",
@@ -371,6 +370,9 @@ export function validateProtectedAutomationDraft(
   const resolvedDraft = draft
     ? {
         ...draft,
+        ...(options?.newDefinition && {
+          contextAccess: draft.contextAccess ?? defaultNewAutomationContextAccess,
+        }),
         schedule: schedule && "schedule" in schedule ? schedule.schedule : draft.schedule,
         thinking:
           draft.thinking ??

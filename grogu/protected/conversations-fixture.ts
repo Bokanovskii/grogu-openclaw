@@ -33,7 +33,6 @@ const capabilities = [
   "sharing-v1",
   "automations-chat-v1",
   "side-chats-v1",
-  "automations-context-v1",
   "automations-public-v1",
   "automation-results-v1",
   "automation-runs-v1",

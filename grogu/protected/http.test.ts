@@ -1127,7 +1127,7 @@ void test(
         t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: scheduleNow });
         await app.startAutomations(() => {});
         const capabilities =
-          "automation-runs-v1, automation-results-v1, automations-context-v1, automation-delete-run-chats-v1";
+          "automation-runs-v1, automation-results-v1, automation-delete-run-chats-v1";
         const automationCall = (route: string, init?: RequestInit) =>
           call(route, {
             ...init,
@@ -1188,7 +1188,7 @@ void test(
         assert.equal(isolatedAutomation.contextAccess, "isolated");
         const legacyView = await call(`/automations/${isolatedId}`);
         assert.equal(legacyView.status, 200);
-        assert.equal("contextAccess" in (await legacyView.json()).automation, false);
+        assert.equal((await legacyView.json()).automation.contextAccess, "isolated");
         const readRunHistoryForWake = (automationId: string, profileId: string) =>
           listProtectedAutomationLifecycleRuns(stateDir, automationId, {
             profileId,
@@ -2208,7 +2208,7 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
   registerCleanup(async () => {
     await closeProtectedServer(server, app, stateDir);
   });
-  const capabilities = "automation-runs-v1,automation-results-v1,automations-context-v1";
+  const capabilities = "automation-runs-v1,automation-results-v1";
   const call = (route: string, init?: RequestInit) =>
     fetch(`${url}/api/protected/v1${route}`, {
       ...init,
@@ -4030,8 +4030,7 @@ async function exerciseMemberMemoryBoundary(
       await app.startAutomations(() => {});
       const headers = {
         "x-grogu-profile": alice.id,
-        "x-alcove-capabilities":
-          "automations-context-v1, automation-runs-v1, automation-results-v1",
+        "x-alcove-capabilities": "automation-runs-v1, automation-results-v1",
       };
       const automationCall = (route: string, init?: RequestInit) =>
         call("alice", route, { ...init, headers: mergeRequestHeaders(headers, init?.headers) });

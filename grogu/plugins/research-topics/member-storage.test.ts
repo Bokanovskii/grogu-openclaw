@@ -349,6 +349,113 @@ describe("encrypted MEMBER research owner", () => {
     });
   });
 
+  it("always closes Grogu-started goals on inactivity and within 30 days unless they have a deadline", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "started-topic-end.sqlite"));
+    const day = 24 * 60 * 60 * 1000;
+    const source = { kind: "automation", automationId: "pc", runId: "run" } as const;
+    const write = (request: unknown, at: number, observationSource?: typeof source) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request: parseRequest(request), now: at, observationSource },
+          }),
+        () => {},
+        true,
+        admit,
+      );
+    const add = (id: string, fields: object, observationSource?: typeof source) =>
+      write(
+        { action: "add", id, title: "Watch news story", origin: "automation", ...fields },
+        now,
+        observationSource,
+      );
+    const check = (
+      id: string,
+      operationId: string,
+      at: number,
+      newInformation = false,
+      expectedRevision = 1,
+    ) =>
+      write(
+        {
+          action: "record_check",
+          id,
+          expectedRevision,
+          operationId,
+          observation: newInformation ? "A new report appeared." : "No change.",
+          ...(newInformation && { newInformation }),
+        },
+        at,
+      );
+    const rule = "Keep open while material facts emerge.";
+    await expect(add("news", { completionRule: rule }, source)).resolves.toMatchObject({
+      completionRule: `${rule} Close after 14 days without new information.`,
+      expiresAtMs: now + 14 * day,
+    });
+    await expect(check("news", "a", now + 13 * day, true)).resolves.toMatchObject({
+      expiresAtMs: now + 27 * day,
+    });
+    await expect(check("news", "b", now + 20 * day, true)).resolves.toMatchObject({
+      expiresAtMs: now + 30 * day,
+    });
+    await expect(check("news", "c", now + 30 * day)).resolves.toMatchObject({
+      status: "expired",
+      completionReason: "Closed 30 days after Grogu started it.",
+    });
+
+    await expect(add("imported", { completionRule: rule })).resolves.toMatchObject({
+      expiresAtMs: null,
+    });
+    await expect(check("imported", "a", now + 15 * day)).resolves.toMatchObject({
+      status: "expired",
+      completionRule: `${rule} Close after 14 days without new information.`,
+      completionReason: "Closed after 14 days without new information.",
+    });
+
+    await expect(add("trip", { expiresAtMs: now + 60 * day }, source)).resolves.toMatchObject({
+      expiresAtMs: now + 60 * day,
+    });
+    await expect(check("trip", "a", now + 40 * day, true)).resolves.toMatchObject({
+      status: "active",
+      expiresAtMs: now + 60 * day,
+    });
+
+    const linked =
+      "Close when automation 77056fd5-b3d8-4803-85c5-dc4caac71110 completes or is deleted.";
+    await expect(add("linked", { completionRule: linked }, source)).resolves.toMatchObject({
+      completionRule: linked,
+      expiresAtMs: null,
+    });
+
+    await add("dated", {}, source);
+    await expect(
+      write(
+        {
+          action: "update",
+          id: "dated",
+          expectedRevision: 1,
+          changes: { expiresAtMs: now + 45 * day },
+        },
+        now + day,
+      ),
+    ).resolves.toMatchObject({ completionRule: null, expiresAtMs: now + 45 * day });
+    await expect(check("dated", "a", now + 40 * day, false, 2)).resolves.toMatchObject({
+      status: "active",
+    });
+
+    await expect(
+      write({ action: "reopen", id: "news", expectedRevision: 2 }, now + 31 * day),
+    ).resolves.toMatchObject({
+      status: "active",
+      completionRule: rule,
+      expiresAtMs: now + 45 * day,
+    });
+    await expect(check("news", "d", now + 32 * day, false, 3)).resolves.toMatchObject({
+      status: "active",
+    });
+  });
+
   it("retains topic-local observations stamped by chat and automation authority", async () => {
     const filename = path.join(path.dirname(databasePath), "topic-observations.sqlite");
     const writer = open(filename);

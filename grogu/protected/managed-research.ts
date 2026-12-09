@@ -52,7 +52,7 @@ export const managedResearchInstructions = [
   "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",
   "Get each selected topic and read its saved fetch steps and observations. Reuse earlier evidence and advance one useful question per topic. Do not query unrelated automation definitions.",
-  "Set or revise a topic's expiresAtMs when its usefulness has a natural deadline. Leave open-ended goals without one. Never keep a one-day favor waiting forever.",
+  "Set or revise a topic's expiresAtMs when its usefulness has a natural deadline: news and one-off events close soon after the event, and a past trip or decision closes now. Topics Grogu started close 14 days after their last new information and at most 30 days after creation. Set expiresAtMs to now when a topic is no longer relevant.",
   "For each topic checked, call record_check with its current revision, a new operationId, and the actual result, even when nothing changed or a source failed. Save the next useful step. Do not send routine checks to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
   "Use next_check to request a one-minute delay while useful ready work remains. Otherwise choose the earliest useful recheck within the supported one-to-twenty-minute range. Respect source retry timing; do not poll a topic that is waiting for the member.",
   "Use sessions_send mode=post for useful findings, with the topic's current deliveryContextId, a stable operationId, and a permitted linked reference or main.",

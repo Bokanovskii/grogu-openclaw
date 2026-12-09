@@ -25,7 +25,10 @@ void test("Research only treats enabled member watchers as covering linked topic
 });
 
 void test("managed Research starts paced and retries a deferred cadence update", async () => {
-  type Stored = Pick<ProtectedAutomationRecord, "version" | "enabled" | "schedule" | "pacing">;
+  type Stored = Pick<
+    ProtectedAutomationRecord,
+    "version" | "enabled" | "schedule" | "pacing" | "contextAccess"
+  >;
   let stored: Stored | undefined;
   let started: ProtectedAutomationStartRequest | undefined;
   let busy = true;
@@ -35,12 +38,17 @@ void test("managed Research starts paced and retries a deferred cadence update",
     readRequest: async () => undefined,
     async start(_profileId, request) {
       started = request;
-      stored = { version: "1", enabled: true, schedule: request.draft.schedule };
+      stored = {
+        version: "1",
+        enabled: true,
+        schedule: request.draft.schedule,
+        contextAccess: "isolated",
+      };
     },
-    async updateCadence(_profileId, _id, version, cadence) {
+    async updateDefinition(_profileId, _id, version, patch) {
       updates.push(version);
       if (!busy) {
-        stored = { ...stored!, ...cadence, version: String(Number(version) + 1) };
+        stored = { ...stored!, ...patch, version: String(Number(version) + 1) };
       }
     },
     defaults: async () => ({
@@ -60,9 +68,11 @@ void test("managed Research starts paced and retries a deferred cadence update",
     ],
   );
   assert.equal(first.version, "1");
+  assert.equal(started?.draft.contextAccess, "member");
   busy = false;
   const second = await owner.reconcile("profile");
   assert.deepEqual([second.version, second.enabled], ["2", true]);
+  assert.equal(stored?.contextAccess, "member");
   assert.deepEqual(await owner.reconcile("profile"), second);
   assert.deepEqual(updates, ["1", "1"]);
 });

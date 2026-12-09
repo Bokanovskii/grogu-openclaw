@@ -30,15 +30,13 @@ import {
 } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
-import { SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
+import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import {
-  memberMemoryToolNames,
-  researchToolNames,
+  buildProtectedTurnToolNames,
   memberMemoryGuidance,
   memberHistoryRecallGuidance,
   automationsChatInstructions,
   type ProtectedMemberMemoryLease,
-  turnAgentTools,
   turnAgentPrompt,
   turnCapabilityGuidance,
   withProtectedGatewayAuthority,
@@ -184,7 +182,8 @@ export function createNativeProtectedTurns(options: {
               names: [...AUTOMATIONS_CHAT_TOOL_NAMES],
             }
           : automationRunTools(turn, turn.assertCurrent);
-        const researchTopics = turn.researchTopics;
+        const researchTopics =
+          turn.automationContextAccess === "isolated" ? undefined : turn.researchTopics;
         const fileActions = turn.fileActions;
         scriptSession = openScriptSession(options.scripts, turn);
         if (options.memberMemory && turn.automationContextAccess !== "isolated") {
@@ -217,7 +216,7 @@ export function createNativeProtectedTurns(options: {
             .digest("hex"),
         };
         const attachmentBindings =
-          (!turn.automationContextAccess && !turn.researchPass) ||
+          !turn.automationContextAccess ||
           turn.availableAttachments?.some((item) => item.kind === "document")
             ? createAttachmentBindings(
                 runChatFiles,
@@ -227,15 +226,12 @@ export function createNativeProtectedTurns(options: {
             : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
         const agentSurface = turn.agent.native;
-        const executionTools = [
-          ...turnAgentTools(turn, agentSurface),
-          ...(automationTools?.names ?? []),
-          ...(researchTopics ? researchToolNames : []),
-          ...(memberMemory ? memberMemoryToolNames : []),
-          ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
-          ...attachmentTools,
-          ...(mainConnectors?.names ?? []),
-        ];
+        const executionTools = buildProtectedTurnToolNames(turn, agentSurface, {
+          automation: automationTools?.names,
+          attachments: attachmentTools,
+          memory: memberMemory !== undefined,
+          scripts: scriptSession !== undefined,
+        });
         const homeLocation = memberMemory ? await memberMemory.readHomeLocation() : undefined;
         const nativePlaceGuidance = [
           homeLocation ? `The member's saved home area is ${JSON.stringify(homeLocation)}.` : "",

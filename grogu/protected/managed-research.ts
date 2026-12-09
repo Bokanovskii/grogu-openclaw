@@ -48,7 +48,6 @@ export const managedResearchInstructions = [
   "Advance useful eligible research topics for this member.",
   "Start with research_topics due limit:3. Work in the returned order: the least-served round first, then priority. Do not check waiting topics or monitoring topics that are not due.",
   "Use Grogu's available web, browser, or script tools for fresh evidence. Public web search and fetch need no Research source registration.",
-  "Keep member-private topics and isolated topics in their separately admitted passes.",
   "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",
   "Get each selected topic and read its saved fetch steps and observations. Reuse earlier evidence and advance one useful question per topic. Do not query unrelated automation definitions.",
@@ -105,19 +104,22 @@ type ManagedAutomationInput = {
     profileId: string,
     id: string,
   ): Promise<
-    Pick<ProtectedAutomationRecord, "version" | "enabled" | "schedule" | "pacing"> | undefined
+    | Pick<
+        ProtectedAutomationRecord,
+        "version" | "enabled" | "schedule" | "pacing" | "contextAccess"
+      >
+    | undefined
   >;
   readRequest(
     profileId: string,
     requestId: string,
   ): Promise<ProtectedAutomationStartRequest | undefined>;
   start(profileId: string, request: ProtectedAutomationStartRequest): Promise<void>;
-  /** Host-only versioned patch; a busy or changed definition leaves the record for the next reconcile. */
-  updateCadence(
+  updateDefinition(
     profileId: string,
     id: string,
     version: string,
-    cadence: ManagedResearchCadence,
+    patch: { contextAccess?: "member" } & Partial<ManagedResearchCadence>,
   ): Promise<void>;
   defaults(): Promise<Pick<ProtectedAutomationDraft, "agentId" | "model" | "thinking">>;
 };
@@ -145,8 +147,20 @@ export function createManagedAutomationOwner(
         if (!automation || (!automation.enabled && automation.version === "1")) {
           automation = await admit(profileId, id, automation);
         }
-        if (definition.cadence && !hasCadence(automation, definition.cadence)) {
-          await input.updateCadence(profileId, id, automation.version, definition.cadence);
+        const cadence =
+          definition.cadence && !hasCadence(automation, definition.cadence)
+            ? definition.cadence
+            : undefined;
+        const contextAccess =
+          definition.requestId === managedResearchRequestId &&
+          automation.contextAccess === "isolated"
+            ? "member"
+            : undefined;
+        if (cadence || contextAccess) {
+          await input.updateDefinition(profileId, id, automation.version, {
+            ...cadence,
+            ...(contextAccess && { contextAccess }),
+          });
           automation = (await input.read(profileId, id)) ?? automation;
         }
         return {
@@ -219,7 +233,7 @@ export function createManagedResearchOwner(
       name: "Research",
       instructions: managedResearchInstructions,
       whenToNotify: "Useful verified findings, material uncertainty, and completed goals.",
-      contextAccess: "isolated",
+      contextAccess: "member",
       ...cadence,
     },
   });

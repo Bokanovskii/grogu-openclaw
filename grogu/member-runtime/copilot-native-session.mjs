@@ -33,6 +33,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const eagerHostTools = new Set([
   "file",
   "script_execute",
+  "temporary_file_read",
   "temporary_file_write",
   "publish_workspace_file",
   "research_topics",

@@ -485,7 +485,12 @@ export async function createSharingFixture(
           if (intent) {
             return intent;
           }
-          if (turn.researchPass && canonicalResearchRun) {
+          if (
+            turn.automationContextAccess !== undefined &&
+            turn.researchTopics &&
+            !turn.researchTopics.producer &&
+            canonicalResearchRun
+          ) {
             return await canonicalResearchRun(turn);
           }
           await publishSyntheticReply(

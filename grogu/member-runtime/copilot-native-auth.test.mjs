@@ -2154,7 +2154,14 @@ test("native Copilot preloads frequent tools and registers inbox and automation 
       return { response: { type: "assistant.message", data: { content: "Done." } } };
     },
   });
-  t.mock.method(CopilotClient.prototype, "createSession", async () => session);
+  t.mock.method(CopilotClient.prototype, "createSession", async (config) => {
+    assert.ok(
+      ["web_search", "builtin:web_fetch", "builtin:bash", "builtin:view"].every((name) =>
+        config.tools.availableTools.includes(name),
+      ),
+    );
+    return session;
+  });
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { send, receive, worker, disconnect } = await nativeSocketFixture(t);
   const model = "claude-haiku-5.5";
@@ -2170,6 +2177,9 @@ test("native Copilot preloads frequent tools and registers inbox and automation 
     "skills_read",
     "research_topics",
     "file",
+    "script_execute",
+    "temporary_file_read",
+    "temporary_file_write",
     "gmail_search_threads",
     "automations_list",
   ];
@@ -2187,6 +2197,9 @@ test("native Copilot preloads frequent tools and registers inbox and automation 
       ["skills_read", "never"],
       ["research_topics", "never"],
       ["file", "never"],
+      ["script_execute", "never"],
+      ["temporary_file_read", "never"],
+      ["temporary_file_write", "never"],
       ["gmail_search_threads", undefined],
       ["automations_list", undefined],
     ],

@@ -1,7 +1,45 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createProtectedAgentCatalog } from "./agents.js";
-import { turnCapabilityGuidance } from "./turn-runner-context.js";
+import { buildProtectedTurnToolNames, turnCapabilityGuidance } from "./turn-runner-context.js";
+
+void test("chat, Main, side, and automation sessions keep the same native base tools", () => {
+  const agent = createProtectedAgentCatalog().resolveStoredAgent().native;
+  const expected = [
+    "web_search",
+    "web_fetch",
+    "file",
+    "script_execute",
+    "temporary_file_read",
+    "temporary_file_write",
+  ];
+  const connections = ["gmail_read_thread", "recent_messages"] as const;
+  for (const [id, automationContextAccess] of [
+    ["chat", undefined],
+    ["main", undefined],
+    ["side", undefined],
+    ["managed-research", "member"],
+    ["member-automation", "member"],
+    ["isolated-automation", "isolated"],
+  ] as const) {
+    const names = buildProtectedTurnToolNames(
+      {
+        id,
+        automationContextAccess,
+        researchTopics: { assertCurrent() {} },
+        nativeConnectors: { names: connections },
+      },
+      agent,
+      { memory: true, scripts: true },
+    );
+    for (const tool of expected) {
+      assert.ok(names.includes(tool), `${id}: ${tool}`);
+    }
+    for (const tool of ["research_topics", "memory_search", ...connections]) {
+      assert.equal(names.includes(tool), automationContextAccess !== "isolated", `${id}: ${tool}`);
+    }
+  }
+});
 
 void test("every agent reports only actions a tool result confirmed", () => {
   const grogu = createProtectedAgentCatalog().get("grogu");

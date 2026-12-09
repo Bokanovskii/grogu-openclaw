@@ -1835,14 +1835,14 @@ void test("protected Research pages encrypted member lanes with quota and retire
       workState: "waiting",
       completionRule: `Close when automation ${randomUUID()} completes or is deleted.`,
     });
-    await research.eligibleLanes(authority);
+    await research.hasDueMemberTopics(authority);
     const ended = await ledger.readTopicDetail("settled-automation-goal", authority.assertCurrent);
     assert.equal(ended?.status, "expired");
     assert.equal(
       ended?.completionReason,
       "Closed because the linked automation completed or was deleted.",
     );
-    await research.eligibleLanes(authority);
+    await research.hasDueMemberTopics(authority);
     assert.equal(
       (await ledger.readTopicDetail("settled-automation-goal", authority.assertCurrent))?.revision,
       ended?.revision,
@@ -3030,7 +3030,6 @@ void test("member automation checks its followed Research topic on Run now", asy
         return;
       }
       assert.equal(turn.researchTopics?.producer, true);
-      assert.equal(turn.researchPass, undefined);
       assert.equal(turn.researchTopics?.conversation, undefined);
       assert.equal(turn.researchTopics?.resultScope, undefined);
       const tool = factory.create({
@@ -3656,7 +3655,7 @@ void test(
     assert.equal(saved.automation.name, "Research");
     assert.deepEqual(saved.automation.model, { provider: "sparky", id: "synthetic" });
     assert.equal(saved.automation.thinking, "medium");
-    assert.equal(saved.automation.contextAccess, "isolated");
+    assert.equal(saved.automation.contextAccess, "member");
     assert.deepEqual(
       (await ok(await invoke("/automations"))).automations.map(
         (automation: { id: string; managed?: true }) => [automation.id, automation.managed],
@@ -3909,27 +3908,22 @@ void test(
     await setEnabled("owner", false);
     assert.equal(
       modelTurns,
-      beforeReadyPass + 2,
-      "Each eligible lane must admit its own model pass.",
+      beforeReadyPass + 1,
+      "Research admits exactly one member run per wake.",
     );
     const readyRuns = await ok(await invoke(`/automations/${research.automationId}/run-history`));
-    assert.equal(readyRuns.runs.length, 2);
+    assert.equal(readyRuns.runs.length, 1);
     assert.deepEqual(canonical.errors, []);
     assert.equal(
       readyRuns.runs[0].status,
       "succeeded",
       JSON.stringify({ run: readyRuns.runs[0], providerRequests: canonical.requests.length }),
     );
-    assert.equal(canonical.requests.length, 6);
-    assert.deepEqual(canonical.topicTitles.toSorted(), [
-      "A synthetic isolated question",
-      "A synthetic ready question",
-    ]);
-    assert.equal(readyRuns.runs[0].scheduledAtMs, readyRuns.runs[1].scheduledAtMs);
+    assert.equal(canonical.requests.length, 3);
+    assert.deepEqual(canonical.topicTitles, ["A synthetic ready question"]);
     assert.ok(
       readyRuns.runs.every((run: { resultId: unknown }) => typeof run.resultId === "string"),
     );
-    assert.equal(new Set(readyRuns.runs.map((run: { resultId: string }) => run.resultId)).size, 2);
     const completedPasses = modelTurns;
     measurePass = () =>
       (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));
@@ -3938,24 +3932,22 @@ void test(
     await awaitPhase("case", "research.fresh", () => pass.promise);
     await attribution.assertWithinBudget();
     await setEnabled("owner", false);
-    assert.equal(modelTurns, completedPasses + 2);
+    assert.equal(modelTurns, completedPasses + 1);
     assert.deepEqual(canonical.errors, []);
-    assert.equal(canonical.requests.length, 12);
+    assert.equal(canonical.requests.length, 6);
     assert.deepEqual(canonical.topicTitles.toSorted(), [
-      "A synthetic isolated question",
-      "A synthetic isolated question",
       "A synthetic ready question",
       "A synthetic ready question",
     ]);
     const repeatedRuns = await ok(
       await invoke(`/automations/${research.automationId}/run-history`),
     );
-    assert.equal(repeatedRuns.runs.length, 4);
+    assert.equal(repeatedRuns.runs.length, 2);
     assert.equal(
       repeatedRuns.runs.every((run: { status: string }) => run.status === "succeeded"),
       true,
     );
-    assert.equal(canonical.stagedOperations.length, 4);
+    assert.equal(canonical.stagedOperations.length, 2);
     const pending = createResearchStorage();
     try {
       const main = (await chats.list(topicAuthority)).find((chat) => chat.main);
@@ -3973,7 +3965,7 @@ void test(
           topicAuthority.assertCurrent,
           false,
         );
-        assert.equal(page.operations.length, 2);
+        assert.equal(page.operations.length, lane === "member" ? 2 : 0);
         for (const publication of page.operations) {
           const nativeRun = repeatedRuns.runs.find(
             (run: { id: string }) => run.id === publication.runId,
@@ -4019,7 +4011,12 @@ void test(
           seenOperations.add(publication.operationId);
         }
       }
-      assert.equal(seenRuns.size, 4);
+      const historical = await pending
+        .ledger(topicAuthority, "isolated")
+        .readTopicDetail("scheduled-ready", topicAuthority.assertCurrent);
+      assert.equal(historical?.title, "A synthetic isolated question");
+      assert.equal(historical?.revision, 1);
+      assert.equal(seenRuns.size, 2);
       assert.equal(seenOperations.size, canonical.stagedOperations.length);
     } finally {
       await pending.close();
@@ -4156,7 +4153,11 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
         await releaseBusy.promise;
         return;
       }
-      if (turn.researchPass) {
+      if (
+        turn.automationContextAccess !== undefined &&
+        turn.researchTopics &&
+        !turn.researchTopics.producer
+      ) {
         return;
       }
       const tool = factory.create({

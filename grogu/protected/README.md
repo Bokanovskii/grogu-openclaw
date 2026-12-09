@@ -6572,10 +6572,12 @@ authoritative client DTOs are exported from `@openclaw/gateway-protocol/protecte
 
 The managed Research fixture uses the real runner and a loopback synthetic
 provider. Research executes fresh normal Grogu automation turns, without child
-agents, and uses its admitted lane's topic tools and native saved results.
-Two scheduled checks exercise both lanes with distinct topics and saved results
-at the same scheduled time. Later turns receive no prior report or
-session-history tool.
+agents, and uses member access and the same tool builder as chats and other
+automations. Existing system-managed Research definitions are switched to
+member access through the versioned definition writer. An explicitly isolated
+automation retains its base tools but cannot read personal connections or
+topics. The old isolated topic store is left in place; Research no longer
+schedules a separate pass over it.
 It creates a private HOME and configuration and
 closes the native runtime and skill watchers before deleting its state.
 Build Research Topics before this fixture or the `automation setup uses common

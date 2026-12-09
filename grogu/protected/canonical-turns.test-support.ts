@@ -76,13 +76,6 @@ export async function canonicalProtectedTurns(
       const text = Buffer.concat(parts).toString("utf8");
       const body: unknown = JSON.parse(text);
       assert.ok(isRecord(body) && Array.isArray(body.messages));
-      if (!responder) {
-        assert.equal(
-          text.includes(priorResearchMarker),
-          false,
-          "A fresh Research turn cannot read prior run reports.",
-        );
-      }
       assert.ok(
         requests.length < (responder ? 128 : 12),
         "Synthetic provider request budget exhausted.",
@@ -135,10 +128,9 @@ export async function canonicalProtectedTurns(
           "The turn must receive a live decision grant.",
         );
         assert.ok(names.has("sessions_send"), "The turn must receive host-owned result posting.");
-        assert.equal(
-          names.has("sessions_history") || names.has("sessions_list"),
-          false,
-          "A managed pass cannot read shared run-chat history across Research lanes.",
+        assert.ok(
+          names.has("sessions_history") && names.has("sessions_list"),
+          "Managed Research has the same session tools as a regular member automation.",
         );
       } else {
         const calls = body.messages.flatMap((message) =>

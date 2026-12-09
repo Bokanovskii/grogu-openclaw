@@ -633,11 +633,10 @@ const turnTelemetryOrigin = (context: {
   profile: { id: string };
   automationId?: string;
   automationRunId?: string;
-  researchLane?: ProtectedTopicOutcomeLane;
 }) => {
   if (
-    context.researchLane ||
-    (context.automationId && isManagedResearchAutomation(context.profile.id, context.automationId))
+    context.automationId &&
+    isManagedResearchAutomation(context.profile.id, context.automationId)
   ) {
     return "research";
   }
@@ -2797,7 +2796,7 @@ export function createProtectedHttp(options: {
           async start(profileId, request) {
             await conversations.start(await managedResearchAuthority(profileId), request);
           },
-          async updateCadence(profileId, automationId, version, cadence) {
+          async updateDefinition(profileId, automationId, version, patch) {
             const member = await findAutomationMember(profileId);
             if (!member) {
               throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
@@ -2808,13 +2807,28 @@ export function createProtectedHttp(options: {
               {
                 automationId,
                 expectedVersion: version,
-                patch: { schedule: cadence.schedule, pacing: cadence.pacing ?? null },
+                patch: {
+                  ...(patch.schedule && { schedule: patch.schedule, pacing: patch.pacing ?? null }),
+                  ...(patch.contextAccess && { contextAccess: patch.contextAccess }),
+                },
                 catalog: pacingCatalog,
                 retainedAgent: (agentId) => agentCatalog.get(agentId),
               },
               grant.authority,
               {
                 revalidate: grant.revalidate,
+                authorizeContextChange: patch.contextAccess
+                  ? () => {
+                      grant.assertCurrent();
+                      if (!isManagedResearchAutomation(profileId, automationId)) {
+                        throw new ProtectedError(
+                          403,
+                          "research_unavailable",
+                          "This Research definition cannot change access.",
+                        );
+                      }
+                    }
+                  : undefined,
                 scheduledRead: scheduledPersonalRead,
                 admitStorage: async () =>
                   admitStorage(
@@ -2827,7 +2841,7 @@ export function createProtectedHttp(options: {
             );
             if (saved.status !== "updated") {
               process.stderr.write(
-                `Protected Research cadence update deferred to the next reconcile (${saved.status}).\n`,
+                `Protected Research definition update deferred to the next reconcile (${saved.status}).\n`,
               );
               return;
             }
@@ -3117,7 +3131,6 @@ export function createProtectedHttp(options: {
     automationName?: string;
     automationContextAccess?: "isolated" | "member";
     automationState?: AutomationStateBinding;
-    researchLane?: ProtectedTopicOutcomeLane;
     changeResearchTopicFollow?: (id: string, follow: boolean) => boolean;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
@@ -3154,20 +3167,10 @@ export function createProtectedHttp(options: {
     } = context;
     // Model accounts and connections follow the acting owner; chat and run storage stay on `profile`.
     const signInProfileId = (context.principal ?? context.signInPrincipal)?.id ?? profile.id;
-    const researchPass = context.researchLane !== undefined;
-    if (
-      researchPass &&
-      (!context.automationId ||
-        !context.automationRunId ||
-        !isManagedResearchAutomation(profile.id, context.automationId) ||
-        context.automationContextAccess !== "isolated")
-    ) {
-      throw new ProtectedError(403, "research_unavailable", "This run has no managed lane grant.");
-    }
-    const producerPass = context.automationId !== undefined && !researchPass;
-    const researchLane =
-      context.researchLane ??
-      (context.automationContextAccess === "isolated" ? "isolated" : "member");
+    const producerPass =
+      context.automationId !== undefined &&
+      !isManagedResearchAutomation(profile.id, context.automationId);
+    const researchLane = context.automationContextAccess === "isolated" ? "isolated" : "member";
     const automationCatalog = startingAutomationMembers.has(profile.id)
       ? undefined
       : catalogFor(request);
@@ -3886,7 +3889,7 @@ export function createProtectedHttp(options: {
       );
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner && (context.automationContextAccess !== "isolated" || researchPass)
+      researchOwner && context.automationContextAccess !== "isolated"
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             observationSource:
@@ -3954,7 +3957,7 @@ export function createProtectedHttp(options: {
           void settlement.then(settled, settled);
         },
       },
-      ...(context.automationContextAccess === "isolated" && !researchPass
+      ...(context.automationContextAccess === "isolated"
         ? { isolatedAutomationRunReads: true as const }
         : {}),
       assertCurrent: assertRun,
@@ -4120,24 +4123,16 @@ export function createProtectedHttp(options: {
         : {}),
       resolve: (lookup: Parameters<typeof resolveTurnSession>[0]) => resolveTurnSession(lookup),
     };
-    const resolveTurnSession = async (
-      {
-        action,
-        requesterSessionKey,
-        reference,
-      }: {
-        action: "list" | "history" | "send" | "status" | "search";
-        requesterSessionKey: string;
-        reference: string;
-      },
-      memberResearchHistory = false,
-    ) => {
+    const resolveTurnSession = async ({
+      action,
+      requesterSessionKey,
+      reference,
+    }: {
+      action: "list" | "history" | "send" | "status" | "search";
+      requesterSessionKey: string;
+      reference: string;
+    }) => {
       await checkRun();
-      const researchHistory =
-        context.researchLane === "member" && action === "history" && memberResearchHistory;
-      if (researchPass && !researchHistory) {
-        return undefined;
-      }
       const targetId =
         reference === "main" && (action === "history" || action === "search")
           ? mainChatId
@@ -4149,7 +4144,6 @@ export function createProtectedHttp(options: {
       }
       if (
         context.automationContextAccess === "isolated" &&
-        !researchHistory &&
         !(await canReadProtectedIsolatedAutomationRunChat(
           options.stateDir,
           { action, currentChatId: id, targetChatId: targetId },
@@ -4266,7 +4260,6 @@ export function createProtectedHttp(options: {
             context.humanChat &&
             input.provider === "sparky" &&
             !context.automationId &&
-            !researchPass &&
             !sessionEntry.protectedAutomationRunId;
           let replacementPreparationFailed = false;
           const prepareChatFallback: NonNullable<ProtectedTurn["prepareNativeFallback"]> = async (
@@ -4588,9 +4581,7 @@ export function createProtectedHttp(options: {
                                   ? "configured-fallback"
                                   : data.provider !== "github-copilot"
                                     ? "unsupported-model"
-                                    : context.researchLane === "member"
-                                      ? "managed-member-research-embedded"
-                                      : "unsupported-turn",
+                                    : "unsupported-turn",
                         }
                       : {}),
                     ...(ownerCopilot
@@ -4598,12 +4589,6 @@ export function createProtectedHttp(options: {
                           ownerCopilot: {
                             history: scheduledCopilot ? [] : before.messages,
                             ...(scheduledCopilot ? { scheduled: true as const } : {}),
-                            ...(context.researchLane === "member" && scheduledCopilot
-                              ? {
-                                  resolveMemberResearchHistory: (lookup) =>
-                                    resolveTurnSession(lookup, true),
-                                }
-                              : {}),
                             ...(testCopilot
                               ? {
                                   testGrantId: serverAccount?.grant?.id,
@@ -4764,7 +4749,6 @@ export function createProtectedHttp(options: {
                       : {}),
                     automationContextAccess: context.automationContextAccess,
                     automationState: context.automationState,
-                    researchPass: context.researchLane,
                     ...(decideNotification
                       ? {
                           decideNotification: (notify: boolean) => {
@@ -5753,12 +5737,7 @@ export function createProtectedHttp(options: {
   const recordProtectedAdmissionDiagnostics = async (
     context: Pick<
       Parameters<typeof prepareProtectedTurn>[0],
-      | "profile"
-      | "assertCurrent"
-      | "storageLimit"
-      | "automationId"
-      | "automationRunId"
-      | "researchLane"
+      "profile" | "assertCurrent" | "storageLimit" | "automationId" | "automationRunId"
     > & { id: string | null; requestId?: string },
     diagnostics: ProtectedTurnDiagnostics,
     errorCode: string,
@@ -6014,7 +5993,6 @@ export function createProtectedHttp(options: {
     releaseChatCreation: (() => void) | undefined,
     savedStateCiphertext: string | undefined,
     startedAtMs: number,
-    researchLane?: ProtectedTopicOutcomeLane,
     closeScheduledPersonalRead?: () => void,
     coverage: string[] = [],
   ) => {
@@ -6049,7 +6027,7 @@ export function createProtectedHttp(options: {
       trigger,
       isolated: admission.contextAccess === "isolated",
     });
-    const completable = Boolean(definition.doneWhen) && !researchLane && !managed;
+    const completable = Boolean(definition.doneWhen) && !managed;
     let completed = false;
     // Only the intent is recorded here. The host pauses after this run saves its result, so a
     // failed or interrupted run keeps its schedule instead of pausing without a report.
@@ -6266,14 +6244,9 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
-    const isolatedResearchCopilot =
-      managed &&
-      (researchLane === "member" || researchLane === "isolated") &&
-      options.ownerCopilotScheduled === true;
     const eligibleScheduledCopilot =
       trigger === "scheduled" &&
-      (isolatedResearchCopilot || (!managed && !researchLane)) &&
-      (admission.contextAccess === "isolated" || (!managed && options.ownerCopilotScheduled)) &&
+      (admission.contextAccess === "isolated" || options.ownerCopilotScheduled) &&
       !closeScheduledPersonalRead &&
       definition.model.provider === "github-copilot" &&
       !definition.fallbackModel &&
@@ -6344,7 +6317,6 @@ export function createProtectedHttp(options: {
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
-      ...(researchLane ? { researchLane } : {}),
       decideNotification: (decision) => {
         if (!decision && mainPostAdmitted) {
           throw new ProtectedError(
@@ -6622,44 +6594,11 @@ export function createProtectedHttp(options: {
       return undefined;
     }
     try {
-      if (isManagedResearchAutomation(member.profileId, scheduled.id)) {
-        if (!researchStorage) {
-          throw new ProtectedError(503, "research_unavailable", "Research storage is unavailable.");
-        }
-        const authority = automationAuthority(member);
-        if (await retryProtectedAutomationInbox(member, scheduled.id)) {
-          process.stderr.write(
-            "Protected Research deferred while a native result association remains unsettled.\n",
-          );
-          return undefined;
-        }
-        const lanes = await researchStorage.eligibleLanes({
-          ...authority.authority,
-          revalidate: authority.revalidate,
-        });
-        if (!lanes.length) {
-          process.stderr.write("Protected Research skipped an empty eligible queue.\n");
-          return undefined;
-        }
-        let decision: ProtectedAutomationCheckDecision | undefined;
-        for (const lane of lanes) {
-          const queued = await queueProtectedAutomationRun(
-            member,
-            scheduled,
-            "scheduled",
-            due,
-            lane,
-          );
-          decision = await queued.completion;
-        }
-        return decision;
-      }
       const queued = await queueProtectedAutomationRun(
         member,
         scheduled,
         "scheduled",
         due,
-        undefined,
         automationSourcePrecheck,
       );
       return await queued.completion;
@@ -7301,7 +7240,6 @@ export function createProtectedHttp(options: {
     scheduled: ProtectedScheduledAutomation,
     trigger: "scheduled" | "manual",
     scheduledAtMs: number,
-    researchLane?: ProtectedTopicOutcomeLane,
     sourcePrecheck?: ProtectedAutomationSourcePrecheck,
   ) {
     const assertAdmission = () => {
@@ -7316,14 +7254,14 @@ export function createProtectedHttp(options: {
     assertAdmission();
     const memberAuthority = automationAuthority(member);
     await memberAuthority.revalidate();
-    // Member-lane Research needs its siblings for coverage, so one list replaces the single read.
-    const owned =
-      researchLane === "member" && isManagedResearchAutomation(member.profileId, scheduled.id)
-        ? await listOwnedProtectedAutomationStorageRecords(
-            options.stateDir,
-            memberAuthority.authority,
-          )
-        : undefined;
+    // Managed Research needs its siblings for coverage, so one list replaces the single read.
+    const managed = isManagedResearchAutomation(member.profileId, scheduled.id);
+    const owned = managed
+      ? await listOwnedProtectedAutomationStorageRecords(
+          options.stateDir,
+          memberAuthority.authority,
+        )
+      : undefined;
     const automation = owned
       ? owned.find((record) => record.id === scheduled.id)
       : await readOwnedProtectedAutomationStorageRecord(
@@ -7339,13 +7277,34 @@ export function createProtectedHttp(options: {
       throw new ProtectedError(412, "definition_changed", "Reload the automation before running.");
     }
     await recoverOrphanedAutomationRun(scheduled.id);
+    if (managed && automation.definition.contextAccess === "isolated") {
+      // Don't queue an old revision. A busy definition is retried at the next wake.
+      await managedResearch?.reconcile(member.profileId);
+      if (trigger === "manual") {
+        throw new ProtectedError(412, "definition_changed", "Reload Research before running.");
+      }
+      return { runId: null, completion: Promise.resolve(undefined) };
+    }
     const deliveryPending = await retryProtectedAutomationInbox(member, scheduled.id);
-    if (deliveryPending && isManagedResearchAutomation(member.profileId, scheduled.id)) {
+    if (deliveryPending && managed) {
       throw new ProtectedError(
         409,
         "delivery_pending",
         "Research must reconcile its previous native result before starting another pass.",
       );
+    }
+    if (managed && trigger === "scheduled") {
+      if (!researchStorage) {
+        throw new ProtectedError(503, "research_unavailable", "Research storage is unavailable.");
+      }
+      const hasDueTopics = await researchStorage.hasDueMemberTopics({
+        ...memberAuthority.authority,
+        revalidate: memberAuthority.revalidate,
+      });
+      if (!hasDueTopics) {
+        process.stderr.write("Protected Research skipped an empty eligible queue.\n");
+        return { runId: null, completion: Promise.resolve(undefined) };
+      }
     }
     // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
     const precheck =
@@ -7634,7 +7593,6 @@ export function createProtectedHttp(options: {
             chatCreation?.release,
             binding.stateCiphertext,
             startedAtMs,
-            researchLane,
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
             coverage,
           );
@@ -7725,7 +7683,7 @@ export function createProtectedHttp(options: {
           if (researchStorage) {
             const delivery = await reconcileResearchResult(
               memberAuthority,
-              researchLane ?? (admission.contextAccess === "isolated" ? "isolated" : "member"),
+              admission.contextAccess === "isolated" ? "isolated" : "member",
               {
                 automationId: automation.id,
                 runId,
@@ -7739,7 +7697,6 @@ export function createProtectedHttp(options: {
                   id: runChatId,
                   automationId: automation.id,
                   automationRunId: runId,
-                  researchLane,
                 },
                 runId,
                 queuedAtMs,
@@ -7819,7 +7776,6 @@ export function createProtectedHttp(options: {
                 id: runChatId,
                 automationId: automation.id,
                 automationRunId: runId,
-                researchLane,
               },
               runId,
               queuedAtMs,
@@ -7833,7 +7789,6 @@ export function createProtectedHttp(options: {
                 id: runChatId,
                 automationId: automation.id,
                 automationRunId: runId,
-                researchLane,
               },
               {
                 runId,
@@ -7968,7 +7923,6 @@ export function createProtectedHttp(options: {
                   id: runChatId,
                   automationId: automation.id,
                   automationRunId: runId,
-                  researchLane,
                 },
                 diagnostics,
                 issue.code,

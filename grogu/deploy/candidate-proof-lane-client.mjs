@@ -2,8 +2,17 @@
 // If-Match with the current version on every delete. candidate-proof-lane-client.test.ts runs it
 // against the real route handlers.
 
-/** @param {{ base: string; origin: string; token: string; fetch?: typeof fetch }} options */
-export function createCandidateLaneClient({ base, origin, token, fetch: fetchImpl = fetch }) {
+import { setTimeout as sleep } from "node:timers/promises";
+
+/** @param {{ base: string; origin: string; token: string; fetch?: typeof fetch;
+ * clock?: { now: () => number; sleep: (ms: number) => Promise<unknown> } }} options */
+export function createCandidateLaneClient({
+  base,
+  origin,
+  token,
+  fetch: fetchImpl = fetch,
+  clock = { now: Date.now, sleep },
+}) {
   /** @type {string | undefined} */
   let profile;
   /** @param {string} route @param {RequestInit} [init] */
@@ -80,6 +89,84 @@ export function createCandidateLaneClient({ base, origin, token, fetch: fetchImp
     /** @param {string} id @returns {Promise<any[]>} */
     async automationRuns(id) {
       return (await json(`/automations/${id}/runs`)).runs;
+    },
+    /** @param {string} id @param {number} deadlineMs Absolute deadline after reserving cleanup time. */
+    async observeScheduledResearch(id, deadlineMs) {
+      if (!/^[a-f0-9-]{36}$/u.test(id)) {
+        throw new Error("Candidate managed Research requires its exact automation ID.");
+      }
+      const path = `/automations/${id}`;
+      let last = { nextCheckAt: null, status: "not-observed" };
+      const deadlineError = () =>
+        new Error(`Candidate managed Research missed its deadline: ${JSON.stringify(last)}.`);
+      const read = async (/** @type {string} */ route) => {
+        const remaining = deadlineMs - clock.now();
+        if (!Number.isFinite(remaining) || remaining <= 0) {
+          throw deadlineError();
+        }
+        const signal = AbortSignal.timeout(remaining);
+        try {
+          const result = await json(route, { signal });
+          if (clock.now() >= deadlineMs) {
+            throw deadlineError();
+          }
+          return result;
+        } catch (error) {
+          if (signal.aborted) {
+            throw deadlineError();
+          }
+          throw error;
+        }
+      };
+      const { automation } = await read(path);
+      const nextCheckMs = Date.parse(automation.nextCheckAt ?? "");
+      if (
+        automation.id !== id ||
+        automation.managed !== true ||
+        automation.name !== "Research" ||
+        !automation.enabled ||
+        automation.contextAccess !== "member" ||
+        !Number.isFinite(nextCheckMs)
+      ) {
+        throw new Error("Candidate managed Research is not enabled with an armed member check.");
+      }
+      // A fresh definition first wakes after its fallback cadence. Reserve run time
+      // after that wake rather than spending it waiting for the timer.
+      const runBudgetMs = 10 * 60_000;
+      if (!(deadlineMs >= Math.max(clock.now(), nextCheckMs) + runBudgetMs)) {
+        throw new Error(
+          `Candidate slot cannot cover Research due at ${automation.nextCheckAt} and its run budget.`,
+        );
+      }
+      last = { nextCheckAt: automation.nextCheckAt, status: "not-admitted" };
+      while (clock.now() < deadlineMs) {
+        const { runs } = await read(`${path}/run-history`);
+        const matches = runs.filter(
+          (run) => run.trigger === "scheduled" && run.scheduledAtMs === nextCheckMs,
+        );
+        if (matches.length > 1) {
+          throw new Error(
+            "Candidate managed Research admitted more than one run for its scheduled check.",
+          );
+        }
+        const run = matches[0];
+        if (run) {
+          last = { nextCheckAt: automation.nextCheckAt, status: run.status };
+          if (["succeeded", "failed", "skipped"].includes(run.status)) {
+            return { automationId: id, run };
+          }
+        } else if (clock.now() >= nextCheckMs) {
+          const { automation: current } = await read(path);
+          if (Date.parse(current.nextCheckAt ?? "") > nextCheckMs) {
+            last = { nextCheckAt: current.nextCheckAt, status: "rearmed-without-observed-run" };
+          }
+        }
+        const remaining = deadlineMs - clock.now();
+        if (remaining > 0) {
+          await clock.sleep(Math.min(2_000, remaining));
+        }
+      }
+      throw deadlineError();
     },
     /** Deletes the automation and its run chats. @param {string} id */
     async deleteAutomation(id) {

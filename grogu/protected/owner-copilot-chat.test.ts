@@ -369,6 +369,8 @@ async function prepareNativeTurns(
   const scriptCompletions = new Map<string, string>();
   const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
+  const emptySparkyPrompt = "Synthetic native empty Sparky question.";
+  const emptySparkyJobs = new Set<string>();
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
   const sdkTimeoutDetail = "Invalid tool arguments: synthetic private argument";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
@@ -378,6 +380,13 @@ async function prepareNativeTurns(
       assert.equal(init?.method, "POST");
       assert.equal(typeof init?.body, "string");
       const text = String(init?.body);
+      if (text.includes(emptySparkyPrompt)) {
+        return Promise.resolve(
+          new Response("data: [DONE]\n\n", {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        );
+      }
       assert.ok(text.includes(fallbackPrompt) || text.includes(partialFailurePrompt));
       return Promise.resolve(
         new Response(null, { status: text.includes(fallbackPrompt) ? 530 : 503 }),
@@ -655,6 +664,23 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              if (frame?.type === "sparkyResponse" && emptySparkyJobs.has(request.jobId)) {
+                if (frame.phase !== "end") {
+                  return { ...base, admitted: true, frame: null };
+                }
+                emptySparkyJobs.delete(request.jobId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "requestFailed",
+                    turnId: frame.turnId,
+                    reason: "no_response",
+                    status: null,
+                    replaySafe: true,
+                  },
+                };
+              }
               if (frame?.type === "open") {
                 assert.equal(frame.sessionId, job.journal.sessionId);
                 if (
@@ -903,7 +929,14 @@ async function prepareNativeTurns(
                     frame: { type: "complete", turnId: frame.turnId, text: "Compared tools." },
                   };
                 }
-                if (frame.prompt === partialFailurePrompt || frame.prompt === fallbackPrompt) {
+                if (
+                  frame.prompt === partialFailurePrompt ||
+                  frame.prompt === fallbackPrompt ||
+                  frame.prompt === emptySparkyPrompt
+                ) {
+                  if (frame.prompt === emptySparkyPrompt) {
+                    emptySparkyJobs.add(request.jobId);
+                  }
                   return {
                     ...base,
                     admitted: true,
@@ -2407,6 +2440,46 @@ async function prepareNativeTurns(
       await call("recipient", "/chats", { method: "POST", body: {} }),
     );
     const fallbackPath = `/chats/${fallbackChat.id}`;
+    const emptySparkyTurn = await call(
+      "recipient",
+      "/first-turns",
+      {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: emptySparkyPrompt,
+          requestId: randomUUID(),
+        },
+      },
+      `${fallbackCapabilities},first-turn-v1`,
+    );
+    const emptySparkyTrace = (await emptySparkyTurn.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ifError(failure);
+    assert.equal(emptySparkyTrace.at(-1).type, "done");
+    const emptySparkyDetails: ProtectedTurnDiagnostics = emptySparkyTrace.at(-1).diagnostics;
+    assert.deepEqual(
+      emptySparkyDetails.attempts.map((attempt) => [
+        attempt.provider,
+        attempt.model,
+        attempt.issue?.reason,
+      ]),
+      [
+        ["sparky", model.id, "no_response"],
+        ["github-copilot", copilotModel, undefined],
+      ],
+    );
+    const emptySparkyChatId = emptySparkyTrace.find(({ type }) => type === "start").chatId;
+    const { chat: recoveredEmptySparky } = await ok(
+      await call("recipient", `/chats/${emptySparkyChatId}`),
+    );
+    assert.equal(
+      recoveredEmptySparky.messages.filter(({ role }: { role: string }) => role === "user").length,
+      1,
+    );
     const fallbackTurn = await call(
       "recipient",
       `${fallbackPath}/turns`,

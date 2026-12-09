@@ -313,8 +313,8 @@ test("a native turn with only blank replies fails as no_response instead of an e
   const session = await createNativeCopilotSession({
     directory: process.cwd(),
     sessionId: randomUUID(),
-    model: "claude-haiku-5.5",
-    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    model: "sparky/fixture",
+    sparky: { model: "fixture", baseUrl: "http://127.0.0.1:9/v1", key: "fixture" },
     signal,
   });
   try {
@@ -327,31 +327,46 @@ test("a native turn with only blank replies fails as no_response instead of an e
   }
 });
 
-test("a native turn with no model output fails as replay-safe no_response for fallback", async (t) => {
-  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setTools: async () => {},
-    on: () => () => {},
-    sendAndWait: async () => undefined,
-  }));
-  t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
-  const { signal } = new AbortController();
-  const session = await createNativeCopilotSession({
-    directory: process.cwd(),
-    sessionId: randomUUID(),
-    model: "claude-haiku-5.5",
-    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
-    signal,
-  });
-  try {
-    await assert.rejects(session.send({ prompt: "Synthetic user text.", signal }), {
-      reason: "no_response",
-      replaySafe: true,
+for (const [label, usage, replaySafe] of [
+  ["ordinary usage allows fallback", {}, true],
+  ["content filtering blocks fallback", { contentFilterTriggered: true }, false],
+  ["a content-filter finish blocks fallback", { finishReason: "content_filter" }, false],
+]) {
+  test(`a blank Sparky terminal reply with ${label}`, async (t) => {
+    let emit;
+    t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+      setTools: async () => {},
+      on: (listener) => {
+        emit = listener;
+        return () => {};
+      },
+      async sendAndWait() {
+        emit({ type: "assistant.usage", data: { inputTokens: 100, outputTokens: 10, ...usage } });
+        const final = { type: "assistant.message", data: { content: " " } };
+        emit(final);
+        return final;
+      },
+    }));
+    t.mock.method(CopilotClient.prototype, "stop", async () => {});
+    const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+    const { signal } = new AbortController();
+    const session = await createNativeCopilotSession({
+      directory: process.cwd(),
+      sessionId: randomUUID(),
+      model: "sparky/fixture",
+      sparky: { model: "fixture", baseUrl: "http://127.0.0.1:9/v1", key: "fixture" },
+      signal,
     });
-  } finally {
-    await session.close();
-  }
-});
+    try {
+      await assert.rejects(session.send({ prompt: "Synthetic user text.", signal }), {
+        reason: "no_response",
+        replaySafe,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+}
 
 test("native fetch routes unreadable pages to Playwright without retrying blocked sites", async (t) => {
   const start = t.mock.method(CopilotClient.prototype, "createSession", async () => ({}));

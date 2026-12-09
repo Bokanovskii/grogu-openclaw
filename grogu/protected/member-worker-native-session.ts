@@ -1223,8 +1223,9 @@ export async function openMemberWorkerNativeSession(options: {
               replyComplete = true;
               completedTurnId = turnId;
               return { type: "complete", text: event.text } as const;
-            case "requestFailed":
+            case "requestFailed": {
               await closeSeatsOutput();
+              const emptySparkyResponse = opening.sparky != null && event.reason === "no_response";
               throw new NativeWorkerRequestFailure(
                 {
                   reason: event.reason,
@@ -1236,12 +1237,15 @@ export async function openMemberWorkerNativeSession(options: {
                   !input.turn.resumeFirstMessage &&
                   replaySafe &&
                   event.replaySafe &&
+                  (!emptySparkyResponse || sparkyRequests.size === 1) &&
                   (input.commitFirstMessage
-                    ? event.reason === "rate_limit" ||
+                    ? emptySparkyResponse ||
+                      event.reason === "rate_limit" ||
                       event.reason === "overloaded" ||
                       event.reason === "server_error"
                     : event.reason !== "model_unavailable" && event.reason !== "unclassified"),
               );
+            }
             case "reasoning":
             case "delta":
             case "activity":

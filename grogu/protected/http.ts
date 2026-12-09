@@ -4274,7 +4274,9 @@ export function createProtectedHttp(options: {
             if (
               !settings.enabled ||
               !replacement ||
-              (failure ? !canFallbackSparkyChat(failure) : sparkyHealth.status() !== "down")
+              (failure
+                ? failure.reason !== "no_response" && !canFallbackSparkyChat(failure)
+                : sparkyHealth.status() !== "down")
             ) {
               return undefined;
             }

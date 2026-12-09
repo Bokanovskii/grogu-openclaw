@@ -1895,6 +1895,7 @@ export function createProtectedScriptBroker(options: {
         !matchesStartupHotLease(lease, startupBinding, model, github, traceSdk, journalGeneration)
       ) {
         if (
+          lease.waitingClaims === 0 &&
           journalGeneration !== undefined &&
           lease.journalGeneration !== undefined &&
           lease.journalGeneration !== journalGeneration

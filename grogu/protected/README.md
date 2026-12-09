@@ -3795,6 +3795,8 @@ recognized error code and class, and known host frames when available. It keeps
 only allowlisted static exception messages; arbitrary SDK text can contain
 private inputs. A failure while saving the SDK journal includes
 `sdkFailure.journal` with phase `journal_publish` and a bounded reason.
+For `projection_mismatch`, its `mismatch` field identifies the failed comparison
+without storing any of the compared messages or attachments.
 The timing log remains usable after chat deletion.
 An operator can run `turn-timings REQUEST_ID` to read the restricted
 `sdkErrorDiagnostic` for that run while the chat evidence exists. The command

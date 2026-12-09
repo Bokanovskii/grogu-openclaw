@@ -24,7 +24,7 @@ import {
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
-import { journalPublishFailure } from "./turn-diagnostics.js";
+import { JournalProjectionMismatch, journalPublishFailure } from "./turn-diagnostics.js";
 
 void test("Copilot maintenance accepts no selection and prints only a closed status", async (t) => {
   const cleanupState: { closeControl?: () => Promise<void> } = {};
@@ -286,9 +286,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             failureReason: "sdk_error",
             sdkFailure: {
               ...sdkFailure,
-              journal: journalPublishFailure(
-                new Error("The SDK journal did not preserve chat history and the completed turn."),
-              ),
+              journal: journalPublishFailure(new JournalProjectionMismatch("terminal_text")),
             },
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
@@ -327,7 +325,11 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             outcome: "failed",
             sdkFailure: {
               ...sdkFailure,
-              journal: { phase: "journal_publish", reason: "do-not-export" },
+              journal: {
+                phase: "journal_publish",
+                reason: "projection_mismatch",
+                mismatch: "do-not-export",
+              },
             },
           }
         : {}),
@@ -427,7 +429,11 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     failureReason: "sdk_error",
     sdkFailure: {
       ...sdkFailure,
-      journal: { phase: "journal_publish", reason: "projection_mismatch" },
+      journal: {
+        phase: "journal_publish",
+        reason: "projection_mismatch",
+        mismatch: "terminal_text",
+      },
     },
     requestId,
     turnOrdinal: 7,

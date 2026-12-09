@@ -412,26 +412,6 @@ export function createProtectedAutomationConversations(input: {
     },
     main: (authority: ConversationAdmission) => serial(authority, () => main(authority)),
     assertResearchPublication,
-    anchors(authority: ConversationAdmission) {
-      return current(authority, async () => {
-        const chatId = protectedConversationId(authority.profileId, "main");
-        if (!(await input.chats.list(authority)).some((chat) => chat.id === chatId && chat.main)) {
-          return [];
-        }
-        const chat = await input.chats.read(authority, chatId);
-        return chat.messages.flatMap((message) =>
-          message.automationAlert
-            ? [
-                {
-                  ...message.automationAlert,
-                  main: { chatId, messageId: message.id },
-                  text: message.text,
-                },
-              ]
-            : [],
-        );
-      });
-    },
     deliver(
       authority: ConversationAdmission,
       result: { alert: ProtectedAutomationAlert; text: string },

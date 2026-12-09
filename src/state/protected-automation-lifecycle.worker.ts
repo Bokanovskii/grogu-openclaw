@@ -5,6 +5,7 @@ import {
   readProtectedAutomationLifecycle,
   readProtectedAutomationLifecycleStorageUsage,
   readProtectedAutomationOwnerInbox,
+  readProtectedMainPosts,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationRunChat,
   readProtectedAutomationUsage,
@@ -15,6 +16,7 @@ import {
   commitProtectedAutomationLifecycle,
   prepareProtectedAutomationLifecycle,
 } from "./protected-automation-lifecycle.js";
+import { sealProtectedMainPost } from "./protected-automation-results-encryption.js";
 import type {
   WorkerOperationHandlers,
   WorkerOperations,
@@ -48,6 +50,14 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedAutomationOwnerInbox>[1],
     { open },
   ) => readProtectedAutomationOwnerInbox(open(), input),
+  "protectedAutomationLifecycle.mainPosts": (
+    input: Parameters<typeof readProtectedMainPosts>[1],
+    { open },
+  ) => readProtectedMainPosts(open(), input),
+  "protectedAutomationLifecycle.sealMainPost": (
+    input: Parameters<typeof sealProtectedMainPost>[1],
+    { open },
+  ) => sealProtectedMainPost(open(), input),
   "protectedAutomationLifecycle.markInboxRead": (
     input: Parameters<typeof markProtectedAutomationInboxRead>[1],
     { writeAdmitted },

@@ -3,11 +3,19 @@ import { wrapExternalContent } from "../../src/security/external-content.js";
 export const automationNoticeOpen = "[[GROGU_NOTIFICATION]]";
 export const automationNoticeClose = "[[/GROGU_NOTIFICATION]]";
 
-export type MainAutomationPosts = { through: string | null; context: string };
-export type MainAutomationPostSelection = {
-  through: string | null;
-  posts: readonly { text: string }[];
-};
+export const mainAutomationPostLimit = 10;
+export type MainAutomationLedgerPost = { sequence: number; text: string };
+
+export function selectMainAutomationLedgerPosts(
+  posts: readonly MainAutomationLedgerPost[],
+  after: number,
+) {
+  const selected = posts
+    .filter(({ sequence }) => sequence > after)
+    .toSorted((left, right) => left.sequence - right.sequence)
+    .slice(-mainAutomationPostLimit);
+  return { posts: selected, through: selected.at(-1)?.sequence ?? after };
+}
 
 export function renderMainAutomationPostContext(posts: readonly { text: string }[]): string {
   return posts.length

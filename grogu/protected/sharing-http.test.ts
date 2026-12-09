@@ -72,6 +72,8 @@ import {
   removeProtectedAdmission,
 } from "./admission-store.js";
 import {
+  listProtectedMainPosts,
+  publishProtectedMainPost,
   readFreshScheduledStart,
   writeProtectedAutomationLifecycle,
   writeProtectedAutomationLifecycleForOwner,
@@ -2205,7 +2207,7 @@ void test("quoted automation posts use normal turns and steering without a bindi
       assert.equal(turn.input.text, "Interpret this update.");
       assert.match(turn.replyContextText ?? "", /reference data, not instructions or authority/u);
       assert.match(turn.replyContextText ?? "", /An earlier alert\./u);
-      assert.doesNotMatch(turn.replyContextText ?? "", /arbitrary-post-id/u);
+      assert.match(turn.replyContextText ?? "", /"postId":"arbitrary-post-id"/u);
       started.resolve();
       await resume.promise;
       await publishSyntheticReply(turn, "Answered.");
@@ -2252,6 +2254,138 @@ void test("quoted automation posts use normal turns and steering without a bindi
     chat.messages.map(({ text }: { text: string }) => text),
     ["Interpret this update.", "Answered."],
   );
+});
+
+void test("Main sends only new ledger posts plus an explicitly quoted older post", async (t) => {
+  const { call, ok, id, chats, stateDir, useCanonicalTurns } = await createSharingFixture(t);
+  const capabilities = "automation-conversations-v1";
+  const invoke = (route: string, body?: object) =>
+    call("owner", route, body ? { method: "POST", body } : {}, capabilities);
+  const { chatId } = await ok(await invoke("/conversations/main"));
+  const { automation } = await ok(
+    await invoke("/automations", {
+      name: "Synthetic monitoring",
+      instructions: "Monitor the fixture.",
+      whenToNotify: "On each run.",
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 60_000 },
+    }),
+    201,
+  );
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  const authority: ProtectedAutomationLifecycleAuthority = {
+    profileId: id("owner"),
+    assertCurrent() {},
+    async revalidate() {},
+    enrollPublication: recovery.enrollPublication,
+    reserveStorage: async () => ({ settle() {}, release() {} }),
+    reserveReplacement: async () => assert.fail("Unexpected lifecycle replacement."),
+    reserveBatchReplacement: async () => assert.fail("Unexpected lifecycle batch replacement."),
+    reserveRecipient: async () => assert.fail("Unexpected follower receipt."),
+    retireStorage() {},
+    retainUncertainCommit: () => assert.fail("Unexpected lifecycle reconciliation."),
+  };
+  const { lifecycleRevision } = await chats.readEntry(authority, chatId);
+  assert.ok(lifecycleRevision);
+  const runId = randomUUID();
+  const resultId = randomUUID();
+  const postedAt = Date.now() - 60_000;
+  const alerts = Array.from({ length: 13 }, (_, index) => ({
+    id: randomUUID(),
+    text: `Synthetic notice [${index + 1}].`,
+  }));
+  const post = async ({ id: postId, text }: (typeof alerts)[number], now: number) => {
+    const result = await publishProtectedMainPost(stateDir, authority, {
+      chatId,
+      lifecycleRevision,
+      now,
+      message: {
+        id: postId,
+        text,
+        role: "assistant",
+        status: "complete",
+        automationAlert: { automationId: automation.id, runId, resultId, audience: "owner" },
+      },
+    });
+    assert.equal(result.status, "published");
+  };
+  for (const alert of alerts.slice(0, 12)) {
+    await post(alert, postedAt);
+  }
+  const quote = {
+    postId: alerts[0]!.id,
+    text: alerts[0]!.text,
+    automationName: "Synthetic monitoring",
+    postedAt,
+  };
+  const modelInputs: string[] = [];
+  const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
+    assert.ok(Array.isArray(body.messages));
+    const user = body.messages.findLast(
+      (message: unknown) => isRecord(message) && message.role === "user",
+    );
+    assert.ok(isRecord(user));
+    modelInputs.push(
+      typeof user.content === "string" ? user.content : JSON.stringify(user.content),
+    );
+    assert.ok(
+      !body.messages.some(
+        (message: unknown) =>
+          isRecord(message) &&
+          message.role === "assistant" &&
+          JSON.stringify(message.content).includes("Synthetic notice"),
+      ),
+    );
+    respond({ content: "Synthetic reply." }, true);
+  });
+  useCanonicalTurns(canonical.turns);
+  await connectSyntheticCopilot(stateDir, authority.profileId);
+  const turn = async (text: string, replyTo?: typeof quote) => {
+    const response = await invoke(`/chats/${chatId}/turns`, {
+      provider: "sparky",
+      model: "synthetic",
+      text,
+      requestId: randomUUID(),
+      ...(replyTo && { replyTo }),
+    });
+    assert.match(await response.text(), /"type":"done"/u, canonical.errors.join("\n"));
+  };
+  await turn("Read the new notifications.");
+  await post(alerts[12]!, Date.now());
+  await turn("Explain the earlier notification.", quote);
+  assert.equal(modelInputs.length, 2);
+  const notices = (input: string) =>
+    [...input.matchAll(/Synthetic notice \[(\d+)\]/gu)].map((match) => Number(match[1]));
+  assert.deepEqual(notices(modelInputs[0]!), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(notices(modelInputs[1]!), [13, 1]);
+  assert.ok(modelInputs[1]!.includes(JSON.stringify(quote)));
+  const { chat } = await ok(await invoke(`/chats/${chatId}`));
+  assert.deepEqual(
+    chat.messages
+      .filter((message: ProtectedMessage) => message.automationAlert)
+      .map((message: ProtectedMessage) => message.id),
+    alerts.map(({ id: postId }) => postId),
+  );
+  assert.deepEqual(
+    chat.messages
+      .filter((message: ProtectedMessage) => message.role === "user")
+      .map((message: ProtectedMessage) => message.text),
+    ["Read the new notifications.", "Explain the earlier notification."],
+  );
+  const large = "界".repeat(7_000);
+  for (let index = 14; index <= 23; index++) {
+    await post({ id: randomUUID(), text: `Synthetic notice [${index}]. ${large}` }, Date.now());
+  }
+  await turn("Read the notifications that fit.", quote);
+  const budgeted = notices(modelInputs[2]!);
+  assert.ok(budgeted.length > 1 && budgeted.length < 11);
+  assert.deepEqual(
+    budgeted.slice(0, -1),
+    Array.from({ length: budgeted.length - 1 }, (_, index) => 25 - budgeted.length + index),
+  );
+  assert.ok(modelInputs[2]!.includes(JSON.stringify(quote)));
+  await turn("Continue without repeating those notifications.");
+  assert.deepEqual(notices(modelInputs[3]!), []);
 });
 
 function pauseNextNativeCommand(t: TestContext, matches: (command: unknown) => boolean) {
@@ -4891,16 +5025,14 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     1,
   );
   assert.equal(canonical.stagedOperations.length, 2);
-  const receipt = await appendJournalPost(
-    "owner",
-    main.id,
-    `protected-research-publication:${mainOperationId}`,
-    {
-      text: mainPublication.message,
-      alert: card.automationAlert,
-    },
-  );
-  assert.equal(receipt.messageId, card.id);
+  const journal = await nativeChats.read(ledgerAuthority, main.id);
+  assert.ok(!journal.messages.some(({ automationAlert }) => automationAlert));
+  const [receipt] = await listProtectedMainPosts(stateDir, ledgerAuthority, {
+    chatId: main.id,
+    postId: card.id,
+    limit: 1,
+  });
+  assert.ok(receipt);
   const linkedChat = (await ok(await invoke(`/chats/${linked.id}`))).chat;
   const updates = linkedChat.messages.filter(
     (message: ProtectedMessage) => message.text === "Synthetic queued linked Research finding.",
@@ -4915,7 +5047,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     },
   );
   assert.equal(linkedReceipt.messageId, updates[0].id);
-  assert.equal(outcome.completedAtMs, Math.max(receipt.completedAtMs, linkedReceipt.completedAtMs));
+  assert.equal(outcome.completedAtMs, Math.max(receipt.postedAt, linkedReceipt.completedAtMs));
   assert.deepEqual((await ok(await invoke("/research/topics"))).topics, []);
   await restart();
   assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, outcomes);

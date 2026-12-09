@@ -2949,10 +2949,23 @@ run and audience. Push `payload.url` uses
 `/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
 Older clients receive the existing inbox/chat shape without added fields.
 
-Automation posts and chat turns use the same SDK journal. A local post does
-not start inference. A side chat forks the native journal at the last
+Main displays automation posts from the delivery ledger alongside native
+chat turns. Each publication has its own stable post ID, including when a
+Research run posts more than one update. The bounded inbox can prune receipts
+without deleting delivered posts from Main.
+
+Posts do not start inference and are not standalone assistant entries in
+the SDK journal. Each new Main turn carries at most ten posts newer than
+the previous turn's saved delivery sequence, plus any post the member
+explicitly quotes. When automatic posts would exceed the worker's request
+limit, Main keeps the newest that fit without shortening the user's input
+or quote. A side chat forks the native journal at the last
 completed reply. The SDK keeps the inherited context, but Alcove displays
 only the new side chat's messages.
+
+For the cutover, release maintenance explicitly resets Main journals that
+contain previously imported alerts. It leaves delivery ledger rows intact.
+The service does not import old alerts or reset journals automatically.
 
 Main runs on the same native Copilot SDK path, native history, and shared tool
 list as every other owner chat. There is no owner-private Main route: turns,
@@ -2995,7 +3008,7 @@ gets a tool error. The runtime does not repeat the tool call. A Main post can
 omit `operationId`. The runtime uses the admitted tool call ID instead.
 
 The exact native Main uses the chat disclosure registry for foreground turns
-and alert and Research appends. It also tracks side fork
+and alert and Research publications. It also tracks side fork
 commits, returns to Main, and creation and reply records appended to Main.
 Closing admission waits for the native writer; an unknown outcome refuses the
 close. Another member's Main keeps its own admission.

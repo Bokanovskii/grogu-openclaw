@@ -21,7 +21,6 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
-import { iterateSessionContextEntries } from "../../packages/agent-core/src/harness/session/session.js";
 import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   ProtectedAutomationAlertSchema,
@@ -51,8 +50,6 @@ import {
   persistSessionTranscriptTurn,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
-import { resolveParentForkSourceTranscript } from "../../src/config/sessions/session-accessor.sqlite-parent-fork.js";
-import { isIndexedSessionEntry } from "../../src/config/sessions/session-entry-codec.js";
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
 import {
   readSessionEntrySummariesInWorker,
@@ -99,12 +96,7 @@ import {
   protectedUserMessage,
   type PreparedAttachment,
 } from "./attachments.js";
-import {
-  extractAutomationNotice,
-  protectedUserModelText,
-  type MainAutomationPostSelection,
-  type MainAutomationPosts,
-} from "./automation-notification-text.js";
+import { extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import type {
   createProtectedChatDisclosures,
@@ -2116,110 +2108,6 @@ export function createProtectedChats(options: {
     },
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
-    async readForTurn(
-      authority: ProtectedChatAuthority,
-      id: string,
-      mainPostMode?: "send" | "reply",
-    ) {
-      const entry = await readEntry(authority, id);
-      const main = isExactProtectedMainChat(entry, authority.profileId);
-      const { events } = await readTranscriptSource(authority, id, entry);
-      const { chat, modelHistory } = projectTranscriptSource(
-        entry,
-        events,
-        entry.protectedSideForkedAt !== undefined,
-      );
-      const savedPosts = new Map<string, MainAutomationPosts>();
-      if (main || modelHistory) {
-        for (const event of events) {
-          if (
-            !isRecord(event) ||
-            typeof event.id !== "string" ||
-            !isRecord(event.message) ||
-            event.message.role !== "user" ||
-            !isRecord(event.message["__openclaw"])
-          ) {
-            continue;
-          }
-          const posts = event.message["__openclaw"].protectedMainAutomationPosts;
-          if (posts === undefined) {
-            continue;
-          }
-          if (
-            !isRecord(posts) ||
-            !(posts.through === null || typeof posts.through === "string") ||
-            typeof posts.context !== "string"
-          ) {
-            throw new ProtectedError(
-              500,
-              "history_invalid",
-              "Saved Main notification context is invalid.",
-            );
-          }
-          savedPosts.set(event.id, { through: posts.through, context: posts.context });
-        }
-      }
-      const conversation: ProtectedMessage[] = [];
-      for (const message of modelHistory ?? chat.messages) {
-        if (!message.automationAlert) {
-          const context = savedPosts.get(message.id)?.context;
-          conversation.push(
-            context ? { ...message, text: protectedUserModelText(message.text, context) } : message,
-          );
-        }
-      }
-      if (
-        !modelHistory ||
-        !events.some(
-          (event) => isRecord(event) && (event.type === "compaction" || event.type === "reset"),
-        )
-      ) {
-        if (!main || !mainPostMode) {
-          return { messages: chat.messages, modelHistory: conversation };
-        }
-        const priorTurn = chat.messages.findLast(({ role }) => role === "user");
-        const lastAdmission = chat.messages.findLast((message) => savedPosts.has(message.id));
-        const priorPosts = lastAdmission && savedPosts.get(lastAdmission.id);
-        const through = priorPosts ? priorPosts.through : (priorTurn?.id ?? null);
-        const boundary =
-          through === null ? -1 : chat.messages.findIndex((message) => message.id === through);
-        if (through !== null && boundary === -1) {
-          throw new ProtectedError(
-            500,
-            "history_invalid",
-            "The saved Main notification boundary is missing.",
-          );
-        }
-        const posts =
-          mainPostMode === "send"
-            ? chat.messages
-                .slice(boundary + 1)
-                .filter(({ automationAlert }) => automationAlert)
-                .slice(-10)
-            : [];
-        const automationPosts: MainAutomationPostSelection = {
-          through: posts.at(-1)?.id ?? through,
-          posts,
-        };
-        return { messages: chat.messages, modelHistory: conversation, automationPosts };
-      }
-      const branch = resolveParentForkSourceTranscript(events)?.branchEntries ?? [];
-      const selected = Array.from(
-        iterateSessionContextEntries(branch.filter(isIndexedSessionEntry)),
-      );
-      const retained = new Set(selected.map(({ entry: selectedEntry }) => selectedEntry.id));
-      const boundary = selected[0]?.entry;
-      const effectiveHistory = conversation.filter((message) => retained.has(message.id));
-      if (boundary?.type === "compaction" && boundary.summary) {
-        effectiveHistory.unshift({
-          id: boundary.id,
-          role: "assistant",
-          text: `Summary of earlier conversation:\n${boundary.summary}`,
-          status: "complete",
-        });
-      }
-      return { messages: chat.messages, modelHistory: effectiveHistory };
-    },
     readWithUsage: (authority: ProtectedChatAuthority, id: string) => readWithUsage(authority, id),
     async readCommittedToolTranscript(
       authority: ProtectedChatAuthority,
@@ -2404,6 +2292,7 @@ export function createProtectedChats(options: {
               userText: string;
               attachments?: ProtectedMessage["attachments"];
               ownerTestSessionHash?: string;
+              mainPostSequence?: number;
             },
           ) {
             if (previous || !entry.lifecycleRevision) {
@@ -2436,6 +2325,9 @@ export function createProtectedChats(options: {
                       role: "user",
                       native: true,
                       nativeFirstMessage: true,
+                      ...(expected.mainPostSequence !== undefined && {
+                        mainPostSequence: expected.mainPostSequence,
+                      }),
                       ...(projected.firstMessageCheckpointErrorId && {
                         firstMessageCheckpointErrorId: projected.firstMessageCheckpointErrorId,
                       }),
@@ -2480,6 +2372,7 @@ export function createProtectedChats(options: {
             creationIntents?: readonly ProtectedAutomationStartRequest[];
             loadedPlugins?: SdkJournalImportedMessage["loadedPlugins"];
             ownerTestSessionHash?: string;
+            mainPostSequence?: number;
             replyUsage?: SdkJournalImportedMessage["replyUsage"];
             activityFileIds?: SdkJournalImportedMessage["activityFileIds"];
             userText: string;
@@ -2551,6 +2444,9 @@ export function createProtectedChats(options: {
                           role: "user",
                           native: true,
                           attachments: expected.attachments,
+                          ...(expected.mainPostSequence !== undefined && {
+                            mainPostSequence: expected.mainPostSequence,
+                          }),
                           ...(expected.ownerTestSessionHash && {
                             ownerTestSessionHash: expected.ownerTestSessionHash,
                           }),
@@ -3486,7 +3382,6 @@ export function createProtectedChats(options: {
         timestamp: number;
         requestId?: string;
         attachments?: readonly PreparedAttachment[];
-        mainAutomationPosts?: MainAutomationPosts;
         parentLifecycleRevision: string | null;
       },
     ) {
@@ -3513,7 +3408,6 @@ export function createProtectedChats(options: {
               runId: input.runId,
               requestId: input.requestId,
               attachments: input.attachments,
-              mainAutomationPosts: input.mainAutomationPosts,
             }),
             idempotencyLookup: "scan",
             ...(chargeWrite

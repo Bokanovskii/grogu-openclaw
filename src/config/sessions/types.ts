@@ -87,6 +87,7 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   nativeFirstMessage?: true;
   loadedPlugins?: readonly { plugin: string; skill: string }[];
   firstMessageCheckpointErrorId?: string;
+  mainPostSequence?: number;
 };
 export const SESSION_TOTAL_TOKENS_VERSION = 1 as const;
 

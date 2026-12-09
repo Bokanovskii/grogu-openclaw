@@ -34,6 +34,7 @@ import {
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import { protectedUserMessage } from "./attachments.js";
+import { selectMainAutomationLedgerPosts } from "./automation-notification-text.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatWorkingFiles } from "./chat-files.js";
 import {
@@ -156,22 +157,39 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   };
   await assert.rejects(chats.read(authority, chatId), { status: 404 });
   const first = snapshot(user);
+  const posts = Array.from({ length: 12 }, (_, index) => ({
+    sequence: index + 1,
+    text: `Synthetic alert ${index + 1}`,
+  }));
+  const selected = selectMainAutomationLedgerPosts(posts, 0);
+  assert.deepEqual(selected.posts, posts.slice(2));
   assert.ok(admitted.publishFirstMessage);
   await admitted.publishFirstMessage(first.manifest, first.read, {
     messageId,
     requestId,
     userText,
+    mainPostSequence: selected.through,
   });
+  const savedCheckpoint = await chats.readEntry(authority, chatId);
+  const highWaterMark = savedCheckpoint.protectedSdkJournal?.importedIdentities?.find(
+    ([, item]) => item.id === messageId,
+  )?.[1].mainPostSequence;
+  assert.equal(highWaterMark, 12);
+  const newer = { sequence: 13, text: "Newer synthetic alert" };
+  assert.deepEqual(selectMainAutomationLedgerPosts([...posts, newer], highWaterMark), {
+    posts: [newer],
+    through: 13,
+  });
+  const savedMessages = (await chats.read(authority, chatId)).messages;
   assert.deepEqual(
-    (await chats.read(authority, chatId)).messages.map(
-      ({ id, text, requestId: savedRequestId }) => ({
-        id,
-        text,
-        requestId: savedRequestId,
-      }),
-    ),
+    savedMessages.map(({ id, text, requestId: savedRequestId }) => ({
+      id,
+      text,
+      requestId: savedRequestId,
+    })),
     [{ id: messageId, text: userText, requestId }],
   );
+  assert.ok(!Object.hasOwn(savedMessages[0]!, "mainPostSequence"));
   await assert.rejects(
     chats.prepareNewEntry(authority, chatId, "Duplicate", "grogu", { firstTurn: true }),
     { code: "turn_already_admitted" },

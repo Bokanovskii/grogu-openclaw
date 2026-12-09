@@ -170,6 +170,7 @@ export function prepareProtectedAutomationLifecycleRetirements(
     k
       .selectFrom("protected_automation_owner_inbox")
       .selectAll()
+      .where("main_chat_id", "is", null)
       .where((eb) =>
         eb.or([
           eb("automation_id", "=", command.automationId),
@@ -343,6 +344,7 @@ export function prepareProtectedAutomationInboxReceipts(
         .selectFrom("protected_automation_owner_inbox")
         .selectAll()
         .where("profile_id", "=", profileId)
+        .where("main_chat_id", "is", null)
         .orderBy("sequence", "desc"),
     ).rows;
     write.pruneInbox.push(

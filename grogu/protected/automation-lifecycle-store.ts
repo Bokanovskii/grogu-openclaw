@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import {
@@ -586,6 +587,115 @@ export async function listProtectedAutomationOwnerInbox(
   );
   authority.assertCurrent();
   return result;
+}
+
+export async function listProtectedMainPosts(
+  stateDir: string,
+  authority: ReadAuthority,
+  input: {
+    chatId: string;
+    postId?: string;
+    resultIds?: readonly string[];
+    after?: number;
+    before?: number;
+    limit: number;
+  },
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  await authority.revalidate();
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    authority.assertCurrent();
+  };
+  const posts = await runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomationLifecycle.mainPosts",
+        input: { ...input, profileId: authority.profileId },
+      }),
+    { assertCurrent },
+  );
+  assertCurrent();
+  return posts;
+}
+
+export async function listProtectedMainPostHistory(
+  stateDir: string,
+  authority: ReadAuthority,
+  chatId: string,
+) {
+  const pageSize = 200;
+  const posts: Awaited<ReturnType<typeof listProtectedMainPosts>> = [];
+  let before: number | undefined;
+  for (;;) {
+    const page = await listProtectedMainPosts(stateDir, authority, {
+      chatId,
+      before,
+      limit: pageSize,
+    });
+    posts.push(...page);
+    if (page.length < pageSize) {
+      return posts.toReversed();
+    }
+    before = page.at(-1)?.sequence;
+  }
+}
+
+export async function publishProtectedMainPost(
+  stateDir: string,
+  authority: ProtectedAutomationLifecycleAuthority,
+  input: { chatId: string; lifecycleRevision: string; message: ProtectedMessage; now: number },
+) {
+  const { chatId, lifecycleRevision, message, now } = input;
+  const alert = message.automationAlert;
+  if (!alert) {
+    throw new Error("A Main automation publication requires its alert identity.");
+  }
+  const context = captureProtectedStateWorkerContext(stateDir);
+  await authority.revalidate();
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    authority.assertCurrent();
+  };
+  const ciphertext = await runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomationLifecycle.sealMainPost",
+        input: { profileId: authority.profileId, chatId, message },
+      }),
+    { assertCurrent },
+  );
+  assertCurrent();
+  const result = await writeProtectedAutomationLifecycle(
+    stateDir,
+    {
+      kind: "publish-main-post",
+      profileId: authority.profileId,
+      automationId: alert.automationId,
+      runId: alert.runId,
+      resultId: alert.resultId,
+      chatId,
+      lifecycleRevision,
+      postId: message.id,
+      ciphertext,
+      now,
+    },
+    authority,
+  );
+  if (result.status !== "committed" && result.status !== "unchanged") {
+    return { status: result.status };
+  }
+  const [post] = await listProtectedMainPosts(stateDir, authority, {
+    chatId,
+    postId: message.id,
+    limit: 1,
+  });
+  if (!post || !isDeepStrictEqual(post.message, message)) {
+    throw new Error("The committed Main post does not match its publication request.");
+  }
+  return { status: "published" as const, post };
 }
 
 export async function markProtectedAutomationInboxRead(

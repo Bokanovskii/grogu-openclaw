@@ -41,9 +41,13 @@ import {
   protectedAutomationCheckColumns,
   resolveFinishedAutomationCheck,
 } from "./protected-automation-pacing.js";
+import { mainPostLedgerKey } from "./protected-automation-results-encryption.js";
 import { admitResults, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
-import { readProtectedAutomationSharingStorageUsage } from "./protected-automation-sharing.js";
+import {
+  readProtectedAutomationFollowerGrant,
+  readProtectedAutomationSharingStorageUsage,
+} from "./protected-automation-sharing.js";
 import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
 import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
@@ -93,6 +97,7 @@ const ensureSchema = createOpenClawStateSchemaEnsurer({
     "protected_automation_run_chats",
     "protected_automation_run_lifecycle",
     "protected_automations",
+    "protected_automation_owner_inbox",
   ],
   additionalTables: ["protected_automation_run_lifecycle", "protected_automation_owner_inbox"],
   indexes: [
@@ -179,6 +184,75 @@ export function prepareProtectedAutomationLifecycle(
   admit(database);
   const access = input.access ?? { kind: "member" };
   const automation = readProtectedAutomationLifecycleAuthority(database, command, access);
+  if (command.kind === "publish-main-post") {
+    const follower = automation
+      ? undefined
+      : readProtectedAutomationFollowerGrant(database, {
+          profileId: command.profileId,
+          automationId: command.automationId,
+        });
+    if (!automation && !follower) {
+      return { status: "not-owner" };
+    }
+    const k = typed(database.db);
+    const ledgerKey = mainPostLedgerKey(command.postId);
+    const post = executeSqliteQuerySync(
+      database.db,
+      k
+        .selectFrom("protected_automation_owner_inbox")
+        .select(["main_chat_id", "main_lifecycle_revision", "automation_id", "result_id"])
+        .where("profile_id", "=", command.profileId)
+        .where("run_id", "=", ledgerKey),
+    ).rows[0];
+    if (post) {
+      return {
+        status:
+          post.main_chat_id === command.chatId &&
+          post.main_lifecycle_revision === command.lifecycleRevision &&
+          post.automation_id === command.automationId &&
+          post.result_id === command.resultId
+            ? "unchanged"
+            : "conflict",
+      };
+    }
+    // An owner's bound Research publication can outlive the source inbox row.
+    // Followers can only publish from a current delivery addressed to them.
+    if (
+      follower &&
+      !executeSqliteQuerySync(
+        database.db,
+        k
+          .selectFrom("protected_automation_owner_inbox")
+          .select("sequence")
+          .where("profile_id", "=", command.profileId)
+          .where("run_id", "=", command.runId)
+          .where("automation_id", "=", command.automationId)
+          .where("result_id", "=", command.resultId)
+          .where("main_chat_id", "is", null),
+      ).rows.length
+    ) {
+      return { status: "result-missing" };
+    }
+    const current = {
+      id: `protected-automation-inbox:${ledgerKey}`,
+      profileId: command.profileId,
+      bytes: entryOverheadBytes + Buffer.byteLength(command.ciphertext),
+    };
+    return {
+      status: "prepared",
+      write: {
+        kind: "protected-automation-lifecycle-write",
+        command: structuredClone(command),
+        access: structuredClone(access),
+        entryOverheadBytes,
+        entries: [current],
+        retired: [],
+        pruneRunIds: [],
+        pruneResultIds: [],
+        pruneInbox: [],
+      },
+    };
+  }
   if (!automation) {
     return { status: "not-owner" };
   }
@@ -644,13 +718,38 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
   const { db } = database;
   const k = typed(db);
   const { command } = write;
+  if (command.kind === "publish-main-post") {
+    const ledgerKey = mainPostLedgerKey(command.postId);
+    const changed = executeSqliteQuerySync(
+      db,
+      k
+        .insertInto("protected_automation_owner_inbox")
+        .values({
+          run_id: ledgerKey,
+          automation_id: command.automationId,
+          profile_id: command.profileId,
+          result_id: command.resultId,
+          created_at_ms: command.now,
+          main_chat_id: command.chatId,
+          main_lifecycle_revision: command.lifecycleRevision,
+          main_post_ciphertext: command.ciphertext,
+          charged_bytes: write.entries[0]!.bytes,
+        })
+        .returning("run_id"),
+    ).rows[0];
+    if (changed?.run_id !== ledgerKey) {
+      throw new Error("Main post ledger publication did not settle.");
+    }
+    return;
+  }
   for (const { profileId, runId } of write.pruneInbox) {
     executeSqliteQuerySync(
       db,
       k
         .deleteFrom("protected_automation_owner_inbox")
         .where("profile_id", "=", profileId)
-        .where("run_id", "=", runId),
+        .where("run_id", "=", runId)
+        .where("main_chat_id", "is", null),
     );
   }
   for (const removed of write.retired.filter((row) =>

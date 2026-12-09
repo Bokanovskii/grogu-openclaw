@@ -535,22 +535,6 @@ export function notifyProtectedHostStorage(params: {
   return notifyProtectedStorage(params, `host-storage-low:${params.thresholdGiB}`);
 }
 
-export function notifyProtectedDiagnosticStorage(params: {
-  stateDir: string;
-  issuer: string;
-  ownerSubject: string;
-  assertCurrent: () => void;
-}) {
-  return notifyProtectedOwner({
-    ...params,
-    payload: {
-      title: "Grogu",
-      body: "Grogu could not save a failure report. Check the host logs.",
-      tag: "turn-diagnostic-storage",
-    },
-  });
-}
-
 export function notifyProtectedWorkerStorage(params: {
   stateDir: string;
   issuer: string;

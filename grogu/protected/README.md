@@ -319,6 +319,9 @@ Followers do not supply credentials. Copies use the copying member's eligibility
 The canonical logical-turn owner admits fallback only when the first model
 request fails with a rate limit, server error, overload, or provider timeout
 before tool work or visible output.
+A single Sparky request that returns no answer can also use the fallback if
+it produced no visible output and did no tool work. Token usage alone does
+not prevent this fallback or mark Sparky as down.
 Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
 Completed tools and automation checks are not replayed.
 Protected chats and automation runs retry an individual HTTP 429 or 503 inference

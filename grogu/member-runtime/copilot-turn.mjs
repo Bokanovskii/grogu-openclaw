@@ -408,6 +408,7 @@ async function sendTurn(
     commitFirstMessage,
     resumeFirstMessage,
     native,
+    replayEmptySparkyResponse,
   },
 ) {
   signal.throwIfAborted();
@@ -434,6 +435,10 @@ async function sendTurn(
   const continueFirstMessage = Boolean(commitFirstMessage || resumeFirstMessage);
   // The first-message continuation starts only after the host acknowledges its saved input.
   let replaySafe = true;
+  let noResponseReplaySafe = true;
+  const blockReplay = () => {
+    replaySafe = noResponseReplaySafe = false;
+  };
   let continuationMessage;
   let continuationError;
   // The host journal projection ends the reply at the last non-blank top-level message; a
@@ -489,17 +494,27 @@ async function sendTurn(
       if (event.type === "assistant.turn_start" && !event.agentId) {
         firstModelTurnId ??= event.data.turnId;
         if (event.data.turnId !== firstModelTurnId) {
-          replaySafe = false;
+          blockReplay();
+        }
+      } else if (event.type === "assistant.usage") {
+        replaySafe = false;
+        if (event.data.contentFilterTriggered || event.data.finishReason === "content_filter") {
+          noResponseReplaySafe = false;
         }
       } else if (
-        event.type === "assistant.usage" ||
+        event.type === "assistant.message" &&
+        !event.data.content?.trim() &&
+        !event.data.toolRequests?.length
+      ) {
+        replaySafe = false;
+      } else if (
         event.type === "assistant.server_tool_progress" ||
         event.type === "tool.execution_start" ||
         event.type === "subagent.started" ||
         event.type === "assistant.message_delta" ||
         event.type === "assistant.message"
       ) {
-        replaySafe = false;
+        blockReplay();
       }
       onEvent?.(event);
       if (event.agentId) {
@@ -543,7 +558,7 @@ async function sendTurn(
         !event.data.fusion &&
         event.data.deltaContent
       ) {
-        replaySafe = false;
+        blockReplay();
         onReasoning(event.data.deltaContent);
       } else if (event.type === "assistant.usage" && onUsage) {
         const {
@@ -648,7 +663,14 @@ async function sendTurn(
   // The journal projects no reply for a blank turn, so a native turn must fail instead.
   if (text === undefined || (native && !text.trim())) {
     const error = new Error("Copilot did not return an assistant response.");
-    throw native ? new NativeCopilotRequestFailure("no_response", null, replaySafe, error) : error;
+    throw native
+      ? new NativeCopilotRequestFailure(
+          "no_response",
+          null,
+          replayEmptySparkyResponse ? noResponseReplaySafe : replaySafe,
+          error,
+        )
+      : error;
   }
   return text;
 }
@@ -1587,6 +1609,7 @@ export async function createNativeCopilotSession({
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           signal,
           native: true,
+          replayEmptySparkyResponse: Boolean(sparky),
         });
         await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
         if (seatsAttached) {

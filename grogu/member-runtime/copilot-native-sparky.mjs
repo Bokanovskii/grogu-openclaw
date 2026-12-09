@@ -4,11 +4,21 @@ import { createServer } from "node:http";
 
 const maxRequestBytes = 4 * 1024 * 1024;
 const chunkBytes = 48 * 1024;
+const maxWaiting = 8;
 
 export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
   const key = randomUUID();
   let active;
-  let waiting = false;
+  let waiting = 0;
+  const idle = new Set();
+  const settle = () => {
+    if (!active && !waiting) {
+      for (const resolve of idle) {
+        resolve();
+      }
+      idle.clear();
+    }
+  };
   const server = createServer((request, response) => {
     const turn = getTurn();
     if (
@@ -21,19 +31,28 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
       return;
     }
     void (async () => {
+      // The SDK may overlap requests, e.g. background compaction during a slow
+      // turn request. The host relays one exchange at a time, so wait in FIFO
+      // order instead of refusing: a refusal reads as a provider auth failure.
       if (active) {
-        if (waiting || !active.response.headersSent) {
-          response.writeHead(403).end();
+        if (waiting >= maxWaiting) {
+          response.writeHead(503, { "retry-after": "1" }).end();
           return;
         }
-        waiting = true;
+        waiting += 1;
         try {
-          await active.finished.promise;
+          for (let current = active; current; current = active) {
+            if (signal.aborted || response.destroyed) {
+              break;
+            }
+            await current.finished.promise;
+          }
         } finally {
-          waiting = false;
+          waiting -= 1;
         }
-        if (signal.aborted || response.destroyed || active || getTurn() !== turn) {
+        if (signal.aborted || response.destroyed || getTurn() !== turn) {
           response.writeHead(403).end();
+          settle();
           return;
         }
       }
@@ -85,18 +104,32 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
         if (active === exchange && !exchange.published) {
           active = undefined;
           exchange.finished.resolve();
+          settle();
         }
       }
     })().catch((error) => response.destroy(error));
   });
-  const cancellation = addAbortListener(signal, () => active?.finished.resolve());
+  const cancellation = addAbortListener(signal, () => {
+    active?.finished.resolve();
+    for (const resolve of idle) {
+      resolve();
+    }
+    idle.clear();
+  });
   server.listen(0, "127.0.0.1");
   await once(server, "listening", { signal });
   return {
     key,
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
-    waitForEnd(turnId) {
-      return active?.turnId === turnId ? active.finished.promise : undefined;
+    // A queued exchange (e.g. compaction) must finish before the turn completes:
+    // the host refuses completion while a Sparky exchange is in flight.
+    async waitForEnd(turnId) {
+      while (!signal.aborted && (active ? active.turnId === turnId : waiting)) {
+        await (active?.finished.promise ??
+          new Promise((resolve) => {
+            idle.add(resolve);
+          }));
+      }
     },
     async accept(frame) {
       if (!active?.published || active.id !== frame.requestId || active.turnId !== frame.turnId) {
@@ -124,6 +157,7 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
           response.end();
         }
         finished.resolve();
+        settle();
       } else {
         throw new Error("Invalid native Sparky response sequence.");
       }

@@ -83,6 +83,26 @@ void test("the candidate lane client follows the real protected HTTP contract", 
   });
 
   await client.signIn();
+  await assert.rejects(client.prepareBrowserProfile(), /signed-in loopback profile/u);
+  const browserClient = createCandidateLaneClient({
+    base: "http://127.0.0.1:19889/api/protected/v1",
+    origin,
+    token: "synthetic",
+    fetch: async (input, init) => {
+      const request = new Request(new URL(new URL(String(input)).pathname, origin), init);
+      request.headers.set("x-test-subject", subjects.recipient);
+      return await app.fetch(request);
+    },
+  });
+  const beforeSetup = await call("recipient", "/me");
+  assert.equal((await beforeSetup.json()).user.setupRequired, true);
+  await browserClient.signIn();
+  await browserClient.prepareBrowserProfile();
+  const afterSetup = await call("recipient", "/me");
+  const { user } = await afterSetup.json();
+  assert.equal(user.id, id("recipient"));
+  assert.equal(user.displayName, "Candidate WebKit proof");
+  assert.equal(user.setupRequired, false);
   const regular = await client.newChat("Candidate lane: regular");
   // The fixture's synthetic model gives the parent the reply a side chat forks from.
   const turn = await call("owner", `/chats/${regular}/turns`, {

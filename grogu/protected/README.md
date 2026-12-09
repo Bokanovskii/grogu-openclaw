@@ -6325,6 +6325,11 @@ rules to fill gaps in this matrix.
 
 ### Candidate proof lane
 
+Before a browser proof, sign in with the candidate client and call
+`prepareBrowserProfile()`. It saves a synthetic display name on the disposable
+loopback account if setup is required. Without a name, the app shows account
+setup instead of the chat list.
+
 For the seeded managed Research proof, use the candidate client's
 `observeScheduledResearch(automationId, deadlineMs)`. Pass the already-admitted
 Research ID and the absolute deadline after

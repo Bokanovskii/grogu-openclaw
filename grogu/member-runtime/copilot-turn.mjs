@@ -1421,7 +1421,10 @@ export async function createNativeCopilotSession({
             (effectiveTier ?? "default") !== (selectedModel?.contextTier ?? "default") ||
             (effectiveTier !== undefined && selectedModel === undefined))
         ) {
-          if (sparkyTurn ? !sparky || model !== `sparky/${sparky.model}` : !allowCopilotInference) {
+          if (!sparkyTurn && !allowCopilotInference) {
+            throw new Error("This session cannot select a GitHub Copilot model.");
+          }
+          if (sparkyTurn && (!sparky || model !== `sparky/${sparky.model}`)) {
             throw new Error("The selected model is not admitted to this session.");
           }
           if (

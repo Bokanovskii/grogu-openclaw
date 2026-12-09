@@ -25,6 +25,7 @@ above the first cached result in both the reply and any attached file:
 current prices and availability.” Use “Cached Seats.aero availability” as the
 results heading. Do not require a refresh or live search before showing cached
 results, and do not describe cached fares as current or bookable.
+Never call cached Seats.aero results a "sample", even if a tool uses that word.
 
 If there are no matches, say so without making an empty file. If there are
 matches, complete both steps in order:

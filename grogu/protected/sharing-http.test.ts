@@ -906,22 +906,17 @@ void test("a settled scheduled personal read failure is visible only in its owne
   );
 });
 
-void test("unwritable turn diagnostics emit safe host facts and notify only the owner", async (t) => {
+void test("unwritable turn diagnostics emit safe host facts and send no push", async (t) => {
   const secret = "Synthetic private failure details";
   const { call, ok } = await createSharingFixture(t, async () => {
     throw new ProtectedError(504, "provider_timeout", secret);
   });
-  const sent = createDeferredCore<{ endpoint: string; payload: string }>();
-  t.signal.addEventListener("abort", () => sent.reject(t.signal.reason), { once: true });
-  t.mock.method(
-    webPush.runtime,
-    "sendNotification",
-    async ({ endpoint }: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
-      assert.ok(typeof payload === "string");
-      sent.resolve({ endpoint, payload });
-      return { statusCode: 201 };
-    },
-  );
+  // The phone cannot show anything useful for this host fact, so it stays in the host log only.
+  const sent = t.mock.method(webPush.runtime, "sendNotification", async () => ({
+    statusCode: 201,
+  }));
+  // Registered after the fixture, so this runs once the closed app settles its tracked work.
+  t.after(() => assert.equal(sent.mock.callCount(), 0));
   for (const member of ["admin", "owner"] as const) {
     await ok(
       await call(
@@ -1000,13 +995,6 @@ void test("unwritable turn diagnostics emit safe host facts and notify only the 
   assert.ok(!log.includes(secret) && !log.includes(chat.id));
   assert.deepEqual(await ok(await call("owner", `/chats/${chat.id}/turn-diagnostics`)), {
     diagnostics: [],
-  });
-  const push = await sent.promise;
-  assert.equal(push.endpoint, "https://push.example.invalid/admin");
-  assert.deepEqual(JSON.parse(push.payload), {
-    title: "Grogu",
-    body: "Grogu could not save a failure report. Check the host logs.",
-    tag: "turn-diagnostic-storage",
   });
 });
 

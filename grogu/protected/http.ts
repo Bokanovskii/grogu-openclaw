@@ -5656,7 +5656,6 @@ export function createProtectedHttp(options: {
       throw error;
     }
   };
-  let nextDiagnosticStoragePushAt = 0;
   const logUnstoredTurnDiagnostics = async (
     authority: ProtectedChatAuthority,
     chatId: string | null,
@@ -5690,34 +5689,9 @@ export function createProtectedHttp(options: {
       );
     } catch {
       process.stderr.write("Protected fallback diagnostics could not confirm chat privacy.\n");
-      return;
     } finally {
       release?.();
     }
-    const { ownerSubject } = options;
-    if (!ownerSubject || performance.now() < nextDiagnosticStoragePushAt) {
-      return;
-    }
-    nextDiagnosticStoragePushAt = performance.now() + 5 * 60_000;
-    void track(
-      loadProtectedPush()
-        .then(({ notifyProtectedDiagnosticStorage }) =>
-          notifyProtectedDiagnosticStorage({
-            stateDir: options.stateDir,
-            issuer: options.accessIssuer,
-            ownerSubject,
-            assertCurrent() {
-              shutdown.signal.throwIfAborted();
-              assertStorageHostCurrent?.();
-            },
-          }),
-        )
-        .catch(() => {
-          process.stderr.write(
-            "Protected diagnostic storage notification could not be delivered.\n",
-          );
-        }),
-    );
   };
   const recordProtectedAdmissionDiagnostics = async (
     context: Pick<

@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
 export const nativeBrowserTimeouts = { action: 5000, navigation: 10000 };
@@ -437,7 +438,7 @@ async function sendTurn(
   let continuationError;
   let firstModelTurnId;
   let sawText = false;
-  let streamedMessageId;
+  const assistantStream = native ? createCopilotAssistantStream() : undefined;
   let idleTimer;
   const activeTools = new Set();
   const stalled = native || timeoutMs === undefined ? Promise.withResolvers() : undefined;
@@ -514,18 +515,7 @@ async function sendTurn(
       }
       if (event.type === "assistant.message_delta") {
         const { messageId, deltaContent } = event.data;
-        // Match the journal projection's paragraph break between SDK messages.
-        const text =
-          native &&
-          deltaContent &&
-          streamedMessageId &&
-          messageId &&
-          streamedMessageId !== messageId
-            ? `\n\n${deltaContent}`
-            : deltaContent;
-        if (native && deltaContent && messageId) {
-          streamedMessageId = messageId;
-        }
+        const text = assistantStream ? assistantStream.push(messageId, deltaContent) : deltaContent;
         if (native && !sawText && text) {
           sawText = true;
           const elapsed = Math.round(performance.now() - startedAt);
@@ -633,6 +623,10 @@ async function sendTurn(
     throw native && !(outcome.error instanceof NativeCopilotRequestFailure)
       ? nativeRequestFailure(outcome.error, replaySafe)
       : outcome.error;
+  }
+  const tail = assistantStream?.finish();
+  if (tail) {
+    onDelta?.(tail);
   }
   if (!outcome.message) {
     const error = new Error("Copilot did not return an assistant response.");

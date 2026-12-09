@@ -17,6 +17,7 @@
 !copilot-owner-turn.mjs
 !copilot-sdk-timing.mjs
 !copilot-turn.mjs
+!copilot-assistant-text.mjs
 !copilot-turn-proof.mjs
 !travel/
 !travel/**

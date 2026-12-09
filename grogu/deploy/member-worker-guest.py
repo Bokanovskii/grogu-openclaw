@@ -769,7 +769,7 @@ def prepare_runtime_base(context, recipe_files):
     require(recipe_files == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256", "automations",
         "browser-process.mjs", "browser-process.test.mjs", "browser-window-manager.py", "copilot-control-proof.mjs",
-        "copilot-journal.test.mjs",
+        "copilot-assistant-text.mjs", "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",

@@ -1447,11 +1447,11 @@ final class WorkerService: VMOwner {
   var bootConnection: VZVirtioSocketConnection?
   var bootProbePending = false
   var clockRefreshRequested = false
-  private var vmStateObservation: NSKeyValueObservation?
   private var powerPort: IONotificationPortRef?
   private var powerConnection: io_connect_t = 0
   private var powerNotifier: io_object_t = 0
   private var hostSleeping = false
+  private var guestResuming = false
   private let maintenanceLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-disk")
   private let memoryLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-memory")
   private var balloonPolicy: WorkerBalloon?
@@ -1469,7 +1469,7 @@ final class WorkerService: VMOwner {
   private var orchestrationAdmitted = false
   private var ownerAdmitted = false
   private let recordedDiskBoot: Bool
-  var clockTransportAvailable: Bool { !hostSleeping && vm.state == .running }
+  var clockTransportAvailable: Bool { !hostSleeping && !guestResuming && vm.state == .running }
   override var starting: Bool { super.starting || !clockTransportAvailable || !startup.admitted }
 
   init(
@@ -1486,11 +1486,6 @@ final class WorkerService: VMOwner {
   }
 
   func run() {
-    vmStateObservation = vm.observe(\.state, options: [.old, .new]) { [weak self] _, change in
-      if change.newValue == .running && (change.oldValue == .resuming || change.oldValue == .paused) {
-        self?.refreshGuestClock()
-      }
-    }
     powerConnection = IORegisterForSystemPower(
       Unmanaged.passUnretained(self).toOpaque(), &powerPort,
       { context, _, message, argument in
@@ -1544,6 +1539,20 @@ final class WorkerService: VMOwner {
       hostSleeping = false
       refreshGuestClock()
     default: break
+    }
+  }
+
+  // Resume through the owner so no stale clock proof survives the completion.
+  func resumeGuest(completion: @escaping (Result<Void, Error>) -> Void) {
+    guard !guestResuming && !finishing else {
+      completion(.failure(WorkerError.refused("Guest resume is unavailable.")))
+      return
+    }
+    guestResuming = true
+    vm.resume { result in
+      self.guestResuming = false
+      if case .success = result { self.refreshGuestClock() }
+      completion(result)
     }
   }
 
@@ -1959,8 +1968,6 @@ final class WorkerService: VMOwner {
 
   override func interruptIO() {
     startup.close()
-    vmStateObservation?.invalidate()
-    vmStateObservation = nil
     if let powerPort {
       IODeregisterForSystemPower(&powerNotifier)
       IONotificationPortDestroy(powerPort)

@@ -53,6 +53,32 @@ type CreationSource = {
   | { kind: "worker"; databaseIdentity: string; databasePath: string; assertCurrent: () => void }
 );
 
+export async function prewarmSessionEntryCreation(
+  scope: CreationScope,
+  assertCurrent: () => void,
+): Promise<void> {
+  const database = { ...toDatabaseOptions(scope), path: scope.path };
+  if (!supportsOpenClawAgentDatabaseExecution(database)) {
+    return;
+  }
+  await prepareSessionEntryReplacementDatabase(database, assertCurrent, undefined, true);
+  assertCurrent();
+  const retained = retainSessionHistoryWorkerDatabase(database);
+  try {
+    const snapshot = await retained.owner.readExactEntries({
+      projection: "creation",
+      sessionKeys: [scope.sessionKey],
+      env: { ...scope.env },
+    });
+    if (!snapshot.creation) {
+      throw new Error("Session creation warm-up lost its prepared database");
+    }
+    assertCurrent();
+  } finally {
+    retained.release();
+  }
+}
+
 /** One creation owner retains source custody across preparation, commit, and publication. */
 export async function createSessionEntryWithTranscriptInScope<TError>(
   scope: CreationScope,

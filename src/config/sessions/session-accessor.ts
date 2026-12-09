@@ -187,6 +187,7 @@ export {
   updateSessionEntry,
   updateSessionLastRoute,
 } from "./session-accessor.entry-mutation.js";
+export { prewarmSessionEntryCreation } from "./session-accessor.sqlite-creation.js";
 export {
   recoverSessionEntryFromRestartTombstone,
   type RestartTombstoneRecoveryResult,

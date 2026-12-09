@@ -85,6 +85,7 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   native?: true;
   /** The SDK continues this already committed first user message without appending another. */
   nativeFirstMessage?: true;
+  continuationOfRequestId?: string;
   loadedPlugins?: readonly { plugin: string; skill: string }[];
   firstMessageCheckpointErrorId?: string;
   mainPostSequence?: number;

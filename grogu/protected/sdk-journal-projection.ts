@@ -117,6 +117,7 @@ function publicImportedMessage(
     modelOnly: _modelOnly,
     native: _native,
     nativeFirstMessage: _nativeFirstMessage,
+    continuationOfRequestId: _continuationOfRequestId,
     loadedPlugins: _loadedPlugins,
     firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
     mainPostSequence: _mainPostSequence,
@@ -228,6 +229,7 @@ export async function projectSdkJournal(
   const imageReferences = new Map<string, SdkJournalImageReference>();
   const imageRecords = new Map<string, SdkJournalRecordRange>();
   let currentUserId: string | undefined;
+  let currentUserRequestId: string | undefined;
   let nativeFirstMessage = false;
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
@@ -235,6 +237,12 @@ export async function projectSdkJournal(
   let lastNativeReplyText: string | undefined;
   let observedUserId: string | undefined;
   const repeats = observeReplyRequestId ? collectSdkReplyRepeats() : undefined;
+  const continuedRequests = new Set<string>();
+  for (const item of imported?.values() ?? []) {
+    if (item.native && item.role === "assistant" && item.continuationOfRequestId) {
+      continuedRequests.add(item.continuationOfRequestId);
+    }
+  }
   let activeTurn: { userId: string; turnId: string } | undefined;
   const markOutcome = (
     userId: string,
@@ -290,6 +298,7 @@ export async function projectSdkJournal(
       event.type === "session.shutdown"
     ) {
       currentUserId = undefined;
+      currentUserRequestId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
     }
@@ -338,6 +347,7 @@ export async function projectSdkJournal(
       userEventByMessageId.set(id, event.id);
       if (data.delivery !== "steering") {
         currentUserId = id;
+        currentUserRequestId = data.clientTurnId;
         nativeFirstMessage = legacy?.native === true && legacy.nativeFirstMessage === true;
         reasoning.clear();
       }
@@ -404,13 +414,28 @@ export async function projectSdkJournal(
       reasoning.set(data.turnId, blocks);
     } else if (event.type === "assistant.message" && typeof data.content === "string") {
       const turnId = typeof data.turnId === "string" ? data.turnId : undefined;
+      const approvedContinuation =
+        legacy?.native === true &&
+        legacy.role === "assistant" &&
+        legacy.continuationOfRequestId !== undefined &&
+        legacy.continuationOfRequestId === currentUserRequestId;
       const userId =
         typeof data.originatingMessageId === "string"
           ? data.originatingMessageId
-          : nativeFirstMessage && activeTurn && activeTurn.turnId === turnId
+          : (nativeFirstMessage || approvedContinuation) &&
+              activeTurn &&
+              activeTurn.turnId === turnId
             ? activeTurn.userId
             : undefined;
       if (!userId || !userEventByMessageId.has(userId) || !data.content.trim()) {
+        continue;
+      }
+      if (
+        !approvedContinuation &&
+        userId === currentUserId &&
+        currentUserRequestId &&
+        continuedRequests.has(currentUserRequestId)
+      ) {
         continue;
       }
       lastNativeReplyText = data.content;

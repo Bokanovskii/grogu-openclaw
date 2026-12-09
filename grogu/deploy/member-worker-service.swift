@@ -482,6 +482,7 @@ struct ControlRequest {
             "historyFork": ["turnId"],
             "historyTruncate": ["turnId", "eventId"],
             "firstMessageCommitted": ["turnId", "messageId"],
+            "continueSettledTurn": ["turnId", "selection"],
             "park": ["turnId"],
             "close": [],
           ][type]
@@ -653,6 +654,25 @@ struct ControlRequest {
         if type == "firstMessageCommitted" {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["messageId"]),
             "Invalid native first-message publication binding.")
+        }
+        if type == "continueSettledTurn" {
+          try require(canonicalUUID(frame["turnId"]), "Invalid native reply continuation binding.")
+          if !(frame["selection"] is NSNull) {
+            guard let selection = frame["selection"] as? [String: Any],
+              Set(selection.keys).isSubset(of: ["model", "github", "reasoningEffort"]),
+              selection["model"] as? String == "gpt-6-luna",
+              selection["reasoningEffort"] == nil || nativeCallID(selection["reasoningEffort"]),
+              let github = selection["github"] as? [String: Any],
+              Set(github.keys) == ["kind", "token"],
+              let kind = github["kind"] as? String,
+              let pattern = [
+                "member-oauth": "\\Agh[ou]_[A-Za-z0-9]+\\z",
+                "delegated-copilot": "\\Agithub_pat_[A-Za-z0-9_]+\\z",
+              ][kind],
+              let token = github["token"] as? String, token.utf8.count <= 512,
+              token.range(of: pattern, options: .regularExpression) != nil
+            else { throw WorkerError.refused("Invalid native reply continuation selection.") }
+          }
         }
         if type == "historyImportChunk" {
           try require(canonicalUUID(frame["turnId"]), "Invalid native journal import chunk binding.")
@@ -1015,8 +1035,16 @@ struct ControlRequest {
               "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
               "historyTruncated", "historyCompacted", "historyForked", "firstMessageSaved", "journalOpenFailed",
-              "workspaceFileChunk"].contains(type)
+              "workspaceFileChunk", "continuationReady"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
+          if type == "continuationReady" {
+            try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
+              "Invalid native reply continuation receipt.")
+          }
+          if type == "complete", let event = frame["continuationReplyEventId"] {
+            try require(canonicalUUID(frame["turnId"]) && canonicalUUID(event),
+              "Invalid native continuation reply binding.")
+          }
           if type == "workspaceFileChunk" {
             let binding: Set<String> = ["type", "turnId", "callId", "offset"]
             try require(canonicalUUID(frame["turnId"]) && nativeCallID(frame["callId"]),

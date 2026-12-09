@@ -58,6 +58,7 @@ export type TurnInput = {
     contextSize?: number;
     copilotModel?: ProtectedCopilotModel;
     assertCurrent?: () => void;
+    revalidate?: () => Promise<void>;
   };
 };
 
@@ -201,6 +202,7 @@ export type ProtectedTurn = {
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;
   delta: (text: string) => Promise<void>;
+  resetAnswer?: () => void;
   reasoning: (text: string) => Promise<void>;
   activity: (item: ProtectedActivity) => Promise<void>;
   sources: (sources: Source[]) => Promise<void>;

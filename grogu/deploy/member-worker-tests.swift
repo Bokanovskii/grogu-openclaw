@@ -524,6 +524,28 @@ expectRefusal {
   ]) { _, new in new }))
 }
 let admissionAccepted = try nativeAdmissionPoll.validateResponse(json(startupRefusal))
+let finishSelection: [String: Any] = [
+  "model": "gpt-6-luna",
+  "github": ["kind": "delegated-copilot", "token": "github_pat_synthetic"],
+]
+let finish = try nativeExchange([
+  "type": "continueSettledTurn", "turnId": jobID, "selection": finishSelection,
+])
+_ = try nativeExchange(["type": "continueSettledTurn", "turnId": jobID, "selection": NSNull()])
+expectRefusal {
+  _ = try nativeExchange(["type": "continueSettledTurn", "turnId": jobID, "selection": [
+    "model": "gpt-6-luna", "github": ["kind": "delegated-copilot", "token": "invalid"],
+  ]])
+}
+try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
+  "frame": ["type": "continuationReady", "turnId": jobID],
+]) { _, new in new }))
+try finish.validateResponse(json(checkpointReply.merging([
+  "frame": [
+    "type": "complete", "turnId": jobID, "text": "Synthetic answer.",
+    "continuationReplyEventId": requestID,
+  ],
+]) { _, new in new }))
 precondition(!admissionAccepted)
 expectRefusal {
   try nativeExchange(nativeTurn).validateResponse(json(startupRefusal))

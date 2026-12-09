@@ -371,6 +371,11 @@ async function prepareNativeTurns(
   const fallbackPrompt = "Synthetic native fallback question.";
   const emptySparkyPrompt = "Synthetic native empty Sparky question.";
   const emptySparkyJobs = new Set<string>();
+  const settledSparkyPrompt = "Synthetic recovery after reading the thread.";
+  const provisionalSparkyText = "I will read the thread.";
+  const finishedByLuna = "Luna answered from the saved thread result.";
+  const settledToolPending = new Set<string>();
+  let settledToolResults = 0;
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
   const sdkTimeoutDetail = "Invalid tool arguments: synthetic private argument";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
@@ -664,6 +669,87 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              if (frame?.type === "turn" && frame.prompt === settledSparkyPrompt) {
+                assert.equal(frame.model, "sparky/synthetic");
+                assert.ok(frame.tools.some(({ name }) => name === "recent_messages"));
+                settledToolPending.add(request.jobId);
+                job.files["events.jsonl"] = Buffer.concat([
+                  job.files["events.jsonl"],
+                  journalEvent("assistant.message", {
+                    turnId: frame.turnId,
+                    originatingMessageId: job.input?.messageId,
+                    content: provisionalSparkyText,
+                  }),
+                ]);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "delta", turnId: frame.turnId, text: provisionalSparkyText },
+                };
+              }
+              if (!frame && settledToolPending.delete(request.jobId)) {
+                const turnId = job.input?.frame.turnId;
+                assert.ok(turnId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId,
+                    callId: "settled-sparky-tool",
+                    name: "recent_messages",
+                    arguments: { day: "today" },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "settled-sparky-tool") {
+                settledToolResults++;
+                assertMessagesResult(frame.text);
+                job.files["events.jsonl"] = Buffer.concat([
+                  job.files["events.jsonl"],
+                  journalEvent("tool.execution_complete", {
+                    turnId: frame.turnId,
+                    toolCallId: frame.callId,
+                    success: true,
+                    result: { content: frame.text },
+                  }),
+                  journalEvent("assistant.turn_end", { turnId: frame.turnId }),
+                ]);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "continuationReady", turnId: frame.turnId },
+                };
+              }
+              if (frame?.type === "continueSettledTurn") {
+                assert.equal(job.input?.frame.prompt, settledSparkyPrompt);
+                assert.equal(frame.selection?.model, copilotModel);
+                assert.equal(settledToolResults, 1);
+                assert.match(job.files["events.jsonl"].toString("utf8"), /Synthetic message body/u);
+                const continuationReplyEventId = randomUUID();
+                job.files["events.jsonl"] = Buffer.concat([
+                  job.files["events.jsonl"],
+                  journalEvent("assistant.turn_start", { turnId: frame.turnId }),
+                  Buffer.from(
+                    `${JSON.stringify({
+                      type: "assistant.message",
+                      id: continuationReplyEventId,
+                      data: { turnId: frame.turnId, content: finishedByLuna },
+                    })}\n`,
+                  ),
+                  journalEvent("assistant.turn_end", { turnId: frame.turnId }),
+                ]);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: finishedByLuna,
+                    continuationReplyEventId,
+                  },
+                };
+              }
               if (frame?.type === "sparkyResponse" && emptySparkyJobs.has(request.jobId)) {
                 if (frame.phase !== "end") {
                   return { ...base, admitted: true, frame: null };
@@ -1455,7 +1541,10 @@ async function prepareNativeTurns(
             };
             const result = await infer(admittedFrame);
             const event = result.frame;
-            if (event?.type === "complete" || event?.type === "reasoning") {
+            if (
+              (event?.type === "complete" && !("continuationReplyEventId" in event)) ||
+              event?.type === "reasoning"
+            ) {
               assert.ok(job.input);
               job.files["events.jsonl"] = Buffer.concat([
                 job.files["events.jsonl"],
@@ -2481,6 +2570,45 @@ async function prepareNativeTurns(
       recoveredEmptySparky.messages.filter(({ role }: { role: string }) => role === "user").length,
       1,
     );
+    const recoveredAfterTools = await call(
+      "admin",
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: settledSparkyPrompt,
+          requestId: randomUUID(),
+        },
+      },
+      fallbackCapabilities,
+    );
+    const settledTrace = (await recoveredAfterTools.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ifError(failure);
+    assert.equal(settledTrace.at(-1).type, "done");
+    assert.deepEqual(
+      settledTrace
+        .filter(({ type }) => type === "delta" || type === "answer-reset")
+        .map(({ type, text }) => (type === "delta" ? text : type)),
+      [provisionalSparkyText, "answer-reset", finishedByLuna],
+    );
+    assert.deepEqual(
+      settledTrace
+        .at(-1)
+        .diagnostics.attempts.map(({ model: attempted }: { model: string }) => attempted),
+      [model.id, copilotModel],
+    );
+    const { chat: recoveredWithTools } = await ok(await call("admin", `/chats/${chat.id}`));
+    assert.deepEqual(
+      recoveredWithTools.messages.slice(-2).map(({ text }: { text: string }) => text),
+      [settledSparkyPrompt, finishedByLuna],
+    );
+    assert.equal(recoveredWithTools.messages.at(-1)?.answeringModel?.id, copilotModel);
+    assert.equal(settledToolResults, 1);
     const fallbackTurn = await call(
       "recipient",
       `${fallbackPath}/turns`,
@@ -2687,13 +2815,14 @@ async function prepareNativeTurns(
       ),
     );
     scheduleMessagesRead = true;
+    const readsBeforeScheduledRun = messagesReads;
     failure = undefined;
     const scheduledRun = scheduled.get(`protected-automation:${automation.id}`);
     assert.ok(scheduledRun && "atMs" in scheduledRun);
     await scheduledRun.run();
     assert.ifError(failure);
     assert.equal(scheduledMessagesRead, true);
-    assert.equal(messagesReads, 2);
+    assert.equal(messagesReads, readsBeforeScheduledRun + 1);
     assert.ok(scheduledWorkspaceClosed);
     const { runs: researchRuns } = await ok(
       await call("admin", `/automations/${automation.id}/run-history`, {}, capabilities),

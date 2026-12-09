@@ -1525,7 +1525,8 @@ export async function runNativeProtectedTurn(options: {
       input.turn.resumeFirstMessage = true;
       input.images = undefined;
     }
-    input.commitJournal = async (sealed, answer) => {
+    input.commitJournal = async (sealed, answer, continuation) => {
+      const answering = continuation ? selection : selected;
       await publishSources(projectReplySources(answer, missingPages));
       const pendingScripts = [...currentScriptRows].filter((id) => {
         const script = journalActivity.get(id)?.script;
@@ -1574,22 +1575,23 @@ export async function runNativeProtectedTurn(options: {
                 contextTokens,
                 ...(inputReported && usage.input > 0 && { inputTokens: usage.input }),
                 ...(outputReported && usage.output > 0 && { outputTokens: usage.output }),
-                ...(selected.contextSize !== undefined && { contextSize: selected.contextSize }),
-                provider: selected.provider,
-                model: selected.model,
+                ...(answering.contextSize !== undefined && { contextSize: answering.contextSize }),
+                provider: answering.provider,
+                model: answering.model,
               }
             : null,
         creationIntents: turn.mainCreationIntents?.(),
         ownerTestSessionHash: turn.ownerTestSessionHash,
         userText: turn.input.text,
         answer,
+        continuation,
         noteReplyRepeat: turn.noteReplyRepeat,
         attachments: turn.input.attachments?.map(({ metadata }) => metadata),
         reply: {
           answeringModel: {
-            provider: selected.provider,
-            id: selected.model,
-            accountGrantId: selected.accountGrantId,
+            provider: answering.provider,
+            id: answering.model,
+            accountGrantId: answering.accountGrantId,
           },
           ...(fallbackReason && {
             fallbackReason,
@@ -1675,26 +1677,90 @@ export async function runNativeProtectedTurn(options: {
     started = performance.now();
     turn.markTiming("providerRequestStartMs");
     let fallback = turn.input.fallback;
+    let finishingSettledTurn = false;
+    const resolveFallback = async (failure: NativeWorkerRequestFailure["failure"]) => {
+      recordFailure(failure);
+      return fallback ?? (await turn.prepareNativeFallback?.(turn.signal, failure));
+    };
+    const acceptFallback = (target: NonNullable<typeof fallback>) => {
+      if (!fallback) {
+        selectChatFallback(target);
+      }
+      fallback = target;
+    };
     result = await primary.session.send(
       primary.input,
       !cachedFallback && (fallback || turn.prepareNativeFallback)
         ? {
             interceptSparkyOutage: turn.prepareNativeFallback !== undefined,
             async prepare(failure) {
-              recordFailure(failure);
-              if (!fallback) {
-                fallback = await turn.prepareNativeFallback?.(turn.signal, failure);
-                if (fallback) {
-                  selectChatFallback(fallback);
-                }
-              }
-              if (!fallback) {
+              const target = await resolveFallback(failure);
+              if (!target) {
                 return;
               }
-              fallback.assertCurrent?.();
+              target.assertCurrent?.();
               await turn.revalidate();
-              const next = await open(fallback, fallback.assertCurrent, firstMessageGeneration);
-              return next;
+              acceptFallback(target);
+              return open(target, target.assertCurrent, firstMessageGeneration);
+            },
+            async prepareContinuation() {
+              if (
+                selection.provider !== "sparky" ||
+                [...currentScriptRows].some((id) => {
+                  const script = journalActivity.get(id)?.script;
+                  return script?.kind === "status" && !script.executionSettled;
+                })
+              ) {
+                return;
+              }
+              const target = await resolveFallback({ reason: "no_response", status: null });
+              if (target?.provider !== "github-copilot" || target.model !== "gpt-6-luna") {
+                return;
+              }
+              const github = nativeSessionCredential(target.credential?.accessToken);
+              if (!github) {
+                return;
+              }
+              if (target.accountGrantId) {
+                turn.checkDelegatedModel?.(
+                  target.accountGrantId,
+                  Math.max(
+                    estimateNativeInputTokens(primary.input.turn),
+                    latestContextTokens ?? usage.input,
+                  ),
+                );
+              }
+              const reasoningEffort = target.copilotModel
+                ? resolveOpenAIRequestReasoning(
+                    {
+                      ...target.copilotModel.definition,
+                      provider: target.provider,
+                      api: "openai-responses",
+                    },
+                    target.thinking ?? "off",
+                  ).effort
+                : undefined;
+              acceptFallback(target);
+              finishingSettledTurn = true;
+              return {
+                selection: {
+                  model: "gpt-6-luna" as const,
+                  github,
+                  reasoningEffort,
+                },
+                authority: {
+                  signal: authority.signal,
+                  assertCurrent() {
+                    authority.assertCurrent();
+                    target.assertCurrent?.();
+                  },
+                  async revalidate() {
+                    await authority.revalidate();
+                    await target.revalidate?.();
+                    target.assertCurrent?.();
+                  },
+                },
+              };
             },
             onAttempt(event) {
               if (!fallback) {
@@ -1707,8 +1773,15 @@ export async function runNativeProtectedTurn(options: {
               inputReported = true;
               outputReported = true;
               cacheReadReported = false;
-              automationGuidanceLoaded = Boolean(turn.preloadSkill);
-              automationProposalCalled = false;
+              if (!finishingSettledTurn) {
+                automationGuidanceLoaded = Boolean(turn.preloadSkill);
+                automationProposalCalled = false;
+              } else {
+                if (emittedAnswer) {
+                  turn.resetAnswer?.();
+                }
+                emittedAnswer = false;
+              }
               firstModelOutputMs = null;
               lastNativeEvent = undefined;
               lastNativeTool = undefined;

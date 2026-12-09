@@ -756,6 +756,7 @@ export function createProtectedChats(options: {
         importedIdentities?:
           | StoredSdkJournal["importedIdentities"]
           | NonNullable<Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]>,
+        continuationAuthority?: Pick<ProtectedChatAuthority, "assertCurrent">,
       ) {
         assertCurrent();
         if (publishing) {
@@ -768,7 +769,13 @@ export function createProtectedChats(options: {
           ...(typeof importedIdentities === "function"
             ? { verify: importedIdentities }
             : { importedIdentities }),
-          source: { assertCurrent, read: readFile },
+          source: {
+            assertCurrent() {
+              assertCurrent();
+              continuationAuthority?.assertCurrent();
+            },
+            read: readFile,
+          },
           files,
           commit: async (next, acknowledge) => {
             await commitSdkJournal(
@@ -777,6 +784,7 @@ export function createProtectedChats(options: {
               next,
               () => {
                 assertCurrent();
+                continuationAuthority?.assertCurrent();
                 return readWorkerFence();
               },
               acknowledge,
@@ -1603,6 +1611,13 @@ export function createProtectedChats(options: {
             activityFileIds?: SdkJournalImportedMessage["activityFileIds"];
             userText: string;
             answer: string;
+            continuation?: {
+              replyEventId: string;
+              authority: {
+                assertCurrent(): void;
+                revalidate(): Promise<void>;
+              };
+            };
             noteReplyRepeat?: (
               facts: NonNullable<SdkJournalProjection["replyRepeatEvidence"]>,
             ) => void;
@@ -1657,11 +1672,29 @@ export function createProtectedChats(options: {
               );
             }
             let replyRepeatEvidence: SdkJournalProjection["replyRepeatEvidence"];
-            const committed = await custody.publish(manifest, readFile, async (records) => {
+            const verify: NonNullable<
+              Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]
+            > = async (records) => {
+              const continuationId = expected.continuation?.replyEventId;
+              const identities = new Map(previous?.importedIdentities);
+              const continuation: SdkJournalImportedMessage | undefined = continuationId
+                ? {
+                    id: continuationId,
+                    role: "assistant",
+                    native: true,
+                    continuationOfRequestId: expected.requestId,
+                  }
+                : undefined;
+              if (continuationId && continuation) {
+                if (identities.has(continuationId)) {
+                  throw new JournalProjectionMismatch("tail");
+                }
+                identities.set(continuationId, continuation);
+              }
               const projected = await projectSdkJournal(
                 chatId,
                 records,
-                previous?.importedIdentities && new Map(previous.importedIdentities),
+                identities,
                 undefined,
                 expected.noteReplyRepeat ? expected.requestId : undefined,
               );
@@ -1694,6 +1727,7 @@ export function createProtectedChats(options: {
               if (
                 !nativeUser ||
                 !nativeReply ||
+                (continuationId && nativeReply !== continuationId) ||
                 !sdkJournalTailBoundary(projected, user.id, assistant.id)
               ) {
                 throw new JournalProjectionMismatch("tail");
@@ -1702,6 +1736,7 @@ export function createProtectedChats(options: {
                 throw new JournalProjectionMismatch("attachments");
               }
               await authority.revalidate();
+              await expected.continuation?.authority.revalidate();
               replyRepeatEvidence = projected.replyRepeatEvidence;
               return [
                 ...(previous?.importedIdentities ?? []),
@@ -1730,6 +1765,9 @@ export function createProtectedChats(options: {
                     id: assistant.id,
                     role: "assistant",
                     native: true,
+                    ...(continuationId === nativeReply && {
+                      continuationOfRequestId: expected.requestId,
+                    }),
                     runId: expected.runId,
                     ...(expected.loadedPlugins && { loadedPlugins: expected.loadedPlugins }),
                     ...(expected.ownerTestSessionHash && {
@@ -1746,7 +1784,13 @@ export function createProtectedChats(options: {
                   },
                 ],
               ];
-            });
+            };
+            const committed = await custody.publish(
+              manifest,
+              readFile,
+              verify,
+              expected.continuation?.authority,
+            );
             if (replyRepeatEvidence) {
               expected.noteReplyRepeat?.(replyRepeatEvidence);
             }

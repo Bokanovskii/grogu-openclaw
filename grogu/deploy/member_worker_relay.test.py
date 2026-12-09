@@ -1207,6 +1207,28 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request(exchange(frame))
 
+    def test_native_reply_continuation_accepts_only_a_turn_bound_luna_selection(self):
+        selection = {
+            "model": "gpt-6-luna",
+            "github": {"kind": "delegated-copilot", "token": "github_pat_synthetic"},
+        }
+        frame = {"type": "continueSettledTurn", "turnId": REQUEST_ID, "selection": selection}
+
+        def exchange(frame):
+            return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                           frame=frame)
+
+        for valid in (frame, {**frame, "selection": None}):
+            self.assertEqual(protocol.validate_request(exchange(valid)), exchange(valid))
+        for invalid in (
+            {**frame, "turnId": "unbound"},
+            {**frame, "selection": {**selection, "model": "other"}},
+            {**frame, "selection": {**selection, "github": None}},
+            {**frame, "prompt": "unexpected replay"},
+        ):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request(exchange(invalid))
+
     def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
         definition = {"name": "notification_decision", "description": "Record intent.",
                       "parameters": {"type": "object"}}

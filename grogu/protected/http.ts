@@ -3476,7 +3476,11 @@ export function createProtectedHttp(options: {
         contextSize: selection.contextSize ?? fallback.contextSizes?.default,
         ...(fallbackCopilot ? { copilotModel: fallbackCopilot } : {}),
         ...(fallbackAccount
-          ? { credential: fallbackAccount.credential, assertCurrent: fallbackAccount.assertCurrent }
+          ? {
+              credential: fallbackAccount.credential,
+              assertCurrent: fallbackAccount.assertCurrent,
+              revalidate: fallbackAccount.revalidateOwnSelection,
+            }
           : {}),
       };
     }
@@ -4342,6 +4346,7 @@ export function createProtectedHttp(options: {
                 model: fallback.id,
                 credential: account.credential,
                 assertCurrent: account.assertCurrent,
+                revalidate: account.revalidateOwnSelection,
                 copilotModel: candidate,
                 thinking: fallback.thinking?.default,
                 contextSize: fallback.contextSizes?.default,
@@ -4981,6 +4986,7 @@ export function createProtectedHttp(options: {
                     delta: async (value) => {
                       send({ type: "delta", text: value });
                     },
+                    resetAnswer: () => send({ type: "answer-reset" }),
                     reasoning: async (value) => {
                       if (value) {
                         timing.at("firstReasoning");

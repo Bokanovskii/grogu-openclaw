@@ -99,6 +99,12 @@ export type NativeSessionCredential =
   | { kind: "member-oauth"; token: string }
   | { kind: "delegated-copilot"; token: string };
 
+export type NativeSettledTurnSelection = {
+  model: "gpt-6-luna";
+  github: NativeSessionCredential;
+  reasoningEffort?: string;
+};
+
 export function nativeSessionCredential(
   accessToken: string | undefined,
 ): NativeSessionCredential | null {
@@ -207,6 +213,7 @@ export type NativeSessionFrame =
   | { type: "historyFork"; turnId: string; eventId?: string }
   | { type: "historyTruncate"; turnId: string; eventId: string }
   | { type: "firstMessageCommitted"; turnId: string; messageId: string }
+  | { type: "continueSettledTurn"; turnId: string; selection: NativeSettledTurnSelection | null }
   | { type: "park"; turnId: string; resident?: true }
   | { type: "close" };
 
@@ -386,6 +393,10 @@ const nativeTokenCount = Type.Optional(
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
 const nativeEvent = Type.Union([
+  Type.Object(
+    { type: Type.Literal("continuationReady"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
   Type.Object({ type: Type.Literal("accountPrepared") }, { additionalProperties: false }),
   Type.Object(
     {
@@ -583,6 +594,7 @@ const nativeEvent = Type.Union([
       type: Type.Literal("complete"),
       turnId: nativeId,
       text: nativeText,
+      continuationReplyEventId: Type.Optional(nativeId),
       sdkToolExposure: Type.Optional(nativeToolExposure),
       toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
     },

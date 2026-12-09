@@ -378,7 +378,7 @@ class Relay:
                 if (job.journal is None and outbound is not None and
                         (outbound["type"] in ("historyImport", "historyImportChunk",
                                               "historyCompact", "historyTruncate", "historyFork",
-                                              "firstMessageCommitted")
+                                              "firstMessageCommitted", "continueSettledTurn")
                          or "historyOnly" in outbound or "clientTurnId" in outbound)):
                     raise Refused("not-ready")
                 if job.journal is not None and outbound is not None:

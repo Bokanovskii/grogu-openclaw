@@ -1227,6 +1227,22 @@ export async function runNativeCopilotSocket(
         resolve();
         continue;
       }
+      if (frame.type === "continueSettledTurn") {
+        if (
+          !turn?.finishReply ||
+          frame.turnId !== turn.id ||
+          (frame.selection !== null &&
+            (frame.selection?.model !== "gpt-6-luna" ||
+              (frame.selection.reasoningEffort !== undefined &&
+                !isId(frame.selection.reasoningEffort))))
+        ) {
+          throw new Error("Unbound native reply continuation.");
+        }
+        const { resolve } = turn.finishReply;
+        turn.finishReply = undefined;
+        resolve(frame.selection);
+        continue;
+      }
       if (frame.type === "historyCompact" && historyOnly) {
         if (!session.compactHistory || !isId(frame.turnId) || pendingImages || compacted) {
           throw new Error("Invalid native journal compaction.");
@@ -1592,6 +1608,8 @@ export async function runNativeCopilotSocket(
       };
       completedTurnId = undefined;
       const attachments = pendingImages?.blobs;
+      let continuationReplyEventId;
+      let continuationToken;
       pendingImages = undefined;
       turn = accepted;
       const sendMs = sdkTiming?.startSend();
@@ -1725,6 +1743,38 @@ export async function runNativeCopilotSocket(
                   failureTiming = await readTurnTiming();
                 },
               }),
+            ...(sparky &&
+              retainedState?.journal &&
+              frame.clientTurnId && {
+                async onRecoverSettledTurn(signal) {
+                  if (accepted.calls.size || accepted.slotWaiters.size) {
+                    return;
+                  }
+                  await sparky.waitForEnd(accepted.id);
+                  await seatsEndpoint?.waitForEnd(accepted.id);
+                  signal.throwIfAborted();
+                  const { promise, resolve, reject } = Promise.withResolvers();
+                  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+                  const canceled = addAbortListener(deadline, () => reject(deadline.reason));
+                  accepted.finishReply = { resolve };
+                  try {
+                    writeFrame(socket, { type: "continuationReady", turnId: accepted.id });
+                    const selection = await promise;
+                    if (selection) {
+                      continuationToken = selection.github?.token;
+                      return {
+                        ...selection,
+                        onReply: (eventId) => {
+                          continuationReplyEventId = eventId;
+                        },
+                      };
+                    }
+                  } finally {
+                    accepted.finishReply = undefined;
+                    canceled[Symbol.dispose]();
+                  }
+                },
+              }),
             onToolExposure(phase, inputBytes) {
               const entry = {
                 phase,
@@ -1821,7 +1871,15 @@ export async function runNativeCopilotSocket(
                 ...(missingPages.size && { missingPages: [...missingPages].slice(0, 20) }),
               });
             }
-            writeFrame(socket, withExposure({ type: "complete", turnId: accepted.id, text }));
+            writeFrame(
+              socket,
+              withExposure({
+                type: "complete",
+                turnId: accepted.id,
+                text,
+                ...(continuationReplyEventId && { continuationReplyEventId }),
+              }),
+            );
           },
           async (error) => {
             settleToolSlots(accepted);
@@ -1853,6 +1911,7 @@ export async function runNativeCopilotSocket(
                   : {}),
                 diagnostic: providerDiagnostic(failure ? failure.cause : error, [
                   githubToken,
+                  continuationToken,
                   sparky?.key,
                   seatsEndpoint?.config.headers.authorization,
                 ]),

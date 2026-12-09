@@ -69,7 +69,6 @@ export function createProtectedAutomationsChatBindings(input: {
   validationCatalog: () => Promise<AutomationValidationCatalog>;
   proposalModelIds: readonly string[];
   modelDefault: () => Promise<ProtectedAutomationModelDefault | undefined>;
-  defaultContextAccess: "isolated" | "member";
   authority: Authority;
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
@@ -173,7 +172,7 @@ export function createProtectedAutomationsChatBindings(input: {
           },
           catalog,
           undefined,
-          { defaultContextAccess: input.defaultContextAccess },
+          { newDefinition: true },
         );
         if (!validation.valid) {
           return invalidProposal(validation.errors);

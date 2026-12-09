@@ -428,7 +428,7 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
   )?.[1];
   // SDK exception strings can contain arguments or tool output. Keep the reason, not the payload.
   const reason =
-    /(?:invalid (?:tool )?arguments|argument validation failed|does not (?:match|conform to) the schema)/iu.test(
+    /(?:invalid (?:tool )?arguments|argument validation failed|does not (?:match|conform to) the schema|missing required arguments|^invalid input:|were not valid JSON|JSON parse error)/iu.test(
       diagnostic,
     )
       ? "invalid_arguments"
@@ -450,9 +450,12 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
   const properties = parameters?.properties;
   const candidate =
     reason === "invalid_arguments"
-      ? /(?:\b(?:property|field|parameter|argument)\s+["']|\/)([A-Za-z_][A-Za-z0-9_-]{0,63})(?=["'\s/:.]|$)/u.exec(
+      ? (/missing required arguments(?: for tool '[^']{1,64}')?:\s*([A-Za-z_][A-Za-z0-9_-]{0,63})/iu.exec(
           diagnostic,
-        )?.[1]
+        ) ??
+          /(?:\b(?:property|field|parameter|argument)\s+["']|\/)([A-Za-z_][A-Za-z0-9_-]{0,63})(?=["'\s/:.]|$)/u.exec(
+            diagnostic,
+          ))?.[1]
       : undefined;
   const field =
     candidate &&

@@ -1515,7 +1515,7 @@ async function prepareNativeTurns(
     }),
   });
   return async function exercise() {
-    const setupCaps = "chat-warm-v1,first-turn-v1,automations-chat-v1,automations-context-v1";
+    const setupCaps = "chat-warm-v1,first-turn-v1,automations-chat-v1";
     if (warmOnly) {
       const warmCaps = `${setupCaps},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},model-context-v1,automation-conversations-v1,side-chats-v1`;
       const freshId = randomUUID();
@@ -2469,8 +2469,7 @@ async function prepareNativeTurns(
       /Synthetic Copilot reply/u,
     );
 
-    const capabilities =
-      "automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+    const capabilities = "automation-runs-v1,automation-results-v1,automation-conversations-v1";
     const { automation } = await ok(
       await call(
         "admin",

@@ -554,6 +554,7 @@ export async function runNativeProtectedTurn(options: {
     );
     return issue;
   };
+  const hostFailureReasons = new Map<string, ProtectedToolFailureEvidence["reason"]>();
   const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
@@ -563,7 +564,10 @@ export async function runNativeProtectedTurn(options: {
       errorClass: ProtectedToolFailureEvidence["errorClass"] = "Error",
       field?: ProtectedToolFailureEvidence["field"],
     ) => {
-      if (failureReason || !specificToolFailure) {
+      // The first specific reason wins; a generic error result never replaces it.
+      const specific = failureReason !== undefined && failureReason !== "error_result";
+      if (!specificToolFailure) {
+        hostFailureReasons.set(event.callId, failureReason ?? "unknown");
         toolEvidence?.note(evidenceId, {
           failure: "tool_error",
           toolFailure: {
@@ -573,7 +577,7 @@ export async function runNativeProtectedTurn(options: {
             ...(field && { field }),
           },
         });
-        specificToolFailure ||= failureReason !== undefined;
+        specificToolFailure ||= specific;
       }
     };
     if (event.name === "script_execute") {
@@ -583,7 +587,7 @@ export async function runNativeProtectedTurn(options: {
     const research = event.name === "research_topics";
     const automation = event.name.startsWith("automations_");
     const failResearch = (text: string) => {
-      noteFailure();
+      noteFailure("error_result");
       const activity = visibleTool(event.name, event.callId, "failed");
       if (activity) {
         hostActivity.set(event.callId, activity);
@@ -598,7 +602,13 @@ export async function runNativeProtectedTurn(options: {
     ) => {
       const text = JSON.stringify({ status, ...(code && { code }), ...(message && { message }) });
       if (["invalid", "failed", "unavailable", "not_found", "version_mismatch"].includes(status)) {
-        noteFailure();
+        noteFailure(
+          code === "tool_unavailable"
+            ? "unavailable"
+            : code === "proposal_input" || code === "invalid_arguments" || status === "invalid"
+              ? "invalid_arguments"
+              : "error_result",
+        );
         const proposal = event.name === "automations_propose";
         const [failureReason, label] =
           code === "tool_unavailable"
@@ -882,7 +892,7 @@ export async function runNativeProtectedTurn(options: {
       (isRecord(result.details) &&
         (result.details.status === "error" || result.details.kind === "error"))
     ) {
-      noteFailure();
+      noteFailure("error_result");
     } else if (
       event.name === "web_fetch" &&
       toolOutcome?.httpStatus !== undefined &&
@@ -913,7 +923,7 @@ export async function runNativeProtectedTurn(options: {
           currentScriptRows.add(event.callId);
         }
         if (script.kind === "error") {
-          noteFailure();
+          noteFailure("error_result");
           activity.status = "failed";
         }
       }
@@ -1023,6 +1033,8 @@ export async function runNativeProtectedTurn(options: {
                 ? ("sdk_error" as const)
                 : undefined;
         const diagnostic = event.toolFailure;
+        const hostFailureReason = hostFailureReasons.get(event.callId);
+        hostFailureReasons.delete(event.callId);
         const field =
           diagnostic?.reason === "invalid_arguments" && diagnostic.field
             ? declaredToolField(
@@ -1050,7 +1062,12 @@ export async function runNativeProtectedTurn(options: {
           ...(browserFailure && { browserFailure }),
         });
         if (failure) {
-          turn.toolFailure?.(toolName, httpStatus, browserFailure, diagnostic?.reason);
+          turn.toolFailure?.(
+            toolName,
+            httpStatus,
+            browserFailure,
+            diagnostic?.reason ?? (failure === "tool_error" ? hostFailureReason : undefined),
+          );
         }
       }
       const previousActivity = retainedActivity.get(event.callId);

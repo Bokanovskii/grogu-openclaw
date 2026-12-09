@@ -24,6 +24,7 @@ import {
   ProtectedResearchTopicDetailResponseSchema,
   ProtectedResearchTopicsResponseSchema,
   ProtectedTopicOutcomeResponseSchema,
+  type ProtectedAutomationStartRequest,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   ProtectedChatShareResponseSchema,
@@ -275,7 +276,7 @@ void test("native first-turn HTTP preserves the input only after journal admissi
     },
   );
   const automationCaps =
-    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automation-conversations-v1";
   const { automation } = await ok(
     await call(
       "admin",
@@ -587,8 +588,7 @@ void test("a settled scheduled personal read failure is visible only in its owne
     modelTurns++;
     throw new Error("Unrelated synthetic model failure");
   });
-  const legacy =
-    "sharing-v1,automation-runs-v1,automation-results-v1,automations-public-v1,automations-context-v1";
+  const legacy = "sharing-v1,automation-runs-v1,automation-results-v1,automations-public-v1";
   const capabilities = `${legacy},${PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY}`;
   const { automation } = await ok(
     await call(
@@ -1023,7 +1023,7 @@ void test("a failed scheduled turn records its normal failure with a source writ
   });
   const { app, call, ok, databasePath } = fixture;
   const capabilities =
-    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automation-conversations-v1";
   const { automation } = await ok(
     await call(
       "admin",
@@ -1293,8 +1293,7 @@ void test("protected Research drains both lanes before allowing a private handof
   );
   assert.ok(admission?.subject);
   const member = { ...admission, profileId: authority.profileId, subject: admission.subject };
-  const capabilities =
-    "automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+  const capabilities = "automation-runs-v1,automation-results-v1,automation-conversations-v1";
   for (const scenario of ["member", "isolated", "undrained"] as const) {
     const contextAccess = scenario === "isolated" ? "isolated" : "member";
     const { automation } = await ok(
@@ -1998,6 +1997,38 @@ void test("the configured owner can explicitly share Main without enabling Main 
   assert.equal((await ok(await call("recipient", shared, {}, caps))).chat.id, owner.chatId);
   assert.equal((await call("admin", sharePath, { method: "DELETE" }, caps)).status, 204);
   assert.equal((await call("recipient", shared, {}, caps)).status, 404);
+});
+
+void test("Main defaults new automation intents to member access without broadening old intents", async (t) => {
+  const { appendJournalPost, call, ok } = await createSharingFixture(t);
+  const capabilities = "automation-conversations-v1";
+  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const catalog = await ok(await call("owner", "/automations/catalog", {}, capabilities));
+  const request = {
+    requestId: "synthetic-new-intent",
+    start: false,
+    draft: {
+      name: "Synthetic weather watch",
+      instructions: "Observe synthetic weather.",
+      whenToNotify: "Only when useful.",
+      agentId: catalog.defaultAgentId,
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 60_000 },
+    },
+  } satisfies ProtectedAutomationStartRequest;
+  const old = { ...request, requestId: "synthetic-old-intent" };
+  await appendJournalPost("owner", chatId, `protected-automation-create-intent:${old.requestId}`, {
+    text: "",
+    operation: { kind: "creationIntent", request: old },
+  });
+  const save = (body: ProtectedAutomationStartRequest) =>
+    call("owner", "/automations/start", { method: "POST", body }, capabilities);
+  const rejected = await save(old);
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).error.code, "creation_access_unconfirmed");
+  const saved = await ok(await save(request), 201);
+  assert.equal(saved.status, "saved-not-started");
+  assert.equal(saved.definition.contextAccess, "member");
 });
 
 function memberResearchFactory() {
@@ -2826,7 +2857,7 @@ void test("member automation checks its followed Research topic on Run now", asy
   );
   const { app, call, ok, id, restart } = fixture;
   const capabilities =
-    "profile-v1, agents-v1, automations-context-v1, automation-runs-v1, automation-conversations-v1, automation-research-topics-v1";
+    "profile-v1, agents-v1, automation-runs-v1, automation-conversations-v1, automation-research-topics-v1";
   const invoke = (
     member: Member,
     route: string,
@@ -3183,8 +3214,7 @@ void test(
         },
       ),
     );
-    const capabilities =
-      "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1,automations-context-v1";
+    const capabilities = "profile-v1,agents-v1,automation-runs-v1,automation-conversations-v1";
     const invoke = (
       route: string,
       init: { method?: string; body?: object; headers?: Record<string, string> } = {},
@@ -5934,28 +5964,55 @@ void test("legacy public automation data remains private at the HTTP boundary", 
 
 void test("isolated automation publishing and follower notifications use current grants", async (t) => {
   const { call, ok, id } = await createSharingFixture(t);
-  const capabilities = "automations-public-v1, automations-context-v1, automation-results-v1";
+  const capabilities = "automations-public-v1, automation-results-v1";
   const catalog = await ok(await call("owner", "/automations/catalog", {}, capabilities));
+  assert.equal(catalog.capabilities.automations.contextAccess, true);
   assert.deepEqual(catalog.capabilities.automations.public, {
     publish: true,
     follow: true,
     notifications: true,
   });
+  const draft = {
+    name: "Synthetic public automation",
+    instructions: "Summarize synthetic material.",
+    whenToNotify: "After each run.",
+    agentId: catalog.defaultAgentId,
+    model: { provider: "sparky", id: "synthetic" },
+    schedule: { kind: "every", everyMs: 60_000 },
+  };
+  const validated = await ok(
+    await call("owner", "/automations/drafts/validate", { method: "POST", body: draft }),
+  );
+  assert.equal(validated.draft.contextAccess, "member");
+  // A client still sending the retired capability gets the same default.
+  const { automation: memberAutomation } = await ok(
+    await call(
+      "owner",
+      "/automations",
+      { method: "POST", body: draft },
+      `${capabilities}, automations-context-v1`,
+    ),
+    201,
+  );
+  assert.equal(memberAutomation.contextAccess, "member");
+  assert.equal(
+    (
+      await call(
+        "owner",
+        `/automations/${memberAutomation.id}/publication`,
+        { method: "PUT" },
+        capabilities,
+      )
+    ).status,
+    404,
+  );
   const { automation } = await ok(
     await call(
       "owner",
       "/automations",
       {
         method: "POST",
-        body: {
-          name: "Synthetic public automation",
-          instructions: "Summarize synthetic material.",
-          whenToNotify: "After each run.",
-          agentId: catalog.defaultAgentId,
-          model: { provider: "sparky", id: "synthetic" },
-          contextAccess: "isolated",
-          schedule: { kind: "every", everyMs: 60_000 },
-        },
+        body: { ...draft, contextAccess: "isolated" },
       },
       capabilities,
     ),

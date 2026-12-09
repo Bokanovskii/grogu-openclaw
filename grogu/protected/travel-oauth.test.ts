@@ -361,6 +361,49 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     id: 1,
     result: { structuredContent: { flights: [{ miles_price: 60_000, remaining_seats: 4 }] } },
   });
+  const rankedFares = Array.from({ length: 200 }, (_, index) => ({
+    flight_ref: `fixture-ref-${index}`,
+    origin: "JFK",
+    destination: "LHR",
+    cabin: "business",
+    departs_at: "2027-01-15T10:00:00-05:00",
+    arrives_at: "2027-01-16T00:30:00Z",
+    stops: 1,
+    flights: "AA 100, BA 200",
+    miles_price: 60_000 + index,
+    mileage_program: "american",
+    operating_carriers: ["AA", "BA"],
+    taxes: "USD 34.00",
+    duration_minutes: 560,
+    minutes_old: 15,
+    remaining_seats: index,
+    amenities: [
+      { flight: "AA 100", origin: "JFK", destination: "LHR", seat: "Long detail ".repeat(250) },
+    ],
+  }));
+  const largeAwardBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    result: { structuredContent: { flights: rankedFares, total: 200, next_offset: null } },
+  });
+  const largeDealBody = `data: ${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      structuredContent: { summary: "A sample." },
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            deals: rankedFares.slice(0, 15),
+            status: "A sample.",
+            total: 15,
+          }),
+        },
+      ],
+    },
+  })}\n\n`;
+  let largeFares = false;
   let upstreamBody: ReadableStreamDefaultController<Uint8Array> | undefined;
   let unsafe = false;
   const fetchLoopback = globalThis.fetch;
@@ -390,17 +433,20 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
         });
       }
       if (params?.name === "get_flights") {
-        return new Response(unsafe ? `${awardBody}${bearer}` : awardBody, {
+        const body = largeFares ? largeAwardBody : awardBody;
+        return new Response(unsafe ? `${body}${bearer}` : body, {
           headers: { "content-type": "application/json" },
         });
       }
       if (params?.name === "find_deals") {
         return new Response(
-          `data: ${JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            result: { content: [{ type: "text", text: "A sample." }] },
-          })}\n\n`,
+          largeFares
+            ? largeDealBody
+            : `data: ${JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                result: { content: [{ type: "text", text: "A sample." }] },
+              })}\n\n`,
           { headers: { "content-type": "text/event-stream" } },
         );
       }
@@ -419,6 +465,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   const sampleFlags: (boolean | undefined)[] = [];
   const captureAwardCall = async (name = "get_flights") => {
     let status: number | undefined;
+    const chunks: Buffer[] = [];
     for await (const frame of relaySeatsAeroMcp(
       {
         method: "POST",
@@ -437,19 +484,56 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     )) {
       if (frame.phase === "status") {
         status = frame.status;
+      } else if (frame.phase === "data") {
+        chunks.push(Buffer.from(frame.data, "base64"));
       }
     }
-    return status;
+    return { status, body: Buffer.concat(chunks) };
   };
-  assert.equal(await captureAwardCall(), 200);
+  assert.equal((await captureAwardCall()).status, 200);
   assert.deepEqual(proofBodies, [awardBody]);
   unsafe = true;
-  assert.equal(await captureAwardCall(), 502);
+  assert.equal((await captureAwardCall()).status, 502);
   assert.deepEqual(proofBodies, [awardBody]);
   unsafe = false;
-  assert.equal(await captureAwardCall("find_deals"), 200);
+  assert.equal((await captureAwardCall("find_deals")).status, 200);
   assert.deepEqual(proofBodies, [awardBody]);
   assert.equal(sampleFlags.at(-1), true);
+  largeFares = true;
+  assert.ok(Buffer.byteLength(largeAwardBody) > 512 * 1024);
+  for (const [tool, rowsKey] of [
+    ["get_flights", "flights"],
+    ["find_deals", "deals"],
+  ] as const) {
+    const delivered = await captureAwardCall(tool);
+    assert.equal(delivered.status, 200);
+    assert.ok(delivered.body.length <= 18 * 1024);
+    const payload = JSON.parse(delivered.body.toString().replace(/^data: /u, ""));
+    const body = JSON.parse(payload.result.content[0].text);
+    const total = tool === "get_flights" ? 200 : 15;
+    assert.equal(body.total, total);
+    assert.ok(body[rowsKey].length >= 15);
+    assert.equal(
+      body.inline_omitted,
+      tool === "get_flights" ? total - body[rowsKey].length : undefined,
+    );
+    assert.match(payload.result.content[1].text, /missing seat counts are unpublished/u);
+    assert.deepEqual(
+      body[rowsKey].map(
+        ({ miles_price, remaining_seats }: { miles_price: number; remaining_seats: number }) => ({
+          miles_price,
+          remaining_seats,
+        }),
+      ),
+      rankedFares.slice(0, body[rowsKey].length).map((row) => ({
+        miles_price: row.miles_price,
+        remaining_seats: row.remaining_seats,
+      })),
+    );
+  }
+  assert.deepEqual(proofBodies, [awardBody]);
+  assert.equal(sampleFlags.at(-1), true);
+  largeFares = false;
   const discovery: Pick<
     SeatsAeroDiscovery,
     "phase" | "httpStatus" | "relayStatus" | "reason" | "responseBytes" | "findDealsUsesSample"

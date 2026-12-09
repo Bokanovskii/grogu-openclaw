@@ -468,7 +468,7 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
   registerCleanup(async () => {
     await closeProtectedServer(server, app, stateDir);
   });
-  const capabilities = "automation-runs-v1,automation-results-v1,automations-context-v1";
+  const capabilities = "automation-runs-v1,automation-results-v1";
   const call = (route: string, init?: RequestInit) =>
     fetch(`${url}/api/protected/v1${route}`, {
       ...init,
@@ -1971,8 +1971,7 @@ async function exerciseMemberMemoryBoundary(
       await app.startAutomations(() => {});
       const headers = {
         "x-grogu-profile": alice.id,
-        "x-alcove-capabilities":
-          "automations-context-v1, automation-runs-v1, automation-results-v1",
+        "x-alcove-capabilities": "automation-runs-v1, automation-results-v1",
       };
       const automationCall = (route: string, init?: RequestInit) =>
         call("alice", route, { ...init, headers: mergeRequestHeaders(headers, init?.headers) });
@@ -3663,6 +3662,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(Value.Check(ProtectedAutomationCatalogSchema, automationCatalog), true);
   assert.deepEqual(automationCatalog.capabilities.automations, {
     catalog: true,
+    contextAccess: true,
     draftValidation: true,
     list: true,
     create: true,
@@ -3747,7 +3747,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(Value.Check(ProtectedAutomationDraftValidationSchema, validation), true);
   assert.deepEqual(validation, {
     valid: true,
-    draft: { ...automationDraft, thinking: "ultra" },
+    draft: { ...automationDraft, contextAccess: "member", thinking: "ultra" },
   });
   const invalidEnabledCreate = await first.call("alice", "/automations", {
     method: "POST",
@@ -3762,6 +3762,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   const createdAutomationBody = await createdAutomationResponse.json();
   assert.equal(Value.Check(ProtectedAutomationResponseSchema, createdAutomationBody), true);
   const createdAutomation = createdAutomationBody.automation;
+  assert.equal(createdAutomation.contextAccess, "member");
   assert.equal(createdAutomation.enabled, false);
   assert.equal(createdAutomation.state, "paused");
   assert.equal(createdAutomation.version, "1");

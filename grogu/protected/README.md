@@ -2762,10 +2762,9 @@ The projection never includes these:
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.
-New definitions default to isolated access when the client sends
-`automations-context-v1`. Existing clients and stored definitions without the
-field retain member access. Omitted access never qualifies an automation for
-publication.
+New automations default to member access. Choose isolated access explicitly
+to create an automation that can be published. Stored definitions without
+the field retain member access and do not qualify for publication.
 An isolated run may list and read only this
 member's other isolated automation run chats, identified by their recorded
 automation lifecycle origin. It cannot access ordinary chats, member
@@ -2773,8 +2772,6 @@ memory, run search, `sessions_send`, `sessions_spawn`, or the message tool.
 Overflow and timeout recovery use the built-in compactor with the run's model
 and credentials. Recovery does not load workspace bootstrap or member memory,
 run configured context engines or compaction providers, or refresh memory.
-Only clients that send `automations-context-v1` receive the access field. Those
-clients see `capabilities.automations.contextAccess: true`.
 
 Clients that send `x-alcove-capabilities: automations-public-v1` can publish
 isolated definitions and follow published automations. Followers can opt in to
@@ -2843,7 +2840,7 @@ always starts paused; an `enabled` field is not accepted on create. `PATCH
 /api/protected/v1/automations/:id` accepts partial draft fields and the
 canonical optional `enabled` boolean, and requires the current `version` in
 `If-Match`. Stale versions return 412. Paused definitions can be edited.
-With `automations-context-v1`, a signed-in owner can send `contextAccess: "member"`
+A signed-in owner can send `contextAccess: "member"`
 to give a private, isolated automation access to member context. The automation
 keeps its ID and schedule. Wait for any queued or running job to finish first.
 Managed Research, published automations, and delegated model accounts cannot
@@ -5991,8 +5988,13 @@ Use the turn request ID to match a failed plugin load to its discovery records.
 `httpStatus` is the provider's response, or `null` if no response arrived;
 `relayStatus` is present when the relay returned a different status.
 `responseBytes` counts decoded upstream body bytes read by the relay, including
-bytes examined but withheld on a failed stream. The relay limits each private
-frame, not the total MCP response size. If a failure happens after the relay
+bytes examined but withheld on a failed stream. The relay caps oversized
+`get_flights` and `find_deals` results at 18 KiB, retaining as many rows as fit
+in provider order. Bulky aircraft details are discarded as the response arrives.
+The inline result preserves each row's fare and seat count, and reports how many
+rows it omitted. Narrow the search if the result does not fit; `get_flights`
+accepts a maximum 60-day search window. Other MCP operations retain their
+streaming behavior, with a limit per private frame. If a failure happens after the relay
 starts the response, it breaks the SDK's HTTP stream rather than returning a
 successful partial response.
 The owner-test Travel proof can opt in to a bounded `get_flights` response on

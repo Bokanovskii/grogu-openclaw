@@ -71,11 +71,6 @@ type NativeJournal = {
     read: Parameters<ReturnType<typeof bindSdkJournalWorkerTransfer>["restore"]>[1];
   };
 };
-type BoundNativeJournal = NativeJournal & {
-  sessionId: string;
-  model: string;
-  selectionAuthority: Pick<Authority, "assertCurrent" | "revalidate">;
-};
 type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
 type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
 type Output = Extract<
@@ -87,6 +82,13 @@ type Authority = {
   assertCurrent(): void;
   revalidate(): Promise<void>;
 };
+
+export function isRevokedNativeWarmAuthority(error: unknown): boolean {
+  return (
+    error instanceof ProtectedError &&
+    (error.code === "unauthorized" || error.code === "model_account_reconnect_required")
+  );
+}
 type RequestFailure = Pick<
   Extract<NativeSessionEvent, { type: "requestFailed" }>,
   "reason" | "status" | "diagnostic" | "timeoutMs"
@@ -224,11 +226,6 @@ export async function openMemberWorkerNativeSession(options: {
   residentAdmission?: true;
   relayContextTiers?: boolean;
   journal?: NativeJournal;
-  unboundJournal?: {
-    jobId: string;
-    leaseId: string;
-    bind(signal: AbortSignal, install: (bound: BoundNativeJournal) => Promise<void>): Promise<void>;
-  };
   authority: Authority;
   markSetup?: ProtectedTurnTimer["at"];
   onStartAccepted?: () => void;
@@ -236,27 +233,19 @@ export async function openMemberWorkerNativeSession(options: {
   settleWorkspace(): Promise<void>;
   onCleanupError(error: unknown): void;
 }): Promise<NativeSession> {
-  const {
-    control,
-    workspaceId,
-    settleWorkspace,
-    warm,
-    residentAdmission,
-    unboundJournal,
-    onCleanupError,
-  } = options;
+  const { control, workspaceId, settleWorkspace, warm, residentAdmission, onCleanupError } =
+    options;
   let openingAuthority: Authority | undefined = options.authority;
   let exchangeAuthority: Authority | undefined = openingAuthority;
-  const { traceSdk, sdkCache, ...initialOpening } = options.opening;
-  let opening = initialOpening;
-  let journal = options.journal;
+  const { traceSdk, sdkCache, ...opening } = options.opening;
+  const journal = options.journal;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
   let resolveCredential = options.sparky?.resolveCredential;
-  const jobId = journal?.jobId ?? unboundJournal?.jobId ?? randomUUID();
+  const jobId = journal?.jobId ?? randomUUID();
   const lifetime = new AbortController();
   const startupDeadline = AbortSignal.timeout(30_000);
   const workspaceSignal = AbortSignal.any([openingAuthority.signal, lifetime.signal]);
-  let startSignal = AbortSignal.any([workspaceSignal, startupDeadline]);
+  const startSignal = AbortSignal.any([workspaceSignal, startupDeadline]);
   let closing: Promise<void> | undefined;
   let completedClose: Promise<void> | undefined;
   let replyComplete = false;
@@ -310,8 +299,8 @@ export async function openMemberWorkerNativeSession(options: {
       await current.revalidate();
     };
     // An empty poll sends no user data. Check the live grant before handling a
-    // returned frame, not while waiting for unbound startup or active output.
-    const receiveOnly = frame === null && (active || (unboundJournal && !journal));
+    // returned frame, not while waiting for active output.
+    const receiveOnly = frame === null && active;
     if (!receiveOnly) {
       await refreshAuthority();
     }
@@ -442,15 +431,13 @@ export async function openMemberWorkerNativeSession(options: {
   }
   try {
     const authority = openingAuthority;
-    let sdkOpenAuthority = authority;
     if (
       (opening.historyOnly && !journal) ||
-      ((journal || unboundJournal) &&
+      (journal &&
         (residentAdmission ||
           traceSdk ||
           sdkCache ||
-          Boolean(warm) !== Boolean(opening.prepareSdk))) ||
-      (unboundJournal && (journal || !warm || !opening.github || opening.sparky))
+          Boolean(warm) !== Boolean(opening.prepareSdk)))
     ) {
       throw unexpected();
     }
@@ -484,7 +471,6 @@ export async function openMemberWorkerNativeSession(options: {
             restore: Boolean(journal.restore),
           },
         }),
-        ...(unboundJournal && { journal: { leaseId: unboundJournal.leaseId } }),
       };
       try {
         parseMemberWorkerResponse(
@@ -569,75 +555,11 @@ export async function openMemberWorkerNativeSession(options: {
       throw error;
     }
     options.markSetup?.("nativeWorkerReady");
-    if (unboundJournal && opening.github) {
-      let prepared = (
-        await exchange(
-          { type: "prepareAccount", github: opening.github },
-          authority,
-          startSignal,
-          null,
-        )
-      ).frame;
-      while (!prepared) {
-        await pause(50, undefined, { signal: startSignal });
-        prepared = (await exchange(null, authority, startSignal, null)).frame;
-      }
-      if (prepared.type === "prepareFailed") {
-        throw new NativeSparePreparationFailure(prepared.phase);
-      }
-      if (prepared.type !== "accountPrepared") {
-        throw unexpected();
-      }
-      options.markSetup?.("nativeWarmAccountPrepared");
-      await unboundJournal.bind(workspaceSignal, async (bound) => {
-        startSignal = AbortSignal.any([workspaceSignal, AbortSignal.timeout(30_000)]);
-        if (bound.leaseId !== unboundJournal.leaseId || bound.jobId !== jobId) {
-          throw unexpected();
-        }
-        sdkOpenAuthority = {
-          signal: workspaceSignal,
-          assertCurrent() {
-            authority.assertCurrent();
-            bound.selectionAuthority.assertCurrent();
-          },
-          async revalidate() {
-            await authority.revalidate();
-            await bound.selectionAuthority.revalidate();
-            authority.assertCurrent();
-            bound.selectionAuthority.assertCurrent();
-          },
-        };
-        exchangeAuthority = sdkOpenAuthority;
-        await sdkOpenAuthority.revalidate();
-        startSignal.throwIfAborted();
-        const bindRequest = {
-          ...envelope(),
-          op: "native.journal.bind" as const,
-          leaseId: bound.leaseId,
-          sessionId: bound.sessionId,
-          restore: Boolean(bound.restore),
-        };
-        parseMemberWorkerResponse(
-          bindRequest,
-          { bound: Type.Literal(true) },
-          await control.exchange(bindRequest, sdkOpenAuthority.assertCurrent, startSignal),
-        );
-        options.markSetup?.("nativeWarmJournalBound");
-        journal = bound;
-        opening = {
-          ...opening,
-          sessionId: bound.sessionId,
-          model: bound.model,
-          journalRestore: bindRequest.restore,
-        };
-        await restoreJournal(bound, sdkOpenAuthority);
-      });
-    }
     options.markSetup?.("nativeSdkOpenExchangeStarted");
     let event = (
       await exchange(
         { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
-        sdkOpenAuthority,
+        authority,
         startSignal,
         null,
         options.markSetup && (() => options.markSetup?.("nativeSdkOpenDispatched")),
@@ -649,7 +571,7 @@ export async function openMemberWorkerNativeSession(options: {
     }
     while (!event) {
       await pause(50, undefined, { signal: startSignal });
-      event = (await exchange(null, sdkOpenAuthority, startSignal, null)).frame;
+      event = (await exchange(null, authority, startSignal, null)).frame;
     }
     options.markSetup?.("nativeSdkOpenReceipt");
     if (
@@ -895,21 +817,35 @@ export async function openMemberWorkerNativeSession(options: {
         lifetime.signal,
         AbortSignal.timeout(5_000),
       ]);
+      let revokedWarmAuthority = false;
+      let dispatched = false;
       try {
         if (pendingWarm) {
-          await pendingWarm.revalidate();
+          try {
+            await pendingWarm.revalidate();
+          } catch (error) {
+            revokedWarmAuthority = isRevokedNativeWarmAuthority(error);
+            throw error;
+          }
         }
         await current.revalidate();
         const assertCurrent = () => {
           signal.throwIfAborted();
           if (pendingWarm) {
-            pendingWarm.assertCurrent();
+            try {
+              pendingWarm.assertCurrent();
+            } catch (error) {
+              revokedWarmAuthority = isRevokedNativeWarmAuthority(error);
+              throw error;
+            }
           }
           current.assertCurrent();
         };
         const request = { ...envelope(), op: "native.claim" as const };
         assertCurrent();
-        const response = await control.exchange(request, assertCurrent, signal);
+        const response = await control.exchange(request, assertCurrent, signal, () => {
+          dispatched = true;
+        });
         assertCurrent();
         claimed = parseMemberWorkerResponse(request, { claimed: Type.Boolean() }, response).claimed;
         if (claimed) {
@@ -925,6 +861,13 @@ export async function openMemberWorkerNativeSession(options: {
         return claimed;
       } catch (error) {
         void close().catch(onCleanupError);
+        if (revokedWarmAuthority && !dispatched) {
+          // A different browser can share the empty worker, but not its old authority.
+          current.signal.throwIfAborted();
+          await current.revalidate();
+          current.assertCurrent();
+          return false;
+        }
         throw error;
       } finally {
         claiming = false;
@@ -1467,7 +1410,6 @@ export async function openMemberWorkerNativeSession(options: {
               outbound = { type: "toolResult", turnId, callId: event.callId, text: result.text };
               break;
             }
-            case "accountPrepared":
             case "ready":
             case "parked":
             case "parkSkipped":

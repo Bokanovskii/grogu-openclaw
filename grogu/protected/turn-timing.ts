@@ -162,6 +162,8 @@ export const protectedTurnNotes = [
   "nativeSdkSessionOpenMs",
   "nativeSdkGuestOpenMs",
   "nativeWarmPreparationMs",
+  "new_worker_starting",
+  "exact_worker_starting",
   "nativeWarmStartToLookupMs",
   "nativeWarmStartToWorkspaceMs",
   "nativeWarmStartToNativeStartMs",

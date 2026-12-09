@@ -148,7 +148,6 @@ export type NativeHistoryImportMessage =
     };
 
 export type NativeSessionFrame =
-  | { type: "prepareAccount"; github: NativeSessionCredential }
   | {
       type: "open";
       sessionId: string;
@@ -157,7 +156,6 @@ export type NativeSessionFrame =
       sparky: { model: string } | null;
       prepareSdk?: true;
       historyOnly?: true;
-      journalRestore?: boolean;
     }
   | {
       type: "turn";
@@ -397,7 +395,6 @@ const nativeEvent = Type.Union([
     { type: Type.Literal("continuationReady"), turnId: nativeId },
     { additionalProperties: false },
   ),
-  Type.Object({ type: Type.Literal("accountPrepared") }, { additionalProperties: false }),
   Type.Object(
     {
       type: Type.Literal("ready"),
@@ -737,17 +734,10 @@ export type WorkspaceRequest =
       jobId: string;
       traceSdk?: true;
       sdkCache?: string;
-      journal?: { leaseId: string } | { sessionId: string; leaseId: string; restore: boolean };
+      journal?: { sessionId: string; leaseId: string; restore: boolean };
     }
   | { op: "native.claim"; jobId: string }
   | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
-  | {
-      op: "native.journal.bind";
-      jobId: string;
-      leaseId: string;
-      sessionId: string;
-      restore: boolean;
-    }
   | MemberWorkerJournalRead
   | MemberWorkerJournalRestore
   | { op: "native.journal.manifest"; jobId: string; leaseId: string }

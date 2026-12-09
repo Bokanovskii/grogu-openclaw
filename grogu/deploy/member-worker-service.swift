@@ -395,11 +395,6 @@ struct ControlRequest {
       keys.formUnion(["jobId", "leaseId"])
       try require(canonicalUUID(object["jobId"]) && canonicalUUID(object["leaseId"]),
         "A bound SDK journal job and lease are required.")
-    case "native.journal.bind":
-      keys.formUnion(["jobId", "leaseId", "sessionId", "restore"])
-      try require(canonicalUUID(object["jobId"]) && canonicalUUID(object["leaseId"])
-        && canonicalUUID(object["sessionId"]), "A bound SDK journal job, lease, and session are required.")
-      _ = try boolean(object["restore"])
     case "native.journal.read", "native.journal.restore":
       keys.formUnion(["jobId", "leaseId", "name", "offset"])
       try require(canonicalUUID(object["jobId"]) && canonicalUUID(object["leaseId"]),
@@ -456,11 +451,9 @@ struct ControlRequest {
         }
         try require(object["sdkCache"] == nil && object["traceSdk"] == nil && canonicalUUID(fields["leaseId"]),
           "Invalid native journal lease.")
-        if Set(fields.keys) != Set(["leaseId"]) {
-          try require(Set(fields.keys) == Set(["sessionId", "leaseId", "restore"])
-            && canonicalUUID(fields["sessionId"]), "Invalid native journal request.")
-          _ = try boolean(fields["restore"])
-        }
+        try require(Set(fields.keys) == Set(["sessionId", "leaseId", "restore"])
+          && canonicalUUID(fields["sessionId"]), "Invalid native journal request.")
+        _ = try boolean(fields["restore"])
       }
     case "native.exchange":
       keys.formUnion(["jobId", "frame"])
@@ -468,7 +461,6 @@ struct ControlRequest {
         guard let frame = object["frame"] as? [String: Any],
           let type = frame["type"] as? String,
           let fields = [
-            "prepareAccount": ["github"],
             "open": ["sessionId", "model", "github", "sparky"],
             "turn": ["turnId", "model", "prompt", "tools"],
             "imageChunk": ["turnId", "mimeType", "data", "last"],
@@ -494,10 +486,6 @@ struct ControlRequest {
         if type == "open", let prepare = frame["prepareSdk"] {
           keys.insert("prepareSdk")
           try require(try boolean(prepare), "Invalid native SDK preparation flag.")
-        }
-        if type == "open", let restore = frame["journalRestore"] {
-          keys.insert("journalRestore")
-          _ = try boolean(restore)
         }
         if type == "open", let history = frame["historyOnly"] {
           keys.insert("historyOnly")
@@ -1016,9 +1004,6 @@ struct ControlRequest {
         let complete = try boolean(result["complete"])
         try require(next == end && complete == boolean(record["eof"]),
           "Guest did not acknowledge the exact SDK journal bytes.")
-      case "native.journal.bind":
-        keys.insert("bound")
-        try require(try boolean(result["bound"]), "Guest did not bind the SDK journal.")
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
@@ -1031,7 +1016,7 @@ struct ControlRequest {
         if !(result["frame"] is NSNull) {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
-            ["accountPrepared", "ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
+            ["ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
               "historyTruncated", "historyCompacted", "historyForked", "firstMessageSaved", "journalOpenFailed",

@@ -172,20 +172,18 @@ spares do not load a transcript. The spare checks the model catalog and prepares
 the SDK's GitHub MCP `web_search` catalog. Send binds the tools
 authorized for the current turn.
 
-After member admission, `/me` or opening an eligible chat can start an unbound
-spare for the member's own Copilot account, even without a saved chat model.
-The spare prepares the account without choosing a model for Send. A saved
-Sparky default still primes Sparky. A saved Copilot default can use the slot to
-prepare a chat's committed journal. These reads do not use a delegated account
-or wait for the spare. An explicit composer hint or a Send waiting for its
-spare takes precedence. Both Send routes can claim a compatible spare without
-`chat-warm-v1`. If no compatible spare is ready, the cold path still works.
+After member admission, `/me` or opening an eligible chat can fully prepare
+an empty SDK session for the member's own Copilot account, even without a
+saved chat model. A saved Sparky default can also prime an empty Sparky
+session. Opening a saved journal starts a separate worker for that exact
+history; it does not take the empty session. These reads neither use a
+delegated account nor wait for preparation. Both Send routes can claim a
+compatible worker without `chat-warm-v1`.
 
-For the member's own Copilot account, claiming a fresh or reopened journal
-starts refilling the unbound slot without waiting for the current turn to
-finish. If the member uses the app before a spare expires, the broker refills
-after the expired workspace closes. Idle spares do not renew indefinitely.
-An immediate Send can still arrive before a new worker is ready.
+Claiming the empty session starts its replacement without waiting for the
+current turn to finish. If the member uses the app before the spare expires,
+the broker refills it after the expired workspace closes. Idle spares do not
+renew indefinitely.
 
 At listener startup, the host can start an empty Copilot spare for an approved
 member's own server account before that member opens a chat. The member's
@@ -205,12 +203,10 @@ disabled. The worker does not stop the SDK or wait for a trace flush. A
 `boundaries` report means that no SDK phase spans were available for that turn.
 The report does not infer raw first-byte time or hidden retries from first output.
 
-Only interactive Send may claim the spare. A compatible new or returning
-chat can claim the ready session after the guest confirms custody. A returning
-chat without resident state uses the same authorized history and attachments as
-a cold Send. The first real turn sets the selected model and binds its tools.
-When Main is the target, the same member slot restores its exact committed SDK
-journal and prepares that session. Only Send can claim it and publish a reply.
+Only interactive Send may claim a warm worker. A compatible new chat,
+including Main or a side chat with no committed journal, takes the empty slot.
+A returning chat takes its exact-history slot. The first real turn sets the
+selected model and binds the tools authorized for that turn.
 Send uses the restored lease only for the same journal generation and worker.
 If the journal changed, Send opens the current generation instead.
 An acknowledged hint is not proof that the spare is ready. When Send finds a
@@ -218,17 +214,13 @@ matching preparation in progress, it waits for it instead of opening a second
 workspace. Send can cancel its wait without canceling the preparation. If
 preparation fails, Send can still open a session through the normal cold path.
 Other warm hints cannot replace a spare while Send waits for it.
-Focus and typing hints reuse a compatible own-account startup spare, including
-one still preparing. They do not restart it under a new chat binding.
-Ordinary claims start a background replacement as soon as the guest confirms
-custody, including when a hint arrived during the claim. They also refill
-after a confirmed guest refusal once the refused workspace settles. A restored
-session refills with an empty spare after the turn settles, without reopening
-the journal generation that Send consumed or replacing a newer hint. Unused spares
-follow the worker's ten-minute
-native idle lifecycle; automations and Research do not create or claim them.
+Focus and typing hints reuse compatible preparation in the corresponding slot.
+The broker refills the empty slot as soon as the guest confirms custody or
+settles a refused claim. It does not reopen an exact journal that Send consumed.
+Unused warm workers follow the worker's ten-minute native idle lifecycle.
+Automations and Research do not create or claim them.
 If a foreground open is in progress, the broker keeps the latest warm hint
-per member briefly and tries it once foreground opens settle. This does not
+per slot briefly and tries it once foreground opens settle. This does not
 block Send or skip the usual authority and resource checks.
 If the worker refuses warm preparation because capacity is unavailable,
 the broker keeps its refill request. A confirmed workspace release, including
@@ -3906,12 +3898,12 @@ earlier work. `nativeSdkWarmModelCatalogMs`, `nativeSdkWarmGithubMcpMs`, and
 `nativeSdkWarmGithubToolsMs` break down SDK preparation on guests that report it.
 These are not additive to Send latency: use `nativeHotLookupStarted` to
 `nativeHotLeaseReady` for the portion the turn actually waited for.
-`nativeWarmStartToLookupMs`, `nativeWarmStartToAccountPreparedMs`,
-`nativeWarmStartToBindMs`, and `nativeWarmStartToReadyMs` count from when the
-broker starts that spare. They include time spent waiting for a chat selection.
+`nativeWarmStartToLookupMs` and `nativeWarmStartToReadyMs` count from when the
+broker starts that worker. `new_worker_starting` and `exact_worker_starting`
+measure only the time Send waits for an already-opening worker in that slot.
 `nativeWarmStartToWorkspaceMs`, `nativeWarmStartToNativeStartMs`, and
 `nativeWarmStartToWorkerReadyMs` separate workspace allocation, job acceptance,
-and worker admission before account preparation.
+and worker admission before SDK preparation.
 `nativeHotLookupPending` marks a lookup that joined an open in progress.
 `nativeHotMissNoLeaseAfterClaim` marks an empty slot since its last claim.
 The other `nativeHotMiss*` marks describe a mismatch, refusal, or a different

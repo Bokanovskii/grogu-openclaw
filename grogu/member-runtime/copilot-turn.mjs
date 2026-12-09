@@ -770,13 +770,8 @@ function nativeClient(directory, telemetry, mode, journalDirectory, token) {
   });
 }
 
-export function prepareNativeCopilotRuntime(directory, telemetry, account) {
-  const { github, journalDirectory } = account ?? {};
-  const token = nativeGithubCredentialToken(github);
-  if (github && !token) {
-    throw new Error("Native Copilot requires the credential for its admitted GitHub account.");
-  }
-  const client = nativeClient(directory, telemetry, undefined, journalDirectory, token);
+export function prepareNativeCopilotRuntime(directory, telemetry) {
+  const client = nativeClient(directory, telemetry);
   const startedAt = performance.now();
   const readiness = client.start().then(
     () => ({ ready: true, elapsed: performance.now() - startedAt }),
@@ -1082,19 +1077,13 @@ export async function createNativeCopilotSession({
             throw new Error("The admitted model is not in the session catalog.");
           }
         });
-        const prepareTools = async () => {
-          // SDK 2.0.4 needs its MCP host prepared before building the tool catalog.
-          const githubMcpMs = await preparePhase("github-catalog", () => session.rpc.mcp.list());
-          const githubToolsMs = await preparePhase("github-tools", () =>
-            session.rpc.tools.initializeAndValidate(),
-          );
-          return { githubMcpMs, githubToolsMs };
-        };
-        const [modelCatalogMs, toolTimings] = await Promise.all([
+        const [modelCatalogMs, githubToolsMs] = await Promise.all([
           modelCatalog,
-          github && !historyOnly ? prepareTools() : undefined,
+          github && !historyOnly
+            ? preparePhase("github-tools", () => session.rpc.tools.initializeAndValidate())
+            : undefined,
         ]);
-        preparationTiming = { modelCatalogMs, ...toolTimings };
+        preparationTiming = { modelCatalogMs, githubToolsMs };
       } finally {
         cancelPreparation[Symbol.dispose]();
       }

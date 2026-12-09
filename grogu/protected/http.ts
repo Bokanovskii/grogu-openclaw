@@ -13581,13 +13581,12 @@ export function createProtectedHttp(options: {
                   withRestore: (open, signal) =>
                     files(
                       (owned) =>
-                        open((worker, _readWorkerFence, reservedLeaseId) =>
+                        open((worker) =>
                           chats.prepareSdkJournalWarm({
                             authority: { ...authority, assertCurrent: assertWarmCurrent },
                             chatId: id,
                             expectedGeneration: journalGeneration,
                             worker,
-                            reservedLeaseId,
                             files: owned,
                           }),
                         ),
@@ -13625,9 +13624,7 @@ export function createProtectedHttp(options: {
             if (
               isProtectedChatModelDefault(selected) &&
               !selected.accountGrantId &&
-              ((selected.provider === "github-copilot" &&
-                generation !== undefined &&
-                modelAccounts.available()) ||
+              ((selected.provider === "github-copilot" && modelAccounts.available()) ||
                 (selected.provider === "sparky" &&
                   configuredTurnModel({ provider: selected.provider, model: selected.id })))
             ) {
@@ -13638,7 +13635,18 @@ export function createProtectedHttp(options: {
                 generation,
                 true,
               );
-            } else if (options.turns.canPrimeNativeChatWarm?.(profile.id)) {
+            } else if (generation !== undefined) {
+              const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
+              if (model && modelAccounts.available()) {
+                await prepareChatWarm(
+                  { provider: "github-copilot" },
+                  id,
+                  model.id,
+                  generation,
+                  true,
+                );
+              }
+            } else {
               const account = await prepareOwnCopilotWarmAccount({
                 profileId: principal.id,
                 assertCurrent: assertGrant,
@@ -14309,13 +14317,25 @@ export function createProtectedHttp(options: {
         assertRunChatWritable(chatEntry);
       }
       if (!rest && method === "GET") {
+        if (
+          chatEntry.archivedAt === undefined &&
+          !chatEntry.protectedAutomationRunId &&
+          !chatEntry.protectedAuthoringKind &&
+          !runs.has(id) &&
+          !mutations.has(id)
+        ) {
+          primeChatDefault(id);
+          const generation = chatEntry.protectedSdkJournal?.generation;
+          if (generation !== undefined) {
+            primeChatDefault(id, generation);
+          }
+        }
         if (tracksProtectedChatAdmission(chatEntry, profile.id)) {
           await holdOrdinaryOwnerRead(id);
         }
         const pageRequest = hasClientCapability(request.headers, chatPagesCapability)
           ? parseChatPageQuery(new URL(request.url).searchParams)
           : undefined;
-        const wasBusy = runs.has(id) || mutations.has(id);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
         const latest = entry.protectedLatestTurn;
         await revalidate();
@@ -14324,15 +14344,6 @@ export function createProtectedHttp(options: {
         }
         const active = runs.get(id);
         void (proposalModelKey ? warmAutomationModels() : warmOwnCopilotCatalog());
-        if (
-          entry.archivedAt === undefined &&
-          !entry.protectedAutomationRunId &&
-          !entry.protectedAuthoringKind &&
-          !wasBusy &&
-          !active
-        ) {
-          primeChatDefault(id, entry.protectedSdkJournal?.generation);
-        }
         return profileJson({
           chat,
           ...(hasClientCapability(request.headers, "latest-turn-issue-v1")

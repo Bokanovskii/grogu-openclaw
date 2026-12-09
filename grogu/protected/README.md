@@ -6040,6 +6040,8 @@ Travel planning uses the Travel plugin in the current native session. When the o
 connects Seats.aero, members can load its MCP tools on demand for award-flight
 requests in chats and scheduled runs, including isolated runs. Ordinary replies
 do not wait for Seats.aero discovery.
+After the award-flights skill connects, the SDK exposes the fare tools in the
+next model request of that same turn, without a separate tool search.
 If discovery fails, chat activity shows the failing step and the reason the
 relay reported, when available. The chat can still answer without live results.
 The protected listener logs Seats.aero connection and tool-list results under

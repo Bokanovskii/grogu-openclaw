@@ -188,6 +188,7 @@ const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
 const keyStateDir = path.resolve(".artifacts", `protected-sharing-key-${randomUUID()}`);
 const keyFile = `${keyStateDir}.key`;
 const webPush = mockSyntheticWebPush(suiteMock);
+type WebPushSendArguments = Parameters<typeof webPush.runtime.sendNotification>;
 after(webPush.restore);
 
 before(async () => {
@@ -910,11 +911,15 @@ void test("unwritable turn diagnostics emit safe host facts and notify only the 
   });
   const sent = createDeferredCore<{ endpoint: string; payload: string }>();
   t.signal.addEventListener("abort", () => sent.reject(t.signal.reason), { once: true });
-  t.mock.method(webPush.runtime, "sendNotification", async ({ endpoint }, payload) => {
-    assert.equal(typeof payload, "string");
-    sent.resolve({ endpoint, payload });
-    return { statusCode: 201 };
-  });
+  t.mock.method(
+    webPush.runtime,
+    "sendNotification",
+    async ({ endpoint }: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
+      assert.ok(typeof payload === "string");
+      sent.resolve({ endpoint, payload });
+      return { statusCode: 201 };
+    },
+  );
   for (const member of ["admin", "owner"] as const) {
     await ok(
       await call(
@@ -5618,8 +5623,31 @@ void test("chat links grant live read-only access until revoked", async (t) => {
 });
 
 void test("legacy public automation data remains private at the HTTP boundary", async (t) => {
+  const runChatId = randomUUID();
+  let checkedToolHistory = false;
   const { stateDir, databasePath, chats, call, ok, errorCode, id, restart } =
-    await createSharingFixture(t);
+    await createSharingFixture(t, async (turn) => {
+      const access = turn.sessionAccess;
+      for (const action of ["history", "search"] as const) {
+        assert.equal(
+          await access.resolve({
+            action,
+            requesterSessionKey: turn.target.sessionKey,
+            reference: runChatId,
+          }),
+          undefined,
+        );
+      }
+      assert.ok(access.readTranscript);
+      await assert.rejects(
+        access.readTranscript(
+          chats.scope({ profileId: id("owner"), assertCurrent() {} }, runChatId).sessionKey,
+          runChatId,
+        ),
+        { code: "chat_conflict" },
+      );
+      checkedToolHistory = true;
+    });
   const capabilities =
     "sharing-v1, automations-public-v1, automation-results-v1, automation-runs-v1";
   const catalog = await ok(await call("owner", "/automations/catalog"));
@@ -5680,7 +5708,6 @@ void test("legacy public automation data remains private at the HTTP boundary", 
     throw new Error("Synthetic legacy run was not stored.");
   }
 
-  const runChatId = randomUUID();
   const ownerAuthority = { profileId: id("owner"), assertCurrent() {} };
   await chats.create(ownerAuthority, automation.name, automation.agentId, undefined, {
     chatId: runChatId,
@@ -5886,6 +5913,14 @@ void test("legacy public automation data remains private at the HTTP boundary", 
     (await call("owner", `/chats/${runChatId}/share`, { method: "POST" }, capabilities)).status,
     409,
   );
+  const { chat: source } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const toolRead = await call("owner", `/chats/${source.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Read the saved run history." },
+  });
+  assert.equal(toolRead.status, 200);
+  assert.match(await toolRead.text(), /"type":"done"/u);
+  assert.equal(checkedToolHistory, true);
   await ok(
     await call(
       "owner",
@@ -7977,13 +8012,17 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     return Reflect.apply(stderr, process.stderr, args);
   });
   let sends = 0;
-  t.mock.method(webPush.runtime, "sendNotification", async (_subscription, payload) => {
-    assert.equal(typeof payload, "string");
-    sends++;
-    started.resolve(payload);
-    await settleSend.promise;
-    throw Object.assign(new Error("Synthetic transport failure"), { statusCode: 503 });
-  });
+  t.mock.method(
+    webPush.runtime,
+    "sendNotification",
+    async (_subscription: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
+      assert.ok(typeof payload === "string");
+      sends++;
+      started.resolve(payload);
+      await settleSend.promise;
+      throw Object.assign(new Error("Synthetic transport failure"), { statusCode: 503 });
+    },
+  );
   const catalog = await ok(await call("owner", "/automations/catalog"));
   const create = async (name: string) =>
     (

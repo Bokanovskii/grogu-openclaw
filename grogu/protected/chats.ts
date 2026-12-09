@@ -2230,14 +2230,14 @@ export function createProtectedChats(options: {
         throw new Error("The chat changed after session access was granted.");
       }
       const entry = await readEntry(authority, expectedSessionId);
-      if (!entry.protectedSdkJournal) {
-        return undefined;
-      }
       const { chat, journalMessageTimes } = await readWithUsage(
         authority,
         expectedSessionId,
         entry,
       );
+      if (!entry.protectedSdkJournal) {
+        return [];
+      }
       if (!journalMessageTimes) {
         throw new Error("The chat journal changed during session access.");
       }

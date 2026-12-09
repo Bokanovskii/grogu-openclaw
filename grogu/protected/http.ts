@@ -4058,6 +4058,13 @@ export function createProtectedHttp(options: {
       let release: (() => void) | undefined;
       try {
         const entry = await chats.readEntry(runAuthority, targetId);
+        if (
+          (action === "history" || action === "search") &&
+          !entry.protectedSdkJournal &&
+          !entry.protectedSdkJournalPending
+        ) {
+          return undefined;
+        }
         const trackedCrossChat = targetId !== id && tracksProtectedChatAdmission(entry, profile.id);
         if (trackedCrossChat) {
           release = chatDisclosures.tryAcquireDisclosure({

@@ -617,6 +617,11 @@ reply-repeat counts and booleans for the existing timing readers. The owner
 approved this text-free diagnostic. It does not retain reply text, tool
 arguments, or change reader access or retention.
 
+The owner also approved retaining Sparky HTTP finish reasons and reported
+prompt and completion token counts in the same timing records. Only fixed
+reason values and numeric counts are retained, with no access or retention
+change.
+
 ## Related
 
 - [Audit records CLI](/cli/audit)

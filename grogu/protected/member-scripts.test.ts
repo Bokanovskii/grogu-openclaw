@@ -2219,9 +2219,14 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   let upstreamDisconnect = false;
   const toolLists: (string[] | null)[] = [];
   const replyEvidence: unknown[] = [];
+  const requestOutcomes: unknown[] = [];
   const statuses: number[] = [];
   const firstDelta = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "Try four useful local resources " } }] })}\n\n`;
   const nextDelta = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "four useful local resources nearby." } }] })}\n\n`;
+  const usageTail =
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+    'data: {"choices":[],"usage":{"prompt_tokens":1234,"completion_tokens":35,"total_tokens":1269}}\n\n' +
+    "data: [DONE]\n\n";
   let response = "";
   let finishResponse: (() => void) | undefined;
   let reasoningTurnId: string | undefined;
@@ -2232,7 +2237,9 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     async (...[url, init]: Parameters<typeof fetch>) => {
       assert.equal(String(url), "https://provider.test/v1/chat/completions");
       assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${secret}`);
-      assert.equal(JSON.parse(String(init?.body)).model, "fixture");
+      const submitted = JSON.parse(String(init?.body));
+      assert.equal(submitted.model, "fixture");
+      assert.equal(submitted.stream_options.include_usage, true);
       const body = upstreamDisconnect
         ? new ReadableStream({
             start(controller) {
@@ -2242,7 +2249,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
         : new ReadableStream({
             start(controller) {
               controller.enqueue(Buffer.from(firstDelta.slice(0, 12)));
-              controller.enqueue(Buffer.from(firstDelta.slice(12) + nextDelta));
+              controller.enqueue(Buffer.from(firstDelta.slice(12) + nextDelta + usageTail));
               finishResponse = () => controller.close();
             },
           });
@@ -2274,6 +2281,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
             data: Buffer.from(
               JSON.stringify({
                 model: requestedModel,
+                stream: true,
                 messages: [],
                 ...(upstreamDisconnect
                   ? {}
@@ -2361,6 +2369,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     turn: { model: "sparky/fixture", prompt: "Relay this.", streamReasoning: true, tools: [] },
     onSparkyRequestTools: (names) => toolLists.push(names),
     onSparkyReply: (facts) => replyEvidence.push(facts),
+    onSparkyRequestOutcome: (outcome) => requestOutcomes.push(outcome),
     onEvent(event) {
       if (event.type === "reasoning") {
         reasoning.push(event.text);
@@ -2377,13 +2386,20 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
   assert.deepEqual(reasoning, ["Checking the result."]);
   assert.equal(usageEvents, 1);
-  assert.equal(response, firstDelta + nextDelta);
+  assert.equal(response, firstDelta + nextDelta + usageTail);
   assert.deepEqual(replyEvidence, [{ repeatSeam: true, repeatedWords: 4 }]);
+  assert.deepEqual(requestOutcomes, [
+    { finishReason: "stop", promptTokens: 1234, completionTokens: 35 },
+  ]);
   upstreamDisconnect = true;
   await session.send(input);
   assert.deepEqual(statuses, [200, 502]);
-  assert.equal(response, firstDelta + nextDelta);
+  assert.equal(response, firstDelta + nextDelta + usageTail);
   assert.equal(replyEvidence.length, 1);
+  assert.deepEqual(requestOutcomes, [
+    { finishReason: "stop", promptTokens: 1234, completionTokens: 35 },
+    {},
+  ]);
   requestedModel = "not-authorized";
   await assert.rejects(session.send(input), /Invalid native Sparky request/u);
   assert.equal(provider.mock.callCount(), 2);

@@ -4065,6 +4065,11 @@ The worker removes the raw trace and sends only fixed phase names and elapsed ti
 `sdkSendMs` marks the call to the SDK, `firstPublicDeltaMs` marks the first
 nonblank reasoning or answer delta forwarded by the worker, and
 `firstPublicTextMs` marks the first nonblank answer delta forwarded by the worker.
+For native Sparky turns, `sparkyRequestOutcomes` lists the last 16 HTTP requests
+in order, including turns with no final answer. Each entry carries the
+provider's allowlisted `finishReason`, `promptTokens`, and `completionTokens`
+when reported. It omits unavailable fields rather than substituting turn
+totals. `truncated` indicates that older requests were dropped.
 The exact `turn-timings REQUEST_ID` output can also include `replyRepeatEvidence`.
 It reports adjacent repeated words in the first 64 Ki UTF-16 code units at the
 Sparky response, unjoined SDK messages, and saved reply boundaries. It reports

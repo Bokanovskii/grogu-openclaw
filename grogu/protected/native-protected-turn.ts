@@ -1383,6 +1383,7 @@ export async function runNativeProtectedTurn(options: {
       },
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
+      onSparkyRequestOutcome: turn.noteSparkyRequestOutcome,
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
       onFrame(type, tool) {
         if (type === "firstMessageSaved") {

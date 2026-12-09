@@ -12,7 +12,11 @@ import {
   MemberWorkerRetirementError,
   type NativeSessionFrame,
 } from "./member-worker-contract.js";
-import { observeSparkyReply, type ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
+import {
+  observeSparkyReply,
+  type ReplyRepeatEvidence,
+  type SparkyRequestOutcome,
+} from "./reply-repeat-evidence.js";
 
 const maxRequestBytes = 4 * 1024 * 1024;
 const maxResponseBytes = 4 * 1024 * 1024;
@@ -260,6 +264,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
     authority: RequestAuthority,
     signal: AbortSignal,
     observeTools?: ObserveTools,
+    onDispatch?: () => void,
   ) {
     const started = performance.now();
     const heartbeatResult = (evidence: Omit<HeartbeatEvidence, "requestMs">) =>
@@ -343,8 +348,17 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
             : null;
         observeTools(isNativeToolNames(names) ? names : null);
       }
+      onDispatch?.();
       const response = await post(
-        input,
+        input.stream === true
+          ? {
+              ...input,
+              stream_options: {
+                ...(isRecord(input.stream_options) ? input.stream_options : {}),
+                include_usage: true,
+              },
+            }
+          : input,
         AbortSignal.any([signal, idle.signal]),
         "text/event-stream, application/json",
       );
@@ -378,16 +392,33 @@ export async function* exchangeNativeSparkyResponse(
   requestId: string,
   observeTools?: ObserveTools,
   observeReply?: (facts: NonNullable<ReplyRepeatEvidence["provider"]>) => void,
+  observeOutcome?: (outcome: SparkyRequestOutcome) => void,
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
-  const { response, idle, progress, dispose } = await relay(body, authority, signal, observeTools);
+  let dispatched = false;
+  const { response, idle, progress, dispose } = await relay(
+    body,
+    authority,
+    signal,
+    observeTools,
+    () => {
+      dispatched = true;
+    },
+  ).catch((error: unknown) => {
+    if (dispatched) {
+      observeOutcome?.({});
+    }
+    throw error;
+  });
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");
   const usable = media === "text/event-stream" || media === "application/json";
   const reader = response.ok && usable ? response.body?.getReader() : undefined;
   const reply =
-    reader && observeReply ? observeSparkyReply(media === "text/event-stream") : undefined;
+    reader && (observeReply || observeOutcome)
+      ? observeSparkyReply(media === "text/event-stream")
+      : undefined;
   try {
     let first: ReadableStreamReadResult<Uint8Array> | undefined;
     let status = response.ok && !usable ? 502 : response.status;
@@ -437,10 +468,6 @@ export async function* exchangeNativeSparkyResponse(
         }
       }
       idle.throwIfAborted();
-      const facts = reply?.finish();
-      if (facts) {
-        observeReply?.(facts);
-      }
     }
   } catch (error) {
     signal.throwIfAborted();
@@ -448,6 +475,11 @@ export async function* exchangeNativeSparkyResponse(
     throw error;
   } finally {
     dispose();
+    const facts = reply?.finish();
+    if (facts?.repeat) {
+      observeReply?.(facts.repeat);
+    }
+    observeOutcome?.(facts?.outcome ?? {});
     if (reader) {
       // An errored read already released the upstream transport.
       try {

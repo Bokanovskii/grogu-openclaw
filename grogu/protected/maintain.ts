@@ -27,7 +27,7 @@ import {
 } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
 import { stampReleaseTiming } from "./release-timing.js";
-import { readReplyRepeatEvidence } from "./reply-repeat-evidence.js";
+import { readReplyRepeatEvidence, readSparkyRequestOutcomes } from "./reply-repeat-evidence.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
   parseRuntimeSettings,
@@ -669,6 +669,10 @@ async function main() {
         const replyRepeatEvidence = readReplyRepeatEvidence(record.replyRepeatEvidence);
         if (replyRepeatEvidence) {
           printed.replyRepeatEvidence = replyRepeatEvidence;
+        }
+        const sparkyRequestOutcomes = readSparkyRequestOutcomes(record.sparkyRequestOutcomes);
+        if (sparkyRequestOutcomes) {
+          printed.sparkyRequestOutcomes = sparkyRequestOutcomes;
         }
         if (arg === undefined) {
           records.push(JSON.stringify(printed));

@@ -35,6 +35,61 @@ export type ReplyRepeatEvidence = {
   saved?: ReturnType<typeof repeatSeam>;
 };
 
+const sparkyFinishReasons = [
+  "stop",
+  "length",
+  "tool_calls",
+  "function_call",
+  "content_filter",
+  "other",
+] as const;
+const maxSparkyRequests = 16;
+export type SparkyRequestOutcome = {
+  finishReason?: (typeof sparkyFinishReasons)[number];
+  promptTokens?: number;
+  completionTokens?: number;
+};
+export type SparkyRequestOutcomes = { requests: SparkyRequestOutcome[]; truncated: boolean };
+
+function tokenCount(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function appendSparkyRequestOutcome(
+  evidence: SparkyRequestOutcomes,
+  outcome: SparkyRequestOutcome,
+) {
+  if (evidence.requests.length >= maxSparkyRequests) {
+    evidence.requests.shift();
+    evidence.truncated = true;
+  }
+  evidence.requests.push(outcome);
+}
+
+export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.truncated !== "boolean" ||
+    !Array.isArray(value.requests) ||
+    value.requests.length > maxSparkyRequests
+  ) {
+    return undefined;
+  }
+  const requests: SparkyRequestOutcome[] = [];
+  for (const request of value.requests) {
+    if (!isRecord(request)) {
+      return undefined;
+    }
+    const finishReason = sparkyFinishReasons.find((reason) => reason === request.finishReason);
+    requests.push({
+      finishReason,
+      promptTokens: tokenCount(request.promptTokens),
+      completionTokens: tokenCount(request.completionTokens),
+    });
+  }
+  return { requests, truncated: value.truncated };
+}
+
 export function collectSdkReplyRepeats() {
   let raw = "";
   let count = 0;
@@ -92,6 +147,7 @@ export function observeSparkyReply(streaming: boolean) {
   let text = "";
   let observed = false;
   let skipLine = false;
+  const outcome: SparkyRequestOutcome = {};
   function record(payload: string, key: "delta" | "message") {
     let parsed: unknown;
     try {
@@ -102,13 +158,22 @@ export function observeSparkyReply(streaming: boolean) {
       }
       return;
     }
-    if (!isRecord(parsed) || !Array.isArray(parsed.choices)) {
+    if (!isRecord(parsed)) {
       return;
     }
-    const choice = parsed.choices.find(
+    if (isRecord(parsed.usage)) {
+      outcome.promptTokens = tokenCount(parsed.usage.prompt_tokens) ?? outcome.promptTokens;
+      outcome.completionTokens =
+        tokenCount(parsed.usage.completion_tokens) ?? outcome.completionTokens;
+    }
+    const choice = (Array.isArray(parsed.choices) ? parsed.choices : []).find(
       (candidate: unknown) =>
         isRecord(candidate) && (candidate.index === 0 || candidate.index === undefined),
     );
+    if (isRecord(choice) && typeof choice.finish_reason === "string" && choice.finish_reason) {
+      outcome.finishReason =
+        sparkyFinishReasons.find((reason) => reason === choice.finish_reason) ?? "other";
+    }
     const part = isRecord(choice) ? choice[key] : undefined;
     if (isRecord(part) && typeof part.content === "string" && part.content) {
       observed = true;
@@ -123,9 +188,6 @@ export function observeSparkyReply(streaming: boolean) {
   }
   return {
     push(chunk: Uint8Array) {
-      if (text.length === maxText) {
-        return;
-      }
       const next = decoder.decode(chunk, { stream: true });
       if (!streaming) {
         buffer += next.slice(0, maxText + 1 - buffer.length);
@@ -152,7 +214,7 @@ export function observeSparkyReply(streaming: boolean) {
       } else if (buffer.length <= maxText) {
         record(buffer, "message");
       }
-      return observed ? repeatSeam(replyRepeatWords(text)) : undefined;
+      return { repeat: observed ? repeatSeam(replyRepeatWords(text)) : undefined, outcome };
     },
   };
 }

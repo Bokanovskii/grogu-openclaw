@@ -93,6 +93,7 @@ void test("model totals add up a turn's requests and omit what none of them meas
       request({ wallDurationMs: 600.4, inputTokens: 800, cacheReadTokens: 512 }),
     ]);
   });
+
   assert.equal(record.modelRequests, 2);
   assert.equal(record.modelWallMs, 1501);
   assert.equal(record.modelFirstOutputMs, 300);
@@ -101,6 +102,33 @@ void test("model totals add up a turn's requests and omit what none of them meas
   assert.equal(record.modelCacheReadTokens, 512);
   assert.equal("modelFirstTextMs" in record, false);
   assert.equal("modelReasoningTokens" in record, false);
+});
+
+void test("a no-response turn keeps the last Sparky HTTP request facts rather than turn totals", (t) => {
+  const lines: unknown[] = [];
+  t.mock.method(console, "info", (...args: unknown[]) => {
+    lines.push(args[1]);
+  });
+  const timing = createProtectedTurnTiming(performance.now());
+  for (let index = 1; index <= 17; index++) {
+    timing.noteSparkyRequestOutcome({ finishReason: "tool_calls", promptTokens: index });
+  }
+  timing.noteSparkyRequestOutcome({
+    finishReason: "length",
+    promptTokens: 100,
+    completionTokens: 0,
+  });
+  timing.finish("failed", { phase: "sdk_session", reason: "no_response" });
+  const record = JSON.parse(String(lines[0]));
+  assert.equal(record.outcome, "failed");
+  assert.equal(record.failureReason, "no_response");
+  assert.equal(record.sparkyRequestOutcomes.truncated, true);
+  assert.equal(record.sparkyRequestOutcomes.requests[0]?.promptTokens, 3);
+  assert.deepEqual(record.sparkyRequestOutcomes.requests.at(-1), {
+    finishReason: "length",
+    promptTokens: 100,
+    completionTokens: 0,
+  });
 });
 
 void test("tool totals count finished calls and split out search and fetch time", (t) => {

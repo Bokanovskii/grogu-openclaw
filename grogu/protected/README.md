@@ -6342,8 +6342,16 @@ client build), using the same pinned worker inputs that the retained proof uses:
 ```sh
 node grogu/deploy/candidate-proof-lane.mjs --host /reviewed/host \
   --inputs /reviewed/inputs --pin INPUTS_SHA256 [--port 19889] [--samples 6] \
+  --evidence /private/new-candidate-receipt.jsonl \
   [--gmail-query 'in:inbox newer_than:30d']
 ```
+
+Keep the new evidence file outside disposable state, in an operator-private
+directory. The proof appends and flushes exact-run Health evidence before
+deleting a fixture. It records unavailable evidence explicitly instead of
+claiming the run was unobserved. It omits request content, raw errors, and
+model IDs. If evidence export fails, reconcile the reported disposable state
+before running another proof.
 
 The script:
 

@@ -420,13 +420,23 @@ async function startProtectedRuntimeWithEntries({
     enabled: settings.memberScripts === true,
     control: createMemberWorkerControl(settings.memberWorkerEndpoint),
     onCleanupError: (error) => {
+      if (error instanceof NativeSparePreparationFailure) {
+        process.stderr.write(
+          `${JSON.stringify({
+            event: "protected-native-spare-prepare-failed",
+            phase: error.phase,
+            reason: error.reason,
+            openElapsedMs: error.openElapsedMs,
+          })}\n`,
+        );
+        return;
+      }
       const reason =
         error instanceof MemberWorkerFailure
           ? `: ${error.reason}${error.operation ? ` (${error.operation})` : ""}`
           : "";
-      const phase = error instanceof NativeSparePreparationFailure ? ` at ${error.phase}` : "";
       process.stderr.write(
-        `Protected script cleanup failed (${publicError(error).code}${reason}${phase}).\n`,
+        `Protected script cleanup failed (${publicError(error).code}${reason}).\n`,
       );
     },
   });

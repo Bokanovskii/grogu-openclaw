@@ -5858,6 +5858,7 @@ export function createProtectedHttp(options: {
     releaseChatCreation: (() => void) | undefined,
     savedStateCiphertext: string | undefined,
     startedAtMs: number,
+    onTurnAdmission: () => void,
     closeScheduledPersonalRead?: () => void,
     coverage: string[] = [],
   ) => {
@@ -6134,6 +6135,7 @@ export function createProtectedHttp(options: {
       !definition.model.accountGrantId
         ? await readCopilotTestAdmission(options.ownerSubject)
         : undefined;
+    onTurnAdmission();
     const turn = await startProtectedTurn({
       request,
       id: chatId,
@@ -7386,7 +7388,6 @@ export function createProtectedHttp(options: {
               throw new Error("The scheduled Calendar owner changed.");
             }
           }
-          invokedTurn = true;
           const turn = await executeProtectedAutomationTurn(
             member,
             automation,
@@ -7397,6 +7398,7 @@ export function createProtectedHttp(options: {
             chatCreation?.release,
             binding.stateCiphertext,
             startedAtMs,
+            () => (invokedTurn = true),
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
             coverage,
           );
@@ -7670,40 +7672,7 @@ export function createProtectedHttp(options: {
           if (errorCode === "member_inactive") {
             activeAutomations.delete(automation.id);
           }
-          const finished =
-            errorCode === "member_inactive"
-              ? await writeProtectedAutomationLifecycleForOwner(
-                  options.stateDir,
-                  command,
-                  automationOwnerAuthority(member.profileId, false),
-                )
-              : await writeProtectedAutomationLifecycle(
-                  options.stateDir,
-                  command,
-                  scheduledReadFailure
-                    ? {
-                        ...lifecycle,
-                        assertCurrent() {
-                          lifecycle.assertCurrent();
-                          if (!isDeepStrictEqual(automationOperator, member)) {
-                            throw new Error("The scheduled personal read owner changed.");
-                          }
-                          scheduledReadFailure?.assertCurrent();
-                        },
-                      }
-                    : lifecycle,
-                );
-          if (finished.status !== "committed" && finished.status !== "unchanged") {
-            throw new Error("Protected automation failure could not be recorded.", {
-              cause: error,
-            });
-          }
-          if (
-            finished.status === "committed" &&
-            !invokedTurn &&
-            !skipped &&
-            !scheduledReadFailure
-          ) {
+          if (!invokedTurn && !skipped && !scheduledReadFailure) {
             const diagnostics: ProtectedTurnDiagnostics = {
               runId,
               durationMs: Math.max(0, Date.now() - queuedAtMs),
@@ -7736,6 +7705,34 @@ export function createProtectedHttp(options: {
               );
               await logUnstoredTurnDiagnostics(memberAuthority.authority, runChatId, diagnostics);
             }
+          }
+          const finished =
+            errorCode === "member_inactive"
+              ? await writeProtectedAutomationLifecycleForOwner(
+                  options.stateDir,
+                  command,
+                  automationOwnerAuthority(member.profileId, false),
+                )
+              : await writeProtectedAutomationLifecycle(
+                  options.stateDir,
+                  command,
+                  scheduledReadFailure
+                    ? {
+                        ...lifecycle,
+                        assertCurrent() {
+                          lifecycle.assertCurrent();
+                          if (!isDeepStrictEqual(automationOperator, member)) {
+                            throw new Error("The scheduled personal read owner changed.");
+                          }
+                          scheduledReadFailure?.assertCurrent();
+                        },
+                      }
+                    : lifecycle,
+                );
+          if (finished.status !== "committed" && finished.status !== "unchanged") {
+            throw new Error("Protected automation failure could not be recorded.", {
+              cause: error,
+            });
           }
           return finished.status === "committed" ? finished.check : undefined;
         } finally {

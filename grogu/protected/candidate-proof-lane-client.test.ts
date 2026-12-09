@@ -10,6 +10,56 @@ import { managedResearchId } from "./managed-research.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 
+void test("candidate proof evidence is identity-bound and omits private fields", async () => {
+  const requestId = randomUUID();
+  const runId = randomUUID();
+  const client = createCandidateLaneClient({
+    base: "https://alcove.example/api/protected/v1",
+    origin: "https://alcove.example",
+    token: "fixture",
+    fetch: async (input) => {
+      assert.equal(new URL(String(input)).searchParams.get("requestId"), requestId);
+      return Response.json({
+        requestId,
+        runId,
+        at: 10,
+        feature: "research",
+        status: "failed",
+        phase: "provider_request",
+        reason: "server_error",
+        errorCode: "provider_failed",
+        diagnostics: { issue: { summary: "private summary", httpStatus: 503 } },
+        landmarks: { completionMs: 15 },
+        modelChain: [
+          { provider: "sparky", model: "private model", outcome: "failed", wallDurationMs: 9 },
+        ],
+        toolReceipts: {
+          truncated: false,
+          calls: [
+            {
+              tool: "web_fetch",
+              operation: "web_fetch",
+              status: "failed",
+              durationMs: 6,
+              httpStatus: 503,
+              arguments: { url: "private url" },
+            },
+          ],
+        },
+      });
+    },
+  });
+  const evidence = await client.runEvidence(requestId);
+  assert.equal(evidence.runId, runId);
+  assert.equal(evidence.httpStatus, 503);
+  assert.deepEqual(evidence.landmarks, { completionMs: 15 });
+  assert.deepEqual(evidence.modelChain, [
+    { provider: "sparky", outcome: "failed", wallDurationMs: 9 },
+  ]);
+  assert.equal(evidence.toolReceipts?.calls[0]?.httpStatus, 503);
+  assert.doesNotMatch(JSON.stringify(evidence), /private|arguments/u);
+});
+
 void test("the candidate lane client follows the real protected HTTP contract", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-candidate-lane-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });

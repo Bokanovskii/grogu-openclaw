@@ -23,6 +23,7 @@ test("server Copilot enrollment primes a fresh worker and chat warm-up prepares 
   await useTestStorageKey(cleanup, stateDir);
   const fixture = await createSharingFixture(cleanup, undefined, undefined, { stateDir });
   const admitted = [];
+  const settledWarm = Promise.withResolvers();
   const storagePath = join(stateDir, "agents/protected/agent/openclaw-agent.sqlite");
   const storage = [];
   const post = Worker.prototype.postMessage;
@@ -62,8 +63,12 @@ test("server Copilot enrollment primes a fresh worker and chat warm-up prepares 
       await turn.delta("PONG");
       await publish("PONG");
     },
+    canPrimeNativeChatWarm: () => true,
     requestNativeChatWarm(invocation, _binding, model, credential, _trace, provider, journal) {
       invocation.assertCurrent();
+      if (journal?.generation) {
+        settledWarm.resolve(journal.generation);
+      }
       admitted.push({
         member: invocation.memberId,
         model,
@@ -154,6 +159,10 @@ test("server Copilot enrollment primes a fresh worker and chat warm-up prepares 
           actor === writer.actor),
     ),
     "First commit must not open or readmit chat storage.",
+  );
+  assert.ok(
+    await settledWarm.promise,
+    "The completed turn must warm its committed history without a chat-open or warm request.",
   );
 });
 

@@ -180,7 +180,7 @@ type HotLease = {
   waitingClaims: number;
   startedAt: number;
   renewAtExpiry?: true;
-  prime?: true;
+  prime?: true | "idle";
   journalGeneration?: string;
   accountCurrent(): boolean;
   refill(): void;
@@ -1592,7 +1592,7 @@ export function createProtectedScriptBroker(options: {
       }
       return openSession(invocation);
     },
-    canPrimeHot(memberId: string, journalGeneration?: string) {
+    canPrimeHot(memberId: string, journalGeneration?: string, prime: HotLease["prime"] = true) {
       const target = hotSlot(memberId, journalGeneration);
       const queued = deferredHot.get(target);
       const lease = hotLeases.get(target);
@@ -1602,7 +1602,8 @@ export function createProtectedScriptBroker(options: {
         !testAdmission &&
         Boolean(options.control) &&
         (lease
-          ? journalGeneration !== undefined &&
+          ? prime !== "idle" &&
+            journalGeneration !== undefined &&
             lease.waitingClaims === 0 &&
             lease.journalGeneration !== journalGeneration
           : !warming.has(target)) &&
@@ -1623,7 +1624,7 @@ export function createProtectedScriptBroker(options: {
       traceSdk?: true,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       journal?: WarmNativeJournal,
-      prime?: true,
+      prime?: HotLease["prime"],
       startupBinding?: string,
     ): void {
       const journalGeneration = journal?.generation ?? undefined;
@@ -1631,7 +1632,7 @@ export function createProtectedScriptBroker(options: {
       if (!prime) {
         broker.observeHotActivity(invocation.memberId);
       }
-      if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration)) {
+      if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration, prime)) {
         return;
       }
       const key = hotLeaseKey(
@@ -1678,7 +1679,7 @@ export function createProtectedScriptBroker(options: {
         noteMiss("host-busy");
         return;
       }
-      const refill = (queuedPrime?: true) =>
+      const refill = (queuedPrime?: HotLease["prime"]) =>
         broker.requestHot(
           invocation,
           binding,

@@ -434,6 +434,16 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal, true);
   await setImmediate();
   assert.ok(operations.includes("prepared"), "Opening history must not wait for the fresh worker.");
+  broker.requestHot(
+    { ...scope, sessionId: randomUUID() },
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    { ...journal, generation: randomUUID() },
+    "idle",
+  );
   const freshClaim = broker.takeReadyHot(
     { ...scope, sessionId: randomUUID() },
     "binding",
@@ -470,7 +480,11 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   assert.ok(!timingNotes.includes("exact_worker_starting"));
   finishRestoreOpen.resolve();
   const hot = await firstClaim;
-  assert.equal(hot.outcome, "ready", "A different journal must not displace the waiting Send.");
+  assert.equal(
+    hot.outcome,
+    "ready",
+    "A background refill must not displace the requested history.",
+  );
   assert.ok(timingNotes.includes("exact_worker_starting"));
   const { session } = hot;
   try {

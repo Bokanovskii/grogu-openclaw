@@ -50,6 +50,18 @@ import {
   type createProtectedSharedTurnRuntime,
 } from "./turn-runtime.js";
 import type { ProtectedTurn } from "./turns.js";
+
+export function loadNativeProtectedTurnDependencies() {
+  return Promise.all([
+    import("../../src/agents/prepared-model-runtime.js"),
+    import("../../src/agents/agent-tools.js"),
+    import("../../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js"),
+    import("../../src/agents/installed-skill-runtime.js"),
+    import("../../src/plugins/tool-metadata.js"),
+    import("./native-protected-turn.js"),
+  ]);
+}
+
 export function createNativeProtectedTurns(options: {
   config: OpenClawConfig;
   workspaceDir: string;
@@ -278,14 +290,7 @@ export function createNativeProtectedTurns(options: {
           { prepareInstalledSkillCatalog },
           { getPluginToolMeta },
           { runNativeProtectedTurn },
-        ] = await Promise.all([
-          import("../../src/agents/prepared-model-runtime.js"),
-          import("../../src/agents/agent-tools.js"),
-          import("../../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js"),
-          import("../../src/agents/installed-skill-runtime.js"),
-          import("../../src/plugins/tool-metadata.js"),
-          import("./native-protected-turn.js"),
-        ]);
+        ] = await loadNativeProtectedTurnDependencies();
         await using runtime =
           (await options.sharedTurnRuntime?.acquire(turn.target.agentId, provider, turn.signal)) ??
           (await acquireAgentRunPreparedModelRuntime(

@@ -3761,7 +3761,6 @@ export function createProtectedHttp(options: {
               ...automationCatalog.models,
               ...(readPreparedAutomationModels(proposalModelKey) ?? []),
             ]),
-            defaultContextAccess: automationCreationContextAccess(request.headers),
             async modelDefault() {
               const preferences = await getCanonicalUserPreferences(
                 profile.id,

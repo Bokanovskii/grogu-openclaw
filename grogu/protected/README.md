@@ -2761,7 +2761,8 @@ The projection never includes these:
 ### Public automations
 
 Automation definitions record `contextAccess` as `isolated` or `member`.
-New definitions default to isolated access when the client sends
+New automations drafted in chat default to member access. Direct creation
+without an explicit choice defaults to isolated when the client sends
 `automations-context-v1`. Existing clients and stored definitions without the
 field retain member access. Omitted access never qualifies an automation for
 publication.

@@ -18,10 +18,11 @@ proposal in this chat. Do not invent a location, credential, or time zone.
 
 ## Write the instructions for the run
 
-- Say what to check, which sources or evidence count, and exactly when to post a
-  result. Include a condition for an unremarkable check to stay quiet. Use the
-  notification condition to say which results need an alert instead of just a
-  saved result. Only add a completion rule for a goal that should stop on its own.
+- In **What to check**, write only what the member wants watched and what they
+  expect to learn. Keep execution steps, labels, and failure handling out of
+  the draft; plugin guidance and linked Research topics handle those. Use the
+  notification condition for when to alert, including every run if requested.
+  Only add a completion rule for a goal that should stop on its own.
 - Put progress markers, such as the last item checked, in `automation_state`.
   Put findings and supporting sources in the result or linked Research topic,
   not in progress markers. Never store credentials there.
@@ -40,10 +41,10 @@ proposal in this chat. Do not invent a location, credential, or time zone.
 - Pick the scheduled model and fallback from the member's eligible models.
   Balance cost, speed, and the reasoning the check needs. The chat's model does
   not set the scheduled model.
-- Prefer isolation unless the run needs member context, such as chat history,
-  memory, personal connections, or Research. Use Travel for award-availability
-  checks when available, or the appropriate plugin for the task. Check that a
-  scheduled run can use the tools before promising access.
+- New chat drafts default to member access. Member-context runs use the same
+  available plugins and connected accounts as regular chats, including Travel
+  and Seats.aero. Use isolated access only when requested; it drops personal
+  connections. Do not require a test run to confirm ordinary connector access.
 
 ## Show what happened
 

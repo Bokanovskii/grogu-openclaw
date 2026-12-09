@@ -69,7 +69,6 @@ export function createProtectedAutomationsChatBindings(input: {
   validationCatalog: () => Promise<AutomationValidationCatalog>;
   proposalModelIds: readonly string[];
   modelDefault: () => Promise<ProtectedAutomationModelDefault | undefined>;
-  defaultContextAccess: "isolated" | "member";
   authority: Authority;
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
@@ -168,12 +167,11 @@ export function createProtectedAutomationsChatBindings(input: {
         const validation = validateProtectedAutomationDraft(
           {
             ...draft,
+            contextAccess: draft.contextAccess ?? "member",
             model: { provider, id, ...(accountGrantId && { accountGrantId }) },
             ...(thinking && { thinking }),
           },
           catalog,
-          undefined,
-          { defaultContextAccess: input.defaultContextAccess },
         );
         if (!validation.valid) {
           return invalidProposal(validation.errors);

@@ -1870,7 +1870,10 @@ The native Research tool lists its input fields in the SDK catalog. The host
 still validates each action separately and names missing or invalid fields.
 Time-window queries omit member rows whose chat link was removed.
 
-The human owner can read `/api/protected/v1/admin/health`; the owner-bound
+The human owner can read `/api/protected/v1/admin/health`. An authenticated
+owner test grant can use this same GET route with `X-Grogu-Owner-Storage: owner`
+for summaries and request details. The isolated test profile is denied, and
+this Health permission does not authorize admin mutations. The owner-bound
 report-reader grant uses `/api/protected/v1/report-reader/health`. Without
 parameters, Health summarizes the last 24 hours. Set `from` and `to` in Unix
 milliseconds for a window of up to seven days, or set `requestId` to a retained

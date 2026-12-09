@@ -8522,7 +8522,11 @@ export function createProtectedHttp(options: {
         return { ...selection, sparkyHealth: sparkyHealth.status(), ...summarizeHealth(current) };
       };
       if (pathname === "/admin/health" && method === "GET") {
-        if (!isOwner || identity.kind !== "human" || identity.ownerTestLane) {
+        if (
+          !isOwner ||
+          identity.kind !== "human" ||
+          (identity.ownerTestLane && identity.storageSubject !== undefined)
+        ) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
         }
         const data = await readHealth(profile.id, revalidate);

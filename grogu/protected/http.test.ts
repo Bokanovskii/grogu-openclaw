@@ -89,6 +89,7 @@ import { protectedOpenClawConfig } from "./settings.js";
 import {
   admitSyntheticReply,
   connectSyntheticCopilot,
+  mockSyntheticWebPush,
   publishSyntheticReply,
   syntheticHistoryWorker,
   syntheticSparkyJournalWorker,
@@ -101,18 +102,7 @@ import {
 } from "./state-worker-context.js";
 import { createProtectedStaticClient } from "./static-client.js";
 
-// The runtime caches the imported object. Keep it stable and scope the sender spy to each test.
-const webPushRuntime = {
-  generateVAPIDKeys: () => ({ publicKey: "synthetic-public", privateKey: "synthetic-private" }),
-  setVapidDetails() {},
-  async sendNotification(
-    ..._args: Parameters<typeof import("web-push").sendNotification>
-  ): Promise<{ statusCode: number }> {
-    throw new Error("Web Push is not configured for this test.");
-  },
-};
-const webPushModule = mock.module("web-push", { exports: { default: webPushRuntime } });
-after(() => webPushModule.restore());
+after(mockSyntheticWebPush(mock).restore);
 
 function mergeRequestHeaders(defaults: HeadersInit, overrides?: HeadersInit): Headers {
   const headers = new Headers(defaults);

@@ -1798,6 +1798,7 @@ async function prepareNativeTurns(
       const events = (await response.text())
         .trim()
         .split("\n")
+        .filter(Boolean)
         .map((line) => JSON.parse(line));
       expectPreparedProposalModels = false;
       assert.equal(catalogLookups, lookupsBeforeSend, "Send must not discover scheduled models.");
@@ -1989,6 +1990,7 @@ async function prepareNativeTurns(
     const scriptEvents = (await scriptRun.text())
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line));
     assert.ifError(failure);
     assert.equal(scriptEvents.at(-1)?.type, "done", JSON.stringify(scriptEvents));
@@ -2143,6 +2145,7 @@ async function prepareNativeTurns(
         const revisionEvents = (await followup.text())
           .trim()
           .split("\n")
+          .filter(Boolean)
           .map((line) => JSON.parse(line));
         assert.ok(revisionEvents.some(({ type }) => type === "done"));
         const revisions = revisionEvents.filter(({ type }) => type === "automation-proposal");
@@ -2177,6 +2180,7 @@ async function prepareNativeTurns(
         const editCards = (await editResponse.text())
           .trim()
           .split("\n")
+          .filter(Boolean)
           .map((line) => JSON.parse(line))
           .filter(({ type }) => type === "automation-proposal");
         assert.equal(editCards.length, 1);
@@ -2273,6 +2277,7 @@ async function prepareNativeTurns(
     const forecastEvents = (await forecast.text())
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line));
     const { diagnostics: forecastDiagnostics, ...forecastError } = forecastEvents.at(-1);
     assert.equal(forecastDiagnostics.issue.reason, "plan_limit");
@@ -2309,6 +2314,7 @@ async function prepareNativeTurns(
     const thought = (await (await copilotTurn("admin", chat.id, undefined, "medium")).text())
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line))
       .filter(({ type }) => type === "reasoning" || type === "delta");
     assert.deepEqual(thought, [
@@ -2347,6 +2353,7 @@ async function prepareNativeTurns(
     const fallbackDetails: ProtectedTurnDiagnostics = fallbackTrace
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line))
       .at(-1).diagnostics;
     assert.equal(fallbackDetails.outcome, "degraded");
@@ -2381,6 +2388,7 @@ async function prepareNativeTurns(
     const timeoutEvents = timeoutStream
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line));
     const timeoutError = timeoutEvents.find(({ type }) => type === "error");
     assert.equal(timeoutError.code, "model_fallback_unavailable");
@@ -2715,6 +2723,7 @@ async function prepareNativeTurns(
     const partialError = partialBody
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line))
       .find(({ type }) => type === "error");
     assert.equal(partialError.code, "model_fallback_unavailable");

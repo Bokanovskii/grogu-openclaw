@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import type { MockTracker } from "node:test";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { ProtectedMeSchema } from "../../packages/gateway-protocol/src/protected.js";
@@ -35,6 +36,21 @@ export const subjects = {
   development: `service-token:${"d".repeat(32)}.access`,
 };
 export type Member = keyof typeof subjects;
+
+export function mockSyntheticWebPush(mock: MockTracker) {
+  const runtime = {
+    generateVAPIDKeys: () => ({ publicKey: "synthetic-public", privateKey: "synthetic-private" }),
+    setVapidDetails() {},
+    async sendNotification(
+      ..._args: Parameters<typeof import("web-push").sendNotification>
+    ): Promise<{ statusCode: number }> {
+      throw new Error("Web Push is not configured for this test.");
+    },
+  };
+  // The runtime caches the imported object; each test overrides only its sender.
+  const module = mock.module("web-push", { exports: { default: runtime } });
+  return { runtime, restore: () => module.restore() };
+}
 
 export async function connectSyntheticCopilot(stateDir: string, profileId: string) {
   const accounts = createProtectedModelAccounts(stateDir, () => {});

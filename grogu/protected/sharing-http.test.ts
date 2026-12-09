@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, before, test, type TestContext } from "node:test";
+import { after, before, mock as suiteMock, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -127,6 +127,7 @@ import { protectedMaxFileBytes } from "./settings.js";
 import {
   connectSyntheticCopilot,
   createSharingFixture,
+  mockSyntheticWebPush,
   publishSyntheticReply,
   subjects,
   type Member,
@@ -186,6 +187,8 @@ const originalHome = process.env.HOME;
 const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
 const keyStateDir = path.resolve(".artifacts", `protected-sharing-key-${randomUUID()}`);
 const keyFile = `${keyStateDir}.key`;
+const webPush = mockSyntheticWebPush(suiteMock);
+after(webPush.restore);
 
 before(async () => {
   await mkdir(keyStateDir, { recursive: true, mode: 0o700 });
@@ -907,20 +910,10 @@ void test("unwritable turn diagnostics emit safe host facts and notify only the 
   });
   const sent = createDeferredCore<{ endpoint: string; payload: string }>();
   t.signal.addEventListener("abort", () => sent.reject(t.signal.reason), { once: true });
-  t.mock.module("web-push", {
-    exports: {
-      default: {
-        generateVAPIDKeys: () => ({
-          publicKey: "synthetic-public",
-          privateKey: "synthetic-private",
-        }),
-        setVapidDetails() {},
-        async sendNotification({ endpoint }: { endpoint: string }, payload: string) {
-          sent.resolve({ endpoint, payload });
-          return { statusCode: 201 };
-        },
-      },
-    },
+  t.mock.method(webPush.runtime, "sendNotification", async ({ endpoint }, payload) => {
+    assert.equal(typeof payload, "string");
+    sent.resolve({ endpoint, payload });
+    return { statusCode: 201 };
   });
   for (const member of ["admin", "owner"] as const) {
     await ok(
@@ -5800,9 +5793,11 @@ void test("legacy public automation data remains private at the HTTP boundary", 
   const retainedLegacySharingState = legacySharingState();
   const owner = await ok(await call("owner", `/automations/${automation.id}`, {}, capabilities));
   assert.equal(owner.automation.id, automation.id);
-  assert.equal(
-    (await ok(await call("owner", "/automations", {}, capabilities))).automations.length,
-    1,
+  assert.deepEqual(
+    (await ok(await call("owner", "/automations", {}, capabilities))).automations
+      .filter(({ managed }: { managed?: true }) => !managed)
+      .map(({ id: automationId }: { id: string }) => automationId),
+    [automation.id],
   );
   const publicCatalog = await ok(await call("owner", "/automations/catalog", {}, capabilities));
   assert.deepEqual(publicCatalog.capabilities.automations.public, {
@@ -7982,22 +7977,12 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     return Reflect.apply(stderr, process.stderr, args);
   });
   let sends = 0;
-  t.mock.module("web-push", {
-    exports: {
-      default: {
-        generateVAPIDKeys: () => ({
-          publicKey: "synthetic-public",
-          privateKey: "synthetic-private",
-        }),
-        setVapidDetails() {},
-        async sendNotification(_subscription: unknown, payload: string) {
-          sends++;
-          started.resolve(payload);
-          await settleSend.promise;
-          throw Object.assign(new Error("Synthetic transport failure"), { statusCode: 503 });
-        },
-      },
-    },
+  t.mock.method(webPush.runtime, "sendNotification", async (_subscription, payload) => {
+    assert.equal(typeof payload, "string");
+    sends++;
+    started.resolve(payload);
+    await settleSend.promise;
+    throw Object.assign(new Error("Synthetic transport failure"), { statusCode: 503 });
   });
   const catalog = await ok(await call("owner", "/automations/catalog"));
   const create = async (name: string) =>

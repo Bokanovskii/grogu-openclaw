@@ -213,6 +213,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   const emptyJobs = new Set<string>();
   const emptyOpenStarted = Promise.withResolvers<void>();
   const settleSuperseded = Promise.withResolvers<void>();
+  const finishRestoreOpen = Promise.withResolvers<void>();
   let supersededWorkspace: string | undefined;
   let supersededClosing = false;
   let supersededSettled = false;
@@ -269,6 +270,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
           assert.equal(request.frame.sessionId, sdkSessionId);
           assert.equal(request.frame.prepareSdk, true);
           operations.push("prepared");
+          await finishRestoreOpen.promise;
           return {
             admitted: true,
             frame: { type: "ready", retainedState: true, prepareSdk: true },
@@ -316,6 +318,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   });
   t.after(async () => {
     settleSuperseded.resolve();
+    finishRestoreOpen.resolve();
     await broker.shutdown();
   });
 
@@ -443,7 +446,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   assert.equal(operations.length, 0, "Do not start a second spare before close settles.");
   settleSuperseded.resolve();
   await setImmediate();
-  const hot = await broker.takeReadyHot(
+  const firstClaim = broker.takeReadyHot(
     scope,
     "binding",
     "another-model",
@@ -451,7 +454,13 @@ test("native Main Send uses a restored spare and refills the empty slot after se
     undefined,
     generation,
   );
-  assert.equal(hot.outcome, "ready");
+  assert.deepEqual(
+    await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, randomUUID()),
+    { outcome: "binding-mismatch" },
+  );
+  finishRestoreOpen.resolve();
+  const hot = await firstClaim;
+  assert.equal(hot.outcome, "ready", "A different journal must not displace the waiting Send.");
   const { session } = hot;
   try {
     assert.ok(session.restoredJournal);

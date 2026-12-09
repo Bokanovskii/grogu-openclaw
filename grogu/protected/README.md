@@ -229,6 +229,7 @@ connection budget, foreground requests can wait briefly for a slot rather than
 failing a running turn on its next exchange.
 An exact saved-chat hint can cancel an incompatible unclaimed spare during
 preparation. The replacement waits for confirmed workspace close, not stale SDK readiness.
+A Send already waiting for its exact spare keeps priority over a different journal.
 For a cold workspace, `nativeWorkspaceOpenExchangeStarted` marks entry into
 the successful control exchange after local admission and cleanup. The next
 mark, `nativeWorkspaceOpenDispatched`, marks the socket write. Their difference

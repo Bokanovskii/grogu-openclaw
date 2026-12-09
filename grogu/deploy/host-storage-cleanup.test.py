@@ -75,6 +75,25 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.home / cleanup.MANAGED).iterdir()),
                          ["alias", running.name])
 
+    def test_sweep_reclaims_a_lease_after_its_producer_exits(self):
+        stage = self.stage("grogu-build-aaaaaaaa", settled=False)
+        take_lease = ("import fcntl, os, sys; "
+                      "fd = os.open(sys.argv[1], os.O_RDONLY); "
+                      "fcntl.flock(fd, fcntl.LOCK_EX); "
+                      "print('leased', flush=True); sys.stdin.read()")
+        with subprocess.Popen([sys.executable, "-c", take_lease, str(stage / cleanup.LEASE)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as producer:
+            try:
+                self.assertEqual(producer.stdout.readline(), b"leased\n")
+                self.assertEqual(self.sweep()["removed"], [])
+                self.assertTrue(stage.exists())
+            finally:
+                producer.stdin.close()
+            self.assertEqual(producer.wait(timeout=5), 0)
+        result = self.sweep()
+        self.assertEqual([item["path"] for item in result["removed"]], [stage.name])
+        self.assertFalse(stage.exists())
+
     def test_producer_settles_and_removes_its_scratch_on_every_outcome(self):
         command = [sys.executable, "-c",
                    "import os; from pathlib import Path; (Path(os.environ['GROGU_STAGE']) / 'root.img').touch()"]
@@ -286,6 +305,53 @@ class HostStorageCleanup(unittest.TestCase):
             self.assertIn(key, line)
         self.assertEqual(deferred["deferred"], "protected release lock is held")
         self.assertEqual(deferred["removed"], [])
+
+    def test_cleanup_previews_and_retires_only_closed_legacy_sdk_scratch(self):
+        legacy = self.home / cleanup.LEGACY_SDK_SCRATCH
+        legacy.mkdir(mode=0o700)
+        (legacy / "old.img").write_bytes(b"legacy")
+        unrelated = self.home / "unrelated"
+        unrelated.mkdir()
+        (legacy / "link").symlink_to(unrelated)
+        root_state = self.home / "state"
+        root_state.mkdir()
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        scratch = {"removed": [], "kept": [], "failures": []}
+        with (patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "ROOT_STATE", root_state),
+              patch.object(cleanup, "as_user", return_value=json.dumps(scratch).encode()),
+              patch.object(cleanup, "retire_media",
+                           side_effect=lambda *_: {**scratch, "releases": {}, "unmanaged": []}),
+              patch.object(cleanup, "media_held", side_effect=[True, False, False, False])):
+            self.assertEqual(cleanup.cleanup(user, True)["removed"], [])
+            preview = cleanup.cleanup(user, False)
+            self.assertTrue(legacy.exists())
+            result = cleanup.cleanup(user, True)
+        self.assertEqual(result["removed"], preview["removed"])
+        self.assertEqual([item["path"] for item in result["removed"]], [f"~/{legacy.name}"])
+        self.assertEqual(result["failures"], [])
+        self.assertFalse(legacy.exists())
+        self.assertTrue(unrelated.exists())
+
+    def test_legacy_sdk_scratch_that_opens_during_cleanup_stays_in_quarantine(self):
+        legacy = self.home / cleanup.LEGACY_SDK_SCRATCH
+        legacy.mkdir(mode=0o700)
+        (legacy / "old.img").touch()
+        root_state = self.home / "state"
+        retiring = root_state / "retiring"
+        retiring.mkdir(parents=True)
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        record = {"removed": [], "kept": [], "failures": []}
+        with (patch.object(cleanup, "ROOT_STATE", root_state),
+              patch.object(cleanup, "media_held", side_effect=[False, True, True, False])):
+            cleanup.retire_legacy_sdk_scratch(user, True, retiring, record)
+            moved = next(retiring.iterdir()) / "tree"
+            self.assertFalse(legacy.exists())
+            self.assertEqual(len(record["failures"]), 1)
+            self.assertEqual(cleanup.retire_state(True, retiring)["removed"], [])
+            self.assertTrue((moved / "old.img").exists())
+            self.assertEqual(len(cleanup.retire_state(True, retiring)["removed"]), 1)
+        self.assertEqual(list(retiring.iterdir()), [])
 
     def test_tiers_alert_once_during_one_low_space_episode(self):
         sent, due = cleanup.tiers(30 * cleanup.GIB, {20, 30})

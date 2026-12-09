@@ -681,7 +681,13 @@ the stage lease for as long as it runs. When it exits on success, failure, or a
 signal, the helper settles the stage and removes it. If a child process still
 holds the lease, the five-minute job removes the stage after that process
 exits. Do not create scratch anywhere else in the operator's home. The job
-does not adopt other home directories by name.
+also removes the retired `~/member-sdk-image-d5a6274b` SDK scratch when no
+process has it open. It does not adopt other home directories by name.
+
+After a release installs and passes its live checks, let the producer exit.
+If a release script holds its stage for a later consumer, signal that script
+to finish after the last consumer. Do not leave the producer waiting for its
+timeout after the release is live.
 
 Before a stage starts, the helper removes the operator's finished scratch. It
 refuses to start if free space is still below the 33,564,160 KiB build floor.

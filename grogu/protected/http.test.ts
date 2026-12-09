@@ -3077,6 +3077,26 @@ void test("artifact pages expose only owned saved content through guarded reads"
     400,
   );
   const generatedId = `generated~${chat.id}~${generatedName}`;
+  const owned = (await (await call("alice", "/artifacts", { headers: profile })).json())
+    .artifacts as Array<{
+    kind: string;
+    name?: string;
+    title?: string;
+    version: string;
+    source: { chatId: string };
+  }>;
+  assert.equal(owned.length, 2);
+  assert.ok(owned.every((item) => item.source.chatId === chat.id));
+  assert.ok(owned.some((item) => item.kind === "widget" && item.title === "Synthetic widget"));
+  assert.match(
+    owned.find((item) => item.kind === "file" && item.name === generatedName)?.version ?? "",
+    /^[a-f0-9]{64}$/,
+  );
+  assert.deepEqual(
+    (await (await call("bob", "/artifacts", { headers: { "x-grogu-profile": bob.id } })).json())
+      .artifacts,
+    [],
+  );
   const otherChat = (
     await (
       await call("alice", "/chats", { method: "POST", body: '{"title":"Per-chat artifacts"}' })

@@ -58,10 +58,12 @@ void test("the runtime delegation credential comes from a private scoped PAT fil
   });
 });
 
-void test("protected native web search does not enable the host search tool", () => {
+void test("protected web search is keyless and does not cache queries across members", () => {
   const stateDir = "/private/isolated/state";
-  const disabled = protectedOpenClawConfig(stateDir, serviceRoot);
-  assert.equal(createWebSearchTool({ config: disabled, sandboxed: true }), null);
+  const config = protectedOpenClawConfig(stateDir, serviceRoot);
+  assert.ok(createWebSearchTool({ config, sandboxed: true }));
+  assert.equal(config.tools?.web?.search?.provider, "duckduckgo");
+  assert.equal(config.tools?.web?.search?.cacheTtlMinutes, 0);
 });
 
 void test("member scripts require an explicit boolean startup setting and native readiness", async () => {

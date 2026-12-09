@@ -134,8 +134,8 @@ repository is private using the owner's GitHub account before provisioning.
 Startup and storage provisioning require HTTP 403 or 404 when the delegated
 credential requests that repository. This does not prove the token lacks
 access to every other repository.
-Delegated inference and GitHub tools use this file, not the owner's personal
-account. The protected v32 migration keeps grant IDs and limits and removes the
+Delegated Copilot inference uses this file, not the owner's personal account.
+The protected v32 migration keeps grant IDs and limits and removes the
 old account binding. An older backend cannot read the migrated database.
 
 Clients that negotiate `chat-warm-v1` and receive `/me.capabilities.chatWarm`
@@ -146,9 +146,10 @@ delegated server Copilot account. Server Copilot and
 Sparky can warm. Sparky defaults to the configured model if the client omits it.
 Native Sparky chats and automations use the member's own permitted server
 GitHub account or the default owner delegation. Extra Copilot models require
-an explicit grant. Sparky still handles inference. Isolated automations keep
-GitHub tools without gaining access to member memory, Research topics, or
-personal connections. The managed Research job keeps its own topic access.
+an explicit grant. Sparky still handles inference. Public web search uses
+DuckDuckGo without a shared result cache. Isolated automations do not gain
+access to member memory, Research topics, or personal connections. The
+managed Research job keeps its own topic access.
 If GitHub admission fails, Alcove reports the error and does not send the prompt.
 Service-token test profiles cannot use the default owner delegation. Use a test
 profile with an approved connection for a live Sparky proof.
@@ -157,8 +158,8 @@ keep one speculative workspace and SDK session per recently active member,
 as memory and disk permit. Compatible Copilot models share a spare for the
 same account and grant; Sparky spares remain bound to the model.
 It does not create a chat, send a provider turn, or start Playwright. Ordinary
-spares do not load a transcript. The spare checks the model catalog and prepares the SDK's MCP
-host and tool catalog for the admitted GitHub account. Send binds the tools
+spares do not load a transcript. The spare checks the model catalog but does
+not wait for MCP discovery or tool initialization. Send binds the tools
 authorized for the current turn.
 
 After member admission, `/me` can prepare an empty spare in the background
@@ -3695,10 +3696,10 @@ It is null when paused, when the scheduler is stopped, or while no wakeup is arm
 Omitted patch fields are retained; `doneWhen: null` clears
 that rule and `thinking: null` resets to the catalog default.
 
-Native chats and automations use GitHub Copilot SDK web search, with the
-native browser available when SDK search is unavailable. They use `web_fetch`
-for known URLs. The protected service does not need a separate search API key
-and does not inherit search credentials from personal Grogu.
+Native chats and automations use the host's DuckDuckGo web search. They use
+`web_fetch` for known URLs and can open the native browser when needed. The
+protected service does not need a search API key and does not inherit search
+credentials from personal Grogu.
 
 Research uses the same public web tools as other Grogu turns. It does not
 register or require separate budgets for public search and fetch. Existing

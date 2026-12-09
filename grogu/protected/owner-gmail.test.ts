@@ -578,6 +578,10 @@ async function exerciseOwnerGmail(
   await finish("callback-replay", callback(), "failed");
   assert.equal(calls.length, 2);
   await status("connected");
+  assert.ok(ownerGmail);
+  const delegated = await ownerGmail.delegateAccess(new AbortController().signal);
+  assert.equal(delegated.status, "granted");
+  assert.deepEqual(Object.keys(delegated).toSorted(), ["accessToken", "expiresAt", "status"]);
   await record("start-already-connected", await send(route, "POST"), 503);
   const searchRoute = "/api/protected/v1/personal-connections/gmail-search";
   const search = () => send(searchRoute, "POST", {}, { query: "is:unread", limit: 1 });

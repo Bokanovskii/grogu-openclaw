@@ -6,15 +6,18 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { text as readText } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
 
 const usage =
   "Usage: candidate-proof-lane.mjs --host /reviewed/host --inputs /reviewed/inputs --pin SHA256 " +
-  "[--production-home /Users/groguProtected] [--port 19889] [--samples 6]";
+  "[--production-home /Users/groguProtected] [--port 19889] [--samples 6] " +
+  "[--gmail-query 'in:inbox newer_than:30d']";
 const { values } = parseArgs({
   options: {
     host: { type: "string" },
@@ -24,6 +27,7 @@ const { values } = parseArgs({
     port: { type: "string", default: "19889" },
     samples: { type: "string", default: "6" },
     model: { type: "string", default: "gpt-6-luna" },
+    "gmail-query": { type: "string", default: "in:inbox newer_than:30d" },
   },
 });
 const port = Number(values.port);
@@ -53,7 +57,9 @@ const receipt = { startedAt: new Date().toISOString(), port, checks: {}, latency
 const children = [];
 const tails = new Map();
 
-const redact = (text) => text.replaceAll(token, "[redacted]");
+const secrets = [token];
+const redact = (value) =>
+  secrets.reduce((redacted, secret) => redacted.replaceAll(secret, "[redacted]"), value);
 
 function track(name, child) {
   tails.set(name, "");
@@ -217,6 +223,59 @@ function baseToolsProof(result) {
   };
 }
 
+// Production mints a short-lived access token from the owner's existing Gmail grant over its
+// service-user-only control socket. It stays in memory and serves one read through the
+// candidate's own Gmail adapter; the refresh token never leaves production.
+async function delegatedGmailAccess() {
+  const response = await new Promise((resolve, reject) => {
+    const request = httpRequest(
+      {
+        socketPath: path.join(productionHome, "config", "runtime-control.sock"),
+        path: "/owner-gmail-delegation",
+        method: "POST",
+        timeout: 60_000,
+      },
+      resolve,
+    );
+    request.on("timeout", () => request.destroy(new Error("Gmail delegation timed out.")));
+    request.on("error", reject);
+    request.end();
+  });
+  if (response.statusCode !== 200) {
+    response.resume();
+    throw new Error(`Gmail delegation -> HTTP ${response.statusCode}`);
+  }
+  return JSON.parse(await readText(response));
+}
+
+async function gmailCheck() {
+  const grant = await delegatedGmailAccess();
+  if (grant.status !== "granted") {
+    return { status: grant.status, passed: false };
+  }
+  secrets.push(grant.accessToken);
+  const reader = spawn(
+    process.execPath,
+    [
+      "--import",
+      path.join(host, "scripts/tsx.mjs"),
+      path.join(host, "grogu/protected/candidate-gmail-read.ts"),
+    ],
+    { cwd: host, env, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  const exited = once(reader, "exit");
+  const [stdout, stderr] = [readText(reader.stdout), readText(reader.stderr)];
+  reader.stdin.end(
+    JSON.stringify({ accessToken: grant.accessToken, query: values["gmail-query"] }),
+  );
+  const [[code], output, errors] = await Promise.all([exited, stdout, stderr]);
+  if (code !== 0) {
+    return { status: "read-failed", error: redact(errors).slice(-2000), passed: false };
+  }
+  const { threads } = JSON.parse(output);
+  return { status: "read", threads, passed: Number.isInteger(threads) };
+}
+
 async function checks() {
   const regular = await client.newChat("Candidate lane: regular");
   receipt.checks.regular = baseToolsProof(await turn(regular, searchPrompt));
@@ -261,6 +320,8 @@ async function checks() {
   } finally {
     await client.deleteAutomation(automation.id);
   }
+
+  receipt.checks.gmail = await gmailCheck();
 
   for (const model of ["gpt-6-luna", "claude-haiku-5.5"]) {
     const latencies = [];

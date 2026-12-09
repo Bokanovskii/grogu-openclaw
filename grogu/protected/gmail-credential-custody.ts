@@ -245,6 +245,17 @@ export function createGmailCredentialCustody(deps: {
       return renew(admission, await load(admission));
     },
 
+    // Only the short-lived access grant, renewed if expired; the refresh material never leaves.
+    async readAccessGrant(authority: Authority) {
+      const admission = admit(authority);
+      const version = await renew(admission, await load(admission));
+      const current = version === undefined ? undefined : await load(admission);
+      if (current?.version !== version || !current?.credential || !isUsable(current.credential)) {
+        return undefined;
+      }
+      return accessGrant(current.credential);
+    },
+
     async pinAccessGrant(authority: Authority, expectedVersion: string) {
       const admission = admit(authority);
       const snapshot = await load(admission);

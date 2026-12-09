@@ -6384,7 +6384,8 @@ client build), using the same pinned worker inputs that the retained proof uses:
 
 ```sh
 node grogu/deploy/candidate-proof-lane.mjs --host /reviewed/host \
-  --inputs /reviewed/inputs --pin INPUTS_SHA256 [--port 19889] [--samples 6]
+  --inputs /reviewed/inputs --pin INPUTS_SHA256 [--port 19889] [--samples 6] \
+  [--gmail-query 'in:inbox newer_than:30d']
 ```
 
 The script:
@@ -6406,7 +6407,17 @@ init` and `provision-storage-key`, and admits only the production owner
    a side chat, Main, and an isolated automation Run. It then measures
    first-visible latency (p50/p95) for `gpt-6-luna` and `claude-haiku-5.5` on
    fresh chats.
-5. Stops the host and guest, removes the home and the disposable disk, and
+5. Reads the owner's real Gmail once. Production mints a short-lived access
+   token from the owner's existing grant through the `owner-gmail-delegation`
+   runtime-control action, on the service-user-only `config/runtime-control.sock`.
+   The refresh token never leaves production. The lane holds the access token in
+   memory, passes it over stdin to the candidate's
+   `grogu/protected/candidate-gmail-read.ts`, which searches through the
+   candidate's own Gmail adapter, and records only the thread count. Production
+   logs each delegation as `protected-gmail-delegation` with
+   `profile: "candidate-lane"`. This check needs production to run a host that
+   has the action; otherwise it fails with an HTTP error.
+6. Stops the host and guest, removes the home and the disposable disk, and
    prints one JSON receipt (`passed`, per-check results, latency). On failure it
    adds redacted log tails.
 

@@ -365,6 +365,30 @@ export function createOwnerGmail({
         );
       }
     },
+    // Candidate proof lanes borrow the owner's live grant for one read; see README.
+    async delegateAccess(signal: AbortSignal) {
+      let grant: Awaited<ReturnType<typeof custody.readAccessGrant>>;
+      if (!disconnecting && available(operator.profileId)) {
+        const login = admit({
+          profileId: operator.profileId,
+          sessionHash: "candidate-proof-lane",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+          expiresAt: Date.now() + 30_000,
+          assertCurrent() {
+            if (disconnecting) {
+              throw unavailable();
+            }
+          },
+          revalidate: async () => undefined,
+        });
+        grant = await custody.readAccessGrant(login).catch(() => undefined);
+      }
+      const status = grant ? "granted" : "unavailable";
+      process.stderr.write(
+        `${JSON.stringify({ event: "protected-gmail-delegation", profile: "candidate-lane", status })}\n`,
+      );
+      return grant ? { status, ...grant } : { status };
+    },
     async status(authority: Authority) {
       return custody.status(admit(authority), authority.revalidate);
     },

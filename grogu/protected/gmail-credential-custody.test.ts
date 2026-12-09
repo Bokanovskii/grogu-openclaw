@@ -170,6 +170,25 @@ test("expired grants require reauthorization unless the bound refresh succeeds",
   assert.equal((await f.open().execute(authority, request)).kind, "completed");
 });
 
+test("delegated access grants carry only a renewed access token", async () => {
+  let refreshAvailable = false;
+  const f = fixture({
+    refresh: async () =>
+      refreshAvailable
+        ? { credential: grant(nextToken), refreshToken: "synthetic-rotated-refresh" }
+        : null,
+  });
+  assert.equal(await f.open().readAccessGrant(authority), undefined);
+  f.seedExpired();
+  assert.equal(await f.open().readAccessGrant(authority), undefined);
+  refreshAvailable = true;
+  const delegated = await f.open().readAccessGrant(authority);
+  assert.deepEqual(Object.keys(delegated ?? {}).toSorted(), ["accessToken", "expiresAt"]);
+  assert.ok(delegated?.accessToken === nextToken);
+  assert.ok(Object.isFrozen(delegated));
+  assert.deepEqual(f.refreshTokens, ["synthetic-rotated-refresh"]);
+});
+
 test("disconnect fences a late callback even when the slot had no credential", async () => {
   const verified = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<string>();

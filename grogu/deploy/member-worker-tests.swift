@@ -1185,6 +1185,28 @@ if CommandLine.arguments.count == 3 {
     let token = try coldWorker.startup.begin(now: now)
     coldWorker.acceptBoot(
       BootProof(result: .hello(jobID), observedAt: now - 2, expiresAt: now - 1), token: token)
+  } else if CommandLine.arguments[2] == "kernel-panic" {
+    DispatchQueue.main.async {
+      let reader = try! coldWorker.makeConsoleReader()
+      try! console.fileHandleForWriting.write(contentsOf: Data("""
+        GROGU_WORKER_DEATH:oom-kill:9:ready:-
+        GROGU_WORKER_CLOSE:eof
+
+        """.utf8))
+      reader.finish()
+      DispatchQueue.main.async {
+        precondition(!coldWorker.finishing, "Historical and relay diagnostics must not stop the VM.")
+        let panicReader = try! coldWorker.makeConsoleReader()
+        try! console.fileHandleForWriting.write(contentsOf: Data("""
+          [   23.263] Kernel panic - not syncing: private detail
+          [   23.264] Kernel panic - not syncing: duplicate
+
+          """.utf8))
+        panicReader.finish()
+        DispatchQueue.main.async { fatalError("Kernel panic did not settle the stopped VM.") }
+      }
+    }
+    dispatchMain()
   }
   fatalError("Failed startup did not settle the stopped VM.")
 }

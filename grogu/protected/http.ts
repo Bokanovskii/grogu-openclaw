@@ -419,6 +419,7 @@ import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-
 import { bindProtectedMemberFiles, openProtectedMemberFilesRoot } from "./member-files.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import {
+  MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MemberWorkerRetirementError,
   memberWorkerAdmissionCode,
@@ -5283,11 +5284,26 @@ export function createProtectedHttp(options: {
               workerStartFailure?.operation === "native.exchange"
                 ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
                 : "Grogu could not start its workspace for your reply. Try again.";
+            const workerIssue =
+              primary instanceof MemberWorkerConnectionLost
+                ? new ProtectedError(
+                    503,
+                    "script_worker_failed",
+                    "Grogu's chat worker disconnected before your reply finished. Try again.",
+                  )
+                : primary instanceof MemberWorkerFailure && primary.reason === "not-ready"
+                  ? new ProtectedError(
+                      503,
+                      "script_unavailable",
+                      "Grogu's chat worker is not ready yet. Try again.",
+                    )
+                  : undefined;
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : workerStartFailure
                 ? new ProtectedError(503, "script_worker_failed", workspaceStartMessage)
                 : (resumeIssue ??
+                  workerIssue ??
                   (phase !== "persistence" && (modelFallback || replacementPreparationFailed)
                     ? new ProtectedError(
                         502,
@@ -5310,11 +5326,16 @@ export function createProtectedHttp(options: {
                 }
               : !signal.aborted &&
                   !resumeIssue &&
+                  !workerIssue &&
                   failure === error &&
                   phase !== "persistence" &&
                   nativeIssue
                 ? nativeIssue
-                : turnErrorIssue(issue, phase, failure);
+                : turnErrorIssue(
+                    issue,
+                    phase,
+                    signal.aborted ? undefined : workerIssue ? primary : failure,
+                  );
             diagnostics = turnDiagnostics(
               run.id,
               timing.elapsedMs(),

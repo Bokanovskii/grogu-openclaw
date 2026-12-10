@@ -1413,7 +1413,7 @@ final class WorkerService: VMOwner {
     super.init(configuration: configuration)
   }
 
-  func run() {
+  @MainActor func run() {
     powerConnection = IORegisterForSystemPower(
       Unmanaged.passUnretained(self).toOpaque(), &powerPort,
       { context, _, message, argument in
@@ -1427,39 +1427,8 @@ final class WorkerService: VMOwner {
       return
     }
     IONotificationPortSetDispatchQueue(powerPort, .main)
-    let rootCheck = self.rootCheck
-    let guestDeath = GuestDeathConsole()
-    let panicDisk = recordedDiskBoot ? disk : nil
-    let bootId = startup.bootId
-    #if MEMBER_WORKER_TEST
-    let proofConsole = self.proofConsole
-    #endif
     do {
-      consoleReader = try GuestConsoleReader(descriptor: console.fileHandleForReading.fileDescriptor) { bytes in
-        #if MEMBER_WORKER_TEST
-        proofConsole?(bytes)
-        #endif
-        if let result = rootCheck.consume(bytes) {
-          workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
-        }
-        for report in guestDeath.consume(bytes, onPanic: { reason in
-          workerLog.fault("Guest kernel panic classification: \(reason.rawValue, privacy: .public)")
-          guard let panicDisk else { return }
-          do {
-            try WorkerDiskBoot.recordPanic(
-              panicDisk, bootId: bootId, reason: reason,
-              unixSeconds: Int64(Date().timeIntervalSince1970))
-          } catch {
-            workerLog.error("Could not persist the bounded guest panic receipt.")
-          }
-        }) {
-          if report.hasPrefix("GROGU_") {
-            workerLog.notice("Guest diagnostic: \(report, privacy: .public)")
-          } else {
-            workerLog.error("Guest death receipt: \(report, privacy: .public)")
-          }
-        }
-      }
+      consoleReader = try makeConsoleReader()
     } catch {
       vmStartPending = false
       finish(code: 69, message: "Guest console reader is unavailable.")
@@ -1470,6 +1439,46 @@ final class WorkerService: VMOwner {
     }
     acceptControls()
     startVM()
+  }
+
+  @MainActor func makeConsoleReader() throws -> GuestConsoleReader {
+    let rootCheck = self.rootCheck
+    let guestDeath = GuestDeathConsole()
+    let panicDisk = recordedDiskBoot ? disk : nil
+    let bootId = startup.bootId
+    let recover: @MainActor @Sendable () -> Void = { [weak self] in
+      self?.finish(code: 69, message: "Guest kernel panic. Worker will restart on demand.")
+    }
+    #if MEMBER_WORKER_TEST
+    let proofConsole = self.proofConsole
+    #endif
+    return try GuestConsoleReader(descriptor: console.fileHandleForReading.fileDescriptor) { bytes in
+      #if MEMBER_WORKER_TEST
+      proofConsole?(bytes)
+      #endif
+      if let result = rootCheck.consume(bytes) {
+        workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
+      }
+      for report in guestDeath.consume(bytes, onPanic: { reason in
+        workerLog.fault("Guest kernel panic classification: \(reason.rawValue, privacy: .public)")
+        if let panicDisk {
+          do {
+            try WorkerDiskBoot.recordPanic(
+              panicDisk, bootId: bootId, reason: reason,
+              unixSeconds: Int64(Date().timeIntervalSince1970))
+          } catch {
+            workerLog.error("Could not persist the bounded guest panic receipt.")
+          }
+        }
+        DispatchQueue.main.async(execute: recover)
+      }) {
+        if report.hasPrefix("GROGU_") {
+          workerLog.notice("Guest diagnostic: \(report, privacy: .public)")
+        } else {
+          workerLog.error("Guest death receipt: \(report, privacy: .public)")
+        }
+      }
+    }
   }
 
   private func receivePowerMessage(_ message: UInt32, argument: UnsafeMutableRawPointer?) {

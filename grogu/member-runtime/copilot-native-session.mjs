@@ -1951,7 +1951,8 @@ export async function runNativeCopilotSocket(
                 ...(Number.isSafeInteger(failure?.timeoutMs) && failure.timeoutMs > 0
                   ? { timeoutMs: failure.timeoutMs }
                   : {}),
-                ...(failure?.reason === "no_response" && failure.toolWorkSettled === true
+                ...(failure?.reason === "no_response" &&
+                failure.journalContinuation === "settled-tools"
                   ? { toolWorkSettled: true }
                   : {}),
                 diagnostic: providerDiagnostic(failure ? failure.cause : error, [

@@ -320,6 +320,7 @@ export function syntheticSparkyJournalWorker(baseUrl: string, key: string) {
 
 export async function admitSyntheticReply(
   turn: Pick<ProtectedTurn, "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash">,
+  journalImages?: readonly { bytes: Buffer; mimeType: string }[],
 ) {
   const journal = turn.prepareMainJournal;
   assert.ok(journal, "Synthetic turns need an admitted journal.");
@@ -328,24 +329,21 @@ export async function admitSyntheticReply(
   const { append, manifest, read } = await openSyntheticJournal(checkpoint.opening);
   const messageId = randomUUID();
   const requestId = turn.input.requestId ?? turn.runId;
-  const images = (turn.input.attachments ?? []).flatMap(({ modelImage }) => {
-    if (!modelImage) {
-      return [];
-    }
-    const { bytes, mimeType } = modelImage;
+  const inputImages = (turn.input.attachments ?? []).flatMap(({ modelImage }) => modelImage ?? []);
+  const images = (journalImages ?? inputImages).map(({ bytes, mimeType }) => {
     const asset = {
       assetId: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
       mimeType,
       byteLength: bytes.length,
     };
     append("session.binary_asset", { ...asset, type: "image", data: bytes.toString("base64") });
-    return [{ ...asset, type: "blob" }];
+    return { type: "blob", assetId: asset.assetId, mimeType, byteLength: bytes.length };
   });
   const admitted = {
     requestId,
     userText: turn.input.text,
     attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-    modelImages: images.map(({ mimeType, byteLength }) => ({ mimeType, size: byteLength })),
+    modelImageTypes: inputImages.map(({ mimeType }) => mimeType),
     ownerTestSessionHash: turn.ownerTestSessionHash,
   };
   append("user.message", {

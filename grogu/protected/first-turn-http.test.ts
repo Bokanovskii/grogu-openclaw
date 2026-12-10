@@ -69,6 +69,10 @@ void test("first turn admission at the member storage limit", async (t) => {
   let quotaProbePassed = false;
   const draftFile = Buffer.from([0, 255, 128, 10, 13, 0]);
   const photos = [syntheticPhoto(1000), syntheticPhoto(2400)];
+  const journalPhotos = [syntheticPhoto(120), syntheticPhoto(240)].map((bytes) => ({
+    bytes,
+    mimeType: "image/png",
+  }));
   let photoFailure: unknown;
   const requestedFile = "Requested first-turn result.";
   let expireAfterUpload: string | undefined;
@@ -133,7 +137,7 @@ void test("first turn admission at the member storage limit", async (t) => {
         }
         if (turn.input.text === "Inspect the photos") {
           try {
-            const publish = await admitSyntheticReply(turn);
+            const publish = await admitSyntheticReply(turn, journalPhotos);
             const batch = turn.input.attachments ?? [];
             assert.equal(batch.length, photos.length);
             for (const [index, attachment] of batch.entries()) {
@@ -561,18 +565,15 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), draftFile);
   const photoTurn = { provider: "sparky", text: "Inspect the photos", requestId: randomUUID() };
-  const photoResponse = await call(
-    "bob",
-    "/first-turns",
-    bob,
+  const photoUpload = (data: typeof photoTurn) =>
     upload(
-      photoTurn,
+      data,
       ...photos.map(
         (photo, index) =>
           new File([new Uint8Array(photo)], `photo-${index}.png`, { type: "image/png" }),
       ),
-    ),
-  );
+    );
+  const photoResponse = await call("bob", "/first-turns", bob, photoUpload(photoTurn));
   assert.equal(photoResponse.status, 200, await photoResponse.clone().text());
   const photoReply = await photoResponse.text();
   assert.ifError(photoFailure);
@@ -580,8 +581,25 @@ void test("first turn admission at the member storage limit", async (t) => {
   const photoChat = (await (await call("bob", `/first-turns/${photoTurn.requestId}`, bob)).json())
     .chat;
   assert.equal(photoChat.messages.at(-1)?.text, "Both photos received");
-  assert.deepEqual(
-    photoChat.messages[0]?.attachments.map(({ name }: { name: string }) => name),
-    ["photo-0.png", "photo-1.png"],
+  const openedRoute = `/chats/${photoChat.id}`;
+  const next = await call(
+    "bob",
+    `${openedRoute}/turns`,
+    bob,
+    photoUpload({ ...photoTurn, requestId: randomUUID() }),
   );
+  assert.equal(next.status, 200, await next.clone().text());
+  const nextReply = await next.text();
+  assert.ifError(photoFailure);
+  assert.match(nextReply, /"type":"done"/u);
+  const { chat: reopened } = await (await call("bob", openedRoute, bob)).json();
+  for (const index of [0, 2]) {
+    assert.deepEqual(
+      reopened.messages[index]?.attachments.map(
+        ({ name, size }: { name: string; size: number }) => [name, size],
+      ),
+      photos.map((photo, photoIndex) => [`photo-${photoIndex}.png`, photo.length]),
+    );
+  }
+  assert.equal(reopened.messages.at(-1)?.text, "Both photos received");
 });

@@ -1641,9 +1641,10 @@ never convert it to steering.
 The server inspects PNG, JPEG, WebP, GIF, HEIC and HEIF images. It exposes
 matching UTF-8 `.txt`, `.md`/`.markdown`, `.csv`, and valid `.json` documents
 to the text reader. Other files, including PDFs, remain downloads. The backend
-rejects invalid images, unsupported models,
-excessive image counts and quota failures before provider dispatch. Errors
-include `attachment_invalid`, `attachment_images_unavailable`,
+rejects invalid images, unsupported models, excessive image counts, and quota
+failures before provider dispatch. The model SDK can re-encode images before
+saving its journal; chat downloads still return the original uploaded bytes.
+Errors include `attachment_invalid`, `attachment_images_unavailable`,
 `attachment_too_large`, `attachments_unavailable`, and the existing
 `request_too_large`, `quota_exceeded` and access errors.
 

@@ -1038,6 +1038,49 @@ test("focus restarts a pending warm refill after readiness recovers", async (t) 
   await result.session.close();
 });
 
+test("guest readiness restarts a refused startup spare without member activity", async (t) => {
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  let online = false;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness") {
+      return online ? { ready: true } : { error: "not-ready" };
+    }
+    if (request.op === "readiness.native") {
+      return online ? { ready: true, warmAdmission: true } : { error: "not-ready" };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      return {
+        admitted: true,
+        frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+      };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, undefined, true);
+  await setImmediate();
+  assert.equal(
+    calls.some(({ op }) => op === "native.start"),
+    false,
+  );
+
+  online = true;
+  await broker.probeGuestReadiness(scope.signal);
+  await setImmediate();
+  assert.equal(
+    calls.filter(({ op }) => op === "native.start").length,
+    1,
+    "The recovered guest must start the spare before any member hint or Send.",
+  );
+  const result = await broker.takeReadyHot(scope, "binding", "fixture", github);
+  assert.equal(result.outcome, "ready");
+  await result.session.close();
+});
+
 test("interactive spare claims reuse dispatched preparation and refill after custody settles", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();

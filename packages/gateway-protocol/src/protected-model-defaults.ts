@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedModelAttachmentsSchema } from "./protected-attachments.js";
 import { ProtectedAutomationModelSchema } from "./protected-automation.js";
 import {
   id,
@@ -7,6 +8,28 @@ import {
   ProtectedProviderSchema,
   ProtectedThinkLevelSchema,
 } from "./protected-fields.js";
+
+export const PROTECTED_SHARED_CHAT_ACCOUNT_ID = "owner-shared-chat";
+export const ProtectedSharedCopilotModelRefSchema = node({
+  provider: Type.Literal("github-copilot"),
+  id: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$" }),
+});
+export const ProtectedSharedChatModelSchema = node({
+  ...ProtectedSharedCopilotModelRefSchema.properties,
+  label: Type.String(),
+  attachments: Type.Optional(ProtectedModelAttachmentsSchema),
+});
+export type ProtectedSharedChatModel = Static<typeof ProtectedSharedChatModelSchema>;
+export const isProtectedSharedChatModel = (value: unknown): value is ProtectedSharedChatModel =>
+  Value.Check(ProtectedSharedChatModelSchema, value);
+export const ProtectedSharedChatModelPatchSchema = node({
+  defaultModel: Type.Union([ProtectedSharedCopilotModelRefSchema, Type.Null()]),
+});
+export type ProtectedSharedChatModelPatch = Static<typeof ProtectedSharedChatModelPatchSchema>;
+export const isProtectedSharedChatModelPatch = (
+  value: unknown,
+): value is ProtectedSharedChatModelPatch =>
+  Value.Check(ProtectedSharedChatModelPatchSchema, value);
 
 // Member-owned starting choices for new chats and new automation drafts on every device.
 // They never rewrite an existing chat or automation; each send or save still names its model.
@@ -24,6 +47,7 @@ export const ProtectedAutomationModelDefaultSchema = node({
 export const ProtectedModelDefaultsSchema = node({
   chat: Type.Union([ProtectedChatModelDefaultSchema, Type.Null()]),
   automation: Type.Union([ProtectedAutomationModelDefaultSchema, Type.Null()]),
+  sharedChatModel: Type.Optional(ProtectedSharedChatModelSchema),
 });
 // Omitted fields stay unchanged; null clears that default.
 export const ProtectedModelDefaultsPatchSchema = Type.Object(

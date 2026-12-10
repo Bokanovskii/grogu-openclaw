@@ -36,6 +36,10 @@ import {
   ProtectedModelAccountGrantPartySchema,
 } from "./protected-model-accounts.js";
 import {
+  ProtectedSharedChatModelSchema,
+  ProtectedSharedCopilotModelRefSchema,
+} from "./protected-model-defaults.js";
+import {
   ProtectedLatestTurnIssueSchema,
   ProtectedTurnDiagnosticsSchema,
 } from "./protected-turn-diagnostics.js";
@@ -168,23 +172,21 @@ const protectedChatModelRef = node({
   provider: Type.String({ minLength: 1 }),
   id: Type.String({ minLength: 1 }),
 });
-const protectedCopilotReplacementModel = node({
-  provider: Type.Literal("github-copilot"),
-  id: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$" }),
-});
+const protectedSharedChatModel = Type.Union([ProtectedSharedCopilotModelRefSchema, Type.Null()]);
 export const ProtectedChatModelFallbackSettingsSchema = node({
   enabled: Type.Boolean(),
-  replacementModel: Type.Union([protectedCopilotReplacementModel, Type.Null()]),
+  replacementModel: protectedSharedChatModel,
 });
 export const ProtectedChatModelFallbackStatusSchema = node({
   ...ProtectedChatModelFallbackSettingsSchema.properties,
   replacementModel: Type.Union([
     node({
-      ...protectedCopilotReplacementModel.properties,
+      ...ProtectedSharedCopilotModelRefSchema.properties,
       label: Type.Optional(Type.String({ minLength: 1 })),
     }),
     Type.Null(),
   ]),
+  defaultModel: Type.Optional(Type.Union([ProtectedSharedChatModelSchema, Type.Null()])),
   sparkyHealth: Type.Union([Type.Literal("unknown"), Type.Literal("up"), Type.Literal("down")]),
 });
 export type ProtectedChatModelFallbackStatus = Static<

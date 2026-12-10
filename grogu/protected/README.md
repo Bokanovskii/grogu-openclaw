@@ -41,6 +41,17 @@ owner setting, including turning fallback off, takes precedence.
 The owner can fetch supported replacements with `GET /model-fallback?catalog=1`,
 which returns `{models: [{provider, id, label}]}`.
 
+The owner can also send `{defaultModel: {provider: "github-copilot", id}}` to
+`PUT /model-fallback` to set the chat default for members with no saved choice.
+Send `{defaultModel: null}` to return those members to Sparky. This does not
+change the outage backup or automation defaults. `GET /account/model-defaults`
+includes the configured `sharedChatModel` and its attachment capabilities for
+signed-in people. Clients send
+that model with `account: "server"` and `accountGrantId: "owner-shared-chat"`.
+This selection uses the restricted shared Copilot account with no Alcove quota
+or per-member grant. Only the current owner-selected model works with this
+account, and automation runs cannot use it.
+
 Members' regular chats, including Main, use the replacement automatically when Sparky is
 selected and its cached health is down. A server or connection failure or an
 HTTP 429 rate limit can also switch the current turn, but only after the

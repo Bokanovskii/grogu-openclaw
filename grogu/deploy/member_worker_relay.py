@@ -635,12 +635,12 @@ class Relay:
                 self.engine.available = False
                 self.capacity_changed.notify_all()
 
-    def prepare_memory_budget(self, budget, total):
+    def prepare_memory_budget(self, budget, total, available):
         with self.lock:
             if self.stopping or not self.engine.available or self.memory_admission is None:
                 return False
             return self.memory_admission.prepare_budget(
-                budget, total, idle=not self.workspaces and not self.opening,
+                budget, total, available, idle=not self.workspaces and not self.opening,
             )
 
     def expire(self, now):
@@ -651,10 +651,10 @@ class Relay:
                     and not self.stopping and now >= self.next_memory_sample):
                 self.next_memory_sample = now + 1
                 try:
-                    self.memory_admission.refresh_high(now, self.workspaces.values())
+                    self.memory_admission.sample()
                 except (OSError, ValueError, RuntimeError):
                     if not self.memory_sample_failed:
-                        LOG.warning("Guest soft memory limit could not be refreshed")
+                        LOG.warning("Guest memory pressure could not be sampled")
                     self.memory_sample_failed = True
                 else:
                     self.memory_sample_failed = False

@@ -68,12 +68,10 @@ rolling back those readers. The private protocol version does not change.
 `memberKey` is an opaque scheduling key from the host broker.
 It is not a member-selected identity or an authorization token.
 The broker owns member/session/run authorization and rechecks live authority before side effects.
-Unqualified worker images keep the two-workspace limit. A qualified native
-image can include `ai.grogu.native-workspace-peak-bytes`, a measured footprint
-in bytes for one workspace. The guest uses that footprint, Linux memory
-pressure, available memory, and cgroup usage to decide whether to open another
-workspace. It leaves space for the guest supervisor and for already-admitted
-work to grow. Insufficient capacity is an immediate refusal, not a queue.
+The native service uses Linux memory pressure, available memory, and cgroup
+usage to decide whether to open another workspace. It leaves space for the
+guest supervisor and for existing work to grow. Image memory measurements
+do not affect admission. Insufficient capacity yields a refusal, not a queue.
 This does not change the host's limit, per-job containment, or same-member
 execution rules for ordinary scripts.
 
@@ -210,11 +208,11 @@ Recovery still refuses a mounted root that is not root-owned mode `0700`.
 The root-private staging directory does not enter the container.
 This is guest scratch, not a macOS share, backup, snapshot, cache, or durable store.
 
-Each workspace has a 1 CPU, 512 MiB, zero-swap, 64-task cgroup.
+Each workspace has a 1 CPU, zero-swap, 64-task cgroup.
 A trusted staging subprocess runs in a `staging` child and owns file first-touch.
 The resource-limited parent contains no processes, as cgroup v2 requires.
-Its memory and task also consume the leaf budget.
-Resident leaves remain under the aggregate 1 CPU, 1 GiB, zero-swap cgroup.
+The guest counts its memory use and tasks in the workspace.
+Resident leaves remain under the aggregate 1 CPU, zero-swap cgroup.
 The aggregate backing device has 10 MiB/s read and write limits.
 Admission checks the kernel's named I/O fields, not their display order.
 Default `riops=max` and `wiops=max` are valid readback. Missing bandwidth caps, changed limits, duplicate fields, or extra device records refuse admission.

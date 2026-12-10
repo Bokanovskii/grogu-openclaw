@@ -155,9 +155,9 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                 self.assertIn("--pids-limit=64", created[1])
                 for args in created:
                     for flag in ("--network=none", "--user=10001:10001", "--cap-drop=ALL",
-                                 "--security-opt=no-new-privileges", "--cpus=1", "--memory=512m",
-                                 "--memory-swap=512m", "--shm-size=64m"):
+                                 "--security-opt=no-new-privileges", "--cpus=1", "--shm-size=64m"):
                         self.assertIn(flag, args)
+                    self.assertFalse(any(arg.startswith("--memory") for arg in args))
 
     def test_browser_parent_task_budget_refuses_custody_and_settles_before_reuse(self):
         for fault in ("cancelled", "closing", "write", "short-write", "restore", "cleanup", "replaced-job",

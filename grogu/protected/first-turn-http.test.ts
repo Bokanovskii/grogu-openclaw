@@ -20,6 +20,10 @@ import { firstTurnChatId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { openProtectedMemberFilesRoot, retainedMemberAttachmentPath } from "./member-files.js";
+import {
+  MemberWorkerConnectionLost,
+  MemberWorkerRetirementError,
+} from "./member-worker-contract.js";
 import { protectedMaxFileBytes } from "./settings.js";
 import { admitSyntheticReply } from "./sharing-fixture.test-support.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
@@ -157,8 +161,16 @@ void test("first turn admission at the member storage limit", async (t) => {
         }
         const publish = await admitSyntheticReply(turn);
         dispatches++;
-        if (turn.input.text === "Model failure") {
-          throw new Error("Synthetic model failure.");
+        if (turn.input.text === "Worker failure") {
+          turn.nativeTurnFailure?.({
+            phase: "sdk_session",
+            reason: "sdk_error",
+            summary: "Native session retirement was not confirmed.",
+          });
+          throw new MemberWorkerRetirementError(
+            new MemberWorkerConnectionLost("Synthetic worker disconnect."),
+            new Error("Synthetic settlement failure."),
+          );
         }
         if (turn.input.text === "Detached") {
           await detachedReply.promise;
@@ -388,13 +400,21 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await replay.json()).error.code, "turn_already_admitted");
   assert.equal(dispatches, 1);
   // A different member can use the same nonce without reading or adopting Alice's chat.
-  const failed = await call("bob", "/first-turns", bob, { ...request, text: "Model failure" });
+  const failed = await call("bob", "/first-turns", bob, { ...request, text: "Worker failure" });
   assert.equal(failed.status, 200);
-  assert.match(await failed.text(), /"type":"error"/u);
+  const workerError = (await failed.text())
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line))
+    .find((candidate) => candidate.type === "error");
+  assert.equal(workerError?.code, "script_worker_failed");
+  assert.match(workerError?.message, /chat worker disconnected.*Try again/u);
+  assert.equal(workerError?.diagnostics?.issue?.phase, "worker");
+  assert.equal(workerError?.diagnostics?.issue?.reason, "worker_died");
   const saved = (await (await call("bob", recovery, bob)).json()).chat;
   assert.notEqual(saved.id, start.chatId);
   assert.equal(saved.messages.length, 1);
-  assert.equal(saved.messages[0].text, "Model failure");
+  assert.equal(saved.messages[0].text, "Worker failure");
   assert.equal((await call("bob", "/first-turns", bob, request)).status, 409);
   assert.equal(dispatches, 2);
   const lost = { ...request, requestId: randomUUID(), text: "Detached" };

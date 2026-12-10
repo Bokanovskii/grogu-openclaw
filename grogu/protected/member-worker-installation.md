@@ -219,6 +219,13 @@ An unclassified reason confirms a panic, not its trigger. Compare the receipt
 with the authenticated guest memory-target events before attributing a panic
 to a memory change.
 
+A live kernel panic retires the worker through native stop settlement. The
+next control request can start a new boot through the existing launchd socket;
+interrupted requests are not replayed. A report from a previous boot, a job
+exit, or a relay connection close does not retire the worker. If the disk
+fails its next pre-mount check, the operator uses the stopped-disk recovery
+procedure below rather than retrying chat requests against a damaged disk.
+
 If the guest connection closes before the worker sends a member request, the
 worker returns `not-ready` without stopping the guest. Look for
 `GROGU_WORKER_CLOSE` in the host unified log. The relay reports a fixed reason

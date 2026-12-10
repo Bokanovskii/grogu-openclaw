@@ -39,6 +39,15 @@ if [ "${2-}" = --tests ]; then
   /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/member-worker-tests"
   /usr/bin/codesign --verify --strict "$stage/member-worker-tests"
   "$stage/member-worker-tests" "$stage"
+  panic_status=0
+  panic_result=$("$stage/member-worker-tests" "$stage" kernel-panic 2>&1) || panic_status=$?
+  if [[ $panic_status != 69 ]] ||
+    ! printf '%s\n' "$panic_result" | grep -Fxq \
+      'Guest kernel panic. Worker will restart on demand. Worker stopped. Installed disk retained; member readiness is not implied.'; then
+    printf '%s\n' "$panic_result" >&2
+    exit 1
+  fi
+  echo "Kernel panic retired the worker through native stop settlement."
   exit 0
 fi
 if [ "${2-}" = --service ]; then

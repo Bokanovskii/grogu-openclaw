@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { chromium } from "playwright";
-import { createNativeSdkTiming } from "./copilot-sdk-timing.mjs";
+import { createNativeSdkTiming, maxSdkTimingSpans } from "./copilot-sdk-timing.mjs";
 
 function withoutSdkTurnOrder({ sdkTurnOrder: _order, ...terminal }) {
   return terminal;
@@ -143,6 +143,36 @@ test("a promoted SDK report separates buffered warm-up from Send without exporti
       firstPublicDeltaMs: 31,
       spans: [{ phase, startMs: 0, durationMs: 10 }],
     },
+  );
+  const httpPhase = "session.timing.model_http_to_response_headers";
+  await writeFile(
+    timing.telemetry.filePath,
+    [
+      { name: httpPhase, start: 31 },
+      ...Array.from({ length: maxSdkTimingSpans }, () => ({ name: phase, start: 36 })),
+      { name: httpPhase, start: 42 },
+    ]
+      .map(({ name, start }) =>
+        JSON.stringify({
+          type: "span",
+          name,
+          startTime: timestamp(start),
+          endTime: timestamp(start + 5),
+        }),
+      )
+      .join("\n") + "\n",
+  );
+  const truncated = await timing.report(30, false, {
+    sdkSendMs: 35,
+    sdkSendStartMs: 35,
+    turnWindow: true,
+  });
+  assert.equal(truncated.status, "truncated");
+  assert.equal(truncated.sdkSendStartMs, 5);
+  assert.equal(truncated.spans.length, maxSdkTimingSpans);
+  assert.ok(
+    truncated.spans.some((span) => span.phase === httpPhase && span.startMs === 12),
+    "The first in-turn HTTP span must survive a full preparation span window.",
   );
   await timing.discard();
   assert.deepEqual(
@@ -1875,11 +1905,14 @@ test("native journal saves the first message before inference and continues it a
     timing.firstPublicDeltaMs,
   ];
   assert.ok(boundaries.every((at, i) => Number.isInteger(at) && (!i || at >= boundaries[i - 1])));
+  assert.equal(timing.sdkSendStartMs, timing.firstMessageContinuationMs);
+  assert.ok(timing.sdkSendStartMs >= timing.firstMessageAcknowledgedMs);
   send({ type: "close" });
   await worker;
 
   const resumed = await nativeSocketFixture(t, {
     retainedState: { directory: fallbackDirectory, resume: true, journal: true },
+    timingScratch: directory,
   });
   resumed.send({
     type: "open",
@@ -1911,7 +1944,9 @@ test("native journal saves the first message before inference and continues it a
   assert.equal(fallbackPayload.split(context).length, 2);
   assert.equal(fallbackPayload.split(image).length, 2);
   assert.equal(JSON.parse(fallbackPayload).model, "fallback");
-  await complete(resumed.send, resumed.receive, request.requestId);
+  const resumedTiming = await complete(resumed.send, resumed.receive, request.requestId);
+  assert.ok(Number.isInteger(resumedTiming?.sdkSendStartMs));
+  assert.equal(resumedTiming.sdkSendStartMs, resumedTiming.firstMessageContinuationMs);
   resumed.send({ type: "close" });
   await resumed.worker;
   const final = await records(fallbackDirectory);
@@ -2642,7 +2677,7 @@ test("the native socket acknowledges idle retention only for the last completed 
       assert.deepEqual(await receive(), {
         type: "sdkTiming",
         turnId: "saved-turn",
-        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, spans: [] },
+        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, sdkSendStartMs: 0, spans: [] },
       });
     }
     assert.equal((await receive()).type, "complete");
@@ -2679,6 +2714,7 @@ test("the native socket acknowledges idle retention only for the last completed 
             status: "boundaries",
             sendMs: 0,
             sdkSendMs: 0,
+            sdkSendStartMs: 0,
             firstPublicDeltaMs: 7,
             firstPublicTextMs: 11,
             spans: [],
@@ -2697,7 +2733,7 @@ test("the native socket acknowledges idle retention only for the last completed 
       assert.deepEqual(await receive(), {
         type: "sdkTiming",
         turnId: "fast-failure",
-        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, spans: [] },
+        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, sdkSendStartMs: 0, spans: [] },
       });
       const failure = await receive();
       assert.equal(failure.type, "requestFailed");

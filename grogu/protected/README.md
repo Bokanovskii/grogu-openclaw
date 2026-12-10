@@ -4050,6 +4050,14 @@ The worker removes the raw trace and sends only fixed phase names and elapsed ti
 `sdkSendMs` marks the call to the SDK, `firstPublicDeltaMs` marks the first
 nonblank reasoning or answer delta forwarded by the worker, and
 `firstPublicTextMs` marks the first nonblank answer delta forwarded by the worker.
+`nativeSdk.sdkSendStartMs` marks the first SDK call that can start inference.
+For a fresh journal, it marks continuation after the saved input is acknowledged,
+not the initial journal-only save. Subtract `nativeSdk.sendMs` to get elapsed
+time within the worker. This is a worker landmark, not a provider dispatch time.
+The report retains the first native HTTP `model_http_to_response_headers` span
+after this call when the SDK exports it. SDK 2.0.4 does not expose a dispatch
+span for the native WebSocket path. The timing gate uses the worker SDK call
+for both transports without changing how the SDK sends requests.
 For native Sparky turns, `sparkyRequestOutcomes` lists the last 16 HTTP requests
 in order, including turns with no final answer. Each entry carries the
 provider's allowlisted `finishReason`, `promptTokens`, and `completionTokens`

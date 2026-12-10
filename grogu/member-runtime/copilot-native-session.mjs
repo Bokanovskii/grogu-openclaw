@@ -1645,6 +1645,7 @@ export async function runNativeCopilotSocket(
       turn = accepted;
       const sendMs = sdkTiming?.startSend();
       let sdkSendMs;
+      let sdkSendStartMs;
       let firstMessageSaveStartedMs;
       let firstMessageSavedMs;
       let firstMessageAcknowledgedMs;
@@ -1667,6 +1668,7 @@ export async function runNativeCopilotSocket(
       };
       const publicationTiming = () => ({
         sdkSendMs,
+        sdkSendStartMs,
         firstMessageSaveStartedMs,
         firstMessageSavedMs,
         firstMessageAcknowledgedMs,
@@ -1839,9 +1841,18 @@ export async function runNativeCopilotSocket(
               };
             },
             ...(sdkTiming && {
-              onSdkSend: () => (sdkSendMs = sdkTiming.startSend()),
+              onSdkSend() {
+                sdkSendMs = sdkTiming.startSend();
+                if (!frame.commitFirstMessage && !frame.resumeFirstMessage) {
+                  sdkSendStartMs ??= sdkSendMs;
+                }
+              },
               onFirstMessageSave: () => (firstMessageSaveStartedMs = sdkTiming.startSend()),
-              onContinuation: () => (firstMessageContinuationMs = sdkTiming.startSend()),
+              onContinuation() {
+                // A journal-only save does not start inference.
+                firstMessageContinuationMs = sdkTiming.startSend();
+                sdkSendStartMs ??= firstMessageContinuationMs;
+              },
             }),
             onDelta: (text, sdkFirstTextMs) => {
               markPublicDelta(text, true);

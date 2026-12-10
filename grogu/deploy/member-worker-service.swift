@@ -128,14 +128,6 @@ func borrowDisk(_ state: Int32) throws -> Int32 {
   try require(fd >= 0, "The installer-owned disk is absent.")
   do {
     try inspectResource(fd, owner: workerUID, group: workerUID, mode: 0o600, directory: false)
-    var info = stat()
-    var volume = statfs()
-    try require(
-      fstat(fd, &info) == 0 && fstatfs(fd, &volume) == 0,
-      "Cannot inspect the borrowed disk reservation.")
-    try admitDiskReservation(
-      size: Int64(info.st_size), allocated: Int64(info.st_blocks) * 512,
-      available: Int64(volume.f_bavail) * Int64(volume.f_bsize))
     try require(flock(fd, LOCK_EX | LOCK_NB) == 0, "Another worker owns this disk.")
     return fd
   } catch {
@@ -144,10 +136,22 @@ func borrowDisk(_ state: Int32) throws -> Int32 {
   }
 }
 
+private func checkDiskReservation(_ fd: Int32) throws {
+  var info = stat()
+  var volume = statfs()
+  try require(
+    fstat(fd, &info) == 0 && fstatfs(fd, &volume) == 0,
+    "Cannot inspect the borrowed disk reservation.")
+  try admitDiskReservation(
+    size: Int64(info.st_size), allocated: Int64(info.st_blocks) * 512,
+    available: Int64(volume.f_bavail) * Int64(volume.f_bsize))
+}
+
 struct WorkerDiskBoot {
   private static let marker = "com.grogu.member-worker.vm-owner"
   static let cleanStopMarker = "com.grogu.member-worker.clean-stop"
   static let panicMarker = "com.grogu.member-worker.last-panic"
+  private static let filesystemMarker = "com.grogu.member-worker.root-check-failed"
   let boot: UUID
 
   static func current() throws -> Self {
@@ -191,6 +195,20 @@ struct WorkerDiskBoot {
       fsetxattr(disk, panicMarker, $0.baseAddress, $0.count, 0, 0)
     }
     try require(result == 0 && fsync(disk) == 0, "Cannot persist the guest panic receipt.")
+  }
+
+  static func filesystemBlocked(_ disk: Int32) throws -> Bool {
+    var status: UInt8 = 0
+    let count = fgetxattr(disk, filesystemMarker, &status, 1, 0, 0)
+    if count == -1 && errno == ENOATTR { return false }
+    try require(count == 1 && status == 1, "The root-check failure fence is invalid.")
+    return true
+  }
+
+  static func recordFilesystemFailure(_ disk: Int32) throws {
+    var status: UInt8 = 1
+    try require(fsetxattr(disk, filesystemMarker, &status, 1, 0, 0) == 0 && fsync(disk) == 0,
+      "Cannot persist the root-check failure fence.")
   }
 
   static func settle(_ disk: Int32, cleanGuestShutdown: Bool = false) throws {
@@ -742,8 +760,10 @@ struct ControlRequest {
     }
   }
 
-  func notReady() throws -> Data {
-    try JSONSerialization.data(withJSONObject: refusal("not-ready"), options: [.sortedKeys])
+  func notReady(filesystemBlocked: Bool = false) throws -> Data {
+    try JSONSerialization.data(
+      withJSONObject: refusal(filesystemBlocked ? "filesystem-unavailable" : "not-ready"),
+      options: [.sortedKeys])
   }
 
   private func refusal(_ reason: String) -> [String: Any] {
@@ -1355,6 +1375,85 @@ func prepareGuestDispatch<T>(
 }
 
 // Only this owner touches VM state. Socket I/O runs off the main queue.
+final class WorkerControls {
+  private let listener: Int32
+  private let peer: PeerIdentity
+  private var accepting: DispatchSourceRead?
+  private var clients = Set<Int32>()
+  private var stopped = false
+
+  init(listener: Int32, peer: PeerIdentity) {
+    self.listener = listener
+    self.peer = peer
+  }
+
+  func start(dispatch: @escaping (ControlRequest, Int32) -> Void, failed: @escaping () -> Void) {
+    let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)
+    source.setEventHandler {
+      guard !self.stopped else { return }
+      for _ in 0..<4 {
+        let fd = accept(self.listener, nil, nil)
+        if fd < 0 {
+          if errno != EAGAIN && errno != EINTR { failed() }
+          return
+        }
+        do {
+          try authenticatePeer(fd, identity: self.peer)
+          try require(self.clients.count < 4, "Worker control is at capacity.")
+          self.clients.insert(fd)
+          DispatchQueue.global().async {
+            do {
+              let request = try ControlRequest(FramedSocket(fd, seconds: 5).readFrame())
+              DispatchQueue.main.async {
+                if self.stopped { self.complete(fd) } else { dispatch(request, fd) }
+              }
+            } catch let depth as PrivateJSONDepthError {
+              self.reply(fd) {
+                try JSONSerialization.data(withJSONObject: [
+                  "version": workerVersion, "error": "request-too-deep", "path": depth.path,
+                ], options: [.sortedKeys])
+              }
+            } catch {
+              self.reply(fd) {
+                try JSONSerialization.data(withJSONObject: [
+                  "version": workerVersion, "error": "invalid-request",
+                ], options: [.sortedKeys])
+              }
+            }
+          }
+        } catch { close(fd) }
+      }
+    }
+    accepting = source
+    source.resume()
+  }
+
+  func reply(_ client: Int32, payload: @escaping () throws -> Data, completed: (() -> Void)? = nil) {
+    DispatchQueue.global().async {
+      do { try FramedSocket(client, seconds: 5).writeFrame(try payload()) }
+      catch { workerLog.error("Private control refusal could not be delivered.") }
+      DispatchQueue.main.async {
+        if let completed { completed() } else { self.complete(client) }
+      }
+    }
+  }
+
+  func refuseFilesystem(_ request: ControlRequest, client: Int32) {
+    reply(client) { try request.notReady(filesystemBlocked: true) }
+  }
+
+  func complete(_ client: Int32) {
+    if clients.remove(client) != nil { close(client) }
+  }
+
+  func stop() {
+    stopped = true
+    accepting?.cancel()
+    accepting = nil
+    for fd in clients { shutdown(fd, SHUT_RDWR) }
+  }
+}
+
 final class WorkerService: VMOwner {
   let listener: Int32
   let disk: Int32
@@ -1367,8 +1466,7 @@ final class WorkerService: VMOwner {
   var proofClockReady: (() -> Bool)?
   var proofStopped: (() -> Void)?
   #endif
-  var accepting: DispatchSourceRead?
-  var clients = Set<Int32>()
+  lazy var controls = WorkerControls(listener: listener, peer: peer)
   var guests: [Int32: VZVirtioSocketConnection] = [:]
   var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
   var bootConnection: VZVirtioSocketConnection?
@@ -1437,17 +1535,22 @@ final class WorkerService: VMOwner {
     DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
       if !self.startup.hasAdmitted { self.finishBootTimeout() }
     }
-    acceptControls()
+    controls.start(dispatch: dispatch) {
+      self.finish(code: 74, message: "Worker socket acceptance failed.")
+    }
     startVM()
   }
 
   @MainActor func makeConsoleReader() throws -> GuestConsoleReader {
     let rootCheck = self.rootCheck
     let guestDeath = GuestDeathConsole()
-    let panicDisk = recordedDiskBoot ? disk : nil
+    let receiptDisk = recordedDiskBoot ? disk : nil
     let bootId = startup.bootId
     let recover: @MainActor @Sendable () -> Void = { [weak self] in
       self?.finish(code: 69, message: "Guest kernel panic. Worker will restart on demand.")
+    }
+    let stopForFilesystem: @MainActor @Sendable (RootCheckConsole.Result) -> Void = { [weak self] result in
+      self?.finish(code: 69, message: "Guest root check failed (\(result.rawValue)). Disk recovery is required.")
     }
     #if MEMBER_WORKER_TEST
     let proofConsole = self.proofConsole
@@ -1458,13 +1561,16 @@ final class WorkerService: VMOwner {
       #endif
       if let result = rootCheck.consume(bytes) {
         workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
+        if result == .error || result == .failed {
+          DispatchQueue.main.async { stopForFilesystem(result) }
+        }
       }
       for report in guestDeath.consume(bytes, onPanic: { reason in
         workerLog.fault("Guest kernel panic classification: \(reason.rawValue, privacy: .public)")
-        if let panicDisk {
+        if let receiptDisk {
           do {
             try WorkerDiskBoot.recordPanic(
-              panicDisk, bootId: bootId, reason: reason,
+              receiptDisk, bootId: bootId, reason: reason,
               unixSeconds: Int64(Date().timeIntervalSince1970))
           } catch {
             workerLog.error("Could not persist the bounded guest panic receipt.")
@@ -1692,41 +1798,6 @@ final class WorkerService: VMOwner {
     finish(code: 124, message: "Worker boot deadline expired (\(phase)).")
   }
 
-  func acceptControls() {
-    let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)
-    source.setEventHandler {
-      guard !self.finishing else { return }
-      // Bound each main-queue turn, including rejected peers.
-      for _ in 0..<4 {
-        let fd = accept(self.listener, nil, nil)
-        if fd < 0 {
-          if errno != EAGAIN && errno != EINTR {
-            self.finish(code: 74, message: "Worker socket acceptance failed.")
-          }
-          return
-        }
-        do {
-          try authenticatePeer(fd, identity: self.peer)
-          try require(self.clients.count < 4, "Worker control is at capacity.")
-          self.clients.insert(fd)
-          DispatchQueue.global().async {
-            do {
-              let socket = try FramedSocket(fd, seconds: 5)
-              let request = try ControlRequest(socket.readFrame())
-              DispatchQueue.main.async { self.dispatch(request, client: fd) }
-            } catch let depth as PrivateJSONDepthError {
-              DispatchQueue.main.async { self.reject(fd, depth: depth) }
-            } catch {
-              DispatchQueue.main.async { self.reject(fd) }
-            }
-          }
-        } catch { close(fd) }
-      }
-    }
-    accepting = source
-    source.resume()
-  }
-
   func dispatch(_ request: ControlRequest, client: Int32) {
     guard !finishing else {
       complete(client)
@@ -1881,36 +1952,12 @@ final class WorkerService: VMOwner {
   }
 
   private func refuseUnavailable(_ request: ControlRequest, client: Int32) {
-    DispatchQueue.global().async {
-      do {
-        try FramedSocket(client, seconds: 5).writeFrame(request.notReady())
-      } catch {
-        FileHandle.standardError.write(Data("Worker refusal could not be delivered.\n".utf8))
-      }
-      DispatchQueue.main.async { self.complete(client) }
-    }
+    controls.reply(client, payload: { try request.notReady() }) { self.complete(client) }
   }
 
   func complete(_ client: Int32) {
     guests.removeValue(forKey: client)?.close()
-    if clients.remove(client) != nil { close(client) }
-  }
-
-  func reject(_ client: Int32, depth: PrivateJSONDepthError? = nil) {
-    DispatchQueue.global().async {
-      do {
-        let socket = try FramedSocket(client, seconds: 5)
-        let refusal = depth.map {
-          ["version": workerVersion, "error": "request-too-deep", "path": $0.path]
-        } ?? ["version": workerVersion, "error": "invalid-request"]
-        let error = try JSONSerialization.data(withJSONObject: refusal, options: [.sortedKeys])
-        try socket.writeFrame(error)
-      } catch {
-        FileHandle.standardError.write(
-          Data("Private control refusal could not be delivered.\n".utf8))
-      }
-      DispatchQueue.main.async { self.complete(client) }
-    }
+    controls.complete(client)
   }
 
   override func interruptIO() {
@@ -1925,8 +1972,7 @@ final class WorkerService: VMOwner {
     hostPressure = nil
     if let bootConnection { shutdown(bootConnection.fileDescriptor, SHUT_RDWR) }
     if let maintenanceConnection { shutdown(maintenanceConnection.fileDescriptor, SHUT_RDWR) }
-    accepting?.cancel()
-    for fd in clients { shutdown(fd, SHUT_RDWR) }
+    controls.stop()
     for connection in guests.values { shutdown(connection.fileDescriptor, SHUT_RDWR) }
   }
 
@@ -1934,9 +1980,15 @@ final class WorkerService: VMOwner {
     // The installer owns this disk even after confirmed VM destruction.
     // Process exit closes I/O descriptors only after pending work loses the VM.
     consoleReader?.finish()
-    _ = rootCheck.seal()
+    let check = rootCheck.seal()
     if recordedDiskBoot {
-      do { try WorkerDiskBoot.settle(disk, cleanGuestShutdown: guestShutdownCompleted) }
+      do {
+        // On fence persistence failure, retain the existing VM-owner interlock.
+        if check == .error || check == .failed {
+          try WorkerDiskBoot.recordFilesystemFailure(disk)
+        }
+        try WorkerDiskBoot.settle(disk, cleanGuestShutdown: guestShutdownCompleted)
+      }
       catch {
         workerLog.error("Worker disk stop record did not settle: \(error.localizedDescription, privacy: .public)")
         exit(70)
@@ -1995,6 +2047,16 @@ final class WorkerService: VMOwner {
         try inspectResource(state, owner: 0, group: workerUID, mode: 0o750, directory: true)
         let disk = try borrowDisk(state)
         let listener = try activatedListener(identity: peer)
+        if try WorkerDiskBoot.filesystemBlocked(disk) {
+          let controls = WorkerControls(listener: listener, peer: peer)
+          controls.start(dispatch: controls.refuseFilesystem) {
+            workerLog.error("Worker socket acceptance failed while the disk was fenced.")
+            exit(74)
+          }
+          // There is no VM to settle; process exit releases the disk lock and sockets.
+          withExtendedLifetime(controls) { dispatchMain() }
+        }
+        try checkDiskReservation(disk)
         let console = Pipe()
         let configuration = try makeConfiguration(
           stage: URL(fileURLWithPath: workerBase + "/payload"),

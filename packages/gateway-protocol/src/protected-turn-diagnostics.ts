@@ -50,6 +50,7 @@ export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("not-found"),
   Type.Literal("conflict"),
   Type.Literal("not-ready"),
+  Type.Literal("filesystem-unavailable"),
   Type.Literal("execution-failed"),
   Type.Literal("internal-error"),
 ]);

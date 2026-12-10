@@ -8,6 +8,7 @@ import { withBoundWebPushSubscriptions } from "../../src/infra/push-web.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
+import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 
 void test("members manage their own push devices and only the owner receives request pushes", async (t) => {
@@ -46,6 +47,7 @@ void test("members manage their own push devices and only the owner receives req
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
   const scope = await useTestStorageKey(t, stateDir);
   scope.defer(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
   const issuer = "https://access.example";
   const ownerSubject = "00000000-0000-4000-8000-000000000001";
   const otherSubject = "00000000-0000-4000-8000-000000000002";
@@ -120,8 +122,11 @@ void test("members manage their own push devices and only the owner receives req
     keys: { p256dh: "synthetic-member-key", auth: "synthetic-member-auth" },
   };
   const api = "/api/protected/v1";
-  const me = async (subject: string) =>
-    (await (await call(`${api}/me`, "GET", subject)).json()).capabilities;
+  const me = async (subject: string) => {
+    const response = await call(`${api}/me`, "GET", subject);
+    assert.equal(response.status, 200);
+    return (await response.json()).capabilities;
+  };
   assert.equal((await me(otherSubject)).push, true);
   assert.equal((await me(developmentSubject)).push, undefined);
   for (const [route, method] of [
@@ -260,13 +265,18 @@ void test("members manage their own push devices and only the owner receives req
   );
   sendNotification.mock.resetCalls();
 
-  const { notifyProtectedHostStorage, notifyProtectedWorkerStorage } = await import("./push.js");
+  const {
+    notifyProtectedHostStorage,
+    notifyProtectedWorkerFilesystem,
+    notifyProtectedWorkerStorage,
+  } = await import("./push.js");
   const hostAlert = { stateDir, issuer, ownerSubject, thresholdGiB: 30 } as const;
   assert.equal(await notifyProtectedHostStorage(hostAlert), true);
   assert.equal(
     await notifyProtectedWorkerStorage({ stateDir, issuer, ownerSubject, pressure: "critical" }),
     true,
   );
+  await notifyProtectedWorkerFilesystem({ stateDir, issuer, ownerSubject, assertCurrent() {} });
   assert.deepEqual(
     sendNotification.mock.calls.map(({ arguments: [device, payload] }) => [
       device.endpoint,
@@ -275,6 +285,15 @@ void test("members manage their own push devices and only the owner receives req
     [
       [subscription.endpoint, { tag: "host-storage-low:30" }],
       [subscription.endpoint, { tag: "worker-storage-low:critical" }],
+      [
+        subscription.endpoint,
+        {
+          title: "Alcove chat is unavailable",
+          body: "The chat worker disk failed its startup check and has been left stopped. Recover it through the worker installer.",
+          tag: "worker-filesystem-unavailable",
+          url: "/",
+        },
+      ],
     ],
   );
   sendNotification.mock.resetCalls();

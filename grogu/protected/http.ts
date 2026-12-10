@@ -5280,12 +5280,20 @@ export function createProtectedHttp(options: {
               ["main_journal_resume_failed", "main_journal_open_failed"].includes(primary.code)
                 ? primary
                 : undefined;
-            const workspaceStartMessage =
-              workerStartFailure?.operation === "native.exchange"
+            const filesystemOutage =
+              (primary instanceof MemberWorkerFailure &&
+                primary.reason === "filesystem-unavailable") ||
+              workerStartFailure?.refusalReason === "filesystem-unavailable";
+            const filesystemMessage =
+              "Chat is temporarily unavailable because its worker disk needs maintenance. Your saved chats and files are still available.";
+            const workspaceStartMessage = filesystemOutage
+              ? filesystemMessage
+              : workerStartFailure?.operation === "native.exchange"
                 ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
                 : "Grogu could not start its workspace for your reply. Try again.";
-            const workerIssue =
-              primary instanceof MemberWorkerConnectionLost
+            const workerIssue = filesystemOutage
+              ? new ProtectedError(503, "script_unavailable", filesystemMessage)
+              : primary instanceof MemberWorkerConnectionLost
                 ? new ProtectedError(
                     503,
                     "script_worker_failed",
@@ -5301,7 +5309,11 @@ export function createProtectedHttp(options: {
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : workerStartFailure
-                ? new ProtectedError(503, "script_worker_failed", workspaceStartMessage)
+                ? new ProtectedError(
+                    503,
+                    filesystemOutage ? "script_unavailable" : "script_worker_failed",
+                    workspaceStartMessage,
+                  )
                 : (resumeIssue ??
                   workerIssue ??
                   (phase !== "persistence" && (modelFallback || replacementPreparationFailed)
@@ -5317,7 +5329,8 @@ export function createProtectedHttp(options: {
                   phase: "worker" as const,
                   reason:
                     workerStartFailure.refusalReason === "capacity" ||
-                    workerStartFailure.refusalReason === "not-ready"
+                    workerStartFailure.refusalReason === "not-ready" ||
+                    filesystemOutage
                       ? ("worker_unavailable" as const)
                       : workerStartFailure.errorClass === "worker_refusal"
                         ? ("worker_error" as const)
@@ -15476,7 +15489,27 @@ export function createProtectedHttp(options: {
         }
         automationSchedulerStarted = true;
         if (options.probeGuestReadiness && listenerReady() && !releaseMaintenance.active) {
-          workerHealth ??= startProtectedWorkerHealth(options.probeGuestReadiness, () => {
+          workerHealth ??= startProtectedWorkerHealth(options.probeGuestReadiness, (error) => {
+            if (error instanceof MemberWorkerFailure && error.reason === "filesystem-unavailable") {
+              process.stderr.write(
+                '{"event":"protected-worker-outage","reason":"filesystem-unavailable"}\n',
+              );
+              void import("./push.js")
+                .then(({ notifyProtectedWorkerFilesystem }) =>
+                  notifyProtectedWorkerFilesystem({
+                    stateDir: options.stateDir,
+                    issuer: options.accessIssuer,
+                    ownerSubject: options.ownerSubject,
+                    assertCurrent: assertHostCurrent,
+                  }),
+                )
+                .catch(() => {
+                  process.stderr.write(
+                    "Could not notify the owner about the worker filesystem outage.\n",
+                  );
+                });
+              return;
+            }
             process.stderr.write(
               "Protected guest worker has been unavailable for at least 30 seconds.\n",
             );

@@ -222,9 +222,17 @@ to a memory change.
 A live kernel panic retires the worker through native stop settlement. The
 next control request can start a new boot through the existing launchd socket;
 interrupted requests are not replayed. A report from a previous boot, a job
-exit, or a relay connection close does not retire the worker. If the disk
-fails its next pre-mount check, the operator uses the stopped-disk recovery
-procedure below rather than retrying chat requests against a damaged disk.
+exit, or a relay connection close does not retire the worker.
+
+A terminal pre-mount filesystem check stops the VM and fences that disk inode
+before the worker exits. Launchd can still start the authenticated control
+listener, but it does not boot a VM from the fenced disk. Members get a clear
+chat outage message; the running protected service logs the failure and
+notifies the owner through the existing push subscriptions. Stop the listener
+and use the stopped-disk recovery procedure below. Do not retry the same disk
+or clear its fence to resume chat. If the host cannot persist the fence, the
+worker leaves its existing VM-owner interlock in place and logs the failed
+settlement instead of allowing an automatic retry in the current host boot.
 
 If the guest connection closes before the worker sends a member request, the
 worker returns `not-ready` without stopping the guest. Look for

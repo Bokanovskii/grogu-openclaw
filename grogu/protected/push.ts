@@ -510,6 +510,23 @@ export function notifyProtectedIssueReport(params: {
   });
 }
 
+export function notifyProtectedWorkerFilesystem(params: {
+  stateDir: string;
+  issuer: string;
+  ownerSubject?: string;
+  assertCurrent: () => void;
+}) {
+  return notifyProtectedOwner({
+    ...params,
+    payload: {
+      title: "Alcove chat is unavailable",
+      body: "The chat worker disk failed its startup check and has been left stopped. Recover it through the worker installer.",
+      tag: "worker-filesystem-unavailable",
+      url: "/",
+    },
+  });
+}
+
 async function notifyProtectedStorage(
   owner: { stateDir: string; issuer: string; ownerSubject?: string; assertCurrent?: () => void },
   tag: string,

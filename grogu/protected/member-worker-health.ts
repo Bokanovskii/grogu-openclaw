@@ -1,8 +1,9 @@
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
+import { MemberWorkerFailure } from "./member-worker-contract.js";
 
 export function startProtectedWorkerHealth(
   probe: (signal: AbortSignal) => Promise<void>,
-  reportOutage: () => void,
+  reportOutage: (error: unknown) => void,
   now = () => performance.now(),
 ) {
   const lifetime = new AbortController();
@@ -10,27 +11,38 @@ export function startProtectedWorkerHealth(
   let readyUntil = -Infinity;
   let unavailableSince: number | undefined;
   let alerted = false;
+  let filesystemAlerted = false;
 
   const sample = async () => {
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
-    const ready = await racePromiseWithAbortSignal(() => probe(signal), signal).then(
-      () => true,
-      () => false,
+    const result = await racePromiseWithAbortSignal(() => probe(signal), signal).then(
+      () => ({ ready: true }) as const,
+      (error: unknown) => ({ ready: false, error }) as const,
     );
     if (lifetime.signal.aborted) {
       return;
     }
     const sampledAt = now();
-    if (ready) {
+    if (result.ready) {
       readyUntil = sampledAt + 15_000;
       unavailableSince = undefined;
       alerted = false;
+      filesystemAlerted = false;
     } else {
       readyUntil = -Infinity;
       unavailableSince ??= sampledAt;
-      if (!alerted && sampledAt - unavailableSince >= 30_000) {
+      if (
+        result.error instanceof MemberWorkerFailure &&
+        result.error.reason === "filesystem-unavailable"
+      ) {
         alerted = true;
-        reportOutage();
+        if (!filesystemAlerted) {
+          filesystemAlerted = true;
+          reportOutage(result.error);
+        }
+      } else if (!alerted && sampledAt - unavailableSince >= 30_000) {
+        alerted = true;
+        reportOutage(result.error);
       }
     }
     next = setTimeout(() => void sample(), 10_000).unref();

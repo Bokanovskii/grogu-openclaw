@@ -141,6 +141,7 @@ export async function prepareProtectedAttachments(
     const image = policy.imageMimeTypes.includes(type);
     const bytes = Buffer.from(await input.arrayBuffer());
     let modelImage: PreparedAttachment["modelImage"];
+    let imageMimeType: string | undefined;
     if (image) {
       images++;
       if (images > model.maxImages) {
@@ -157,9 +158,10 @@ export async function prepareProtectedAttachments(
       }
       const actualType = await detectMime({ buffer: bytes });
       const heif = heifMimeTypes.includes(type);
-      if (actualType !== type && !(heif && actualType && heifMimeTypes.includes(actualType))) {
+      if (!actualType || (actualType !== type && !(heif && heifMimeTypes.includes(actualType)))) {
         rejected("The image content does not match its file type.");
       }
+      imageMimeType = actualType;
       try {
         const metadata = await getImageMetadata(bytes);
         if (!metadata || metadata.width * metadata.height > MAX_IMAGE_INPUT_PIXELS) {
@@ -186,7 +188,7 @@ export async function prepareProtectedAttachments(
         attachmentTooLarge(nativeAttachmentImageBatchBytes, "Images sent to the model together");
       }
     }
-    const mimeType = image || readableDocument(name, type, bytes) ? type : binaryMimeType;
+    const mimeType = imageMimeType ?? (readableDocument(name, type, bytes) ? type : binaryMimeType);
     const filename = `attachment-${randomUUID()}${mimeType === binaryMimeType ? ".bin" : extensionForMime(mimeType)}`;
     prepared.push({
       bytes,

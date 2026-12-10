@@ -1093,7 +1093,7 @@ export async function createNativeCopilotSession({
           }
         });
         const prepareTools = async () => {
-          // SDK 2.0.4 authenticates GitHub MCP here, not in tool validation.
+          // SDK auth must finish before readiness; see "a warm-claimed ... chat Send does no SDK preparation".
           const githubMcpMs = await preparePhase("github-catalog", () => session.rpc.mcp.list());
           const githubToolsMs = await preparePhase("github-tools", () =>
             session.rpc.tools.initializeAndValidate(),
@@ -1406,6 +1406,7 @@ export async function createNativeCopilotSession({
             prompt = `${prompt}\n\n${skill}`;
           }
         }
+        // Apply settings on this SDK session; see "a warm-claimed ... chat Send does no SDK preparation".
         const effectiveTier =
           contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
         if (reasoningSummary && (sparkyTurn || !allowCopilotInference)) {

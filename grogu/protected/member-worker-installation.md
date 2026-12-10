@@ -606,6 +606,11 @@ initial time synchronization. The proof fails if the guest does not become
 ready before the deadline. The installed worker does not use this wait.
 The baseline must not emit measurement samples. The measured run adds numeric
 cgroup counters without changing the worker protocol or resource limits.
+The qualification receipt records the sampled peaks for anonymous memory and
+the working set. The working set adds anonymous memory, kernel memory, and
+active file cache. It also records the highest memory event counts and
+cumulative pressure stall times in microseconds. These samples do not
+measure a continuous working-set peak.
 Require exit code `143` on both boot receipts before returning the retained disk.
 If shutdown is uncertain, keep the disk fenced. A confirmed stop after a
 failed proof still fails qualification. A confirmed stop needs no restore.

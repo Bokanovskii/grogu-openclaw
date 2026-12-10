@@ -2167,21 +2167,23 @@ export function createProtectedHttp(options: {
         if (!current) {
           return undefined;
         }
+        const version = String(current.definitionRevision);
         const next =
           current.enabled && automationSchedulerStarted
-            ? automationScheduler.nextCheck(automationId, String(current.definitionRevision))
+            ? automationScheduler.nextCheck(automationId, version)
             : null;
         return {
           requestId: request.requestId,
           automationId,
           status: request.start
             ? current.enabled &&
-              (next !== null ||
+              ((automationSchedulerStarted &&
+                automationScheduler.hasPendingCheck(automationId, version)) ||
                 activeAutomations.get(automationId)?.version === current.definitionRevision)
               ? ("started" as const)
               : ("saved-not-started" as const)
             : ("draft" as const),
-          version: String(current.definitionRevision),
+          version,
           enabled: current.enabled,
           definition: current.definition,
           nextCheckAt: next ? new Date(next.atMs).toISOString() : null,

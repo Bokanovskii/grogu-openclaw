@@ -18,9 +18,11 @@ void test("coalesces overdue schedules and resumes the normal cadence after rest
     runs.push(due);
   }, time.clock);
   scheduler.update(automation);
+  assert.equal(scheduler.nextCheck("synthetic", "1"), null);
+  assert.equal(scheduler.hasPendingCheck("synthetic", "1"), true);
   await time.advanceBy(0);
   assert.deepEqual(runs, [2_000]);
-  assert.equal(time.armedAtMs, 6_000);
+  assert.deepEqual(scheduler.nextCheck("synthetic", "1"), { atMs: 6_000 });
   await scheduler.stop();
 
   const restarted = createProtectedAutomationScheduler(async (_, due) => {

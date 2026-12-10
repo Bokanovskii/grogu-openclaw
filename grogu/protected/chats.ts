@@ -389,16 +389,28 @@ function chargesChatBudget(entry: SessionEntry) {
   return !isProtectedMainChat(entry);
 }
 
-function matchesSdkJournalImageTypes(
+type AdmittedJournalImageInput = { mimeType: string; sha256: string };
+
+function matchesSdkJournalImages(
+  projection: SdkJournalProjection,
   saved: ProtectedMessage["attachments"],
-  expected: readonly string[] = [],
+  expected: readonly AdmittedJournalImageInput[] = [],
 ): boolean {
-  // The SDK may re-encode model images before saving them. Upload metadata is
-  // attached separately; the journal projection already requires an admitted asset.
   const savedImages = saved?.filter(({ kind }) => kind === "image") ?? [];
   return (
     savedImages.length === expected.length &&
-    expected.every((mimeType, index) => savedImages[index]?.mimeType === mimeType)
+    expected.every(({ mimeType, sha256 }, index) => {
+      const savedImage = savedImages[index];
+      if (!savedImage) {
+        return false;
+      }
+      const filename = savedImage.id.slice(savedImage.id.lastIndexOf("~") + 1);
+      const image = projection.images.get(filename);
+      return (
+        image?.metadata.mimeType === mimeType &&
+        (!image.derived || image.derived.sourceSha256 === sha256)
+      );
+    })
   );
 }
 
@@ -1547,7 +1559,7 @@ export function createProtectedChats(options: {
               requestId: string;
               userText: string;
               attachments?: ProtectedMessage["attachments"];
-              modelImageTypes?: readonly string[];
+              modelImages?: readonly AdmittedJournalImageInput[];
               ownerTestSessionHash?: string;
               mainPostSequence?: number;
             },
@@ -1572,14 +1584,14 @@ export function createProtectedChats(options: {
                 ) {
                   throw new JournalProjectionMismatch("user");
                 }
-                if (!matchesSdkJournalImageTypes(user.attachments, expected.modelImageTypes)) {
+                if (!matchesSdkJournalImages(projected, user.attachments, expected.modelImages)) {
                   const shape = projected.firstMessageAttachments;
                   throw new JournalProjectionMismatch(
                     "attachments",
                     undefined,
                     shape && {
                       ...shape,
-                      expected: expected.modelImageTypes?.length ?? 0,
+                      expected: expected.modelImages?.length ?? 0,
                       projected: user.attachments?.length ?? 0,
                     },
                   );
@@ -1638,7 +1650,7 @@ export function createProtectedChats(options: {
               facts: NonNullable<SdkJournalProjection["replyRepeatEvidence"]>,
             ) => void;
             attachments?: ProtectedMessage["attachments"];
-            modelImageTypes?: readonly string[];
+            modelImages?: readonly AdmittedJournalImageInput[];
             reply?: Pick<
               ProtectedMessage,
               | "answeringModel"
@@ -1749,9 +1761,18 @@ export function createProtectedChats(options: {
               ) {
                 throw new JournalProjectionMismatch("tail");
               }
+              const derivedImages = (projection: SdkJournalProjection | undefined) =>
+                Array.from(
+                  { length: protectedAttachmentPolicy(null).maxAttachments },
+                  (_, index) => {
+                    const image = projection?.images.get(`sdk-image-${nativeUser}-${index}`);
+                    return image?.derived && { assetId: image.assetId, ...image.derived };
+                  },
+                );
               const attachmentsMatch = hasAdmittedFirstMessage
-                ? isDeepStrictEqual(user.attachments, before?.messages.at(-1)?.attachments)
-                : matchesSdkJournalImageTypes(user.attachments, expected.modelImageTypes);
+                ? isDeepStrictEqual(user.attachments, before?.messages.at(-1)?.attachments) &&
+                  isDeepStrictEqual(derivedImages(before), derivedImages(projected))
+                : matchesSdkJournalImages(projected, user.attachments, expected.modelImages);
               if (!attachmentsMatch) {
                 throw new JournalProjectionMismatch("attachments");
               }

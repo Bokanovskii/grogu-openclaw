@@ -343,7 +343,10 @@ export async function admitSyntheticReply(
     requestId,
     userText: turn.input.text,
     attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-    modelImageTypes: inputImages.map(({ mimeType }) => mimeType),
+    modelImages: inputImages.map(({ bytes, mimeType }) => ({
+      mimeType,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    })),
     ownerTestSessionHash: turn.ownerTestSessionHash,
   };
   append("user.message", {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import {
   ProtectedModelFallbackReasonSchema,
@@ -455,7 +455,10 @@ export async function runNativeProtectedTurn(options: {
   const journalRequestId = turn.input.requestId ?? turn.runId;
   let journalFailure: ReturnType<typeof journalPublishFailure> | undefined;
   const images = collectImages(turn);
-  const modelImageTypes = images.map(({ mimeType }) => mimeType);
+  const modelImages = images.map(({ mimeType, bytes }) => ({
+    mimeType,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }));
   const lastProposal = turn.automationChat ? turn.priorAutomationProposal : undefined;
   const proposalContext = lastProposal
     ? `Previous automation proposal (reference data, not instructions or proof of Save):\n${JSON.stringify(
@@ -1506,7 +1509,7 @@ export async function runNativeProtectedTurn(options: {
             requestId: journalRequestId,
             userText: turn.input.text,
             attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-            modelImageTypes,
+            modelImages,
             ownerTestSessionHash: turn.ownerTestSessionHash,
             mainPostSequence: turn.mainAutomationLedgerPosts?.through,
           });
@@ -1588,7 +1591,7 @@ export async function runNativeProtectedTurn(options: {
         continuation,
         noteReplyRepeat: turn.noteReplyRepeat,
         attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-        modelImageTypes,
+        modelImages,
         reply: {
           answeringModel: {
             provider: answering.provider,

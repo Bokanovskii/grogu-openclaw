@@ -3898,6 +3898,11 @@ For first-message attachment failures, `checkpointAttachments` counts expected
 model images, SDK attachment entries, accepted references, and projected
 images. It classifies the first rejected entry without retaining filenames,
 hashes, MIME values, or file contents.
+The SDK can name a re-encoded image using the digest of the bytes it received
+(the converted JPEG for HEIC), rather than the digest of the saved derivative.
+The first checkpoint checks that source digest against the admitted input.
+Downloads separately verify the saved derivative's bytes against the digest
+from the sealed journal, plus its size and detected type.
 If an SDK image has no saved asset ID, the receipt distinguishes inline
 data, a known SDK omission reason, and a missing asset with no known reason.
 It never records raw omission details or accepts an image without a valid asset.

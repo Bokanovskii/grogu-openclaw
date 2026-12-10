@@ -87,6 +87,24 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const messageId = randomUUID();
   const turnId = randomUUID();
   const userText = "Synthetic durable first question.";
+  const sourceSha256 = createHash("sha256")
+    .update("SDK input before image transformation")
+    .digest("hex");
+  const rendered = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
+    "base64",
+  );
+  const modelImages = [{ mimeType: "image/png", sha256: sourceSha256 }];
+  const reference = {
+    assetId: `image-2048:sha256:${sourceSha256}`,
+    mimeType: "image/png",
+    byteLength: rendered.length,
+  };
+  const image = {
+    type: "session.binary_asset",
+    id: randomUUID(),
+    data: { ...reference, type: "image", data: rendered.toString("base64") },
+  };
   const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
   const prepare = async (id: string) =>
     chats.prepareSdkJournalTurn({
@@ -106,7 +124,12 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const user = {
     type: "user.message",
     id: randomUUID(),
-    data: { messageId, clientTurnId: requestId, content: userText },
+    data: {
+      messageId,
+      clientTurnId: requestId,
+      content: userText,
+      attachments: [{ ...reference, type: "blob" }],
+    },
   };
   const snapshot = (leaseId: string, ...events: object[]) => {
     const sources = {
@@ -156,7 +179,10 @@ test("a first SDK message creates the recoverable chat before its reply is publi
           messageId,
           requestId,
           userText,
-          modelImageTypes: ["image/jpeg", "image/jpeg"],
+          modelImages: Array.from({ length: 2 }, () => ({
+            mimeType: "image/jpeg",
+            sha256: "a".repeat(64),
+          })),
         }),
         (error: unknown) => {
           const journalFailure = journalPublishFailure(error);
@@ -179,8 +205,33 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       await assert.rejects(chats.read(authority, refusedChat), { status: 404 });
     },
   );
+  for (const [reason, record, expected] of [
+    ["different SDK input", image, [{ mimeType: "image/png", sha256: "f".repeat(64) }]],
+    [
+      "different recorded MIME type",
+      { ...image, data: { ...image.data, mimeType: "image/jpeg" } },
+      modelImages,
+    ],
+  ] as const) {
+    await t.test(`refuses a derived image with a ${reason}`, async () => {
+      const refusedChat = randomUUID();
+      const refused = await prepare(refusedChat);
+      assert.ok(refused.publishFirstMessage);
+      const bad = snapshot(refused.opening.leaseId, record, user);
+      await assert.rejects(
+        refused.publishFirstMessage(bad.manifest, bad.read, {
+          messageId,
+          requestId,
+          userText,
+          modelImages: expected,
+        }),
+        { mismatch: "attachments" },
+      );
+      await assert.rejects(chats.read(authority, refusedChat), { status: 404 });
+    });
+  }
   await assert.rejects(chats.read(authority, chatId), { status: 404 });
-  const first = snapshot(admitted.opening.leaseId, user);
+  const first = snapshot(admitted.opening.leaseId, image, user);
   const posts = Array.from({ length: 12 }, (_, index) => ({
     sequence: index + 1,
     text: `Synthetic alert ${index + 1}`,
@@ -196,6 +247,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     messageId,
     requestId,
     userText,
+    modelImages,
     mainPostSequence: selected.through,
   });
   assert.equal(
@@ -224,6 +276,23 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     [{ id: messageId, text: userText, requestId }],
   );
   assert.ok(!Object.hasOwn(savedMessages[0]!, "mainPostSequence"));
+  const imageFilename = `sdk-image-${user.id}-0`;
+  assert.deepEqual(
+    await chats.readSdkJournalImage(authority, chatId, imageFilename, files, async () => {}),
+    { bytes: rendered, mimeType: "image/png" },
+  );
+  const changedRender = {
+    ...files,
+    async read(name: string) {
+      const bytes = await files.read(name);
+      const base64 = rendered.toString("base64");
+      return Buffer.from(bytes.toString().replace(base64, `A${base64.slice(1)}`));
+    },
+  };
+  await assert.rejects(
+    chats.readSdkJournalImage(authority, chatId, imageFilename, changedRender, async () => {}),
+    /image failed integrity/u,
+  );
   await assert.rejects(
     chats.prepareNewEntry(authority, chatId, "Duplicate", "grogu", { firstTurn: true }),
     { code: "turn_already_admitted" },
@@ -233,6 +302,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const toolTurnId = randomUUID();
   const completed = snapshot(
     admitted.opening.leaseId,
+    image,
     user,
     { type: "session.resume", id: randomUUID(), data: {} },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId: toolTurnId } },

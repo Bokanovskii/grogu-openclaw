@@ -4569,6 +4569,7 @@ export function createProtectedHttp(options: {
                     },
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
                     traceNativeSdk: context.traceNativeSdk,
+                    // Background turns have no warm authority; see "only interactive turns receive warm workers".
                     ...(context.allowNativeHot &&
                       sessionHash &&
                       (serverAccount || input.provider === "sparky") &&

@@ -1010,7 +1010,7 @@ export async function runNativeCopilotSocket(
           });
         }
         let openTiming;
-        // Warm and foreground opens share this builder; see the warm Send and eager base tool invariants.
+        // Warm and foreground opens share this builder; see "native chat opens use one shared session builder".
         const admit = () =>
           createNativeCopilotSession({
             directory,

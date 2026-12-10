@@ -4,7 +4,7 @@ import type { ProtectedAttachment } from "../../packages/gateway-protocol/src/pr
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import type { ProtectedSdkJournalMessage } from "../../src/config/sessions/types.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
-import type { JournalCheckpointAttachmentTimingShape } from "../../src/state/protected-run-details.js";
+import type { JournalCheckpointAttachmentShape } from "../../src/state/protected-run-details.js";
 import { joinCopilotAssistantText } from "../member-runtime/copilot-assistant-text.mjs";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { collectSdkReplyRepeats, type ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
@@ -21,7 +21,7 @@ export type SdkJournalProjection = {
   userEventByMessageId: ReadonlyMap<string, string>;
   images: ReadonlyMap<string, SdkJournalImage>;
   firstMessageAttachments?: Pick<
-    JournalCheckpointAttachmentTimingShape,
+    JournalCheckpointAttachmentShape,
     "entries" | "references" | "rejected"
   >;
   firstMessageCheckpointErrorId?: string;
@@ -387,7 +387,7 @@ export async function projectSdkJournal(
           ? { entries: Math.min(entries.length, imagePolicy.maxAttachments + 1), references: 0 }
           : undefined;
       const recordRejection = (
-        rejected: NonNullable<JournalCheckpointAttachmentTimingShape["rejected"]>,
+        rejected: NonNullable<JournalCheckpointAttachmentShape["rejected"]>,
       ) => {
         if (shape) {
           shape.rejected ??= rejected;

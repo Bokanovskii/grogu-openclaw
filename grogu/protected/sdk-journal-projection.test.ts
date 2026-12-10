@@ -11,11 +11,7 @@ import {
   sdkJournalTailBoundary,
   verifySdkJournalAppend,
 } from "./sdk-journal-projection.js";
-import {
-  journalFailureForHealth,
-  JournalProjectionMismatch,
-  journalPublishFailure,
-} from "./turn-diagnostics.js";
+import { JournalProjectionMismatch, journalPublishFailure } from "./turn-diagnostics.js";
 
 const chatId = "fixture-chat";
 const project = (events: unknown[]) =>
@@ -61,10 +57,7 @@ test("classifies missing checkpoint image assets without exposing the SDK blob",
       }),
     );
     assert.equal(journalFailure.checkpointAttachments?.rejected, rejected);
-    assert.equal(isProtectedRunDetails({ journalFailure }), false);
-    const summary = journalFailureForHealth(journalFailure);
-    assert.equal(summary.checkpointAttachments?.rejected, "asset_id");
-    assert.ok(isProtectedRunDetails({ journalFailure: summary }));
+    assert.ok(isProtectedRunDetails({ journalFailure }));
   }
 });
 

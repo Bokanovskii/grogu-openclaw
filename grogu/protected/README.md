@@ -3898,9 +3898,8 @@ For first-message attachment failures, `checkpointAttachments` counts expected
 model images, SDK attachment entries, accepted references, and projected
 images. It classifies the first rejected entry without retaining filenames,
 hashes, MIME values, or file contents.
-If an SDK image has no saved asset ID, private turn timing distinguishes inline
+If an SDK image has no saved asset ID, the receipt distinguishes inline
 data, a known SDK omission reason, and a missing asset with no known reason.
-The durable health summary retains the generic asset ID failure.
 It never records raw omission details or accepts an image without a valid asset.
 The detail distinguishes a final reply that disagrees with the sealed journal
 from `no_response`, where the SDK produced no final reply at all. Both use fixed

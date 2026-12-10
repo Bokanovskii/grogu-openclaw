@@ -509,7 +509,6 @@ import {
 } from "./topic-outcomes-store.js";
 import type { createProtectedTravelOAuth } from "./travel-oauth.js";
 import {
-  journalFailureForHealth,
   providerTurnIssue,
   ProtectedTurnAdmissionError,
   toolTurnIssue,
@@ -5509,9 +5508,7 @@ export function createProtectedHttp(options: {
                     ? { conversation: "side-chat" }
                     : {}),
                 landmarks: timingMetrics.landmarks,
-                ...(nativeSdkFailure?.journal && {
-                  journalFailure: journalFailureForHealth(nativeSdkFailure.journal),
-                }),
+                ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
               },
               profileId: profile.id,
               memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),

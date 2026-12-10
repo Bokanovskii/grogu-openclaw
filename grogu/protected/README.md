@@ -4037,6 +4037,17 @@ in order, including turns with no final answer. Each entry carries the
 provider's allowlisted `finishReason`, `promptTokens`, and `completionTokens`
 when reported. It omits unavailable fields rather than substituting turn
 totals. `truncated` indicates that older requests were dropped.
+The exact `turn-timings REQUEST_ID` output can include `sdkTurnOrder`: the
+ordered, elapsed event types for each
+native attempt, with turn-local tool ordinals and a final or no-final
+decision. Across attempts the host retains at most 128 events and marks
+truncation. The receipt keeps no event IDs, message text, tool names, arguments,
+results, or URLs. It uses the existing private timing-log retention and is
+only returned for an exact request. A worker that disconnects before its
+terminal frame cannot supply this evidence. The host accepts older worker
+frames without it. Deploy the accepting host before enabling an emitting
+worker, or qualify and deploy the pair together.
+
 The exact `turn-timings REQUEST_ID` output can also include `replyRepeatEvidence`.
 It reports adjacent repeated words in the first 64 Ki UTF-16 code units at the
 Sparky response, unjoined SDK messages, and saved reply boundaries. It reports

@@ -25,6 +25,7 @@ import {
   type NativeHistoryImportMessage,
   type NativeSessionEvent,
   type NativeSessionFrame,
+  type NativeSdkTurnOrder,
   type NativeSettledTurnSelection,
   type SeatsResponsePhase,
 } from "./member-worker-contract.js";
@@ -115,6 +116,7 @@ type TurnInput = {
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
+  onSdkTurnOrder?(order: NativeSdkTurnOrder): void;
   onSparkyRequestTools?(names: string[] | null): void;
   onSparkyReply?: Parameters<typeof exchangeNativeSparkyResponse>[7];
   onSparkyRequestOutcome?: Parameters<typeof exchangeNativeSparkyResponse>[8];
@@ -1145,6 +1147,14 @@ export async function openMemberWorkerNativeSession(options: {
               event.sdkToolExposure
             ) {
               input.onToolExposure?.(event.sdkToolExposure);
+            }
+            if (
+              (event.type === "complete" || event.type === "requestFailed") &&
+              event.sdkTurnOrder
+            ) {
+              for (const order of event.sdkTurnOrder) {
+                input.onSdkTurnOrder?.(order);
+              }
             }
           }
           switch (event?.type) {

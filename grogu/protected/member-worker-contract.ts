@@ -384,6 +384,52 @@ const nativeToolExposure = Type.Array(
   { maxItems: 8 },
 );
 export type NativeToolExposure = Static<typeof nativeToolExposure>;
+
+export const nativeSdkTurnOrderLimit = 128;
+const sdkTurnElapsed = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const nativeSdkTurnOrder = Type.Object(
+  {
+    truncated: Type.Boolean(),
+    events: Type.Array(
+      Type.Union([
+        Type.Object(
+          {
+            kind: Type.Union([
+              Type.Literal("narration"),
+              Type.Literal("final"),
+              Type.Literal("no-final"),
+            ]),
+            elapsedMs: sdkTurnElapsed,
+          },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          {
+            kind: Type.Union([Type.Literal("tool-start"), Type.Literal("tool-settle")]),
+            elapsedMs: sdkTurnElapsed,
+            tool: Type.Integer({ minimum: 1, maximum: nativeSdkTurnOrderLimit }),
+          },
+          { additionalProperties: false },
+        ),
+      ]),
+      { minItems: 1, maxItems: nativeSdkTurnOrderLimit },
+    ),
+  },
+  { additionalProperties: false },
+);
+export type NativeSdkTurnOrder = Static<typeof nativeSdkTurnOrder>;
+const nativeSdkTurnOrders = Type.Array(nativeSdkTurnOrder, { minItems: 1, maxItems: 2 });
+
+export function isNativeSdkTurnOrder(value: unknown): value is NativeSdkTurnOrder {
+  return (
+    Value.Check(nativeSdkTurnOrder, value) &&
+    value.events.every(
+      ({ kind, elapsedMs }, index, events) =>
+        elapsedMs >= (events[index - 1]?.elapsedMs ?? 0) &&
+        (kind === "final" || kind === "no-final") === (index === events.length - 1),
+    )
+  );
+}
 const nativeTokenCount = Type.Optional(
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
@@ -590,6 +636,7 @@ const nativeEvent = Type.Union([
       text: nativeText,
       continuationReplyEventId: Type.Optional(nativeId),
       sdkToolExposure: Type.Optional(nativeToolExposure),
+      sdkTurnOrder: Type.Optional(nativeSdkTurnOrders),
       toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
@@ -661,6 +708,7 @@ const nativeEvent = Type.Union([
       replaySafe: Type.Boolean(),
       toolWorkSettled: Type.Optional(Type.Literal(true)),
       sdkToolExposure: Type.Optional(nativeToolExposure),
+      sdkTurnOrder: Type.Optional(nativeSdkTurnOrders),
       toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
       diagnostic: Type.Optional(
         Type.Object(
@@ -690,7 +738,17 @@ export function parseNativeSessionExchange(
   );
   if (
     (!admitted && (operation.frame !== null || frame !== null)) ||
-    (frame && ("turnId" in frame ? frame.turnId !== turnId : turnId !== null))
+    (frame && ("turnId" in frame ? frame.turnId !== turnId : turnId !== null)) ||
+    (frame &&
+      (frame.type === "complete" || frame.type === "requestFailed") &&
+      frame.sdkTurnOrder &&
+      (!frame.sdkTurnOrder.every(isNativeSdkTurnOrder) ||
+        frame.sdkTurnOrder.reduce((count, order) => count + order.events.length, 0) >
+          nativeSdkTurnOrderLimit ||
+        (frame.sdkTurnOrder.length > 1 &&
+          frame.sdkTurnOrder[0]?.events.at(-1)?.kind !== "no-final") ||
+        frame.sdkTurnOrder.at(-1)?.events.at(-1)?.kind !==
+          (frame.type === "complete" ? "final" : "no-final")))
   ) {
     throw new MemberWorkerFailure("invalid-request");
   }

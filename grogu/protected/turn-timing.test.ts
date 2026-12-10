@@ -104,6 +104,21 @@ void test("model totals add up a turn's requests and omit what none of them meas
   assert.equal("modelReasoningTokens" in record, false);
 });
 
+test("SDK turn order keeps attempt boundaries and the terminal verdict under its shared cap", (t) => {
+  const narration = { kind: "narration", elapsedMs: 2 } as const;
+  const noFinal = { kind: "no-final", elapsedMs: 10 } as const;
+  const final = { kind: "final", elapsedMs: 3 } as const;
+  const first = {
+    events: [...Array.from({ length: 126 }, () => narration), noFinal],
+    truncated: false,
+  };
+  const record = finishedRecord(t, (timing) => {
+    timing.nativeSdkTurnOrder(first);
+    timing.nativeSdkTurnOrder({ events: [narration, final], truncated: false });
+  });
+  assert.deepEqual(record.sdkTurnOrder, [first, { events: [final], truncated: true }]);
+});
+
 void test("a no-response turn keeps the last Sparky HTTP request facts rather than turn totals", (t) => {
   const lines: unknown[] = [];
   t.mock.method(console, "info", (...args: unknown[]) => {

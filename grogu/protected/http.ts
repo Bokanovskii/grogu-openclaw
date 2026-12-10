@@ -4714,6 +4714,7 @@ export function createProtectedHttp(options: {
                     noteTiming: timing.note,
                     noteNativeSdkTiming: timing.nativeSdk,
                     noteNativeToolExposure: timing.nativeToolExposure,
+                    noteNativeSdkTurnOrder: timing.nativeSdkTurnOrder,
                     noteNativeSparkyRequestTools: timing.nativeSparkyRequestTools,
                     noteReplyRepeat: timing.noteReplyRepeat,
                     noteSparkyRequestOutcome: timing.noteSparkyRequestOutcome,

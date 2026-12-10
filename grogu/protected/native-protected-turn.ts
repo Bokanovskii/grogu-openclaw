@@ -1382,6 +1382,7 @@ export async function runNativeProtectedTurn(options: {
           dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
       },
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
+      onSdkTurnOrder: turn.noteNativeSdkTurnOrder,
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
       onSparkyRequestOutcome: turn.noteSparkyRequestOutcome,
       onToolEvidenceTruncated: turn.toolCalls?.truncate,

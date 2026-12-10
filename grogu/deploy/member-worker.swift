@@ -75,13 +75,20 @@ enum WorkerMemoryEnvelope {
   case elastic
 
   static let floor: UInt64 = 2 * 1024 * 1024 * 1024
-  static let ceiling: UInt64 = 10 * 1024 * 1024 * 1024
   static let hostReserve: UInt64 = 6 * 1024 * 1024 * 1024
+  static let wireMaximum: Int = 9_007_199_254_740_991
+
+  static func capacity(physicalMemory: UInt64) -> UInt64 {
+    guard physicalMemory >= hostReserve + floor else { return 0 }
+    let bootPage: UInt64 = 1024 * 1024
+    return min(physicalMemory - hostReserve, VZVirtualMachineConfiguration.maximumAllowedMemorySize)
+      / bootPage * bootPage
+  }
 
   var maximum: UInt64 {
     switch self {
     case .fixed: return Self.floor
-    case .elastic: return Self.ceiling
+    case .elastic: return Self.capacity(physicalMemory: ProcessInfo.processInfo.physicalMemory)
     }
   }
 
@@ -159,8 +166,8 @@ func makeConfiguration(
   try require(memberFilesRoot == nil || production, "Member files sharing requires production boot.")
   if case .elastic = memory {
     try require(production && nativeNetwork, "Elastic memory requires native replacement media.")
-    try require(ProcessInfo.processInfo.physicalMemory >= memory.maximum + WorkerMemoryEnvelope.hostReserve,
-      "The host has insufficient physical memory for the elastic worker ceiling and host reserve.")
+    try require(memory.maximum >= WorkerMemoryEnvelope.floor,
+      "The host cannot boot the worker and retain the host memory reserve.")
   }
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))

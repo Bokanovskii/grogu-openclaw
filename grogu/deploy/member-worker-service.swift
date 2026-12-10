@@ -1234,7 +1234,8 @@ final class FramedSocket {
 struct WorkerBalloon {
   private static let step: UInt64 = 512 * 1024 * 1024
   private static let tolerance: UInt64 = 128 * 1024 * 1024
-  private(set) var target = WorkerMemoryEnvelope.ceiling
+  private let capacity: UInt64
+  private(set) var target: UInt64
   private var baseline: UInt64?
   private(set) var awaiting = false
   private var shrinking = false
@@ -1242,15 +1243,18 @@ struct WorkerBalloon {
   private var pendingSince: UInt64 = 0
   private var shrinkProposal: UInt64?
   private var lastSampleAt: UInt64?
-  private var confirmedTarget = WorkerMemoryEnvelope.ceiling
   var awaitingShrink: Bool { awaiting && shrinking }
 
+  init(capacity: UInt64) {
+    self.capacity = capacity
+    self.target = capacity
+  }
+
   var memoryBudget: UInt64? {
-    baseline.map { total in
-      let reduction = WorkerMemoryEnvelope.ceiling - min(confirmedTarget, shrinkProposal ?? target)
-      let margin = reduction > 0 ? Self.tolerance : 0
-      return max(1, total - min(total, reduction + margin))
+    guard let requested = shrinkProposal ?? (awaitingShrink ? target : nil) else {
+      return nil
     }
+    return baseline.map { max(1, $0 - min($0, capacity - requested + Self.tolerance)) }
   }
 
   mutating func update(_ sample: GuestMemory?, hostPressured: Bool, now: UInt64) -> Bool {
@@ -1259,10 +1263,9 @@ struct WorkerBalloon {
       lastSampleAt = now
       if baseline == nil { baseline = sample.total }
       guard let baseline else { return false }
-      let expected = baseline - min(baseline, WorkerMemoryEnvelope.ceiling - target)
+      let expected = baseline - min(baseline, capacity - target)
       if sample.total + Self.tolerance >= expected && sample.total <= expected + Self.tolerance {
         awaiting = false
-        confirmedTarget = target
       }
     }
     let needsMemory = sample.map {
@@ -1279,23 +1282,24 @@ struct WorkerBalloon {
       } else {
         return false
       }
-    } else if awaiting && shrinking {
-      // Do not reverse an in-flight shrink before observing it. An old high
-      // sample could otherwise lift the guard before the lower target lands.
-      return false
+    } else if awaitingShrink {
+      guard unsettled, !hostPressured else { return false }
+      // Cancel a stuck shrink without reopening admission until the guest
+      // confirms the restored allocation.
+      target = capacity
     } else if !hostPressured && (stale || unsettled) {
       // Stop stepping when feedback is lost. The ceiling is the boot allocation.
-      target = WorkerMemoryEnvelope.ceiling
+      target = capacity
     } else if awaiting {
       return false
-    } else if needsMemory && !hostPressured && target < WorkerMemoryEnvelope.ceiling {
-      target += Self.step
+    } else if needsMemory && !hostPressured && target < capacity {
+      target += min(Self.step, capacity - target)
     } else if let sample, !needsMemory, target > WorkerMemoryEnvelope.floor,
       sample.available >= Self.step + max(512 * 1024 * 1024, sample.total / 4)
     {
       healthySamples += 1
       if healthySamples >= 3 {
-        shrinkProposal = target - Self.step
+        shrinkProposal = max(WorkerMemoryEnvelope.floor, target - Self.step)
         pendingSince = now
         healthySamples = 0
       }
@@ -1303,9 +1307,9 @@ struct WorkerBalloon {
       healthySamples = 0
     }
     guard previous != target else { return false }
+    shrinking = target < previous || awaitingShrink
     awaiting = true
     pendingSince = now
-    shrinking = target < previous
     healthySamples = 0
     return true
   }
@@ -1390,7 +1394,9 @@ final class WorkerService: VMOwner {
     self.peer = peer
     self.console = console
     self.recordedDiskBoot = recordedDiskBoot
-    if !configuration.memoryBalloonDevices.isEmpty { balloonPolicy = WorkerBalloon() }
+    if !configuration.memoryBalloonDevices.isEmpty {
+      balloonPolicy = WorkerBalloon(capacity: configuration.memorySize)
+    }
     super.init(configuration: configuration)
   }
 
@@ -1564,7 +1570,7 @@ final class WorkerService: VMOwner {
       if balloonUnsettled == 6 {
         if policy.awaitingShrink {
           memoryLog.error(
-            "Guest has not confirmed the shrink. The aggregate limit remains low. Check the balloon driver and recycle the worker if it does not recover.")
+            "Guest has not confirmed the shrink. Workspace admission remains paused. Check the balloon driver and recycle the worker if it does not recover.")
         } else {
           memoryLog.error("Guest has not confirmed the last memory target.")
         }

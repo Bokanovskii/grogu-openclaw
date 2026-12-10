@@ -675,8 +675,6 @@ def run(engine, evidence=None):
         client.write(child, "input.bin", binary)
         after = int(dict(line.split() for line in (group / "memory.stat").read_text().splitlines())["file"])
         require(after - before >= len(binary), "Staged page-cache bytes escaped the workspace leaf.")
-        require(int((group / "memory.current").read_text()) <= 512 * 1024**2,
-                "Idle staged workspace exceeded its memory budget.")
         evidence["stagingChargedBytes"] = after - before
         client.stage("resident-accounting")
         residency = {}
@@ -692,11 +690,9 @@ def run(engine, evidence=None):
             require(not (workspace.group / "cgroup.procs").read_text().strip(),
                     "Controller-enabled workspace parent contains a process.")
             current = int((workspace.group / "memory.current").read_text())
-            require(current <= 512 * 1024**2, "A resident workspace exceeded its memory budget.")
             residency[identity] = {"stagingPID": pid, "membership": membership,
                                   "memoryCurrent": current}
         aggregate = int((CGROUP / "memory.current").read_text())
-        require(aggregate <= 1024**3, "Both resident workspaces exceeded aggregate memory.")
         evidence["residentWorkspaces"] = residency
         evidence["aggregateMemoryCurrent"] = aggregate
         client.stage("byte-edit")
@@ -959,11 +955,13 @@ def run_mcp(engine, wrapper, evidence=None):
             limits = {name: (workspace.group / name).read_text().strip() for name in LEAF_LIMITS}
             require(limits == LEAF_LIMITS, "The actual MCP leaf violates the fixed policy.")
             peak_tasks = int((workspace.group / "pids.peak").read_text())
-            peak_memory = int((workspace.group / "memory.peak").read_text())
+            try:
+                peak_memory = int((workspace.group / "memory.peak").read_text())
+            except (OSError, ValueError):
+                peak_memory = None
             memory_events = dict(line.split() for line in
                                  (workspace.group / "memory.events").read_text().splitlines())
             require(1 < peak_tasks <= BROWSER_TASKS
-                    and 0 < peak_memory <= int(LEAF_LIMITS["memory.max"])
                     and memory_events.get("oom") == "0" and memory_events.get("oom_kill") == "0",
                     "The actual MCP processes escaped their quota or exhausted memory.")
             verify_aggregate()

@@ -435,7 +435,7 @@ def validate_boot_request(value):
     if op == "ready" and value.get("control") is False and value.get("sampleMemory") is True:
         fields = fields | {"sampleMemory"}
         if "memoryBudgetBytes" in value:
-            integer(value["memoryBudgetBytes"], 1, 10 * 1024**3)
+            integer(value["memoryBudgetBytes"], 1, 2**53 - 1)
             fields = fields | {"memoryBudgetBytes"}
     if set(value) != fields:
         raise Refused("invalid_fields")
@@ -491,7 +491,7 @@ def validate_boot_response(request, value):
             raise Refused("invalid_fields")
         if "budgetReady" in memory_fields and type(memory["budgetReady"]) is not bool:
             raise Refused("invalid_fields")
-        integer(memory["totalBytes"], 1, 10 * 1024**3)
+        integer(memory["totalBytes"], 1, 2**53 - 1)
         integer(memory["availableBytes"], 0, memory["totalBytes"])
         fields = fields | {"memory"}
     if (not isinstance(value, dict)

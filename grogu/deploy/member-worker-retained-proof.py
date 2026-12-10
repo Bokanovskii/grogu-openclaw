@@ -876,6 +876,25 @@ def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pi
         samples = read_native_measurements(console, instrumented=phase == "measure")
         if phase == "measure":
             result["resources"] = samples
+            result["memory"] = {}
+            for group in ("session", "aggregate"):
+                readings = [row[group] for row in samples]
+                result["memory"][group] = {
+                    "peakBytes": max(row["peakBytes"] for row in readings),
+                    "sampledAnonPeakBytes": max(row["memoryBytes"]["anon"] for row in readings),
+                    "sampledWorkingSetPeakBytes": max(
+                        sum(row["memoryBytes"][key] for key in ("anon", "kernel", "active_file"))
+                        for row in readings
+                    ),
+                    "memoryEventsMax": {
+                        key: max(row["memoryEvents"][key] for row in readings)
+                        for key in ("high", "max", "oom", "oom_kill")
+                    },
+                    "memoryPressureMaxUs": {
+                        key: max(row["memoryPressureUs"][key] for row in readings)
+                        for key in ("some", "full")
+                    },
+                }
         console.unlink()
         evidence[phase] = result
     print(json.dumps({"nativeMeasurement": evidence}))

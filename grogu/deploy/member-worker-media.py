@@ -163,7 +163,7 @@ def fetch_relay_sources(owner, revision, pins):
     return sources
 
 
-def require_owner_workspace_label(archive, image_digest):
+def verify_owner_service_oci(archive, image_digest):
     directory = Path(__file__).resolve().parent
     spec = importlib.util.spec_from_file_location(
         "member_worker_guest_inspector", directory / "member-worker-guest.py",
@@ -175,8 +175,7 @@ def require_owner_workspace_label(archive, image_digest):
         spec.loader.exec_module(guest)
     finally:
         sys.path.pop(0)
-    _, config = guest.inspect_service_oci(archive, image_digest)
-    guest.require_measured_workspace(config)
+    guest.inspect_service_oci(archive, image_digest)
 
 
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
@@ -274,7 +273,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         with tarfile.open(inputs) as archive:
             safe_entries(archive, media_limit)
         if owner_copilot:
-            require_owner_workspace_label(inputs, image_digest)
+            verify_owner_service_oci(inputs, image_digest)
         owner.prepare(stage, production=True)
     directory = stage / "control-media"
     directory.mkdir(mode=0o700)

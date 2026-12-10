@@ -36,8 +36,6 @@ SERVICE_FREE_BYTES = 256 * 1024**2
 NATIVE_JOB_NETWORK = "grogu-native-jobs"
 SERVICE_TMPFILES = "/etc/grogu-member-worker-tmpfiles.conf"
 RUNTIME_IMAGE_NAME = "docker.io/library/grogu-runtime"
-QUALIFICATION_IMAGE_NAME = "docker.io/library/grogu-qualification-source"
-WORKSPACE_PEAK_LABEL = "ai.grogu.native-workspace-peak-bytes"
 END = 0
 DAEMONS = []
 EVIDENCE = {}
@@ -701,86 +699,9 @@ def inspect_service_oci(archive_path, expected):
         return inspect_oci_content(document, lambda path: entries[path].size, blobs, expected)
 
 
-def require_measured_workspace(config):
-    labels = config.get("config", {}).get("Labels") or {}
-    measured = labels.get(WORKSPACE_PEAK_LABEL)
-    require(isinstance(measured, str) and re.fullmatch(r"\d{1,10}", measured)
-            and 64 * 1024**2 <= int(measured) <= 1024**3,
-            "Owner service OCI requires a measured native workspace peak label.")
-    return int(measured)
-
-
 def import_oci(archive, name):
     execute(ctr("images", "import", "--local", "--digests", "--no-unpack",
                 "--base-name", name, str(archive)), seconds=120)
-
-
-def runtime_payload(config, workspace_peak):
-    runtime = config["config"]
-    labels = runtime["Labels"]
-    require(isinstance(labels, dict) and labels.get(WORKSPACE_PEAK_LABEL, "") == workspace_peak,
-            "Runtime build has an unqualified native workspace peak label.")
-    # BuildKit writes new image history and creation metadata for the LABEL step.
-    return {**{key: value for key, value in config.items() if key not in ("created", "history")},
-            "config": {**runtime, "Labels": {key: value for key, value in labels.items()
-                                            if key != WORKSPACE_PEAK_LABEL}}}
-
-
-def prepare_qualification(context, inputs_sha):
-    plan = json.loads((context / "qualification.json").read_bytes())
-    require(OPERATION == "runtime" and isinstance(plan, dict) and set(plan) == {
-        "sourceImageDigest", "sourceArchiveSHA256", "measurementSHA256", "measuredSealSHA256",
-    } and plan["sourceArchiveSHA256"] == inputs_sha
-            and isinstance(plan["sourceImageDigest"], str)
-            and re.fullmatch(r"sha256:[0-9a-f]{64}", plan["sourceImageDigest"]),
-            "Native workspace qualification does not match its source archive.")
-    measurement = context / "native-measurement.json"
-    require(sha(measurement) == plan["measurementSHA256"],
-            "Native workspace qualification does not match its measurement receipt.")
-    receipt = json.loads(measurement.read_bytes())["nativeMeasurement"]
-    measured = receipt["measure"]
-    require(measured["manifestSha256"] == plan["measuredSealSHA256"]
-            and receipt["image"] == {"digest": plan["sourceImageDigest"], "archiveSHA256": inputs_sha}
-            and receipt["baseline"]["shutdownExitCode"] == measured["shutdownExitCode"] == 143
-            and measured["overload"]["completed"] == 2,
-            "Native workspace qualification requires the exact completed measurement pair.")
-    resources = measured["resources"]
-    require(sum(row["phase"] == "turn-complete" for row in resources) == 17
-            and all(row[group]["memoryEvents"]["oom"] == row[group]["memoryEvents"]["oom_kill"] == 0
-                    for row in resources for group in ("session", "aggregate")),
-            "Native workspace qualification requires complete measurements without an OOM.")
-    peak = max(row["session"]["peakBytes"] for row in resources)
-    # Match MemoryAdmission's reservation range. The kernel can briefly exceed the leaf limit.
-    require(type(peak) is int and 64 * 1024**2 <= peak <= 1024**3,
-            "Native workspace qualification peak is outside the reservation bounds.")
-    summary = {}
-    for group in ("session", "aggregate"):
-        samples = [row[group] for row in resources]
-        summary[group] = {
-            "sampledAnonPeakBytes": max(sample["memoryBytes"]["anon"] for sample in samples),
-            "sampledWorkingSetPeakBytes": max(
-                sum(sample["memoryBytes"][key] for key in ("anon", "kernel", "active_file"))
-                for sample in samples
-            ),
-            "memoryEventsMax": {
-                key: max(sample["memoryEvents"][key] for sample in samples)
-                for key in ("high", "max", "oom", "oom_kill")
-            },
-            "memoryPressureMaxUs": {
-                key: max(sample["memoryPressureUs"][key] for sample in samples)
-                for key in ("some", "full")
-            },
-        }
-    image = plan["sourceImageDigest"]
-    _, config = inspect_service_oci(MEDIA / "inputs.tar", image)
-    payload = runtime_payload(config, "")
-    import_oci(MEDIA / "inputs.tar", QUALIFICATION_IMAGE_NAME)
-    ref = QUALIFICATION_IMAGE_NAME + "@" + image
-    execute(ctr("images", "tag", ref, QUALIFICATION_IMAGE_NAME + ":latest"))
-    (context / "Dockerfile").write_text(
-        f'FROM {ref} AS runtime\nLABEL {WORKSPACE_PEAK_LABEL}="{peak}"\n')
-    EVIDENCE["nativeWorkspaceQualification"] = {**plan, "peakBytes": peak, "memory": summary}
-    return str(peak), payload
 
 
 def prepare_runtime_base(context, recipe_files):
@@ -835,11 +756,7 @@ def build():
     EVIDENCE["recipeArchiveSHA256"] = sha(MEDIA / "recipe.tar")
     inputs_sha = sha(MEDIA / "inputs.tar")
     EVIDENCE["inputArchiveSHA256"] = inputs_sha
-    workspace_peak, source_payload = "", None
-    if recipe_files == {"qualification.json", "native-measurement.json"}:
-        workspace_peak, source_payload = prepare_qualification(context, inputs_sha)
-    else:
-        prepare_runtime_base(context, recipe_files)
+    prepare_runtime_base(context, recipe_files)
     target = "apt-plan" if OPERATION == "apt-plan" else "runtime"
     output = ROOT / ("plan" if target == "apt-plan" else "runtime.oci.tar")
     exporter = f"type=local,dest={output}" if target == "apt-plan" else f"type=oci,dest={output}"
@@ -860,10 +777,7 @@ def build():
     require(output.stat().st_size <= ARTIFACT_LIMIT, "Runtime export exceeds 2 GiB.")
     layout = ROOT / "runtime-layout"
     extract(output, layout)
-    image_digest, config = inspect_oci(layout)
-    payload = runtime_payload(config, workspace_peak)
-    require(source_payload is None or payload == source_payload,
-            "Runtime qualification changed the measured runtime payload.")
+    image_digest, _ = inspect_oci(layout)
     shutil.rmtree(layout)
     EVIDENCE["imageDigest"] = image_digest
     EVIDENCE["artifactSHA256"] = sha(output)
@@ -955,6 +869,10 @@ def job(image, command, browser=False):
             require(not sampler.is_alive() and not sample_errors,
                     f"Operator task sampling failed: {sample_errors}")
             require(sample_peak[0] > 0, "The operator trial collected no live task sample.")
+        try:
+            memory_peak = (group / "memory.peak").read_text().strip()
+        except OSError:
+            memory_peak = "unavailable"
         return {"exit": state["ExitCode"], "oom": state["OOMKilled"], "reason": reason,
                 "output": output.decode(errors="replace"),
                 "operatorCapacityTrial": capacity_trial, "taskLimit": task_limit,
@@ -962,9 +880,10 @@ def job(image, command, browser=False):
                 "sampledTaskPeak": sample_peak[0] if capacity_trial else None,
                 "taskSampleIntervalMilliseconds": 50 if capacity_trial else None,
                 "seconds": round(time.monotonic() - started, 3),
-                "cgroup": {key: (group / key).read_text().strip() for key in
-                           ("cpu.max", "cpu.stat", "memory.max", "memory.swap.max", "memory.peak",
-                            "memory.events", "pids.max", "pids.events", "io.stat")}}
+                "cgroup": {"memory.peak": memory_peak, **{
+                    key: (group / key).read_text().strip() for key in
+                    ("cpu.max", "cpu.stat", "memory.max", "memory.high", "memory.swap.max",
+                     "memory.events", "pids.max", "pids.events", "io.stat")}}}
     finally:
         sample_stop.set()
         if sampler:
@@ -1029,6 +948,8 @@ def prove_jobs(image, sandbox_only=False):
         "print(json.dumps({'uid':os.getuid(),'status':p.read_text(),"
         "'vsock':vsock,'engineSockets':engines,'chrootErrno':chroot_errno,"
         "'cgroup':pathlib.Path('/proc/self/cgroup').read_text(),"
+        "'memoryLimits':{n:pathlib.Path('/sys/fs/cgroup',n).read_text().strip()"
+        " for n in ('memory.max','memory.high')},"
         "'namespaces':{n:os.readlink('/proc/self/ns/'+n) for n in ('pid','net','ipc','mnt')},"
         "'rootOptions':next(l.split()[5] for l in pathlib.Path('/proc/self/mountinfo').read_text().splitlines() if l.split()[4]=='/'),"
         "'net':os.listdir('/sys/class/net')}))"]
@@ -1045,6 +966,9 @@ def prove_jobs(image, sandbox_only=False):
         require(boundary["vsock"] == {"created": False, "errno": 1} and boundary["chrootErrno"] == 1
                 and all(error in (2, 13) for error in boundary["engineSockets"].values()),
                 "A job could create host AF_VSOCK transport or reach a trusted engine socket.")
+        require(all(boundary["memoryLimits"][key] == result["cgroup"][key] == "max"
+                    for key in ("memory.max", "memory.high")),
+                "The workspace or container unexpectedly imposed a memory limit.")
 
     results["boundary"] = job(image, boundary_command)
     check_boundary(results["boundary"])
@@ -1067,9 +991,6 @@ def prove_jobs(image, sandbox_only=False):
     if sandbox_only:
         prove_browser()
         return
-    results["oom"] = job(image, ["python3", "-c", "x=bytearray(700*1024*1024)"])
-    require(results["oom"]["oom"] and "oom_kill 1" in results["oom"]["cgroup"]["memory.events"],
-            "Memory OOM enforcement was not observed.")
     results["fork"] = job(image, ["python3", "-c",
         "import os,pathlib,signal; children=[]\ntry:\n"
         " while True:\n  pid=os.fork()\n"
@@ -1355,12 +1276,12 @@ class GuestBoot:
                                             "stalled": memory_stalled(),
                                             "admissionPressure": policy is not None
                                             and policy.growth_requested()}
+                        try:
+                            ready = self.relay.prepare_memory_budget(request.get("memoryBudgetBytes"), total, available)
+                        except (OSError, ValueError):
+                            print("Guest memory shrink could not be verified.", file=sys.stderr)
+                            ready = False
                         if "memoryBudgetBytes" in request:
-                            try:
-                                ready = self.relay.prepare_memory_budget(request["memoryBudgetBytes"], total)
-                            except (OSError, ValueError):
-                                print("Guest aggregate memory budget was not verified.", file=sys.stderr)
-                                ready = False
                             result["memory"]["budgetReady"] = ready
                     except (OSError, ValueError):
                         pass  # The host observes a missing sample without losing boot or disk custody.

@@ -51,11 +51,8 @@ current turn's admitted proposal tools directly available to the model after
 loading, without adding tools to the shared first-request catalog or granting
 network access.
 
-An unmeasured build clears the inherited `ai.grogu.native-workspace-peak-bytes`
-label. The build refuses to export a runtime with a nonempty peak label.
-The guest caps unmeasured admission at two workspaces and does not offer warm
-admission. Measure the rebuilt image on a disposable worker before qualifying
-it for warm admission. A receipt for an older image cannot qualify a rebuild.
+The worker decides when to open another workspace from current guest memory
+pressure and available memory. The image does not need a measured peak label.
 
 On the networked native route, the SDK owns `web_fetch` and `web_search`.
 `web_search` comes from the SDK's built-in GitHub MCP server
@@ -348,10 +345,10 @@ host IPC. If AppArmor/user namespaces/seccomp prevent the browser sandbox,
 retain the exact refusal and review the minimal guest/profile dependency with
 that owner. Never disable security globally.
 
-Content success is not resource or feature readiness. Still measure script
-and actual MCP/Chromium workloads under **1 CPU / 512 MiB / 64 PIDs / 60 seconds /
+Content success is not resource or feature readiness. Test script
+and actual MCP/Chromium workloads under **1 CPU / 64 PIDs / 60 seconds /
 256 MiB scratch / 64 KiB output**, with private `/dev/shm` charged to memory.
-Aggregate jobs remain **1 CPU / 1 GiB, two jobs, one browser**. Prove cancellation,
+Aggregate jobs retain the CPU and browser concurrency limits. Prove cancellation,
 descendant cleanup and guest block I/O limits through the supervisor.
 Do not increase budgets to obtain a passing smoke.
 

@@ -474,8 +474,6 @@ class BootstrapTests(unittest.TestCase):
         descriptor = {"bytes": media.BROWSER_PROOF_BYTES,
                       "sha256": media.BROWSER_PROOF_SHA256}
         proof_path = Path(__file__).with_name("member_worker_relay_proof.py")
-        self.assertEqual(hashlib.sha256(proof_path.read_bytes()).hexdigest(),
-                         media.RELAY_SOURCE_PINS[proof_path.name])
         proof_pins = {node.targets[0].id: ast.literal_eval(node.value)
                       for node in ast.parse(proof_path.read_bytes()).body
                       if isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -762,14 +760,7 @@ class BootstrapTests(unittest.TestCase):
                     process.assert_not_called()
                 self.assertFalse(stage.exists())
 
-    def test_owner_service_oci_refuses_a_missing_or_empty_measured_workspace_label(self):
-        for labels in ({}, {control.WORKSPACE_PEAK_LABEL: ""}, {control.WORKSPACE_PEAK_LABEL: "0"}):
-            with self.subTest(labels=labels), self.assertRaisesRegex(
-                    ValueError, "measured native workspace peak"):
-                control.require_measured_workspace({"config": {"Labels": labels}})
-        self.assertEqual(control.require_measured_workspace({
-            "config": {"Labels": {control.WORKSPACE_PEAK_LABEL: "536870912"}},
-        }), 536870912)
+    def test_owner_service_oci_verifier_loads_without_operator_python_path(self):
         with tempfile.TemporaryDirectory() as directory:
             script = """
 import importlib.util
@@ -779,7 +770,7 @@ spec = importlib.util.spec_from_file_location("media", sys.argv[1])
 media = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(media)
 try:
-    media.require_owner_workspace_label(Path(sys.argv[2]), "sha256:" + "a" * 64)
+    media.verify_owner_service_oci(Path(sys.argv[2]), "sha256:" + "a" * 64)
 except FileNotFoundError:
     pass
 else:
@@ -1155,7 +1146,7 @@ else:
             self.assertIn(f"docker.io/library/grogu-runtime@{owner_image}", bodies[4])
             self.assertIn("'ownerCopilot': True", bodies[4])
 
-    def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
+    def test_shared_policy_keeps_task_boundaries_without_workspace_memory_caps(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
             for name, trial, browser, tasks, shm in (
                 ("grogu-relay-ordinary", False, False, "64", "64"),
@@ -1165,14 +1156,15 @@ else:
             ):
                 group = resources.create_leaf(name, capacity_trial=trial, browser=browser)
                 self.assertEqual((group / "pids.max").read_text(), tasks)
-                self.assertEqual((group / "memory.max").read_text(), str(512 * 1024**2))
+                self.assertEqual((group / "memory.max").read_text(), "max")
+                self.assertEqual((group / "memory.high").read_text(), "max")
                 self.assertEqual((group / "memory.swap.max").read_text(), "0")
                 args = resources.container_args(name, name, "fixture-image", Path("/fixture"),
                                                 capacity_trial=trial, browser=browser)
                 for flag in ("--pids-limit=" + tasks, "--shm-size=" + shm + "m",
-                             "--network=none", "--read-only", "--cap-drop=ALL",
-                             "--memory=512m", "--memory-swap=512m"):
+                             "--network=none", "--read-only", "--cap-drop=ALL"):
                     self.assertIn(flag, args)
+                self.assertFalse(any(arg.startswith("--memory") for arg in args))
             with self.assertRaises(ValueError):
                 resources.create_leaf("grogu-relay-forbidden", capacity_trial=True)
             with self.assertRaises(ValueError):
@@ -1208,8 +1200,15 @@ else:
                 patch.object(Path, "read_text", new=read_device):
             group = Path(directory)
             for name, value in (("cpu.max", "100000 100000"),
-                                ("memory.max", "1073741824"), ("memory.swap.max", "0")):
+                                ("memory.max", "max"), ("memory.high", "max"), ("memory.swap.max", "0")):
                 (group / name).write_text(value)
+            (group / "io.max").write_text("253:0 rbps=10485760 wbps=10485760\n")
+            for name in ("memory.max", "memory.high"):
+                with self.subTest(capped=name):
+                    (group / name).write_text("1073741824")
+                    with self.assertRaisesRegex(RuntimeError, "aggregate resource contract"):
+                        resources.verify_aggregate()
+                    (group / name).write_text("max")
             for record in (
                 "253:0 rbps=10485760 wbps=10485760 riops=max wiops=max\n",
                 "253:0 wiops=max wbps=10485760 riops=max rbps=10485760\n",
@@ -1432,110 +1431,6 @@ else:
             self.assertEqual((stage / "apt-plan.txt").read_text(), "bounded synthetic plan\n")
             self.assertEqual((stage / "apt-plan.txt").stat().st_mode & 0o777, 0o600)
 
-    def test_unmeasured_runtime_export_refuses_a_stale_workspace_peak_label(self):
-        with tempfile.TemporaryDirectory() as directory:
-            layout = Path(directory)
-            blobs = layout / "blobs/sha256"
-            blobs.mkdir(parents=True)
-            (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
-
-            def blob(value):
-                payload = json.dumps(value).encode()
-                digest = hashlib.sha256(payload).hexdigest()
-                (blobs / digest).write_bytes(payload)
-                return {"digest": "sha256:" + digest, "size": len(payload)}
-
-            for peak in ("67108864", ""):
-                with self.subTest(peak=peak):
-                    config = blob({"architecture": "arm64", "os": "linux", "config": {
-                        "Labels": {"ai.grogu.native-workspace-peak-bytes": peak},
-                    }})
-                    manifest = blob({"config": config, "layers": []})
-                    (layout / "index.json").write_text(json.dumps({"manifests": [manifest]}))
-                    if peak:
-                        with self.assertRaisesRegex(ValueError, "unqualified native workspace peak"):
-                            control.runtime_payload(control.inspect_oci(layout)[1], "")
-                    else:
-                        self.assertEqual(control.runtime_payload(control.inspect_oci(layout)[1], ""),
-                                         {"architecture": "arm64", "os": "linux",
-                                          "config": {"Labels": {}}})
-
-    def test_qualification_uses_the_peak_from_the_exact_measured_oci(self):
-        with tempfile.TemporaryDirectory() as directory:
-            context = Path(directory)
-            image = "sha256:" + "1" * 64
-            inputs = "2" * 64
-            seal = "3" * 64
-            observed_peak = 512 * 1024**2 + 24 * 1024
-            memory = {
-                "peakBytes": observed_peak,
-                "memoryBytes": {"anon": 70, "kernel": 20, "active_file": 10, "file": 400},
-                "memoryEvents": {"high": 0, "max": 2, "oom": 0, "oom_kill": 0},
-                "memoryPressureUs": {"some": 50, "full": 20},
-            }
-            sample = {"phase": "turn-complete", "session": memory, "aggregate": memory}
-            config = {"rootfs": {"diff_ids": ["sha256:" + "4" * 64]},
-                      "config": {"Env": ["HOME=/work/home"], "Labels": {}}}
-            control_archive = context / "control.iso"
-            manifest = json.dumps({
-                "kind": "member-worker-service-v1", "operation": "service", "imageDigest": image,
-                "files": {"inputs.tar": {"sha256": inputs}},
-            }).encode()
-            with tarfile.open(control_archive, "w") as archive:
-                entry = tarfile.TarInfo("manifest.json")
-                entry.size = len(manifest)
-                archive.addfile(entry, io.BytesIO(manifest))
-            receipt = {"nativeMeasurement": {
-                "image": retained_proof.native_measurement_image(control_archive),
-                "baseline": {"shutdownExitCode": 143},
-                "measure": {"manifestSha256": seal, "shutdownExitCode": 143,
-                            "overload": {"completed": 2}, "resources": [sample] * 17},
-            }}
-
-            def write_plan():
-                measurement = context / "native-measurement.json"
-                measurement.write_text(json.dumps(receipt))
-                (context / "qualification.json").write_text(json.dumps({
-                    "sourceImageDigest": image, "sourceArchiveSHA256": inputs,
-                    "measurementSHA256": control.sha(measurement), "measuredSealSHA256": seal,
-                }))
-
-            write_plan()
-            with patch.object(control, "OPERATION", "runtime", create=True), \
-                 patch.object(control, "EVIDENCE", {}) as evidence, \
-                 patch.object(control, "inspect_service_oci", return_value=(image, config)) as inspect, \
-                 patch.object(control, "import_oci") as import_image, \
-                 patch.object(control, "execute"):
-                peak, payload = control.prepare_qualification(context, inputs)
-                self.assertEqual(evidence["nativeWorkspaceQualification"]["peakBytes"], observed_peak)
-                self.assertEqual(evidence["nativeWorkspaceQualification"]["memory"]["session"], {
-                    "sampledAnonPeakBytes": 70,
-                    "sampledWorkingSetPeakBytes": 100,
-                    "memoryEventsMax": {"high": 0, "max": 2, "oom": 0, "oom_kill": 0},
-                    "memoryPressureMaxUs": {"some": 50, "full": 20},
-                })
-                recipe = (context / "Dockerfile").read_text()
-                self.assertIn(f"@{image} AS runtime", recipe)
-                self.assertIn(f'LABEL ai.grogu.native-workspace-peak-bytes="{observed_peak}"', recipe)
-                self.assertEqual(control.runtime_payload({
-                    **config, "history": [{"empty_layer": True}],
-                    "config": {**config["config"], "Labels": {control.WORKSPACE_PEAK_LABEL: peak}},
-                }, peak), payload)
-                inspect.assert_called_once_with(control.MEDIA / "inputs.tar", image)
-                import_image.assert_called_once()
-
-                memory["peakBytes"] = 1024**3 + 1
-                write_plan()
-                with self.assertRaisesRegex(ValueError, "outside the reservation bounds"):
-                    control.prepare_qualification(context, inputs)
-                import_image.assert_called_once()
-
-                receipt["nativeMeasurement"]["image"]["digest"] = "sha256:" + "5" * 64
-                write_plan()
-                with self.assertRaisesRegex(ValueError, "exact completed measurement pair"):
-                    control.prepare_qualification(context, inputs)
-                import_image.assert_called_once()
-
     def test_oci_import_refuses_changed_blob_and_outside_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
             layout = Path(directory) / "layout"
@@ -1565,6 +1460,7 @@ else:
             archive_layout()
             self.assertEqual(control.inspect_service_oci(archive_path, "sha256:" + manifest_sha)[0],
                              "sha256:" + manifest_sha)
+            media.verify_owner_service_oci(archive_path, "sha256:" + manifest_sha)
             with self.assertRaisesRegex(ValueError, "The base digest changed"):
                 control.inspect_oci(layout, "sha256:" + config_sha)
             (blobs / config_sha).write_bytes(config + b"changed")

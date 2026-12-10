@@ -104,26 +104,22 @@ The service must use only these resources:
 | Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                    |
 | Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB, backed by host space |
 | Host control directory | Private `state/control`, without host mounts or a guest-selected host operation              |
-| VM hardware            | Two CPUs, 10 GiB memory ceiling, one native NAT device, zero shared directories              |
+| VM hardware            | Two CPUs, elastic memory, one native NAT device, zero shared directories                     |
 | Shutdown               | SIGTERM and SIGINT request a guest power-off before any forced VM stop                       |
 
 The native worker reclaims toward 2 GiB when the guest has spare memory.
-It restores memory when guest pressure or qualified admission needs it and
+It restores memory when guest pressure or workspace admission needs it and
 the host has room. A balloon target is a request, not a measurement: the
 worker waits for authenticated Linux memory counters before taking another step.
-Before shrinking, the host asks the guest to lower its aggregate hard limit,
-leaving room for the guest itself. An active workspace, an unverified limit,
-or a missing acknowledgement can defer the shrink. After growing, the guest
-only adds capacity confirmed by its memory counters.
+Before shrinking, the host checks that no workspaces are active and that the
+guest can fit in the smaller allocation. The guest pauses new workspace
+admissions until the host confirms or cancels the change.
 When Linux includes balloon pages in `MemTotal`, the guest subtracts the pages
 the balloon driver has taken and not yet returned.
-The host needs at least 16 GiB of physical memory for this ceiling and reserve.
+The VM can use physical memory minus the 6 GiB reserved for host services,
+up to the Apple Virtualization limit. The 6 GiB reserve applies to the whole host.
 Deploy the matching worker, seed, and control together.
-Qualified native SDK workspaces use the aggregate hard memory ceiling rather
-than a fixed 512 MiB memory limit per workspace and container. Other jobs keep
-their fixed memory limits. During contention the guest can apply a soft limit
-to the heaviest eligible workspace and clears it after pressure recovers, even
-if no new workspace opens.
+Workspaces and containers do not have fixed memory limits.
 
 When systemd runs `ExecStopPost`, the guest reports the exit code or signal and
 the last sampled stage as `GROGU_WORKER_EXIT`. This includes clean stops. The
@@ -606,14 +602,13 @@ initial time synchronization. The proof fails if the guest does not become
 ready before the deadline. The installed worker does not use this wait.
 The baseline must not emit measurement samples. The measured run adds numeric
 cgroup counters without changing the worker protocol or resource limits.
-The qualification receipt records the sampled peaks for anonymous memory and
-the working set. The working set adds anonymous memory, kernel memory, and
-active file cache. It also records the highest memory event counts and
-cumulative pressure stall times in microseconds. These samples do not
-measure a continuous working-set peak.
+This optional diagnostic records anonymous memory, kernel memory, active
+file cache, memory events, and pressure stall times. The working set adds the
+first three measurements. Samples can miss peaks between measurements.
+The release does not require this diagnostic.
 Require exit code `143` on both boot receipts before returning the retained disk.
 If shutdown is uncertain, keep the disk fenced. A confirmed stop after a
-failed proof still fails qualification. A confirmed stop needs no restore.
+failed proof still fails the diagnostic. A confirmed stop needs no restore.
 
 The measured boot starts after the baseline on the same writable disk. It can
 inherit caches and other guest writes. Treat the receipt as two sequential
@@ -661,7 +656,7 @@ VM shutdown or a new boot.
 The driver retires only its own broker scope and uses the existing reviewed
 broker/private-wire client and live authority. It owns no parallel transport,
 VM, clock initializer, resource policy, or member-enablement decision.
-Member limits remain 60 seconds, 64 tasks, and 512 MiB. The initial disabled
+Member limits remain 60 seconds and 64 tasks. The initial disabled
 worker cold start and all administrator lifecycle transitions remain separate
 operations outside the driver.
 

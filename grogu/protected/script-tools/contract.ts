@@ -103,7 +103,7 @@ export const interactiveScriptToolDefinitions = [
     name: SCRIPT_TOOL_NAMES[4],
     description:
       "Queue a staged Bash, Python, or Node script in the private Linux worker. " +
-      "No host execution or service credentials. Limits: 60 seconds, 512 MiB, 64 tasks, 256 MiB scratch, 64 KiB combined output. Read the latest output before another execution. Check status for settlement.",
+      "No host execution or service credentials. Limits: 60 seconds, 64 tasks, 256 MiB scratch, 64 KiB combined output. Read the latest output before another execution. Check status for settlement.",
     parameters: ScriptExecuteSchema,
   },
   {

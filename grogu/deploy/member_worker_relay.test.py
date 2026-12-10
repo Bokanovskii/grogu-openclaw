@@ -337,235 +337,43 @@ class FramingTest(unittest.TestCase):
             counters[features] = "0" * 64 + "\n"
             self.assertEqual(engine.guest_memory(), (4096 * mib, 1024 * mib))
 
-    def test_balloon_budget_refuses_active_shrink_and_credits_only_measured_growth(self):
-        resources = sys.modules["member_worker_relay_engine"]
-        gib = 1024**3
-        with (tempfile.TemporaryDirectory() as temp,
-              patch.object(resources, "CGROUP", Path(temp)),
-              patch.object(resources, "guest_memory", return_value=(4 * gib, 3 * gib)),
-              patch.object(resources, "memory_stalled", return_value=False)):
-            (Path(temp) / "memory.high").write_text("max")
-            (Path(temp) / "memory.current").write_text("0")
-            controller = Path(temp) / "memory.max"
-            policy = resources.MemoryAdmission(gib // 2, 0)
-            relay = relay_module.Relay(SimpleNamespace(available=True), memory_admission=policy)
-            initial = controller.read_text()
-            relay.opening.add(WORKSPACE_ID)
-            self.assertFalse(relay.prepare_memory_budget(3 * gib, 4 * gib))
-            self.assertEqual(controller.read_text(), initial)
-            relay.opening.clear()
-            self.assertTrue(relay.prepare_memory_budget(3 * gib, 4 * gib))
-            shrunk = str(3 * gib - policy.reserve_bytes)
-            self.assertEqual(controller.read_text(), shrunk)
-            self.assertTrue(relay.prepare_memory_budget(4 * gib, 3 * gib))
-            self.assertEqual(controller.read_text(), shrunk)
-            self.assertTrue(relay.prepare_memory_budget(4 * gib, 4 * gib))
-            self.assertEqual(controller.read_text(), initial)
-
-    def test_dynamic_admission_reserves_growth_and_recovers_only_above_high_water(self):
-        resources = sys.modules["member_worker_relay_engine"]
-        mib = 1024**2
-        total = 4 * 1024 * mib
-        engine = SimpleNamespace(available=True, native_network="fixture")
-        available = 3900 * mib
-        stalled = False
-        io_failed = False
-
-        def read_guest_memory():
-            if io_failed:
-                raise OSError("synthetic memory counter read failure")
-            return total, available
-
-        def workspace(identity, member):
-            return SimpleNamespace(identity=identity, member_key=member, group=Path(identity),
-                                   retiring_group=False, closing=False, job=None, last_used=10)
-
-        groups_removed = set()
-        usage = {}
-
-        def read_cgroup_memory(group):
-            if group in groups_removed:
-                raise FileNotFoundError(group)
-            return usage.get(group, 0)
-
-        def open_workspace(index, **options):
-            identity = f"00000000-0000-4000-8000-{index:012x}"
-            return relay.dispatch(request("workspace.open", workspaceId=identity,
-                                          memberKey=REQUEST_ID, **options))
-
-        with (tempfile.TemporaryDirectory() as temp,
-              patch.object(resources, "CGROUP", Path(temp)),
-              patch.object(resources, "guest_memory", side_effect=read_guest_memory),
-              patch.object(resources, "memory_stalled", side_effect=lambda: stalled),
-              patch.object(resources, "cgroup_memory", side_effect=read_cgroup_memory),
-              patch.object(resources.shutil, "disk_usage", return_value=SimpleNamespace(free=total)),
-              patch.object(relay_module, "Workspace", side_effect=workspace)):
-            high = Path(temp) / "memory.high"
-            high.write_text("max")
-            policy = resources.MemoryAdmission(512 * mib, 256 * mib)
-            relay = relay_module.Relay(engine, memory_admission=policy)
-            for index in range(1, 6):
-                self.assertTrue(open_workspace(index)["opened"])
-            self.assertTrue(open_workspace(6)["opened"])
-            self.assertEqual(open_workspace(7)["error"], "capacity")
-            self.assertTrue(policy.growth_requested())
-            completed = next(iter(relay.workspaces.values()))
-            groups_removed.add(completed.group)
-            self.assertEqual(open_workspace(7)["error"], "not-ready")
-            completed.retiring_group = True
-            self.assertTrue(open_workspace(7)["opened"])
-            relay.workspaces.clear()
-            available = 700 * mib
-            self.assertEqual(open_workspace(8)["error"], "capacity")
-            self.assertTrue(policy.growth_requested())
-            relay.expire(10)
-            self.assertEqual(high.read_text(), "max")
-            peer_high = []
-            for identity, member, used in (
-                (WORKSPACE_ID, REQUEST_ID, 1400), (TRANSFER_ID, TRANSFER_ID, 350),
-                (REQUEST_ID, WORKSPACE_ID, 450),
-            ):
-                group = Path(temp) / identity
-                group.mkdir()
-                (group / "memory.max").write_text(str(512 * mib))
-                policy.admit_elastic(group)
-                self.assertEqual((group / "memory.max").read_text(), "max")
-                soft = group / "memory.high"
-                soft.write_text("max")
-                peer_high.append(soft)
-                usage[group] = used * mib
-                relay.workspaces[identity] = SimpleNamespace(
-                    identity=identity, member_key=member, group=group, retiring_group=False,
-                    closing=False, last_used=10,
-                    job=SimpleNamespace(elastic_memory=True, sdk_parked=False, settled=False,
-                                        cancel=threading.Event()),
-                )
-            runaway_high, *peer_high = peer_high
-            stalled = True
-            self.assertEqual(open_workspace(8)["error"], "capacity")
-            runaway_high.unlink()
-            with self.assertLogs(resources.__name__, level="WARNING"):
-                relay.expire(11)
-                policy.high_write.join(timeout=1)
-            for unaffected in [high, *peer_high]:
-                self.assertEqual(unaffected.read_text(), "max")
-            runaway_high.write_text("max")
-            relay.expire(12)
-            policy.high_write.join(timeout=1)
-            throttle = runaway_high.read_text()
-            self.assertTrue(0 < int(throttle) < usage[runaway_high.parent])
-            for unaffected in [high, *peer_high]:
-                self.assertEqual(unaffected.read_text(), "max")
-            stalled = False
-            available = total * 12 // 100
-            self.assertEqual(open_workspace(8)["error"], "capacity")
-            relay.expire(13)
-            self.assertEqual(runaway_high.read_text(), throttle)
-            available = 3900 * mib
-            io_failed = True
-            self.assertEqual(open_workspace(8)["error"], "not-ready")
-            relay.expire(14)
-            self.assertEqual(runaway_high.read_text(), throttle)
-            self.assertTrue(engine.available)
-            io_failed = False
-            stalled = True
-            relay.expire(15)
-            self.assertEqual(runaway_high.read_text(), throttle)
-            relay.expire(18)
-            policy.high_write.join(timeout=1)
-            self.assertEqual(runaway_high.read_text(), "max")
-            relay.expire(19)
-            self.assertEqual(runaway_high.read_text(), "max")
-            self.assertEqual((Path(temp) / "memory.max").read_text(), str(policy.limit))
-            stalled = False
-            self.assertTrue(open_workspace(8)["opened"])
-            # One existing charge and one new charge fit, but a third would not.
-            peer_growth = sum(512 * mib - usage[path.parent] for path in peer_high)
-            available = 1450 * mib + peer_growth
-            self.assertTrue(open_workspace(9, priority="warm")["opened"])
-            usage[peer_high[0].parent] = 1300 * mib
-            available = 300 * mib
-            stalled = True
-            policy.refresh_high(20, relay.workspaces.values())
-            policy.high_write.join(timeout=1)
-            self.assertNotEqual(runaway_high.read_text(), "max")
-            relay.workspaces[WORKSPACE_ID].job.sdk_parked = True
-            # Under sustained pressure, release the parked victim before targeting another member.
-            policy.refresh_high(21, relay.workspaces.values())
-            policy.high_write.join(timeout=1)
-            self.assertEqual(runaway_high.read_text(), "max")
-            policy.refresh_high(22, relay.workspaces.values())
-            policy.high_write.join(timeout=1)
-            self.assertLess(int(peer_high[0].read_text()), usage[peer_high[0].parent])
-            self.assertEqual(peer_high[1].read_text(), "max")
-            relay.workspaces[WORKSPACE_ID].job.sdk_parked = False
-            policy.refresh_high(23, relay.workspaces.values())
-            policy.high_write.join(timeout=1)
-            self.assertEqual(peer_high[0].read_text(), "max")
-            self.assertEqual(runaway_high.read_text(), "max")
-            policy.refresh_high(24, relay.workspaces.values())
-            policy.high_write.join(timeout=1)
-            self.assertLess(int(runaway_high.read_text()), usage[runaway_high.parent])
-            self.assertEqual(peer_high[0].read_text(), "max")
-
-    def test_only_admitted_native_launch_applies_native_worker_policy(self):
-        resources = sys.modules["member_worker_resources"]
+    def test_shrink_reserves_admission_until_the_host_clears_its_budget(self):
         engine = sys.modules["member_worker_relay_engine"]
         mib = 1024**2
-        with (tempfile.TemporaryDirectory() as temp,
-              patch.object(engine, "CGROUP", Path(temp)),
-              patch.object(engine, "guest_memory", return_value=(4096 * mib, 2048 * mib)),
+        total, available = 4096 * mib, 2048 * mib
+        with (patch.object(engine, "guest_memory", return_value=(total, available)),
               patch.object(engine, "memory_stalled", return_value=False),
-              patch.object(engine, "browser_profile_custody", return_value="profile-inode"),
-              patch.object(engine, "set_browser_task_budget")):
-            base = Path(temp)
-            (base / "memory.high").write_text("max")
-            policy = engine.MemoryAdmission(512 * mib, 256 * mib)
-            name = f"grogu-relay-{WORKSPACE_ID}"
-            group = base / name
-            group.mkdir()
-            launch_engine = SimpleNamespace(available=True, native_network="fixture",
-                                            image="synthetic", seccomp=Path("/seccomp"))
-            workspace = SimpleNamespace(
-                name=name, group=group, task_custody=object(), closing=False, settled=False,
-                mount=resources.GUEST_ROOT / "relay/mounts" / WORKSPACE_ID,
-            )
-            memory_max = group / "memory.max"
-            for op, memory, expected in (
-                ("native.start", None, "fixed"),
-                ("workspace.executeLocal", policy, "fixed"),
-                ("native.start", policy, "elastic"),
-            ):
-                with self.subTest(op=op, expected=expected):
-                    memory_max.write_text(str(512 * mib))
-                    launch_engine.memory_admission = memory
-                    job = engine.Job(launch_engine, workspace, request(op, jobId=REQUEST_ID),
-                                     networkless=True)
-                    workspace.job = job
-                    job.state = "running"
-                    args = job._container_args()
-                    self.assertIn(f"--cgroup-parent=/grogu-jobs/{name}", args)
-                    display_mount = "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777"
-                    self.assertEqual(display_mount in args, op == "native.start")
-                    timing_mount = ("--tmpfs=/run/grogu-sdk-timing:rw,nosuid,nodev,noexec,"
-                                    "size=4m,mode=0700,uid=10001,gid=10001")
-                    self.assertEqual(timing_mount in args, op == "native.start")
-                    self.assertFalse(any("COPILOT_ENABLE_BUILTIN_GITHUB_MCP" in arg for arg in args))
-                    if expected == "elastic":
-                        self.assertEqual(memory_max.read_text(), "max")
-                        self.assertFalse(any(arg.startswith("--memory") for arg in args))
-                    else:
-                        self.assertEqual(memory_max.read_text(), str(512 * mib))
-                        self.assertIn("--memory=512m", args)
-                        self.assertIn("--memory-swap=512m", args)
-            (base / "memory.max").write_text("max")
-            memory_max.write_text(str(512 * mib))
-            job = engine.Job(launch_engine, workspace, request("native.start", jobId=REQUEST_ID),
-                             networkless=True)
-            workspace.job = job
-            with self.assertRaisesRegex(protocol.Refused, "not-ready"):
-                job._container_args()
-            self.assertEqual(memory_max.read_text(), str(512 * mib))
+              patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib))):
+            policy = engine.MemoryAdmission(0)
+            self.assertFalse(policy.prepare_budget(3072 * mib, total, available, idle=False))
+            self.assertFalse(policy.prepare_budget(2048 * mib, total, available, idle=True))
+            self.assertTrue(policy.admit([], set()))
+            self.assertTrue(policy.prepare_budget(3072 * mib, total, available, idle=True))
+            self.assertFalse(policy.admit([], set()))
+            self.assertTrue(policy.prepare_budget(None, total, available, idle=True))
+            self.assertTrue(policy.admit([], set()))
+
+    def test_pressure_blocks_openings_without_throttling_running_work(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        mib = 1024**2
+        total, available = 4096 * mib, 2048 * mib
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(engine, "guest_memory", return_value=(total, available)) as memory,
+              patch.object(engine, "memory_stalled", return_value=False) as pressure,
+              patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib))):
+            group = Path(directory)
+            (group / "memory.current").write_text(str(700 * mib))
+            (group / "memory.high").write_text("max")
+            workspace = SimpleNamespace(identity=WORKSPACE_ID, group=group)
+            policy = engine.MemoryAdmission(0)
+            pressure.return_value = True
+            self.assertFalse(policy.admit([workspace], set()))
+            pressure.return_value = False
+            memory.return_value = (total, 500 * mib)
+            self.assertFalse(policy.admit([workspace], set()))
+            memory.return_value = (total, available)
+            self.assertTrue(policy.admit([workspace], set()))
+            self.assertEqual((group / "memory.high").read_text(), "max")
 
     def test_native_job_mounts_only_the_admitted_chat_directory(self):
         resources = sys.modules["member_worker_resources"]
@@ -863,7 +671,7 @@ class FramingTest(unittest.TestCase):
         for cleanup_fails in (False, True):
             with self.subTest(cleanup_fails=cleanup_fails):
                 engine = SimpleNamespace(available=True)
-                policy = SimpleNamespace(reclaiming=True, refresh_high=MagicMock())
+                policy = SimpleNamespace(reclaiming=True, sample=MagicMock())
                 relay = relay_module.Relay(engine, memory_admission=policy, sdk_idle=MagicMock())
                 now = time.monotonic()
 
@@ -1022,9 +830,9 @@ class FramingTest(unittest.TestCase):
 
     def test_pressure_preempts_warm_construction_only_after_a_valid_sample(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
-        refresh = MagicMock(side_effect=[OSError("synthetic PSI read failure"), None])
+        sample = MagicMock(side_effect=[OSError("synthetic PSI read failure"), None])
         policy = SimpleNamespace(admit=lambda *args, **kwargs: True, reclaiming=True,
-                                 refresh_high=refresh)
+                                 sample=sample)
         relay = relay_module.Relay(engine, memory_admission=policy)
         warm = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False)
         opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,

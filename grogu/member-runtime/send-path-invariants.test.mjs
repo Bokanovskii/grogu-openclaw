@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,16 +12,75 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 
-test("server Copilot enrollment primes a fresh worker and chat warm-up prepares the first commit", async (t) => {
-  const { admitSyntheticReply, createSharingFixture } =
-    await import("../protected/sharing-fixture.test-support.ts");
+test("native chat opens use one shared session builder", async () => {
+  const { parse } = await import("acorn");
+  async function sessionCalls(file) {
+    const source = await readFile(new URL(file, import.meta.url), "utf8");
+    const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
+    const calls = [];
+    function visit(node, owner) {
+      if (!node || typeof node !== "object") {
+        return;
+      }
+      if (node.type === "CallExpression") {
+        const callee = node.callee;
+        const name =
+          callee.type === "MemberExpression"
+            ? (callee.property.name ?? callee.property.value)
+            : callee.name;
+        if (
+          [
+            "createNativeCopilotSession",
+            "createSession",
+            "resumeSession",
+            "runCopilotTurn",
+            "withDisposableCopilotSession",
+          ].includes(name)
+        ) {
+          calls.push([owner, name]);
+        }
+      }
+      for (const child of Object.values(node)) {
+        visit(child, owner);
+      }
+    }
+    for (const statement of ast.body) {
+      const declaration = statement.declaration ?? statement;
+      visit(declaration, declaration.id?.name);
+    }
+    return calls;
+  }
+  assert.deepEqual(await sessionCalls("./copilot-native-session.mjs"), [
+    ["runNativeCopilotSocket", "createNativeCopilotSession"],
+  ]);
+  assert.deepEqual(await sessionCalls("./copilot-turn.mjs"), [
+    ["withDisposableCopilotSession", "createSession"],
+    ["runCopilotTurn", "withDisposableCopilotSession"],
+    ["createNativeCopilotSession", "resumeSession"],
+    ["createNativeCopilotSession", "createSession"],
+  ]);
+});
+
+test("server Copilot enrollment primes a fresh worker; only interactive turns receive warm workers", async (t) => {
+  const {
+    admitSyntheticReply,
+    createSharingFixture,
+    publishSyntheticReply,
+    syntheticHistoryWorker,
+  } = await import("../protected/sharing-fixture.test-support.ts");
   const { useTestStorageKey } = await import("../protected/storage-key.test-support.ts");
+  const { GatewayScheduler } = await import("../../src/infra/gateway-scheduler.ts");
+  const { managedResearchId } = await import("../protected/managed-research.ts");
+  const { createResearchTopicsTool } = await import("../plugins/research-topics/index.ts");
   const stateDir = await mkdtemp(join(tmpdir(), "send-path-enrollment-"));
   const scope = new AsyncDisposableStack();
   t.after(() => scope.disposeAsync());
   const cleanup = { after: (callback) => scope.defer(callback) };
   await useTestStorageKey(cleanup, stateDir);
-  const fixture = await createSharingFixture(cleanup, undefined, undefined, { stateDir });
+  const fixture = await createSharingFixture(cleanup, undefined, undefined, {
+    stateDir,
+    maxFileBytes: 64_000,
+  });
   const admitted = [];
   const settledWarm = Promise.withResolvers();
   const storagePath = join(stateDir, "agents/protected/agent/openclaw-agent.sqlite");
@@ -42,7 +101,9 @@ test("server Copilot enrollment primes a fresh worker and chat warm-up prepares 
     return post.call(this, message, ...args);
   });
   let firstCommit;
+  const backgroundTurns = [];
   fixture.useCanonicalTurns({
+    mainJournalWorker: syntheticHistoryWorker,
     models: [
       {
         provider: "github-copilot",
@@ -58,8 +119,31 @@ test("server Copilot enrollment primes a fresh worker and chat warm-up prepares 
       },
     ],
     async run(turn) {
+      if (turn.automationContextAccess !== undefined) {
+        turn.decideNotification?.(false);
+        await publishSyntheticReply(turn, "PONG");
+        backgroundTurns.push({
+          automationId: turn.researchTopics?.observationSource?.automationId,
+          warm: turn.nativeWarmBindings !== undefined,
+        });
+        return;
+      }
       const publish = await admitSyntheticReply(turn);
-      firstCommit = storage.length;
+      firstCommit ??= storage.length;
+      if (turn.input.requestId === requestId) {
+        assert.equal(typeof turn.nativeWarmBindings, "function");
+        assert.ok(turn.researchTopics);
+        await createResearchTopicsTool(
+          { sessionKey: turn.target.sessionKey, assertInvocationCurrent: turn.assertCurrent },
+          turn.assertCurrent,
+          { member: turn.researchTopics },
+        ).execute("seed-scheduled-research", {
+          action: "add",
+          id: "warm-worker-exclusion",
+          title: "Synthetic scheduled topic",
+          workState: "ready",
+        });
+      }
       await turn.delta("PONG");
       await publish("PONG");
     },
@@ -163,6 +247,64 @@ test("server Copilot enrollment primes a fresh worker and chat warm-up prepares 
   assert.ok(
     await settledWarm.promise,
     "The completed turn must warm its committed history without a chat-open or warm request.",
+  );
+
+  const { automation } = await fixture.ok(
+    await fixture.call("owner", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic warm worker exclusion",
+        instructions: "Reply PONG.",
+        whenToNotify: "Never",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        thinking: "medium",
+        contextAccess: "member",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    }),
+    201,
+  );
+  const researchId = managedResearchId(fixture.id("owner"));
+  const scheduled = new Map();
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(GatewayScheduler.prototype, "schedule", function (input) {
+    if (
+      input.id === `protected-automation:${automation.id}` ||
+      input.id === `protected-automation:${researchId}`
+    ) {
+      scheduled.set(input.id, input.run);
+      return { cancel() {}, async stop() {} };
+    }
+    return schedule.call(this, input);
+  });
+  await fixture.app.startAutomations(() => {});
+  const research = await fixture.ok(await fixture.call("owner", "/research"));
+  assert.equal(research.automationId, researchId);
+  for (const [kind, id, version, enabled] of [
+    ["automation", automation.id, automation.version, automation.enabled],
+    ["Research", researchId, research.version, research.enabled],
+  ]) {
+    if (!enabled) {
+      await fixture.ok(
+        await fixture.call("owner", `/automations/${id}`, {
+          method: "PATCH",
+          headers: { "if-match": version },
+          body: { enabled: true },
+        }),
+      );
+    }
+    const run = scheduled.get(`protected-automation:${id}`);
+    assert.equal(typeof run, "function", `${kind} must reach the scheduler`);
+    await run();
+  }
+  assert.deepEqual(
+    backgroundTurns,
+    [
+      { automationId: automation.id, warm: false },
+      { automationId: researchId, warm: false },
+    ],
+    "Scheduled automation and Research must both run without admission to a warm worker",
   );
 });
 

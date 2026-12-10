@@ -1568,10 +1568,12 @@ export function createProtectedChats(options: {
                   user.id !== expected.messageId ||
                   user.requestId !== expected.requestId ||
                   user.text !== expected.userText ||
-                  !event ||
-                  !matchesSdkJournalImageTypes(user.attachments, expected.modelImageTypes)
+                  !event
                 ) {
-                  throw new Error("The SDK journal did not publish the admitted first message.");
+                  throw new JournalProjectionMismatch("user");
+                }
+                if (!matchesSdkJournalImageTypes(user.attachments, expected.modelImageTypes)) {
+                  throw new JournalProjectionMismatch("attachments");
                 }
                 await authority.revalidate();
                 return [

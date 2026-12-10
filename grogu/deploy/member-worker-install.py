@@ -37,6 +37,7 @@ CLEAN_STOP_XATTR = b"com.grogu.member-worker.clean-stop"
 FSCK_PATH = "/Library/PrivilegedHelperTools/" + LABEL + "-e2fsck"
 FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
+DISK_QUARANTINE = ".quarantined-disk"
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
 MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = None
 DISK_BYTES = 8 * 1024**3
@@ -872,14 +873,59 @@ def admission(pins=None, *, disk_headroom=0):
     return receipt
 
 
-def swap_media_payload(base):
-    # Darwin renameatx_np with RENAME_SWAP exchanges sibling directories atomically.
+def swap_entries(left, left_name, right, right_name):
+    # Darwin RENAME_SWAP keeps both entries intact even if the operation is interrupted.
     swap = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).renameatx_np
     swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     swap.restype = ctypes.c_int
-    if swap(base, b"payload", base, MEDIA_STAGE.encode(), 0x00000002) != 0:
+    if swap(left, left_name.encode(), right, right_name.encode(), 0x00000002) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
+
+
+def swap_media_payload(base):
+    swap_entries(base, "payload", base, MEDIA_STAGE)
+
+
+def recover_disk(expected, pins):
+    require(not loaded() and not worker_disabled(),
+            "Recovery requires an unloaded worker without a pending launchd inhibit.")
+    admission(pins)
+    with directory(BASE) as base, directory(BASE + "/state") as state, directory(INPUT) as source:
+        require(not {DISK_QUARANTINE, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
+                "Existing disk or release recovery needs administrator inspection.")
+        inspect(source, ROOT, 0o700, True)
+        require_disk_reservation_space(state)
+        fd = open_file(state, "disk.img", IDENTITY, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = os.fstat(fd)
+            require(f"{before.st_dev}:{before.st_ino}" == expected and before.st_size == DISK_BYTES
+                    and disk_xattr(fd, OWNER_XATTR) is None,
+                    "The named disk is not the stopped, settled worker disk.")
+            set_worker_disabled(True)
+            require(not loaded(), "Worker was loaded during recovery. Retain the launchd inhibit.")
+            os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
+            os.fsync(base)
+            with directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
+                reserve_disk(quarantine, source, pins["root.img"])
+                require(not loaded() and disk_identity(before) == disk_identity(os.fstat(fd))
+                        and disk_identity(before)
+                        == disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False))
+                        and disk_xattr(fd, OWNER_XATTR) is None,
+                        "Worker custody changed during disk recovery. Retain the staged disk.")
+                swap_entries(state, "disk.img", quarantine, "disk.img")
+                os.fsync(state)
+                os.fsync(quarantine)
+                os.fchown(fd, ROOT, -1)
+                os.fchmod(fd, 0o400)
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        admission(pins)
+        write_new(base, MEDIA_START, b"start\n")
+        os.fsync(base)
+    print("Old disk quarantined. Fresh disk admitted; start and qualify separately.")
 
 
 def worker_disabled():
@@ -1150,14 +1196,17 @@ def stop_for_release():
 
 
 def main(arguments):
-    require(len(arguments) == 1 and arguments[0] in (
+    recovering_disk = (len(arguments) == 2 and arguments[0] == "recover-disk"
+                       and re.fullmatch(r"[0-9]+:[1-9][0-9]*", arguments[1]))
+    require(recovering_disk or len(arguments) == 1 and arguments[0] in (
         "bootstrap", "verify", "start", "stop", "stop-for-release", "status", "replace-worker",
         "activate-paired-release", "resume-paired-release-media", "replace-guest-media", "rollback-guest-media"),
             "Usage: member-worker-install.py "
             "bootstrap|verify|start|stop|stop-for-release|status|replace-worker|"
-            "activate-paired-release|resume-paired-release-media|replace-guest-media|rollback-guest-media")
+            "activate-paired-release|resume-paired-release-media|replace-guest-media|rollback-guest-media|"
+            "recover-disk DEVICE:INODE")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
-    if arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
+    if recovering_disk or arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
         production_pins()
     elif arguments[0] in ("activate-paired-release", "resume-paired-release-media",
                           "replace-guest-media", "rollback-guest-media"):
@@ -1175,7 +1224,9 @@ def main(arguments):
                 require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries
                         and (arguments[0] != "replace-worker" or MEDIA_START not in entries),
                         "Previous media replacement needs recovery.")
-        if arguments[0] == "bootstrap":
+        if recovering_disk:
+            recover_disk(arguments[1], production_pins())
+        elif arguments[0] == "bootstrap":
             bootstrap()
         elif arguments[0] == "replace-worker":
             replace_worker()

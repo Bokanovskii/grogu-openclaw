@@ -222,7 +222,8 @@ Send uses the restored lease only for the same journal generation and worker.
 If the journal changed, Send opens the current generation instead.
 An acknowledged hint is not proof that the spare is ready. When Send finds a
 matching preparation in progress, it waits for it instead of opening a second
-workspace. Send can cancel its wait without canceling the preparation. If
+workspace. This includes an exact worker queued behind cleanup of the previous
+worker in its slot. Send can cancel its wait without canceling the preparation. If
 preparation fails, Send can still open a session through the normal cold path.
 Other warm hints cannot replace a spare while Send waits for it.
 Focus and typing hints reuse compatible preparation in the corresponding slot.

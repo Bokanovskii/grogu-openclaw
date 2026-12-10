@@ -1860,7 +1860,6 @@ export function createProtectedScriptBroker(options: {
         traceSdk,
         journalGeneration,
       );
-      const lease = hotLeases.get(target);
       const noLease = () => {
         const missKey = JSON.stringify([target, key]);
         const miss = hotMisses.peek(missKey);
@@ -1878,6 +1877,36 @@ export function createProtectedScriptBroker(options: {
         }
         return { outcome: "no-lease" } as const;
       };
+      let lease = hotLeases.get(target);
+      const queued = deferredHot.get(target);
+      if (
+        !lease &&
+        journalGeneration !== undefined &&
+        queued?.key === key &&
+        queued.expires !== undefined &&
+        queued.expires > performance.now()
+      ) {
+        // Join the queued replacement, not arbitrary capacity retries. The old
+        // open or close settles before the broker can dispatch the next lease.
+        const retiring = [...scopes]
+          .filter((scope) => scope.warm === target)
+          .flatMap((scope) => (scope.closing ? [scope.closing] : []));
+        const opening = warming.get(target);
+        if (opening) {
+          retiring.push(opening);
+        }
+        if (retiring.length) {
+          markLookup?.("nativeHotLookupPending");
+          await racePromiseWithAbortSignal(
+            Promise.allSettled(retiring),
+            invocation.signal,
+            (aborted) => aborted.reason,
+          );
+          invocation.signal.throwIfAborted();
+          invocation.assertCurrent();
+          lease = hotLeases.get(target);
+        }
+      }
       if (!lease) {
         return noLease();
       }

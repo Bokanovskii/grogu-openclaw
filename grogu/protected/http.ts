@@ -1455,6 +1455,84 @@ export function createProtectedHttp(options: {
     localForegroundRecentMessages ??
     syntheticForegroundRecentMessages;
   const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
+  const observeForegroundConnections = (profileId: string, sessionId: string) => [
+    ...(foregroundCalendar?.status && foregroundCalendar.available(profileId, sessionId)
+      ? [foregroundCalendar.status]
+      : []),
+    ...(foregroundMessages?.status &&
+    foregroundMessages.available(
+      profileId,
+      localForegroundMessagesReader?.mainOnly
+        ? localForegroundMessagesReader.operator.sessionId
+        : sessionId,
+    )
+      ? [foregroundMessages.status]
+      : []),
+  ];
+  async function collectPersonalConnectionsStatus(input: {
+    profileId: string;
+    signal: AbortSignal;
+    foreground: ReturnType<typeof observeForegroundConnections>;
+    independent?: typeof options.readPersonalConnectionsStatus;
+    gmail?: typeof ownerGmail;
+    gmailAuthority?: Parameters<NonNullable<typeof ownerGmail>["status"]>[0];
+    revalidate(): Promise<void>;
+    assertCurrent(): void;
+  }): Promise<ProtectedPersonalConnectionsStatusV2> {
+    await input.revalidate();
+    let rows: readonly ObservedPersonalConnection[];
+    try {
+      const independent = await input.independent?.(input.profileId, input.signal);
+      const observed = await Promise.all(
+        input.foreground.map((status) => status.observe(input.signal)),
+      );
+      rows = [
+        ...(independent ?? []).filter(
+          ({ id, kind }) =>
+            !(input.gmail && kind === "gmail") &&
+            !input.foreground.some((status) => status.kind === kind && status.id === id),
+        ),
+        ...observed.filter((row) => row !== undefined),
+      ];
+    } catch {
+      throw new ProtectedError(503, "unavailable", "Personal connection status is unavailable.");
+    } finally {
+      await input.revalidate();
+    }
+    let gmailRow: ProtectedPersonalConnectionsStatusV2["connections"][number] | undefined;
+    if (input.gmail && input.gmailAuthority) {
+      try {
+        const state = await input.gmail.status(input.gmailAuthority);
+        gmailRow =
+          state === "connected"
+            ? { id: input.gmail.connectionId, kind: "gmail", state }
+            : { id: input.gmail.connectionId, kind: "gmail", state, nextStep: { kind: "sign_in" } };
+      } catch {
+        throw new ProtectedError(503, "unavailable", "Gmail status is unavailable.");
+      }
+    }
+    await input.revalidate();
+    input.assertCurrent();
+    const status: ProtectedPersonalConnectionsStatusV2 = {
+      connections: rows.flatMap<ProtectedPersonalConnectionsStatusV2["connections"][number]>(
+        ({ id, kind, state, revoked }) => {
+          if (revoked?.aborted) {
+            return [];
+          }
+          return kind === "gmail" && state === "reauthorization_required"
+            ? [{ id, kind, state, nextStep: { kind: "contact_administrator" } }]
+            : [{ id, kind, state }];
+        },
+      ),
+    };
+    if (gmailRow) {
+      status.connections.push(gmailRow);
+    }
+    if (!isProtectedPersonalConnectionsStatusV2(status)) {
+      throw new ProtectedError(503, "unavailable", "Personal connection status is unavailable.");
+    }
+    return status;
+  }
   // Native owner chats get the owner's connectors as ordinary tools. Binding is synchronous so
   // opening a chat waits on no connector I/O; each call reads lazily and may repeat.
   const bindNativeOwnerConnectors = (authority: {
@@ -10056,21 +10134,7 @@ export function createProtectedHttp(options: {
       // Main-only Messages observes the host registration, not a browser read grant.
       const observedForegroundConnections =
         isOwner && identity.kind === "human"
-          ? [
-              ...(foregroundCalendar?.status &&
-              foregroundCalendar.available(principal.id, identity.sessionId)
-                ? [foregroundCalendar.status]
-                : []),
-              ...(foregroundMessages?.status &&
-              foregroundMessages.available(
-                principal.id,
-                localForegroundMessagesReader?.mainOnly
-                  ? localForegroundMessagesReader.operator.sessionId
-                  : identity.sessionId,
-              )
-                ? [foregroundMessages.status]
-                : []),
-            ]
+          ? observeForegroundConnections(principal.id, identity.sessionId)
           : [];
       const availableMessagesConversation = () =>
         isOwner &&
@@ -11042,79 +11106,18 @@ export function createProtectedHttp(options: {
           return notFound();
         }
         requireProfile("Reload before viewing the current account's personal connections.");
-        await revalidate();
-        let rows: readonly ObservedPersonalConnection[];
-        try {
-          const independent = await readPersonalConnectionsStatus?.(principal.id, request.signal);
-          const observed = hasObservedForegroundStatus
-            ? await Promise.all(
-                observedForegroundConnections.map((status) => status.observe(request.signal)),
-              )
-            : [];
-          rows = [
-            ...(independent ?? [])
-              .filter(
-                ({ id, kind }) =>
-                  !(gmailStatus && kind === "gmail") &&
-                  !observedForegroundConnections.some(
-                    (status) => status.kind === kind && status.id === id,
-                  ),
-              )
-              .map(({ id, kind, state, revoked }) => ({ id, kind, state, revoked })),
-            ...observed.filter((row) => row !== undefined),
-          ];
-        } catch {
-          // Reader failures may contain connector diagnostics; they are not public HTTP errors.
-          throw new ProtectedError(
-            503,
-            "unavailable",
-            "Personal connection status is unavailable.",
-          );
-        } finally {
-          await revalidate();
-        }
-        let ownerGmailRow: ProtectedPersonalConnectionsStatusV2["connections"][number] | undefined;
-        if (gmailStatus) {
-          try {
-            const state = await gmailStatus.status(gmailAuthority());
-            ownerGmailRow =
-              state === "connected"
-                ? { id: gmailStatus.connectionId, kind: "gmail", state }
-                : {
-                    id: gmailStatus.connectionId,
-                    kind: "gmail",
-                    state,
-                    nextStep: { kind: "sign_in" },
-                  };
-          } catch {
-            throw new ProtectedError(503, "unavailable", "Gmail status is unavailable.");
-          }
-        }
-        assertCurrent();
-        // The connection can be revoked while HTTP revalidates the member.
-        const status: ProtectedPersonalConnectionsStatusV2 = {
-          connections: rows.flatMap<ProtectedPersonalConnectionsStatusV2["connections"][number]>(
-            ({ id, kind, state, revoked }) => {
-              if (revoked?.aborted) {
-                return [];
-              }
-              return kind === "gmail" && state === "reauthorization_required"
-                ? [{ id, kind, state, nextStep: { kind: "contact_administrator" } }]
-                : [{ id, kind, state }];
-            },
-          ),
-        };
-        if (ownerGmailRow) {
-          status.connections.push(ownerGmailRow);
-        }
-        if (!isProtectedPersonalConnectionsStatusV2(status)) {
-          throw new ProtectedError(
-            503,
-            "unavailable",
-            "Personal connection status is unavailable.",
-          );
-        }
-        return json(status);
+        return json(
+          await collectPersonalConnectionsStatus({
+            profileId: principal.id,
+            signal: request.signal,
+            independent: readPersonalConnectionsStatus,
+            foreground: observedForegroundConnections,
+            gmail: gmailStatus,
+            gmailAuthority: gmailStatus ? gmailAuthority() : undefined,
+            revalidate,
+            assertCurrent,
+          }),
+        );
       }
       if ((method === "GET" && (pathname === "/memory" || memoryReference)) || deletesMemory) {
         const requireMemoryProfile = () =>
@@ -14907,6 +14910,49 @@ export function createProtectedHttp(options: {
   }
   return {
     seedDelegatedUsage,
+    async readInstalledOwnerConnectionsStatus(signal: AbortSignal) {
+      const owner = (await listProtectedAdmissions(options.stateDir)).find(
+        (entry) =>
+          entry.status === "approved" &&
+          entry.issuer === options.accessIssuer &&
+          entry.subject === options.ownerSubject,
+      );
+      if (!owner?.profileId || !owner.subject) {
+        throw new ProtectedError(503, "unavailable", "Personal connection status is unavailable.");
+      }
+      const profileId = owner.profileId;
+      const authority = automationAuthority({ ...owner, profileId, subject: owner.subject });
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        authority.assertCurrent();
+      };
+      const revalidate = () => authority.checkGrant(assertCurrent);
+      const sessionHash =
+        localForegroundCalendarList?.operator.sessionId ??
+        localForegroundMessagesReader?.operator.sessionId ??
+        localForegroundRecentMessages?.operator.sessionId ??
+        "installed-status-proof";
+      const gmail = ownerGmail?.available(profileId) ? ownerGmail : undefined;
+      return collectPersonalConnectionsStatus({
+        profileId,
+        signal,
+        independent: options.readPersonalConnectionsStatus,
+        foreground: observeForegroundConnections(profileId, sessionHash),
+        gmail,
+        gmailAuthority: gmail
+          ? {
+              profileId,
+              sessionHash,
+              signal,
+              expiresAt: Date.now() + 30_000,
+              assertCurrent,
+              revalidate,
+            }
+          : undefined,
+        revalidate,
+        assertCurrent,
+      });
+    },
     async initializeStorageMeasurement() {
       if (!admitStorage) {
         return;

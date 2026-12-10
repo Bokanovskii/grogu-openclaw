@@ -310,6 +310,23 @@ async function gmailCheck() {
 }
 
 async function checks() {
+  await import(path.join(host, "scripts/tsx.mjs"));
+  const { readProtectedInstalledOwnerConnectionsStatus } = await import(
+    path.join(host, "grogu/protected/deployment-control.ts")
+  );
+  const { connections } = await readProtectedInstalledOwnerConnectionsStatus(
+    path.join(productionHome, "config", "runtime-control.sock"),
+  );
+  await evidence.record({
+    kind: "installed-owner-connection-status",
+    connections: connections.map(({ kind, state }) => ({ kind, state })),
+  });
+  if (!connections.some(({ kind }) => kind === "gmail")) {
+    throw new Error("Installed owner Gmail status was unavailable.");
+  }
+  if (!connections.some(({ kind }) => kind === "seaglass" || kind === "calendar")) {
+    throw new Error("Installed owner Messages and Calendar status were unavailable.");
+  }
   const regular = await client.newChat("Candidate lane: regular");
   receipt.checks.regular = baseToolsProof(await turn(regular, searchPrompt));
   const side = await client.newSideChat(regular);

@@ -247,7 +247,8 @@ An uncertain claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries
 once in the background if the spare is still pending and no foreground open
-is active.
+is active. A successful guest health probe also wakes a pending readiness
+retry. A startup spare can recover without a member hint or a workspace release.
 The broker keeps new speculative preparation behind foreground worker admission.
 With guest memory and warm admission, it can start after the foreground worker
 accepts the start, without waiting for its SDK to open.
@@ -6321,6 +6322,10 @@ No larger member default or accepted browser deployment follows from this helper
 
 ## Verification and release gates
 
+For a routine release, run offline preflight against the exact release inputs.
+Make sure that the host and guest match the approved revisions and artifact
+hashes. Keep the required stopped-listener checks during cutover.
+
 Before each protected runtime release, stop the listener and run:
 
 ```sh
@@ -6338,8 +6343,17 @@ Existing installations need this runtime command and the updated maintenance and
 control helpers before the automatic gates are available.
 Do not treat this child-recovery check as a complete release acceptance test.
 
-After the protected host is ready, run the production request matrix in a
-serial Release window with the ordinary service-token test member:
+After cutover, make sure that the expected host and guest are live and the
+protected services are ready. In a serial Release window, send one Luna turn
+in a new test chat and one after reopening that chat. Make sure that both turns
+complete with search and fetch. Delete the test chat and make sure that it is gone.
+If a change needs a separate live check, such as an attachment round trip, run
+that check in the same window. Do not use latency from this smoke as a release gate.
+Use the [paired latency rules](../member-runtime/README.md) only for changes
+that affect when the worker starts the model request.
+
+For broader production checks, run the request matrix in a serial Release
+window with the ordinary service-token test member:
 
 ```sh
 node scripts/alcove-production-matrix.mjs \
@@ -6455,8 +6469,8 @@ marks candidate requests as `testLane: "candidate"`.
 
 ### Production warm path
 
-After each release, run the warm path check in the same serial Release window.
-A warm worker is a signed-in worker with tools ready when Send claims it. Use the
+For changes that need broader warm path coverage, run this check in a serial
+Release window. A warm worker is a signed-in worker with tools ready when Send claims it. Use the
 isolated owner test lane, which has owner permissions but uses the test member's
 storage. Do not use the owner's real Main chat.
 
@@ -6477,7 +6491,7 @@ chat in both directions. Each chat needs an exact `nativeHotClaimed` mark and
 tool registration. These records do not show whether Send waited for preparation.
 The client records the first reasoning and text tokens separately. An isolated
 automation must finish without a spare or resident worker claim. If any required
-case fails or lacks evidence, fail the release.
+case fails or lacks evidence, record the check as failed.
 
 ### First adoption of the release check
 

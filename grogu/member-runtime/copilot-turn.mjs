@@ -1096,10 +1096,13 @@ export async function createNativeCopilotSession({
         });
         const prepareTools = async () => {
           // SDK auth must finish before readiness; see "a warm-claimed ... chat Send does no SDK preparation".
-          const githubMcpMs = await preparePhase("github-catalog", () => session.rpc.mcp.list());
-          const githubToolsMs = await preparePhase("github-tools", () =>
-            session.rpc.tools.initializeAndValidate(),
-          );
+          const prepareMcp = () => preparePhase("github-catalog", () => session.rpc.mcp.list());
+          const validateTools = () =>
+            preparePhase("github-tools", () => session.rpc.tools.initializeAndValidate());
+          // Keep both barriers before readiness; reopened warm-up can run them together.
+          const [githubMcpMs, githubToolsMs] = retainedState?.resume
+            ? await Promise.all([prepareMcp(), validateTools()])
+            : [await prepareMcp(), await validateTools()];
           return { githubMcpMs, githubToolsMs };
         };
         const [modelCatalogMs, toolTimings] = await Promise.all([

@@ -78,19 +78,21 @@ Requalify fresh and reopened live latency when changing the SDK pin.
 The offline guard detects RPC changes and misplaced calls, but does not measure
 SDK internals or provider latency.
 
-For backend release qualification, run `python3 grogu/deploy/alcove-latency-gate.py
---fresh-baseline DIR --resumed-baseline DIR --candidate DIR` after Release checks
-that each cohort stayed on its assigned host, guest, VM boot, entry, and frontend
-pins. Pass the private `fresh-<model>-*.jsonl` and `resumed-<model>-*.jsonl`
-receipt directories. Each baseline group needs 60 exact replies and verified
-deletions; the routine release smoke needs six per group. Refresh the qualified
-baseline for SDK, model, or routing changes, or on a periodic qualification.
-The resumed group also needs matching seeds, history verified after 125 seconds
-idle, and pre-deletion timing receipts.
-The gate prints one JSON report and fails if evidence is invalid or any group's
-first-visible p95 is more than 150 ms above its baseline. Include the report in
-the release record. The six-sample nearest-rank p95 is the maximum, not an
-estimate of the population tail. It cannot replace a qualified baseline.
+Use [offline preflight and a short live smoke](../protected/README.md#verification-and-release-gates)
+for routine releases. Run paired latency tests only for changes to the Send path
+that can change when the worker starts the model request.
+
+Compare Send to outbound model request start for fresh chats, reopened chats,
+and fresh chats sent immediately after a reopen. Compare Luna and Haiku
+separately. The candidate's p95 must not exceed the baseline's by more than
+150 ms in each group. Pin the host, guest, VM boot, entry, and frontend for each
+side. Match the warm-up conditions between sides.
+
+The end of this interval is when the worker sends the request to the model
+provider. Host-to-worker dispatch is not the same event. Keep provider response
+and first output as telemetry. If the outbound timestamp is missing, report
+the gate as unmeasured. Do not use `grogu/deploy/alcove-latency-gate.py` for
+this gate. It measures first-visible output.
 
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only

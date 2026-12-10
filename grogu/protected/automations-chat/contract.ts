@@ -175,7 +175,6 @@ export type AutomationsChatBindings = {
     | InvalidProposal
     | { status: "not_found"; writeApplied: false }
     | { status: "version_mismatch"; writeApplied: false; currentVersion: string }
-    | { status: "unavailable"; writeApplied: false; reason: "automation_active" }
   >;
 };
 

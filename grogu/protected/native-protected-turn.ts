@@ -678,11 +678,9 @@ export async function runNativeProtectedTurn(options: {
                 ? ["not_found", "The saved automation could not be found."]
                 : status === "version_mismatch"
                   ? ["version_mismatch", "The saved automation changed. Ask again to revise it."]
-                  : code === "automation_active"
-                    ? ["automation_active", "Pause the saved automation before asking to edit it."]
-                    : status === "invalid"
-                      ? ["invalid_draft", "The automation proposal had invalid settings."]
-                      : ["tool_failed", "The automation proposal could not be prepared."];
+                  : status === "invalid"
+                    ? ["invalid_draft", "The automation proposal had invalid settings."]
+                    : ["tool_failed", "The automation proposal could not be prepared."];
         if (proposal) {
           const fields = projectAutomationValidationFields(validationErrors);
           console.info(

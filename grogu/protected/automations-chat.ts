@@ -207,9 +207,6 @@ export function createProtectedAutomationsChatBindings(input: {
             currentVersion: current.version,
           };
         }
-        if (current.enabled) {
-          return { status: "unavailable", writeApplied: false, reason: "automation_active" };
-        }
         const definition = applyProtectedAutomationPatch(current, patch);
         const validation = validateProtectedAutomationDraft(
           definition,

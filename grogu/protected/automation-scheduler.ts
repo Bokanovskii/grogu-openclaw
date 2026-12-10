@@ -42,6 +42,12 @@ export function createProtectedAutomationScheduler(
 ) {
   const scheduler = new GatewayScheduler({ clock });
   const jobs = new Map<string, ScheduledEntry>();
+  const pendingCheck = (id: string, version: string) => {
+    const entry = jobs.get(id);
+    return !scheduler.signal.aborted && entry?.automation.version === version
+      ? entry.next
+      : undefined;
+  };
 
   const plan = (
     entry: ScheduledEntry,
@@ -106,10 +112,11 @@ export function createProtectedAutomationScheduler(
       jobs.delete(id);
     },
     nextCheck(id: string, version: string) {
-      const entry = jobs.get(id);
-      return !scheduler.signal.aborted && entry?.automation.version === version
-        ? (entry.next ?? null)
-        : null;
+      const next = pendingCheck(id, version);
+      return next && next.atMs > scheduler.now() ? next : null;
+    },
+    hasPendingCheck(id: string, version: string) {
+      return pendingCheck(id, version) !== undefined;
     },
     beginClose: () => scheduler.beginClose(),
     stop: () => scheduler.stop(),

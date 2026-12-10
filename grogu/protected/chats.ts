@@ -1573,7 +1573,16 @@ export function createProtectedChats(options: {
                   throw new JournalProjectionMismatch("user");
                 }
                 if (!matchesSdkJournalImageTypes(user.attachments, expected.modelImageTypes)) {
-                  throw new JournalProjectionMismatch("attachments");
+                  const shape = projected.firstMessageAttachments;
+                  throw new JournalProjectionMismatch(
+                    "attachments",
+                    undefined,
+                    shape && {
+                      ...shape,
+                      expected: expected.modelImageTypes?.length ?? 0,
+                      projected: user.attachments?.length ?? 0,
+                    },
+                  );
                 }
                 await authority.revalidate();
                 return [

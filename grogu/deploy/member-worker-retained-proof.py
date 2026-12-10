@@ -200,11 +200,17 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
     job = {**workspace, "jobId": str(uuid.uuid4())}
     binding = {}
     chat_directory = None
+    sibling_directory = None
+    binary_input = b"\x00\xff\x80fixture\r\n\x00"
     if scenario == "member-files":
         profile_id, chat_id = str(uuid.uuid4()), str(uuid.uuid4())
         binding["chatWorkspace"] = {"profileId": profile_id, "chatId": chat_id}
         chat_directory = Path("member-files/members") / profile_id / "chats" / chat_id
         chat_directory.mkdir(mode=0o700, parents=True)
+        (chat_directory / "input.bin").write_bytes(binary_input)
+        sibling_directory = chat_directory.with_name(str(uuid.uuid4()))
+        sibling_directory.mkdir(mode=0o700)
+        (sibling_directory / "sibling.bin").write_bytes(b"unadmitted fixture")
     turn_id = str(uuid.uuid4())
     model = f"sparky/{FIXTURE_MODEL}"
     expected_text = f"{FIXTURE_REPLY} {uuid.uuid4()}"
@@ -354,6 +360,14 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
             original = "sdk-original"
             edited = "sdk-edited"
             path = "sdk-proof.txt"
+            mount_root = f"/members/{profile_id}/chats/{chat_id}"
+            check_mount = (
+                f"awk -v expected={mount_root} '"
+                "{ for (i = 7; i <= NF && $i != \"-\"; i++); "
+                "if ($(i+1) == \"virtiofs\" && $(i+2) == \"grogu-member-files\") "
+                "{ count++; if ($4 == expected && $5 == \"/work\") exact++ } } "
+                "END { exit !(count == 1 && exact == 1) }' /proc/self/mountinfo"
+            )
             for name, values, content in (
                 ("create", {"path": path, "file_text": original}, None),
                 ("edit", {"path": path, "old_str": original, "new_str": edited}, None),
@@ -361,7 +375,11 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                 ("glob", {"pattern": "*.txt", "paths": "."}, path),
                 ("grep", {"pattern": edited, "paths": ".", "output_mode": "files_with_matches"},
                  path),
-                ("bash", {"command": "test \"$PWD\" = /work && mv sdk-proof.txt sdk-renamed.txt "
+                ("bash", {"command": f"test \"$PWD\" = /work && {check_mount} "
+                                     "&& mv sdk-proof.txt sdk-renamed.txt "
+                                     "&& test ! -e /work/sibling.bin "
+                                     "&& test ! -e /mnt/grogu-member-files "
+                                     "&& cp input.bin output.bin "
                                      "&& printf '\\nshell-edit\\n' >> sdk-renamed.txt "
                                      "&& printf 'printf \"sdk-script-ran\\\\n\"\\n' > sdk-proof.sh "
                                      "&& bash ./sdk-proof.sh",
@@ -384,11 +402,14 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                                 for item in body["messages"]),
                         f"The SDK did not confirm the {name} operation.")
             require({item.name for item in chat_directory.iterdir()}
-                    == {"sdk-renamed.txt", "sdk-proof.sh"}
+                    == {"input.bin", "output.bin", "sdk-renamed.txt", "sdk-proof.sh"}
+                    and (chat_directory / "input.bin").read_bytes() == binary_input
+                    and (chat_directory / "output.bin").read_bytes() == binary_input
+                    and (sibling_directory / "sibling.bin").read_bytes() == b"unadmitted fixture"
                     and (chat_directory / "sdk-renamed.txt").read_text().splitlines()
                     == [edited, "shell-edit"]
                     and "sdk-script-ran" in (chat_directory / "sdk-proof.sh").read_text(),
-                    "The host share did not contain only the exact SDK edits and script.")
+                    "The host share did not retain the exact SDK text and binary results.")
 
         if before_inference is not None:
             before_inference()

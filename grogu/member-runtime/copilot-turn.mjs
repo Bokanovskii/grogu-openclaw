@@ -254,13 +254,13 @@ const nativePromptInputBytes = {
 };
 
 export class NativeCopilotRequestFailure extends Error {
-  constructor(reason, status, replaySafe, cause, timeoutMs, toolWorkSettled) {
+  constructor(reason, status, replaySafe, cause, timeoutMs, journalContinuation) {
     super("Native Copilot provider request failed.", { cause });
     this.reason = reason;
     this.status = status;
     this.replaySafe = replaySafe;
     this.timeoutMs = timeoutMs;
-    this.toolWorkSettled = toolWorkSettled;
+    this.journalContinuation = journalContinuation;
   }
 }
 
@@ -458,6 +458,7 @@ async function sendTurn(
   let sawFinalMessage = false;
   const requestedTools = new Set();
   let contentFiltered = false;
+  let untrackedWork = false;
   const startedTools = new Set();
   const finishedTools = new Set();
   let firstModelTurnId;
@@ -513,6 +514,11 @@ async function sendTurn(
       finalReplyText = undefined;
     } else if (event.type === "tool.execution_complete" && !event.checkpoint) {
       finishedTools.add(event.data.toolCallId);
+    } else if (
+      event.type === "assistant.server_tool_progress" ||
+      event.type === "subagent.started"
+    ) {
+      untrackedWork = true;
     }
     try {
       if (event.type === "assistant.turn_start" && !event.agentId) {
@@ -719,20 +725,32 @@ async function sendTurn(
     if (!native) {
       throw error;
     }
-    // Every started or requested tool finished, so the host may continue
-    // from the saved tool results instead of replaying the request.
+    // Continue from the journal after settled tools or a wholly unanswered turn.
+    // Inference retries can make replay unsafe even when no tool ever ran.
     const toolWorkSettled =
       startedTools.size > 0 &&
       [...startedTools].every((id) => finishedTools.has(id)) &&
-      [...requestedTools].every((id) => startedTools.has(id) && finishedTools.has(id)) &&
-      !contentFiltered;
+      [...requestedTools].every((id) => startedTools.has(id) && finishedTools.has(id));
+    const unanswered =
+      startedTools.size === 0 &&
+      requestedTools.size === 0 &&
+      !sawText &&
+      !tail &&
+      !lastReplyText &&
+      !untrackedWork;
     throw new NativeCopilotRequestFailure(
       "no_response",
       null,
       replayEmptySparkyResponse ? noResponseReplaySafe : replaySafe,
       error,
       undefined,
-      toolWorkSettled || undefined,
+      contentFiltered
+        ? undefined
+        : toolWorkSettled
+          ? "settled-tools"
+          : unanswered
+            ? "unanswered"
+            : undefined,
     );
   }
   if (finishWithCurrentHistory) {
@@ -1728,7 +1746,7 @@ export async function createNativeCopilotSession({
             retainedState?.journal &&
             turn.clientTurnId &&
             failure.reason === "no_response" &&
-            failure.toolWorkSettled === true &&
+            failure.journalContinuation &&
             onRecoverSettledTurn &&
             !signal.aborted &&
             !(await session.rpc.metadata.activity()).hasActiveWork

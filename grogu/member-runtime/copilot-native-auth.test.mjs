@@ -370,7 +370,7 @@ test("blank or absent final messages after tools fail as no_response instead of 
         await assert.rejects(session.send({ prompt: "Synthetic user text.", signal }), (error) => {
           assert.ok(error instanceof NativeCopilotRequestFailure);
           assert.equal(error.reason, "no_response");
-          assert.equal(error.toolWorkSettled, settled);
+          assert.equal(error.journalContinuation, settled ? "settled-tools" : undefined);
           return true;
         });
       } finally {
@@ -1965,7 +1965,13 @@ test("native journal saves the first message before inference and continues it a
   );
 });
 
-test("a native Sparky turn hands its settled tool result to Luna without replay", async (t) => {
+test("a native Sparky turn hands its settled tool result to Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, true));
+
+test("a native Sparky turn with no answer hands the admitted prompt to Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, false));
+
+async function checkSparkyLunaContinuation(t, withTool) {
   const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const sessionId = randomUUID();
@@ -2081,13 +2087,15 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
     clientTurnId: randomUUID(),
     model: "sparky/fixture",
     prompt,
-    tools: [
-      {
-        name: "research_topics",
-        description: "Read the fixture.",
-        parameters: { type: "object", additionalProperties: false },
-      },
-    ],
+    tools: withTool
+      ? [
+          {
+            name: "research_topics",
+            description: "Read the fixture.",
+            parameters: { type: "object", additionalProperties: false },
+          },
+        ]
+      : [],
   });
   let toolCalls = 0;
   let sparkyCalls = 0;
@@ -2106,11 +2114,11 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
       const body = JSON.parse(Buffer.concat(chunks.splice(0)));
       sparkyCalls++;
       const tool = body.tools?.find(({ function: fn }) => fn.name === "research_topics");
-      if (sparkyCalls === 1) {
+      if (withTool && sparkyCalls === 1) {
         assert.ok(tool, "The primary request must offer the fixture tool");
       }
       const delta =
-        sparkyCalls === 1
+        withTool && sparkyCalls === 1
           ? {
               role: "assistant",
               tool_calls: [
@@ -2123,14 +2131,14 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
               ],
             }
           : { role: "assistant", reasoning_content: "The tool finished.", content: "" };
-      if (sparkyCalls === 2) {
+      if (withTool && sparkyCalls === 2) {
         assert.match(JSON.stringify(body.messages), /The fixture contains 42/u);
       }
       const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
       const wire =
         [
           [delta, null],
-          [{}, sparkyCalls === 1 ? "tool_calls" : "stop"],
+          [{}, withTool ? (sparkyCalls === 1 ? "tool_calls" : "stop") : "length"],
         ]
           .map(
             ([part, finish_reason]) =>
@@ -2151,7 +2159,7 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
       toolCalls++;
       send({ type: "toolResult", turnId, callId: event.callId, text: resultText });
     } else if (event.type === "continuationReady") {
-      assert.equal(toolCalls, 1);
+      assert.equal(toolCalls, withTool ? 1 : 0);
       send({
         type: "continueSettledTurn",
         turnId,
@@ -2170,13 +2178,15 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
   send({ type: "close" });
   disconnect();
   await worker;
-  assert.equal(sparkyCalls, 2);
-  assert.equal(toolCalls, 1);
+  assert.equal(sparkyCalls, withTool ? 2 : 3);
+  assert.equal(toolCalls, withTool ? 1 : 0);
   assert.equal(lunaRequests.length, 1);
   const [luna] = lunaRequests;
   assert.equal(luna.model, "gpt-6-luna");
   assert.deepEqual(luna.tools ?? [], []);
-  assert.match(JSON.stringify(luna.input), /The fixture contains 42/u);
+  if (withTool) {
+    assert.match(JSON.stringify(luna.input), /The fixture contains 42/u);
+  }
   assert.equal(
     luna.input.filter((item) => item.role === "user" && JSON.stringify(item).includes(prompt))
       .length,
@@ -2198,7 +2208,7 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
     events.find(({ id }) => id === final.continuationReplyEventId)?.data.content,
     answer,
   );
-});
+}
 
 test("native Copilot preloads frequent tools and registers inbox and automation tools for discovery", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});

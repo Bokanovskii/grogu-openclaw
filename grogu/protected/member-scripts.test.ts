@@ -2996,6 +2996,7 @@ test("native backpressure retries on an independently prepared fallback only bef
   for (const mode of [
     "recover",
     "no-response",
+    "declined-continuation",
     "streamed",
     "unclassified",
     "revoked",
@@ -3008,12 +3009,13 @@ test("native backpressure retries on an independently prepared fallback only bef
   ] as const) {
     const streamed = mode === "streamed";
     const unclassified = mode === "unclassified";
-    const noResponse = mode === "no-response";
+    const declinedContinuation = mode === "declined-continuation";
+    const noResponse = mode === "no-response" || declinedContinuation;
     const unsettled = mode === "sparky-unsettled-checkpoint";
     const copilotCheckpoint = mode === "copilot-after-checkpoint";
     const sparkyCheckpoint =
       mode === "sparky-after-checkpoint" || mode === "sparky-after-output" || unsettled;
-    const checkpointed = copilotCheckpoint || sparkyCheckpoint;
+    const checkpointed = copilotCheckpoint || sparkyCheckpoint || declinedContinuation;
     const lateRefusal = mode === "sparky-after-output";
     const sparkyStatus = sparkyCheckpoint
       ? 503
@@ -3021,12 +3023,16 @@ test("native backpressure retries on an independently prepared fallback only bef
         ? 429
         : mode === "sparky-down"
           ? 530
-          : null;
+          : declinedContinuation
+            ? 200
+            : null;
     const primaryModel = sparkyStatus ? "sparky/fixture" : "primary";
     await t.test(
       {
         recover: "opens the admitted fallback",
         "no-response": "opens the admitted fallback when the primary returns no output",
+        "declined-continuation":
+          "opens the replay-safe fallback after declining journal continuation",
         streamed: "does not replay a streamed turn",
         unclassified: "retains an unclassified refusal without replaying it",
         revoked: "holds original turn authority during separate fallback admission",
@@ -3046,7 +3052,10 @@ test("native backpressure retries on an independently prepared fallback only bef
               globalThis,
               "fetch",
               async () =>
-                new Response(null, { status: sparkyStatus, headers: { "retry-after": "60" } }),
+                new Response(declinedContinuation ? "data: [DONE]\n\n" : null, {
+                  status: sparkyStatus,
+                  headers: { "retry-after": "60", "content-type": "text/event-stream" },
+                }),
             )
           : undefined;
         let primaryTurnId: string | undefined;
@@ -3152,7 +3161,22 @@ test("native backpressure retries on an independently prepared fallback only bef
               if (lateRefusal && !frame && primaryTurnId) {
                 return sparkyRequest(primaryTurnId);
               }
-              if (sparkyStatus) {
+              if (declinedContinuation && frame?.type === "sparkyResponse") {
+                return {
+                  admitted: true,
+                  frame:
+                    frame.phase === "end"
+                      ? { type: "continuationReady", turnId: frame.turnId }
+                      : null,
+                };
+              }
+              if (declinedContinuation && frame === null) {
+                return { admitted: true, frame: null };
+              }
+              if (declinedContinuation) {
+                assert.equal(frame?.type, "continueSettledTurn");
+                assert.equal(frame.selection, null);
+              } else if (sparkyStatus) {
                 assert.fail("The SDK should not receive a retryable refusal.");
               }
               const turnId = primaryTurnId;

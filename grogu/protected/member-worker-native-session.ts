@@ -1252,7 +1252,7 @@ export async function openMemberWorkerNativeSession(options: {
                 },
                 !firstMessagePending &&
                   !input.turn.resumeFirstMessage &&
-                  !continuationOffered &&
+                  !continuing &&
                   replaySafe &&
                   event.replaySafe &&
                   (!emptySparkyResponse || sparkyRequests.size === 1) &&

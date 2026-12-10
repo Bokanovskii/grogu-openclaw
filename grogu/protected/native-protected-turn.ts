@@ -1562,8 +1562,11 @@ export async function runNativeProtectedTurn(options: {
         const offset = activityOrder.get(id);
         return offset === undefined ? [] : [{ activityId: id, reasoningOffset: offset }];
       });
-      const fallbackReason =
-        reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
+      const fallbackReason = continuation
+        ? "no_response"
+        : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
+          ? reason
+          : undefined;
       const contextTokens = latestContextTokens;
       turn.markStep("journalPublishStarted");
       const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {

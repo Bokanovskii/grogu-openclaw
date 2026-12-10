@@ -2401,6 +2401,15 @@ async function prepareNativeTurns(
       recoveredWithTools.messages.slice(-2).map(({ text }: { text: string }) => text),
       [settledSparkyPrompt, finishedByLuna],
     );
+    const { answeringModel, fallbackReason, requestedModel } = recoveredWithTools.messages.at(-1);
+    assert.deepEqual(
+      { answeringModel, fallbackReason, requestedModel },
+      {
+        answeringModel: { provider: "github-copilot", id: copilotModel },
+        fallbackReason: "no_response",
+        requestedModel: { provider: model.provider, id: model.id },
+      },
+    );
     assert.equal(settledToolResults, 1);
     const fallbackTurn = await call("recipient", `${fallbackPath}/turns`, {
       method: "POST",

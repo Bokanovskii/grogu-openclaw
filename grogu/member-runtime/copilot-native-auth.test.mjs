@@ -3305,7 +3305,10 @@ async function checkNativeToolCatalog(t, provider) {
   assert.ok(!config.tools.availableTools.includes("mcp:*"));
   assert.equal(config.github.capi.enabled, !isSparky);
   assert.deepEqual(
-    config.inference?.models?.map(({ id, provider }) => ({ id, provider })),
+    config.inference?.models?.map(({ id, provider: modelProvider }) => ({
+      id,
+      provider: modelProvider,
+    })),
     isSparky ? [{ id: "fixture", provider }] : undefined,
   );
   for (const streamReasoning of [undefined, true]) {

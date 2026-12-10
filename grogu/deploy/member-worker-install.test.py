@@ -156,12 +156,13 @@ class WorkerCustodyTest(unittest.TestCase):
 
     def test_guest_media_requires_a_reviewed_transition_before_the_host_lock(self):
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", None), \
-                    self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
+            with self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
                 worker.main(["replace-guest-media"])
-            with self.assertRaisesRegex(worker.Refused, "No reviewed clean-shutdown predecessor"):
+            previous = {**worker.PRODUCTION_PINS, "control.iso": "0" * 64}
+            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
+                    self.assertRaisesRegex(worker.Refused, "No reviewed clean-shutdown predecessor"):
                 worker.main(["activate-paired-release"])
-            previous = {**worker.PRODUCTION_PINS, "control.iso": "0" * 64, "root.img": "1" * 64}
+            previous["root.img"] = "1" * 64
             with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
@@ -292,38 +293,35 @@ class WorkerCustodyTest(unittest.TestCase):
 
     def test_production_media_transition_is_forward_only(self):
         predecessor = {
-            "worker": "33bf78e66be15d9754578845757428c269ba6dc04fa134b2e7aa47f78e13c071",
-            "seed.iso": "2c8628c5cf1fc9926966158993ce544d751ce3534ce194e06fe75c4153a56a24",
-            "control.iso": "65f98881a4d427f47438aecb1eb9723a74d62d3607f4248d9b3776e2b43fc7ed",
+            "worker": "1" * 64,
+            "seed.iso": "2" * 64,
+            "control.iso": "3" * 64,
         }
-        routing = {
-            "worker": "ed9250f3b7b33905a6cca8126ff61ad143f073eedf6f248fd381d0f512655947",
-            "seed.iso": "ceca860ea8652ac8d823ce1828307bb01704a2bbb22915a60d5b973d1120eb6c",
-            "control.iso": "4e0262d38245ba4864c376e2fa3c2ba98dc759275f0267dfbdf26041e756c395",
-        }
-        previous, target, changed = worker.media_replacement_contract()
-        self.assertEqual(changed, set(routing))
+        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS",
+                          {**worker.PRODUCTION_PINS, **predecessor}):
+            previous, target, changed = worker.media_replacement_contract()
+            with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+                with self.assertRaisesRegex(worker.Refused, "forward-only"):
+                    worker.main(["rollback-guest-media"])
+        self.assertEqual(changed, set(predecessor))
         self.assertEqual({name: previous[name] for name in changed}, predecessor)
         stage = self.path / "stage"
         stage.mkdir()
         dest = os.open("stage", os.O_RDONLY | os.O_DIRECTORY, dir_fd=self.fd)
         self.addCleanup(os.close, dest)
-        for name, approved_digest in routing.items():
+        for name in predecessor:
             with self.subTest(name=name):
                 self.file(name)
                 with patch.object(worker, "digest", return_value=predecessor[name]):
                     with self.assertRaisesRegex(worker.Refused, "source pin"):
                         worker.copy_payload(self.fd, dest, name, target[name], 0o440)
-                with patch.object(worker, "digest", return_value=approved_digest):
+                with patch.object(worker, "digest", return_value=target[name]):
                     worker.copy_payload(self.fd, dest, name, target[name], 0o440)
                 self.assertTrue((stage / name).is_file())
-        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-            with self.assertRaisesRegex(worker.Refused, "forward-only"):
-                worker.main(["rollback-guest-media"])
 
     def test_guest_media_admits_only_directional_root_check_initrd_transition(self):
         source, target = worker.ROOT_CHECK_INITRD_TRANSITION
-        previous = {**worker.MEDIA_REPLACEMENT_FROM_PINS, "initrd": source}
+        previous = {**worker.PRODUCTION_PINS, "initrd": source, "control.iso": "0" * 64}
         good = {**worker.PRODUCTION_PINS, "initrd": target}
         with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
                 patch.object(worker, "PRODUCTION_PINS", good):

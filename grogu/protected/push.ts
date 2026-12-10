@@ -79,8 +79,12 @@ export function recordProtectedAutomationPushReceipt(input: {
 
 function pushProvider(endpoint: string) {
   const host = new URL(endpoint).hostname;
-  if (host === "web.push.apple.com") return "apple";
-  if (host === "fcm.googleapis.com") return "fcm";
+  if (host === "web.push.apple.com") {
+    return "apple";
+  }
+  if (host === "fcm.googleapis.com") {
+    return "fcm";
+  }
   return "other";
 }
 

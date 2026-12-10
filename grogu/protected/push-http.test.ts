@@ -231,8 +231,8 @@ void test("members manage their own push devices and only the owner receives req
   );
   const sendTest = () => call(directTest, "POST", ownerSubject, undefined, ownerMe.user.id);
   const responses = await Promise.all([sendTest(), sendTest()]);
-  assert.deepEqual(responses.map(({ status }) => status).toSorted(), [200, 429]);
-  const result = await responses.find(({ status }) => status === 200)?.json();
+  assert.deepEqual(responses.map((response) => response.status).toSorted(), [200, 429]);
+  const result = await responses.find((response) => response.status === 200)?.json();
   assert.deepEqual(
     result?.results.toSorted((a: { status: number }, b: { status: number }) => a.status - b.status),
     [
@@ -375,7 +375,9 @@ void test("members manage their own push devices and only the owner receives req
     ],
   );
   assert.ok(
-    sendNotification.mock.calls.every(({ arguments: [, , options] }) => options?.timeout === 5_000),
+    sendNotification.mock.calls.every(
+      (notification) => notification.arguments[2]?.timeout === 5_000,
+    ),
   );
   assert.equal(
     (

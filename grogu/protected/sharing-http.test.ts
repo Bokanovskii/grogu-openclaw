@@ -1933,13 +1933,37 @@ void test("Main defaults new automation intents to member access without broaden
   assert.equal(saved.definition.contextAccess, "member");
 });
 
-void test("Main publishes an admitted automation proposal while its writes drain", async (t) => {
+void test("Main proposes an edit to an enabled automation while its writes drain", async (t) => {
   const { app, call, ok, id, stateDir, useCanonicalTurns } = await createSharingFixture(t);
   const entered = createDeferredCore<void>();
   const allowProposal = createDeferredCore<void>();
   const { chatId } = await ok(await call("owner", "/conversations/main", {}));
   const target = { ownerProfileId: id("owner"), chatId };
   const name = "Synthetic museum watch";
+  const { automation } = await ok(
+    await call("owner", "/automations", {
+      method: "POST",
+      body: {
+        name,
+        instructions: "Watch the museum's opening hours.",
+        whenToNotify: "Only when the hours change.",
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    }),
+    201,
+  );
+  await app.startAutomations(() => {});
+  const route = `/automations/${automation.id}`;
+  const { automation: enabled } = await ok(
+    await call("owner", route, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.equal(enabled.enabled, true);
+  const patch = { instructions: "Watch the hours on the museum's new website." };
   const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
     assert.ok(Array.isArray(body.messages));
     const last = body.messages.at(-1);
@@ -1960,13 +1984,7 @@ void test("Main publishes an admitted automation proposal while its writes drain
             function: {
               name: "automations_propose",
               arguments: JSON.stringify({
-                draft: {
-                  name,
-                  instructions: "Watch the museum's opening hours.",
-                  whenToNotify: "Only when the hours change.",
-                  model: "synthetic",
-                  schedule: { kind: "every", everyMs: 60_000 },
-                },
+                edit: { automationId: enabled.id, expectedVersion: enabled.version, patch },
               }),
             },
           },
@@ -1979,7 +1997,7 @@ void test("Main publishes an admitted automation proposal while its writes drain
   await connectSyntheticCopilot(stateDir, target.ownerProfileId);
   const response = await call("owner", `/chats/${chatId}/turns`, {
     method: "POST",
-    body: { provider: "sparky", model: "synthetic", text: "Draft a museum watch." },
+    body: { provider: "sparky", model: "synthetic", text: "Update the museum watch." },
   });
   assert.equal(response.status, 200);
   const stream = response.text();
@@ -2003,14 +2021,27 @@ void test("Main publishes an admitted automation proposal while its writes drain
     .map((line) => JSON.parse(line));
   assert.equal(events.at(-1)?.type, "done", canonical.errors.join("\n"));
   const proposal = events.find(({ type }) => type === "automation-proposal")?.receipt;
-  assert.equal(proposal?.kind, "create");
-  assert.equal(proposal.draft.name, name);
+  assert.equal(proposal?.kind, "update");
+  assert.equal(proposal.automationId, enabled.id);
+  assert.deepEqual(proposal.patch, patch);
   const { chat } = await ok(await call("owner", `/chats/${chatId}`, {}));
   assert.deepEqual(
     chat.messages.find(({ automationProposal }: ProtectedMessage) => automationProposal)
       ?.automationProposal,
     proposal,
   );
+  const unchanged = await ok(await call("owner", route));
+  assert.equal(unchanged.automation.version, enabled.version);
+  assert.equal(unchanged.automation.instructions, enabled.instructions);
+  const { automation: saved } = await ok(
+    await call("owner", route, {
+      method: "PATCH",
+      headers: { "if-match": proposal.expectedVersion },
+      body: proposal.patch,
+    }),
+  );
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.instructions, patch.instructions);
 });
 
 function memberResearchFactory() {

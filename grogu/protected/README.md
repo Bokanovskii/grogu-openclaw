@@ -3698,8 +3698,10 @@ card from its `automationProposal` message. The latest proposal is available
 to later turns in that chat so the member can revise it without restating it.
 Save uses `POST /automations` for
 a new paused automation or `PATCH /automations/:id` with the proposed version
-in `If-Match` for an edit. Validation errors identify the fields to fix; a
-`412` means the member should reopen the automation before editing. Use
+in `If-Match` for an edit. Enabled automations can be edited without pausing.
+If an isolated run is in progress, retry saving after it finishes; the proposal
+itself does not interrupt the run. Validation errors identify the fields to fix;
+a `412` means the member should reopen the automation before editing. Use
 **Run now** to test a saved automation without enabling its schedule. A manual
 run can still send an alert.
 

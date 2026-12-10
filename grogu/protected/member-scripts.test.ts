@@ -540,7 +540,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   }
 });
 
-test("a new history hint can replace a cancelled history open that allocated no workspace", async (t) => {
+test("reopened Send joins a replacement queued behind a cancelled history open", async (t) => {
   const bootGeneration = randomUUID();
   const { scope } = invocation();
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
@@ -577,6 +577,7 @@ test("a new history hint can replace a cancelled history open that allocated no 
     withRestore: (open) => open(async () => assert.fail("The worker refused stale capacity.")),
   });
   const staleId = await dispatched.promise;
+  const generation = randomUUID();
   broker.requestHot(
     scope,
     "binding",
@@ -585,13 +586,20 @@ test("a new history hint can replace a cancelled history open that allocated no 
     undefined,
     undefined,
     {
-      generation: randomUUID(),
+      generation,
       withRestore: (open) =>
         open(async () => assert.fail("The worker refused replacement capacity.")),
     },
     true,
   );
+  const lookup = broker.takeReadyHot(scope, "binding", "fixture", github, undefined, generation);
+  let lookupSettled = false;
+  void lookup.then(() => (lookupSettled = true));
+  await setImmediate();
+  assert.equal(lookupSettled, false, "Send must not fall cold before the queued worker can start.");
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
   refuse.resolve();
+  assert.deepEqual(await lookup, { outcome: "no-lease", reason: "capacity" });
   await setImmediate();
   const openedIds = calls.flatMap((request) =>
     request.op === "workspace.open" ? [request.workspaceId] : [],

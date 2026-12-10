@@ -1207,6 +1207,59 @@ if CommandLine.arguments.count == 3 {
       }
     }
     dispatchMain()
+  } else if CommandLine.arguments[2] == "root-check-failed" {
+    let path = stage.appendingPathComponent("root-check-test.img").path
+    let disk = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    precondition(disk >= 0 && flock(disk, LOCK_EX | LOCK_NB) == 0)
+    let original = Array("disposable disk bytes".utf8)
+    precondition(write(disk, original, original.count) == original.count)
+    try hostBoot.claim(disk)
+    let filesystemWorker = WorkerService(
+      configuration: production, listener: coldPair[0], disk: disk,
+      peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console,
+      recordedDiskBoot: true)
+    filesystemWorker.vmStartPending = false
+    DispatchQueue.main.async {
+      let reader = try! filesystemWorker.makeConsoleReader()
+      try! console.fileHandleForWriting.write(contentsOf: Data("GROGU_ROOT_CHECK:ERROR_FS\n".utf8))
+      reader.finish()
+      DispatchQueue.main.async { fatalError("Terminal root check did not stop the VM.") }
+    }
+    withExtendedLifetime(filesystemWorker) { dispatchMain() }
+  } else if CommandLine.arguments[2] == "root-check-blocked" {
+    let disk = open(stage.appendingPathComponent("root-check-test.img").path, O_RDWR | O_NOFOLLOW)
+    precondition(disk >= 0 && flock(disk, LOCK_EX | LOCK_NB) == 0)
+    let filesystemBlocked = try WorkerDiskBoot.filesystemBlocked(disk)
+    precondition(filesystemBlocked, "The root-check failure fence did not survive process exit.")
+    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+    let client = socket(AF_UNIX, SOCK_STREAM, 0)
+    precondition(listener >= 0 && client >= 0 && fcntl(listener, F_SETFL, O_NONBLOCK) == 0)
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let endpoint = Array("root-check.sock".utf8CString)
+    precondition(chdir(stage.path) == 0)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: endpoint.map { UInt8(bitPattern: $0) }) }
+    let addressSize = socklen_t(MemoryLayout<sockaddr_un>.size)
+    withUnsafePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        precondition(bind(listener, $0, addressSize) == 0 && listen(listener, 4) == 0)
+        precondition(connect(client, $0, addressSize) == 0)
+      }
+    }
+    let controls = WorkerControls(listener: listener, peer: PeerIdentity(uid: getuid(), gid: getgid()))
+    controls.start(dispatch: controls.refuseFilesystem) { fatalError("Parked listener failed.") }
+    DispatchQueue.global().async {
+      let socket = try! FramedSocket(client, seconds: 5)
+      try! socket.writeFrame(json(executeObject))
+      let response = try! privateJSONObject(socket.readFrame())
+      precondition(response["requestId"] as? String == run.requestId
+        && response["error"] as? String == "filesystem-unavailable")
+      let bytes = try! Data(contentsOf: stage.appendingPathComponent("root-check-test.img"))
+      precondition(bytes == Data("disposable disk bytes".utf8))
+      precondition(unlink("root-check.sock") == 0)
+      exit(0)
+    }
+    withExtendedLifetime(controls) { dispatchMain() }
   }
   fatalError("Failed startup did not settle the stopped VM.")
 }

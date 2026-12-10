@@ -1371,8 +1371,13 @@ export function createProtectedScriptBroker(options: {
   }
 
   const broker = {
-    async probeGuestReadiness(signal: AbortSignal) {
+    async probeGuestReadiness(signal: AbortSignal): Promise<void> {
       await probeGuestReadiness(() => signal.throwIfAborted(), signal, true);
+      if (failure instanceof MemberWorkerFailure && failure.reason === "filesystem-unavailable") {
+        failure = undefined;
+        ready = true;
+        await broker.start();
+      }
       // A boot refusal may have no workspace to release. Wake readiness retries
       // on the existing health probe (see "guest readiness restarts a refused startup spare").
       guestHealthEpoch++;
@@ -2014,7 +2019,13 @@ export function createProtectedScriptBroker(options: {
       prepareJournal?: PrepareNativeJournal,
     ): Promise<NativeSession> {
       const control = options.control;
-      if (!control || closed || failure || testAdmission) {
+      if (!control || closed || testAdmission) {
+        unavailable();
+      }
+      if (failure instanceof MemberWorkerFailure && failure.reason === "filesystem-unavailable") {
+        throw failure;
+      }
+      if (failure) {
         unavailable();
       }
       let awaitingForegroundAdmission = !warm;

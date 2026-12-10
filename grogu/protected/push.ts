@@ -79,8 +79,12 @@ export function recordProtectedAutomationPushReceipt(input: {
 
 function pushProvider(endpoint: string) {
   const host = new URL(endpoint).hostname;
-  if (host === "web.push.apple.com") return "apple";
-  if (host === "fcm.googleapis.com") return "fcm";
+  if (host === "web.push.apple.com") {
+    return "apple";
+  }
+  if (host === "fcm.googleapis.com") {
+    return "fcm";
+  }
   return "other";
 }
 
@@ -507,6 +511,23 @@ export function notifyProtectedIssueReport(params: {
   return notifyProtectedOwner({
     ...params,
     payload: { tag: "issue-report" },
+  });
+}
+
+export function notifyProtectedWorkerFilesystem(params: {
+  stateDir: string;
+  issuer: string;
+  ownerSubject?: string;
+  assertCurrent: () => void;
+}) {
+  return notifyProtectedOwner({
+    ...params,
+    payload: {
+      title: "Alcove chat is unavailable",
+      body: "The chat worker disk failed its startup check and has been left stopped. Recover it through the worker installer.",
+      tag: "worker-filesystem-unavailable",
+      url: "/",
+    },
   });
 }
 

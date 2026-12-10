@@ -964,6 +964,7 @@ export type MemberWorkerAdmissionCode =
   | "not-found"
   | "conflict"
   | "not-ready"
+  | "filesystem-unavailable"
   | "execution-failed"
   | "internal-error";
 
@@ -975,6 +976,7 @@ export function memberWorkerAdmissionCode(error: unknown): MemberWorkerAdmission
       case "not-found":
       case "conflict":
       case "not-ready":
+      case "filesystem-unavailable":
       case "execution-failed":
       case "internal-error":
         return error.reason;

@@ -48,6 +48,18 @@ if [ "${2-}" = --tests ]; then
     exit 1
   fi
   echo "Kernel panic retired the worker through native stop settlement."
+  filesystem_status=0
+  filesystem_result=$("$stage/member-worker-tests" "$stage" root-check-failed 2>&1) ||
+    filesystem_status=$?
+  if [[ $filesystem_status != 69 ]] ||
+    ! printf '%s\n' "$filesystem_result" | grep -Fxq \
+      'Guest root check failed (ERROR_FS). Disk recovery is required. Worker stopped. Installed disk retained; member readiness is not implied.'; then
+    printf '%s\n' "$filesystem_result" >&2
+    exit 1
+  fi
+  "$stage/member-worker-tests" "$stage" root-check-blocked
+  rm "$stage/root-check-test.img"
+  echo "Failed root check stopped the worker and fenced the unchanged disk across process exit."
   exit 0
 fi
 if [ "${2-}" = --service ]; then

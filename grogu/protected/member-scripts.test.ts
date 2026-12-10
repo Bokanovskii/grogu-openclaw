@@ -145,6 +145,42 @@ test("guest health performs a new readiness exchange after script startup withou
   }
 });
 
+test("native chat reports a disk fenced at host startup and readmits after recovery", async () => {
+  let fenced = true;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness" && fenced) {
+      return { error: "filesystem-unavailable" };
+    }
+    if (request.op === "readiness.native") {
+      return { error: "not-ready" };
+    }
+    return undefined;
+  });
+  const { scope } = invocation();
+  const open = () =>
+    broker.openNativeCopilot(scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "grogu-journal",
+      github: null,
+      sparky: null,
+      historyOnly: true,
+    });
+  const isDiskOutage = (error: unknown) =>
+    error instanceof MemberWorkerFailure && error.reason === "filesystem-unavailable";
+  try {
+    await assert.rejects(broker.start(), isDiskOutage);
+    await assert.rejects(open(), isDiskOutage);
+    fenced = false;
+    await broker.probeGuestReadiness(new AbortController().signal);
+    assert.equal(broker.availability().available, true);
+    await assert.rejects(open());
+    assert.equal(calls.at(-1)?.op, "readiness.native");
+  } finally {
+    await broker.shutdown();
+  }
+});
+
 test("native journal routing refuses unsupported, older or replaced media before opening a workspace", async () => {
   const bootGeneration = randomUUID();
   for (const journalReadiness of [

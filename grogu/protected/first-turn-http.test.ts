@@ -22,6 +22,7 @@ import { createProtectedHttp } from "./http.js";
 import { openProtectedMemberFilesRoot, retainedMemberAttachmentPath } from "./member-files.js";
 import {
   MemberWorkerConnectionLost,
+  MemberWorkerFailure,
   MemberWorkerRetirementError,
 } from "./member-worker-contract.js";
 import { protectedMaxFileBytes } from "./settings.js";
@@ -161,6 +162,9 @@ void test("first turn admission at the member storage limit", async (t) => {
         }
         const publish = await admitSyntheticReply(turn);
         dispatches++;
+        if (turn.input.text === "Filesystem outage") {
+          throw new MemberWorkerFailure("filesystem-unavailable", "native.start");
+        }
         if (turn.input.text === "Worker failure") {
           turn.nativeTurnFailure?.({
             phase: "sdk_session",
@@ -417,6 +421,21 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(saved.messages[0].text, "Worker failure");
   assert.equal((await call("bob", "/first-turns", bob, request)).status, 409);
   assert.equal(dispatches, 2);
+  const filesystem = await call("bob", "/first-turns", bob, {
+    ...request,
+    requestId: randomUUID(),
+    text: "Filesystem outage",
+  });
+  assert.equal(filesystem.status, 200);
+  const filesystemError = (await filesystem.text())
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line))
+    .find((candidate) => candidate.type === "error");
+  assert.equal(filesystemError?.code, "script_unavailable");
+  assert.match(filesystemError?.message, /worker disk needs maintenance/u);
+  assert.equal(filesystemError?.diagnostics?.issue?.phase, "worker");
+  assert.equal(filesystemError?.diagnostics?.issue?.reason, "worker_unavailable");
   const lost = { ...request, requestId: randomUUID(), text: "Detached" };
   const lostTarget = {
     ownerProfileId: alice,
@@ -532,7 +551,7 @@ void test("first turn admission at the member storage limit", async (t) => {
     afterDisconnect.messages.map((m: { text: string }) => m.text),
     ["Detached", "Still saved"],
   );
-  assert.equal(dispatches, 4);
+  assert.equal(dispatches, 5);
   // Before the next listener opens, an interrupted upload is either accepted or unowned.
   // Recreate both directory states and leave an unrelated file directory with no upload marker.
   const member = path.join(workspaceRoot.rootReal, memberDirectory);

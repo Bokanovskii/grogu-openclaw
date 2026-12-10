@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { deserialize } from "node:v8";
@@ -14,10 +14,11 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
 import { attachmentPath } from "./attachments.js";
 import { measureStorageLimits } from "./capacity.js";
-import { chatArtifactsDirectory } from "./chat-files.js";
+import { chatFilesDirectory } from "./chat-files.js";
 import { firstTurnChatId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
+import { openProtectedMemberFilesRoot, retainedMemberAttachmentPath } from "./member-files.js";
 import { protectedMaxFileBytes } from "./settings.js";
 import { admitSyntheticReply } from "./sharing-fixture.test-support.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
@@ -43,7 +44,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const detachedSaved = createDeferred();
   const spendRemainder = createDeferred<number | undefined>();
   let quotaProbePassed = false;
-  const draftFile = Buffer.from("Retry these same bytes.");
+  const draftFile = Buffer.from([0, 255, 128, 10, 13, 0]);
   const requestedFile = "Requested first-turn result.";
   let expireAfterUpload: string | undefined;
   const availableAfterHold = 68 * 1024;
@@ -185,7 +186,11 @@ void test("first turn admission at the member storage limit", async (t) => {
     title: "Trip",
     selectedAgentId: "grogu",
     attachments: [
-      { name: "draft.txt", mimeType: "text/plain", data: draftFile.toString("base64") },
+      {
+        name: "draft.bin",
+        mimeType: "application/octet-stream",
+        data: draftFile.toString("base64"),
+      },
     ],
   };
   const recovery = `/first-turns/${request.requestId}`;
@@ -229,7 +234,12 @@ void test("first turn admission at the member storage limit", async (t) => {
   const beforeFailures = await usedWhileHeld();
   const memberDirectory = authorizedUserFilesDirectory(alice);
   const target = firstTurnChatId(memberDirectory, draft.requestId);
-  const actualFiles = path.join(usersDir, memberDirectory, chatArtifactsDirectory(target));
+  const workspaceRoot = await openProtectedMemberFilesRoot(stateDir);
+  const actualFiles = path.join(
+    workspaceRoot.rootReal,
+    memberDirectory,
+    chatFilesDirectory(target),
+  );
   // Revoke before the other failures use quota to store their admission diagnostics.
   expireAfterUpload = actualFiles;
   const revoked = await call("alice", "/first-turns", alice, draft);
@@ -286,7 +296,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await call("bob", `/chats/${start.chatId}`, bob)).status, 404);
   resume.resolve();
   const event = JSON.parse(new TextDecoder().decode((await finished).value));
-  assert.equal(event.type, "file");
+  assert.equal(event.type, "file", JSON.stringify(event));
   assert.equal(event.file.name, "result.txt");
   assert.equal(JSON.parse(new TextDecoder().decode((await reader.read()).value)).type, "done");
   assert.equal((await reader.read()).done, true);
@@ -436,7 +446,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(dispatches, 4);
   // Before the next listener opens, an interrupted upload is either accepted or unowned.
   // Recreate both directory states and leave an unrelated file directory with no upload marker.
-  const member = path.join(usersDir, memberDirectory);
+  const member = path.join(workspaceRoot.rootReal, memberDirectory);
   const interruptedNonce = randomUUID();
   const interrupted = path.join(
     member,
@@ -451,11 +461,38 @@ void test("first turn admission at the member storage limit", async (t) => {
   await mkdir(path.join(markers, interruptedNonce), { mode: 0o700 });
   await mkdir(path.join(markers, draft.requestId), { mode: 0o700 });
   const [filename] = await readdir(actualFiles);
-  const ciphertext = await readFile(path.join(actualFiles, filename!));
-  assert.equal(ciphertext.includes(draftFile), false);
+  assert.deepEqual(await readFile(path.join(actualFiles, filename!)), draftFile);
   await app.recoverFirstTurnFiles(() => {});
   assert.deepEqual(await readdir(markers), []);
   assert.equal(existsSync(interrupted), false);
   assert.equal(existsSync(untouched), true);
-  assert.deepEqual(await readFile(path.join(actualFiles, filename!)), ciphertext);
+  assert.deepEqual(await readFile(path.join(actualFiles, filename!)), draftFile);
+  const beforeMove = await stat(path.join(actualFiles, filename!), { bigint: true });
+
+  await writeFile(fill, Buffer.alloc(128), { mode: 0o600 });
+  const beforeDelete = await (await call("alice", "/storage/chats", alice)).json();
+  await truncate(fill, 128 + beforeDelete.limitBytes - beforeDelete.usedBytes);
+  const chatRoute = `/chats/${start.chatId}`;
+  const current = (await (await call("alice", chatRoute, alice)).json()).chat;
+  const removed = await app.fetch(
+    new Request(`${origin}/api/protected/v1${chatRoute}`, {
+      method: "DELETE",
+      headers: { origin, cookie: "alice", "x-grogu-profile": alice, "if-match": current.version },
+    }),
+  );
+  assert.equal(removed.status, 200, await removed.clone().text());
+  assert.equal((await call("alice", chatRoute, alice)).status, 404);
+  assert.equal(existsSync(actualFiles), false);
+  const { artifacts } = await (await call("alice", "/artifacts", alice)).json();
+  const savedInput = artifacts.find((entry: { name: string }) => entry.name === filename);
+  assert.ok(savedInput, "Keep-files deletion must retain the uploaded attachment.");
+  assert.deepEqual(savedInput.chatIds, []);
+  const afterMove = await stat(path.join(member, retainedMemberAttachmentPath(savedInput.id)), {
+    bigint: true,
+  });
+  assert.equal(afterMove.dev, beforeMove.dev);
+  assert.equal(afterMove.ino, beforeMove.ino);
+  const download = await call("alice", `/artifacts/${savedInput.id}/download`, alice);
+  assert.equal(download.status, 200);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), draftFile);
 });

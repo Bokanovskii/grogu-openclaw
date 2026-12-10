@@ -1646,11 +1646,15 @@ unadmitted batch with the same ID, not a new ID. A saved user message is input
 custody, not proof that its assistant finished; use the saved reply status.
 
 Saved user messages carry `requestId` and ordered
-`attachments: [{id, name, mimeType, size, kind}]`. Files and metadata are encrypted
-under the existing member owners and charged to their existing storage budget.
+`attachments: [{id, name, mimeType, size, kind}]`. New attachment bytes are plain
+files under the protected state directory's dedicated `member-files` root,
+separate from encrypted journals and attachment metadata. The upload size
+limit is unchanged. Unsupported text formats and arbitrary binary bytes are
+stored unchanged and downloaded as `application/octet-stream`.
 Images reach the provider as actual image parts. Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
-references from this chat, including its inherited side-chat context.
+references from this chat, including its inherited side-chat context. It
+does not open binary attachments.
 With no admitted documents it reports that there are no attachments.
 
 Read saved bytes through `/files/:id`; these are downloads, never executable
@@ -1659,8 +1663,14 @@ route. Sharing revocation, member removal, chat deletion and artifact indexing
 retain their existing owners. Rejected/canceled input files with no saved user
 message are removed at settlement; no server drafts or backups are retained.
 After restart, saved request IDs reconcile from the committed SDK journal.
-Deleting a chat also deletes its input custody and files; do not retry a request
-against a deleted chat.
+Deleting a chat with keep-files moves input bytes to detached library files;
+delete-files removes them. Neither choice leaves inputs in the deleted chat's
+workspace. Do not retry a request against a deleted chat. There is no import
+or fallback to the old ciphertext attachment path.
+This is a forward-only storage cutover. Do not certify `rollbackCompatibleWith`
+for a predecessor that does not understand the plaintext attachment store and
+its retained artifact locations; the release guard then refuses the predecessor
+switch. The operator must settle old data separately before activation.
 
 Historical widgets can carry `replaces`, the id of the newest earlier widget
 with the same title in that chat. A side chat's chain starts after the forked

@@ -39,6 +39,7 @@ import {
 } from "./chat-files.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { retainedMemberAttachmentPath } from "./member-files.js";
 import { olderReleaseFileBytes } from "./rollback-preparation.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
@@ -129,6 +130,7 @@ export function createProtectedMemberArtifacts(options: {
     chatId: string,
     sourceBytes: number,
     entry: { id: string; bytes: number },
+    retiringChat?: true,
   ) => Promise<ArtifactWriteReceipt>;
   deleted?: (scope: Scope, entry: { id: string; bytes: number }) => void;
   recovered?: (
@@ -518,7 +520,12 @@ export function createProtectedMemberArtifacts(options: {
       throw error;
     }
   }
-  async function migrate(scope: Scope, forceChatId?: string, widgetId?: string) {
+  async function migrate(
+    scope: Scope,
+    forceChatId?: string,
+    widgetId?: string,
+    retainAttachments = false,
+  ) {
     await recover(scope);
     if (scope.isolated && !widgetId) {
       return;
@@ -578,7 +585,8 @@ export function createProtectedMemberArtifacts(options: {
         });
         const candidates = await listProtectedChatFileCandidates(scope.files, chat.id);
         for (const item of found.artifacts) {
-          if (item.kind === "file" && isChatAttachmentFilename(item.name)) {
+          const isAttachment = item.kind === "file" && isChatAttachmentFilename(item.name);
+          if (isAttachment !== retainAttachments) {
             continue;
           }
           if (widgetId && (item.kind !== "widget" || item.id !== widgetId)) {
@@ -589,7 +597,9 @@ export function createProtectedMemberArtifacts(options: {
             continue;
           }
           const id = `artifact-${randomUUID()}`;
-          const location = `${artifactDirectory(id)}/${item.kind === "widget" ? item.id : "content"}`;
+          const location = isAttachment
+            ? retainedMemberAttachmentPath(id)
+            : `${artifactDirectory(id)}/${item.kind === "widget" ? item.id : "content"}`;
           const candidate =
             item.kind === "file" ? candidates.find((file) => file.id === item.id) : undefined;
           const from =
@@ -635,6 +645,7 @@ export function createProtectedMemberArtifacts(options: {
               ? scope.files.storedSize(item.size) + 4096
               : record.payloadBytes - 4096,
             await measured(scope, record),
+            retainAttachments ? true : undefined,
           );
           if (receipt) {
             relocationReceipts.set(id, { profileId: scope.profileId, receipt });
@@ -1425,6 +1436,11 @@ export function createProtectedMemberArtifacts(options: {
     ) {
       return exclusive(scope, async () => {
         await migrate(scope);
+        if (retention === "retain") {
+          for (const chatId of chatIds) {
+            await migrate(scope, chatId, undefined, true);
+          }
+        }
         const selected = new Set(chatIds);
         const inventory = await rows(scope);
         const marked = await privateChats(scope, selected);

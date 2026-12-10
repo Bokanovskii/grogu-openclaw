@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { detectMime } from "@openclaw/media-core/mime";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProtectedAttachment } from "../../packages/gateway-protocol/src/protected-attachments.js";
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
@@ -12,7 +14,13 @@ import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-stor
 import { copyActivityFile, withActivityFile } from "./tool-events.js";
 
 type SdkJournalImageReference = { assetId: string; metadata: ProtectedAttachment };
-type SdkJournalImage = SdkJournalImageReference & { range: SdkJournalRecordRange };
+type SdkJournalImageRecord = {
+  range: SdkJournalRecordRange;
+  derived?: { sourceSha256: string; sha256: string; mimeType: string; size: number };
+};
+type SdkJournalImage = SdkJournalImageReference & SdkJournalImageRecord;
+const directImageAssetId = /^sha256:[a-f0-9]{64}$/u;
+const derivedImageAssetId = /^image-[a-z0-9]{4}:sha256:([a-f0-9]{64})$/u;
 const imagePolicy = protectedAttachmentPolicy(null);
 export const sdkJournalImageFilename = /^sdk-image-[a-f0-9-]{36}-[0-9]+$/u;
 
@@ -242,7 +250,7 @@ export async function projectSdkJournal(
   const reasoning = new Map<string, string[]>();
   const seen = new Set<string>();
   const imageReferences = new Map<string, SdkJournalImageReference>();
-  const imageRecords = new Map<string, SdkJournalRecordRange>();
+  const imageRecords = new Map<string, SdkJournalImageRecord>();
   let currentUserId: string | undefined;
   let currentUserRequestId: string | undefined;
   let nativeFirstMessage = false;
@@ -295,7 +303,30 @@ export async function projectSdkJournal(
       typeof event.data.assetId === "string" &&
       !imageRecords.has(event.data.assetId)
     ) {
-      imageRecords.set(event.data.assetId, range);
+      const { assetId, data, byteLength, mimeType } = event.data;
+      const sourceSha256 = derivedImageAssetId.exec(assetId)?.[1];
+      if (directImageAssetId.test(assetId)) {
+        imageRecords.set(assetId, { range });
+      } else if (
+        sourceSha256 &&
+        typeof byteLength === "number" &&
+        Number.isSafeInteger(byteLength) &&
+        byteLength >= 1 &&
+        byteLength <= imagePolicy.maxImageBytes &&
+        typeof mimeType === "string" &&
+        typeof data === "string" &&
+        data.length === 4 * Math.ceil(byteLength / 3)
+      ) {
+        const bytes = Buffer.from(data, "base64");
+        if (bytes.length === byteLength && (await detectMime({ buffer: bytes })) === mimeType) {
+          // The SDK names a derivative by its input, not its stored bytes.
+          const sha256 = createHash("sha256").update(bytes).digest("hex");
+          imageRecords.set(assetId, {
+            range,
+            derived: { sourceSha256, sha256, mimeType, size: byteLength },
+          });
+        }
+      }
     }
     if (
       !isRecord(event) ||
@@ -420,7 +451,10 @@ export async function projectSdkJournal(
           }
           if (
             typeof attachment.assetId !== "string" ||
-            !/^sha256:[a-f0-9]{64}$/u.test(attachment.assetId)
+            !(
+              directImageAssetId.test(attachment.assetId) ||
+              derivedImageAssetId.test(attachment.assetId)
+            )
           ) {
             return recordRejection("asset_id");
           }
@@ -576,9 +610,14 @@ export async function projectSdkJournal(
   const images = new Map<string, SdkJournalImage>();
   const missingImages = new Set<string>();
   for (const [filename, image] of imageReferences) {
-    const range = imageRecords.get(image.assetId);
-    if (range) {
-      images.set(filename, { ...image, range });
+    const record = imageRecords.get(image.assetId);
+    if (
+      record &&
+      (!record.derived ||
+        (record.derived.mimeType === image.metadata.mimeType &&
+          record.derived.size === image.metadata.size))
+    ) {
+      images.set(filename, { ...image, ...record });
     } else {
       missingImages.add(image.metadata.id);
     }

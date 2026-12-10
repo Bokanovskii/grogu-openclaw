@@ -215,9 +215,10 @@ export async function readCommittedSdkJournalImage(
     assetId: string;
     metadata: { mimeType: string; size: number };
     range: SdkJournalRecordRange;
+    derived?: { sha256: string };
   },
 ) {
-  const { assetId, metadata, range } = image;
+  const { assetId, metadata, range, derived } = image;
   const end = range.offset + range.bytes;
   const file = options.journal.files.find(({ name }) => name === "events.jsonl");
   if (!file || range.bytes <= 0 || range.offset < 0 || end > file.bytes) {
@@ -255,7 +256,8 @@ export async function readCommittedSdkJournalImage(
   const bytes = Buffer.from(event.data.data, "base64");
   if (
     bytes.byteLength !== metadata.size ||
-    `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== assetId ||
+    `sha256:${createHash("sha256").update(bytes).digest("hex")}` !==
+      (derived ? `sha256:${derived.sha256}` : assetId) ||
     (await detectMime({ buffer: bytes })) !== metadata.mimeType
   ) {
     throw new Error("The saved SDK journal image failed integrity verification.");

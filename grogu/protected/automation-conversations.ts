@@ -26,6 +26,7 @@ import {
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { sdkJournalProposalOperationId } from "./sdk-journal-projection.js";
 
 type Chats = ReturnType<typeof createProtectedChats>;
 export type ConversationAdmission = ProtectedChatAuthority & {
@@ -238,7 +239,7 @@ export function createProtectedAutomationConversations(input: {
         caller,
         (authority) =>
           append(authority, chatId, {
-            operationId: `protected-automation-proposal:${proposal.id}`,
+            operationId: sdkJournalProposalOperationId(proposal.id),
             text: "Automation proposal ready for review.",
             automationProposal: proposal,
           }),

@@ -258,7 +258,10 @@ test("a model continuation binds only its approved SDK answer to the original re
     pending.messages[0],
     { id: "answer", role: "assistant", text: "Luna answer", status: "complete" },
   ]);
-  assert.equal(sdkJournalTailBoundary(projected, "prompt-id", "answer"), "prompt");
+  assert.deepEqual(sdkJournalTailBoundary(projected, "prompt-id", "answer"), {
+    eventId: "prompt",
+    startIndex: 0,
+  });
 
   const wrongRequest = await projectSdkJournal(
     chatId,
@@ -402,7 +405,10 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     },
     { type: "assistant.turn_end", id: "ended", data: { turnId: "3" } },
   ]);
-  assert.equal(sdkJournalTailBoundary(exact, "member-message", "paired"), "root-event");
+  assert.deepEqual(sdkJournalTailBoundary(exact, "member-message", "paired"), {
+    eventId: "root-event",
+    startIndex: 0,
+  });
   assert.equal(
     sdkJournalTailBoundary(
       { ...exact, lastMessageId: "later-hidden-binding" },

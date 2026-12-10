@@ -679,7 +679,7 @@ export function createProtectedChats(options: {
     ) {
       throw new Error("The stored SDK journal does not match this chat lifecycle.");
     }
-    let truncateEventId: string | undefined;
+    let truncateBoundary: ReturnType<typeof sdkJournalTailBoundary>;
     if (input.truncateTail) {
       const { generation, userMessageId, replyMessageId } = input.truncateTail;
       if (previous?.generation !== generation) {
@@ -690,9 +690,9 @@ export function createProtectedChats(options: {
         );
       }
       const projection = await projectSdkJournalEntry(authority, chatId, files, entry);
-      truncateEventId =
-        projection && sdkJournalTailBoundary(projection, userMessageId, replyMessageId);
-      if (!truncateEventId) {
+      truncateBoundary =
+        projection && sdkJournalTailBoundary(projection, userMessageId, replyMessageId, true);
+      if (!truncateBoundary) {
         throw new ProtectedError(
           409,
           "main_tail_changed",
@@ -729,7 +729,7 @@ export function createProtectedChats(options: {
     assertCurrent();
     const read = previous && openCommittedSdkJournal({ chatId, journal: previous, files });
     return {
-      ...(truncateEventId && { truncateEventId }),
+      ...(truncateBoundary && { truncateBoundary }),
       admission: {
         leaseId: lease.leaseId,
         expectedGeneration: previous?.generation ?? null,
@@ -2006,13 +2006,14 @@ export function createProtectedChats(options: {
                   return identities;
                 };
               } else {
-                if (!custody.truncateEventId || !session.truncateHistory) {
+                if (!custody.truncateBoundary || !session.truncateHistory) {
                   throw new Error("The admitted SDK worker cannot truncate Main history.");
                 }
-                await session.truncateHistory(custody.truncateEventId);
+                const { eventId, startIndex } = custody.truncateBoundary;
+                await session.truncateHistory(eventId);
+                const removed = new Set(source.slice(startIndex).map(({ id }) => id));
                 const retained = entry.protectedSdkJournal?.importedIdentities?.filter(
-                  ([, identity]) =>
-                    identity.id !== edit.userMessageId && identity.id !== edit.replyMessageId,
+                  ([, identity]) => !removed.has(identity.id),
                 );
                 verify = async (records) => {
                   const projection = await projectSdkJournal(
@@ -2020,7 +2021,7 @@ export function createProtectedChats(options: {
                     records,
                     retained && new Map(retained),
                   );
-                  if (!isDeepStrictEqual(projection.messages, source.slice(0, -2))) {
+                  if (!isDeepStrictEqual(projection.messages, source.slice(0, startIndex))) {
                     throw new Error(
                       "Native truncation changed messages outside the admitted Main tail.",
                     );

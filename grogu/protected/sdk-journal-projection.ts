@@ -21,6 +21,7 @@ export type SdkJournalProjection = {
   images: ReadonlyMap<string, SdkJournalImage>;
   firstMessageCheckpointErrorId?: string;
   lastMessageId?: string;
+  trailingProposalCount: number;
   lastNativeReplyText?: string;
   replyRepeatEvidence?: Pick<ReplyRepeatEvidence, "sdkFinal" | "saved">;
   replyUserByMessageId: ReadonlyMap<string, string>;
@@ -29,24 +30,33 @@ export type SdkJournalProjection = {
 
 export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
 
+export function sdkJournalProposalOperationId(proposalId: string): string {
+  return `protected-automation-proposal:${proposalId}`;
+}
+
 export function sdkJournalTailBoundary(
   projection: SdkJournalProjection,
   userMessageId: string,
   replyMessageId: string,
-): string | undefined {
-  const [user, reply] = projection.messages.slice(-2);
+  includeProposals = false,
+): { eventId: string; startIndex: number } | undefined {
+  const startIndex =
+    projection.messages.length - 2 - (includeProposals ? projection.trailingProposalCount : 0);
+  const user = projection.messages[startIndex];
+  const reply = projection.messages[startIndex + 1];
   if (
     user?.id !== userMessageId ||
     user.role !== "user" ||
     reply?.id !== replyMessageId ||
-    projection.lastMessageId !== replyMessageId ||
+    projection.lastMessageId !== projection.messages.at(-1)?.id ||
     projection.replyUserByMessageId.get(replyMessageId) !== userMessageId ||
     reply.role !== "assistant" ||
     reply.status !== "complete"
   ) {
     return undefined;
   }
-  return projection.userEventByMessageId.get(userMessageId);
+  const eventId = projection.userEventByMessageId.get(userMessageId);
+  return eventId === undefined ? undefined : { eventId, startIndex };
 }
 
 export async function verifySdkJournalAppend(options: {
@@ -234,6 +244,13 @@ export async function projectSdkJournal(
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
   let lastMessageId: string | undefined;
+  let trailingProposalCount = 0;
+  const recordTail = (id: string, proposal = false) => {
+    // Hidden journal operations are not visible messages, but break the removable suffix.
+    trailingProposalCount =
+      proposal && lastMessageId === messages.at(-1)?.id ? trailingProposalCount + 1 : 0;
+    lastMessageId = id;
+  };
   let lastNativeReplyText: string | undefined;
   let observedUserId: string | undefined;
   const repeats = observeReplyRequestId ? collectSdkReplyRepeats() : undefined;
@@ -258,6 +275,7 @@ export async function projectSdkJournal(
     } else {
       const message: ProtectedMessage = { id, role: "assistant", text: "", status };
       append(message, timestamp);
+      trailingProposalCount = 0;
       replyByUserId.set(userId, message);
     }
   };
@@ -317,7 +335,13 @@ export async function projectSdkJournal(
       if (legacy.modelOnly) {
         continue;
       }
-      lastMessageId = legacy.id;
+      recordTail(
+        legacy.id,
+        legacy.role === "assistant" &&
+          legacy.automationProposal !== undefined &&
+          legacy.delivery?.operationId ===
+            sdkJournalProposalOperationId(legacy.automationProposal.id),
+      );
       if (!isHiddenSdkJournalOperation(legacy)) {
         append(publicImportedMessage(legacy, data.content), event.timestamp);
       }
@@ -394,7 +418,7 @@ export async function projectSdkJournal(
         },
         event.timestamp,
       );
-      lastMessageId = id;
+      recordTail(id);
       if (data.clientTurnId === observeReplyRequestId) {
         observedUserId = id;
       }
@@ -445,7 +469,7 @@ export async function projectSdkJournal(
       const prior = replyByUserId.get(userId);
       const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
       if (prior) {
-        lastMessageId = prior.id;
+        recordTail(prior.id);
         prior.text = joinCopilotAssistantText(prior.text, data.content);
         if (thought) {
           prior.reasoning = [prior.reasoning, thought].filter(Boolean).join("\n");
@@ -459,7 +483,7 @@ export async function projectSdkJournal(
           ...(thought ? { reasoning: thought } : {}),
         };
         append(reply, event.timestamp);
-        lastMessageId = reply.id;
+        recordTail(reply.id);
         replyByUserId.set(userId, reply);
         replyUserByMessageId.set(reply.id, userId);
         replyEventByMessageId.set(reply.id, event.id);
@@ -530,6 +554,7 @@ export async function projectSdkJournal(
     images,
     ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),
     lastMessageId,
+    trailingProposalCount,
     lastNativeReplyText,
     replyUserByMessageId,
     replyEventByMessageId,

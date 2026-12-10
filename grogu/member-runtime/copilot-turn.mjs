@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
+import { sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
 export const nativeBrowserTimeouts = { action: 5000, navigation: 10000 };
@@ -888,6 +889,9 @@ export async function createNativeCopilotSession({
       return sparky.key;
     },
   };
+  const sparkyModels = sparky && [
+    { id: sparky.model, provider: "sparky", maxOutputTokens: sparkyMaxOutputTokens },
+  ];
   try {
     if (runtime) {
       const waitStarted = performance.now();
@@ -913,7 +917,7 @@ export async function createNativeCopilotSession({
               defaultProvider: sparkyProvider ? "sparky" : journalProvider.name,
             }),
             providers: sparkyProvider ? [journalProvider, sparkyProvider] : [journalProvider],
-            ...(sparky && { models: [{ id: sparky.model, provider: "sparky" }] }),
+            ...(sparkyModels && { models: sparkyModels }),
           },
           state: { enableCrossSessionStore: false, skipEmbeddingRetrieval: true },
           tools: { availableTools: [] },
@@ -940,7 +944,7 @@ export async function createNativeCopilotSession({
                 ...(retainedState?.journal ? [journalProvider] : []),
                 ...(sparkyProvider ? [sparkyProvider] : []),
               ],
-              ...(sparky && { models: [{ id: sparky.model, provider: "sparky" }] }),
+              ...(sparkyModels && { models: sparkyModels }),
             }),
           },
           state: {

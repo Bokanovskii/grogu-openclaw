@@ -3129,7 +3129,8 @@ invent a required location, credential or missing context.
 The new operation persists its exact input through native encrypted Main
 transcript storage before saving under one member-bound automation identity.
 The receipt reports `started`, `saved-not-started`, or `draft`, the stored
-definition/version, enabled state and `nextCheckAt`. Scheduler unavailability
+definition/version, enabled state and `nextCheckAt`. An overdue check remains
+scheduled, but it does not appear as a future `nextCheckAt`. Scheduler unavailability
 reports saved/not started; retrying the same operation recovers that record.
 Initial operation responses are 201; replays/recovery are 200.
 `GET /automations/start/:requestId` reads the operation outcome without another

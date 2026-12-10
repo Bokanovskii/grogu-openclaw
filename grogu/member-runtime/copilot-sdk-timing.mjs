@@ -143,6 +143,7 @@ export async function createNativeSdkTiming(scratch) {
       bufferedWarm = false,
       {
         sdkSendMs,
+        sdkSendStartMs,
         firstMessageSaveStartedMs,
         firstMessageSavedMs,
         firstMessageAcknowledgedMs,
@@ -156,6 +157,10 @@ export async function createNativeSdkTiming(scratch) {
       const sendOffset = sendMs - windowStart;
       const boundary = {
         sendMs: sendOffset,
+        ...(sdkSendStartMs >= sendMs &&
+          sdkSendStartMs - windowStart <= maxSdkTimingMs && {
+            sdkSendStartMs: sdkSendStartMs - windowStart,
+          }),
         ...(sdkSendMs >= sendMs &&
           sdkSendMs - windowStart <= maxSdkTimingMs && {
             sdkSendMs: sdkSendMs - windowStart,
@@ -210,6 +215,16 @@ export async function createNativeSdkTiming(scratch) {
           return noSpans;
         }
         const bounded = spans.slice(0, maxSdkTimingSpans);
+        if (spans.length > maxSdkTimingSpans && boundary.sdkSendStartMs !== undefined) {
+          const firstHttp = spans.find(
+            ({ phase, startMs }) =>
+              phase === "session.timing.model_http_to_response_headers" &&
+              startMs >= boundary.sdkSendStartMs,
+          );
+          if (firstHttp && !bounded.includes(firstHttp)) {
+            bounded[bounded.length - 1] = firstHttp;
+          }
+        }
         return {
           status: spans.length > maxSdkTimingSpans ? "truncated" : "recorded",
           ...boundary,

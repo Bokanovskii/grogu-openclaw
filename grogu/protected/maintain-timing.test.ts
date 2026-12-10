@@ -229,6 +229,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     firstMessageSavedMs: 44,
     firstMessageAcknowledgedMs: 50,
     firstMessageContinuationMs: 51,
+    sdkSendStartMs: 51,
     firstPublicDeltaMs: 64,
     firstPublicTextMs: 78,
     spans: [{ phase: "session.timing.model_websocket_connect", startMs: 40, durationMs: 8 }],

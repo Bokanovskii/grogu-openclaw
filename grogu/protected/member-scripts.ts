@@ -183,6 +183,7 @@ function hotLeaseKey(
     .digest("hex");
 }
 
+// Separate fresh and exact-history slots per member; see "fresh and reopened Sends claim separate workers".
 const hotSlot = (memberId: string, journalGeneration?: string) =>
   createHash("sha256")
     .update(JSON.stringify([memberId, journalGeneration === undefined ? "fresh" : "history"]))
@@ -1897,7 +1898,7 @@ export function createProtectedScriptBroker(options: {
       if (!lease.session && preparation) {
         markLookup?.("nativeHotLookupPending");
         const waitStarted = performance.now();
-        // Join the existing open rather than racing it with a second workspace.
+        // Join the existing open; see "fresh and reopened Sends claim separate workers".
         lease.waitingClaims++;
         try {
           await racePromiseWithAbortSignal(
@@ -1945,6 +1946,7 @@ export function createProtectedScriptBroker(options: {
             if (claimed) {
               drainDeferredHot();
             }
+            // Refill at handoff; see "fresh and reopened Sends claim separate workers".
             if (
               journalGeneration === undefined &&
               !hotLeases.has(target) &&

@@ -208,7 +208,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   const { broker, errors } = fixture(async (request, warmLease) => {
     switch (request.op) {
       case "readiness.native":
-        return { ready: true, bootGeneration, warmAdmission: true };
+        return { ready: true, bootGeneration, warmAdmission: true, memoryAdmission: true };
       case "readiness.nativeJournal":
         assert.ok(warmLease && "background" in warmLease && warmLease.background);
         return { ready: true, bootGeneration, journalRouting: true };
@@ -387,7 +387,17 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     true,
   );
   await emptyOpenStarted.promise;
-  assert.equal(emptyJobs.size, 1);
+  broker.requestHot(
+    { ...scope, sessionId: randomUUID() },
+    "binding",
+    "another-model",
+    github,
+    undefined,
+    undefined,
+    { generation: null },
+  );
+  await setImmediate();
+  assert.equal(emptyJobs.size, 1, "A second draft hint must reuse this member's opening spare.");
   assert.deepEqual(errors, []);
   const journal = {
     generation,
@@ -456,6 +466,8 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   assert.ok(fresh.session.freshJournal);
   assert.equal(fresh.session.restoredJournal, undefined);
   assert.equal(await fresh.session.claim(scope), true);
+  await setImmediate();
+  assert.equal(emptyJobs.size, 2, "Refill on claim, before closing the claimed worker.");
   await fresh.session.close();
   assert.ok(timingNotes.includes("new_worker_starting"));
   assert.ok(!timingNotes.includes("exact_worker_starting"));

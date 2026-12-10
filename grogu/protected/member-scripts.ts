@@ -224,16 +224,17 @@ export function createProtectedScriptBroker(options: {
       key: string;
       start(): void;
       expires?: number;
-      waiting?: { reason: "capacity" | "not-ready"; epoch: number };
+      waiting?: { reason: "capacity" | "not-ready" | "boot-not-ready"; epoch: number };
     }
   >();
   const warming = new Map<string, Promise<void>>();
   let capacityRelease: { epoch: number; failedWarmSlot?: string } = { epoch: 0 };
   let previousDistinctReleaseEpoch = 0;
   let lastUsableReleaseEpoch = 0;
-  const capacityEpochFor = (slot: string, reason: "capacity" | "not-ready") =>
-    reason === "not-ready"
-      ? lastUsableReleaseEpoch
+  let guestHealthEpoch = 0;
+  const capacityEpochFor = (slot: string, reason: "capacity" | "not-ready" | "boot-not-ready") =>
+    reason !== "capacity"
+      ? lastUsableReleaseEpoch + (reason === "boot-not-ready" ? guestHealthEpoch : 0)
       : capacityRelease.failedWarmSlot === slot
         ? previousDistinctReleaseEpoch
         : capacityRelease.epoch;
@@ -1370,8 +1371,13 @@ export function createProtectedScriptBroker(options: {
   }
 
   const broker = {
-    probeGuestReadiness: (signal: AbortSignal) =>
-      probeGuestReadiness(() => signal.throwIfAborted(), signal, true),
+    async probeGuestReadiness(signal: AbortSignal) {
+      await probeGuestReadiness(() => signal.throwIfAborted(), signal, true);
+      // A boot refusal may have no workspace to release. Wake readiness retries
+      // on the existing health probe (see "guest readiness restarts a refused startup spare").
+      guestHealthEpoch++;
+      drainDeferredHot();
+    },
     availability(networkless = false) {
       const reason: "disabled" | "unavailable" | "ready" = !options.enabled
         ? "disabled"
@@ -1782,6 +1788,7 @@ export function createProtectedScriptBroker(options: {
             : journal.withRestore(openSpare, lifetime.signal);
       const capacityBeforeAttempt = capacityEpochFor(target, "capacity");
       const usableBeforeAttempt = capacityEpochFor(target, "not-ready");
+      const bootBeforeAttempt = capacityEpochFor(target, "boot-not-ready");
       const preparation = prepareSpare()
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
@@ -1815,12 +1822,21 @@ export function createProtectedScriptBroker(options: {
                 warmReadinessFailure = error;
               }
               noteMiss(error.reason, nativeWorkerStartFailure(error));
+              const bootRefusal =
+                lease.prime === true &&
+                journalGeneration === undefined &&
+                error.reason === "not-ready" &&
+                error.operation === "readiness.native";
               deferredHot.set(target, {
                 key,
                 start: lease.refill,
                 waiting: {
-                  reason: error.reason,
-                  epoch: error.reason === "capacity" ? capacityBeforeAttempt : usableBeforeAttempt,
+                  reason: bootRefusal ? "boot-not-ready" : error.reason,
+                  epoch: bootRefusal
+                    ? bootBeforeAttempt
+                    : error.reason === "capacity"
+                      ? capacityBeforeAttempt
+                      : usableBeforeAttempt,
                 },
               });
             } else {

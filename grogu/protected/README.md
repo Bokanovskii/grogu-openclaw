@@ -245,7 +245,8 @@ An uncertain claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries
 once in the background if the spare is still pending and no foreground open
-is active.
+is active. A successful guest health probe also wakes a pending readiness
+retry. A startup spare can recover without a member hint or a workspace release.
 The broker keeps new speculative preparation behind foreground worker admission.
 With guest memory and warm admission, it can start after the foreground worker
 accepts the start, without waiting for its SDK to open.

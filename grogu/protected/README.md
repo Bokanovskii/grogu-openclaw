@@ -226,6 +226,10 @@ workspace. Send can cancel its wait without canceling the preparation. If
 preparation fails, Send can still open a session through the normal cold path.
 Other warm hints cannot replace a spare while Send waits for it.
 Focus and typing hints reuse compatible preparation in the corresponding slot.
+Opening a saved chat requests its exact-history worker. If it replaces an old
+warm worker, the guest can acknowledge cleanup on the first close request as
+soon as it releases that workspace. The broker still waits for that receipt
+before it opens the replacement.
 The broker refills the empty slot as soon as the guest confirms custody or
 settles a refused claim. It does not reopen an exact journal that Send consumed.
 Unused warm workers follow the worker's ten-minute native idle lifecycle.

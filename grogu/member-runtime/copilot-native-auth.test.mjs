@@ -2784,6 +2784,7 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
             },
           },
           mcp: { list },
+          tools: { initializeAndValidate: async () => ({}) },
         },
       }));
       const directory = await mkdtemp(join(tmpdir(), "native-warm-journal-"));
@@ -2889,10 +2890,6 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
               githubMcpReady = true;
               return { servers: [] };
             case "session.tools.initializeAndValidate":
-              assert.ok(
-                githubMcpReady,
-                "Authenticate GitHub MCP before building the tool catalog.",
-              );
               return {};
             case "session.model.switchTo":
               return { modelId: params.modelId };
@@ -2966,18 +2963,27 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         await stages[0].started.promise;
         assert.deepEqual(
           calls,
-          prep.slice(0, 2).map((method) => ({ method, at: 0 })),
+          (resume ? prep : prep.slice(0, 2)).map((method) => ({ method, at: 0 })),
+          "A reopened worker must start validating tools while MCP authentication is pending.",
         );
-        clock = 500;
-        stages[1].finish.resolve();
-        await stages[2].started.promise;
-        clock = 600;
-        stages[2].finish.resolve();
+        if (resume) {
+          clock = 500;
+          stages[2].finish.resolve();
+          stages[1].finish.resolve();
+        } else {
+          clock = 500;
+          stages[1].finish.resolve();
+          await stages[2].started.promise;
+          clock = 600;
+          stages[2].finish.resolve();
+        }
         stages[0].finish.resolve();
         const ready = await readiness;
         assert.equal(ready.prepareSdk, true);
-        assert.equal(ready.openTiming?.guestOpenMs, 600);
-        assert.equal(ready.openTiming?.modelCatalogMs, 600);
+        assert.equal(ready.openTiming?.guestOpenMs, resume ? 500 : 600);
+        assert.equal(ready.openTiming?.modelCatalogMs, resume ? 500 : 600);
+        assert.equal(ready.openTiming?.githubMcpMs, 500);
+        assert.equal(ready.openTiming?.githubToolsMs, resume ? 500 : 100);
         const config = resume
           ? reopen.mock.calls[0].arguments[1]
           : create.mock.calls[0].arguments[0];

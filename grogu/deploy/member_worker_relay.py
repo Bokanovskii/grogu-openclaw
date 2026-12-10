@@ -33,6 +33,7 @@ PRODUCTION_PINS = {
 }
 LOG = logging.getLogger("member-relay")
 FOREGROUND_RECLAIM_SECONDS = 0.5
+WARM_CLOSE_WAIT_SECONDS = 0.25
 
 
 @dataclass
@@ -147,6 +148,15 @@ class Relay:
                 raise Refused("not-found")
             if op == "workspace.close":
                 self.begin_close(workspace)
+                if warm is not None:
+                    # The host cannot replace this warm slot until guest cleanup releases it.
+                    self.capacity_changed.wait_for(
+                        lambda: self.workspaces.get(identity) is not workspace
+                        or self.stopping or not self.engine.available,
+                        timeout=WARM_CLOSE_WAIT_SECONDS,
+                    )
+                    return {"closing": True,
+                            "settled": self.workspaces.get(identity) is not workspace}
                 settled = workspace.settled
                 return {"closing": True, "settled": settled}
             if workspace.closing and op not in ("workspace.status", "workspace.cancel"):

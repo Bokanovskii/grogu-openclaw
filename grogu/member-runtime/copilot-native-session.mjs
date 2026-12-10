@@ -13,7 +13,8 @@ const maxToolDefinitions = 64;
 const maxPendingToolCalls = 32;
 const maxAbandonedToolCalls = 2 * maxPendingToolCalls;
 const maxActivity = 128;
-const maxImageBytes = 2 * 1024 * 1024;
+const maxImageBytes = 6 * 1024 * 1024;
+const maxImageBatchBytes = 4 * maxImageBytes;
 const maxImageChunkBytes = 48 * 1024;
 const maxHistoryRecordBytes = 8 * 1024 * 1024;
 const maxWorkspaceFileBytes = 8 * 1024 * 1024;
@@ -1218,7 +1219,7 @@ export async function runNativeCopilotSocket(
           throw new Error("Invalid native image chunk.");
         }
         const bytes = Buffer.from(frame.data, "base64");
-        pendingImages ??= { turnId: frame.turnId, bytes: 0, blobs: [], chunks: [] };
+        pendingImages ??= { turnId: frame.turnId, bytes: 0, imageBytes: 0, blobs: [], chunks: [] };
         const batch = pendingImages;
         if (
           batch.turnId !== frame.turnId ||
@@ -1226,11 +1227,13 @@ export async function runNativeCopilotSocket(
           (batch.mimeType !== undefined && batch.mimeType !== frame.mimeType) ||
           bytes.length === 0 ||
           bytes.toString("base64") !== frame.data ||
-          batch.bytes + bytes.length > maxImageBytes
+          batch.imageBytes + bytes.length > maxImageBytes ||
+          batch.bytes + bytes.length > maxImageBatchBytes
         ) {
           throw new Error("Invalid native image transfer.");
         }
         batch.bytes += bytes.length;
+        batch.imageBytes += bytes.length;
         batch.chunks.push(bytes);
         batch.mimeType = frame.mimeType;
         if (frame.last) {
@@ -1240,6 +1243,7 @@ export async function runNativeCopilotSocket(
             data: Buffer.concat(batch.chunks).toString("base64"),
           });
           batch.chunks = [];
+          batch.imageBytes = 0;
           batch.mimeType = undefined;
         }
         continue;

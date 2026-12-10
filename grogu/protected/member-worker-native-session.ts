@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { Type } from "typebox";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
-import { protectedAttachmentPolicy } from "./attachments.js";
+import {
+  nativeAttachmentImageBatchBytes,
+  nativeAttachmentImageMimeTypes,
+  protectedAttachmentPolicy,
+} from "./attachments.js";
 import { ProtectedError } from "./errors.js";
 import {
   decodeMemberWorkerChunk,
@@ -339,10 +343,10 @@ export async function openMemberWorkerNativeSession(options: {
       images.some(({ mimeType, bytes }) => {
         imageBytes += bytes.byteLength;
         return (
-          !policy.imageMimeTypes.includes(mimeType) ||
+          !nativeAttachmentImageMimeTypes.includes(mimeType) ||
           bytes.byteLength === 0 ||
           bytes.byteLength > policy.maxImageBytes ||
-          imageBytes > policy.maxTotalBytes
+          imageBytes > nativeAttachmentImageBatchBytes
         );
       })
     ) {

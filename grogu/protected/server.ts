@@ -74,7 +74,8 @@ export function createProtectedServer(
   staticClient?: (request: Request) => Promise<Response | undefined>,
   streamProbeHop: "entry" | "runtime-proxy" | "direct" = "direct",
 ) {
-  return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
+  // Large attachment uploads can spend minutes on a mobile uplink; headers keep the short deadline.
+  return createServer({ requestTimeout: 300_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
     const ingress =
       incoming.headers[protectedStreamProbeHeader] === "1" ? performance.now() : undefined;
     const lifetime = new AbortController();

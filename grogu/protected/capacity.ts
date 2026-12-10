@@ -94,7 +94,7 @@ export type StorageAdmission = {
   reserveStoredDataBatchReplacement(
     change: StoredDataBatchReplacement,
   ): StoredDataBatchReplacementReservation;
-  files(files: AuthorizedUserFiles): StorageFiles;
+  files(files: AuthorizedUserFiles, scope?: "attachment-input"): StorageFiles;
 };
 
 function freeBytes(directory: string) {
@@ -574,7 +574,10 @@ export function createStorageAdmission(
       const reservation: Reservation = { profileId };
       let stagedFirstTurnFileBytes = operation === "first-turn" ? 0 : undefined;
       let createdTranscriptBytes = 0;
-      const createdChatFiles = new Map<string, { chatId: string; bytes: number }>();
+      const createdChatFiles = new Map<
+        string,
+        { chatId: string; bytes: number; attachment: boolean }
+      >();
       currentLedger = account;
       currentReservation = reservation;
       account.active.add(reservation);
@@ -583,13 +586,14 @@ export function createStorageAdmission(
           ? Number.MAX_SAFE_INTEGER
           : admissionByteLimit;
       let remaining = admissionLimit;
+      let attachmentCharges = 0;
       let failure: ProtectedError | undefined;
-      const charge = (bytes: number) => {
+      const charge = (bytes: number, attachment = false) => {
         try {
-          assertDisk();
+          assertDisk(attachment ? bytes : 0);
           const userBytes = account.users.get(profileId) ?? 0;
           if (
-            remaining < bytes ||
+            (!attachment && remaining < bytes) ||
             (userLimitBytes !== null && userLimitBytes - userBytes < bytes)
           ) {
             throw new ProtectedError(
@@ -605,7 +609,11 @@ export function createStorageAdmission(
               "The server's shared storage for members is full. Contact the server operator.",
             );
           }
-          remaining -= bytes;
+          if (attachment) {
+            attachmentCharges += bytes;
+          } else {
+            remaining -= bytes;
+          }
           account.globalBytes += bytes;
           account.users.set(profileId, userBytes + bytes);
         } catch (error) {
@@ -618,10 +626,14 @@ export function createStorageAdmission(
       if (initial > 0) {
         charge(initial);
       }
-      const refund = (bytes: number) => {
+      const refund = (bytes: number, attachment = false) => {
         account.globalBytes -= bytes;
         account.users.set(profileId, (account.users.get(profileId) ?? 0) - bytes);
-        remaining = Math.min(admissionLimit, remaining + bytes);
+        if (attachment) {
+          attachmentCharges -= bytes;
+        } else {
+          remaining = Math.min(admissionLimit, remaining + bytes);
+        }
       };
       if (turnHeadroom) {
         // Transcript and file writes settle their own bytes. This charge only admits the turn.
@@ -720,6 +732,7 @@ export function createStorageAdmission(
             throw new Error("Only an unsettled first-turn admission can roll back.");
           }
           refund(admissionLimit - remaining);
+          refund(attachmentCharges, true);
           releaseTurnHeadroom = undefined;
           stagedFirstTurnFileBytes = undefined;
         },
@@ -827,7 +840,11 @@ export function createStorageAdmission(
             },
           };
         },
-        files(files: AuthorizedUserFiles): StorageFiles {
+        files(files, scope): StorageFiles {
+          const attachmentInput = scope === "attachment-input";
+          if (attachmentInput && operation !== "first-turn" && operation !== "turn") {
+            throw new Error("Only a turn can admit attachment inputs.");
+          }
           const checked = (name: string, data: string | Buffer) => {
             if (options.maxFileBytes !== null && Buffer.byteLength(data) > options.maxFileBytes) {
               failure = new ProtectedError(
@@ -893,7 +910,7 @@ export function createStorageAdmission(
             } else {
               account.postMeasurementChatFiles.set(key, fresh - bytes);
             }
-            refund(bytes);
+            refund(bytes, created.attachment);
           };
           const accountChatFileDelta = (chatId: string, delta: number) => {
             if (stagedFirstTurnFileBytes !== undefined) {
@@ -919,12 +936,17 @@ export function createStorageAdmission(
             account.postMeasurementChatFiles.set(key, Math.max(0, fresh + accounted));
             return accounted;
           };
-          const chargedWrite = async (name: string, bytes: number, write: () => Promise<void>) => {
+          const chargedWrite = async (
+            name: string,
+            bytes: number,
+            write: () => Promise<void>,
+            attachment = false,
+          ) => {
             let before: number;
             try {
               before = await pathSize(name);
             } catch (error) {
-              refund(bytes);
+              refund(bytes, attachment);
               throw error;
             }
             const settle = async () => {
@@ -939,7 +961,7 @@ export function createStorageAdmission(
                 accountedDelta = accountChatFileDelta(chatId, delta);
               }
               // Unproved shrink stays charged until measurement confirms it.
-              refund(bytes - Math.min(bytes, accountedDelta));
+              refund(bytes - Math.min(bytes, accountedDelta), attachment);
             };
             try {
               await write();
@@ -974,10 +996,11 @@ export function createStorageAdmission(
             bytes: number,
             write: () => Promise<void>,
             committed?: () => void,
+            attachment = false,
           ) => {
-            charge(bytes);
+            charge(bytes, attachment);
             await withMutation(async () => {
-              await chargedWrite(name, bytes, write);
+              await chargedWrite(name, bytes, write, attachment);
               committed?.();
             });
           };
@@ -1000,9 +1023,11 @@ export function createStorageAdmission(
                     createdChatFiles.set(name, {
                       chatId,
                       bytes: storageEntryOverheadBytes + files.storedSize(Buffer.byteLength(data)),
+                      attachment: attachmentInput,
                     });
                   }
                 },
+                attachmentInput,
               );
             },
             write(name, data) {

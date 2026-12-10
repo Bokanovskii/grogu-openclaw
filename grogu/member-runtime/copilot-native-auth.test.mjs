@@ -4704,7 +4704,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   await worker;
 });
 
-test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
+test("native image chunks reach the SDK as original attachments on only their bound turn", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -4723,30 +4723,33 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
     sparky: null,
   });
   assert.equal((await receive()).type, "ready");
-  const image = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
-    "base64",
-  );
-  const halves = [image.subarray(0, 29), image.subarray(29)];
+  const images = [Buffer.alloc(2_500_000, 13), Buffer.alloc(6_000_000, 29)];
   const turn = { type: "turn", model, prompt: "What is in the image?", tools: [] };
-  for (const [index, half] of halves.entries()) {
-    send({
-      type: "imageChunk",
-      turnId: "first",
-      mimeType: "image/png",
-      data: half.toString("base64"),
-      last: index === halves.length - 1,
-    });
+  for (const image of images) {
+    for (let offset = 0; offset < image.length; offset += 48 * 1024) {
+      const end = Math.min(offset + 48 * 1024, image.length);
+      send({
+        type: "imageChunk",
+        turnId: "first",
+        mimeType: "image/png",
+        data: image.subarray(offset, end).toString("base64"),
+        last: end === image.length,
+      });
+    }
   }
-  send({ ...turn, turnId: "first", imageCount: 1 });
+  send({ ...turn, turnId: "first", imageCount: images.length });
   assert.equal((await receive()).type, "complete");
   send({ ...turn, turnId: "second" });
   assert.equal((await receive()).type, "complete");
   send({ type: "close" });
   await worker;
-  assert.deepEqual(sendAndWait.mock.calls[0].arguments[0].attachments, [
-    { type: "blob", mimeType: "image/png", data: image.toString("base64") },
-  ]);
+  const actual = sendAndWait.mock.calls[0].arguments[0].attachments;
+  assert.equal(actual.length, images.length);
+  for (const [index, attachment] of actual.entries()) {
+    assert.equal(attachment.type, "blob");
+    assert.equal(attachment.mimeType, "image/png");
+    assert.ok(Buffer.from(attachment.data, "base64").equals(images[index]));
+  }
   assert.equal(sendAndWait.mock.calls[1].arguments[0].attachments, undefined);
 });
 

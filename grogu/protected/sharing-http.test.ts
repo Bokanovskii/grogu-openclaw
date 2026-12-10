@@ -4411,8 +4411,6 @@ void test("requested files negotiate independent ownership, exact downloads, and
   const me = await ok(await request("/me"));
   assert.equal(me.capabilities.files, true);
   assert.equal(me.capabilities.artifactRetention, true);
-  const inputMe = await ok(await call("owner", "/me", {}));
-  assert.equal(inputMe.capabilities.attachments.maxFileBytes, 2 * 1024 * 1024);
   const { chat: first } = await ok(await request("/chats", { method: "POST", body: {} }));
   const { chat: second } = await ok(await request("/chats", { method: "POST", body: {} }));
   const files = await createAuthorizedUserFiles({
@@ -5502,21 +5500,23 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     ownerFiles.dispose();
   }
   await turn("First synthetic question");
+  const upload = (name: string, text: string) => {
+    const form = new FormData();
+    form.set(
+      "turn",
+      JSON.stringify({
+        provider: "sparky",
+        model: "synthetic",
+        requestId: randomUUID(),
+        text: "",
+      }),
+    );
+    form.append("file", new File([text], name, { type: "text/plain" }));
+    return form;
+  };
   const attached = await call("owner", `/chats/${chat.id}/turns`, {
     method: "POST",
-    body: {
-      provider: "sparky",
-      model: "synthetic",
-      requestId: randomUUID(),
-      text: "",
-      attachments: [
-        {
-          name: "private.txt",
-          mimeType: "text/plain",
-          data: Buffer.from("Synthetic protected document").toString("base64"),
-        },
-      ],
-    },
+    body: upload("private.txt", "Synthetic protected document"),
   });
   assert.match(await attached.text(), /"type":"done"/u);
   const attachmentView = await ok(await call("owner", `/chats/${chat.id}`, {}));
@@ -5527,13 +5527,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   storageLimits.userBytes = 1;
   const quotaDenied = await call("owner", `/chats/${chat.id}/turns`, {
     method: "POST",
-    body: {
-      provider: "sparky",
-      model: "synthetic",
-      requestId: randomUUID(),
-      text: "",
-      attachments: [{ name: "quota.txt", mimeType: "text/plain", data: "SGVsbG8=" }],
-    },
+    body: upload("quota.txt", "Hello"),
   });
   assert.equal(quotaDenied.status, 413);
   assert.equal(await errorCode(quotaDenied), "quota_exceeded");

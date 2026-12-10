@@ -17,7 +17,7 @@ import type { ProtectedAgentDefinition } from "./agents.js";
 import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
-import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
+import { SCRIPT_INPUT_MAX_BYTES, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { ProtectedTurn } from "./turns.js";
 
 const memberMemoryToolNames = ["memory_search", "memory_get", "memory_store"] as const;
@@ -181,19 +181,32 @@ export function isProtectedTurnProvider(provider: string): provider is "sparky" 
   return provider === "sparky" || provider === "github-copilot";
 }
 
-export function scriptInputs(turn: ProtectedTurn) {
-  return (turn.input.attachments ?? []).map(({ metadata }) => ({
-    id: metadata.id,
-    name: metadata.name,
-    size: metadata.size,
-  }));
-}
-
-export function openScriptSession(broker: ProtectedScriptBroker | undefined, turn: ProtectedTurn) {
+export function openScriptSession(
+  broker: ProtectedScriptBroker | undefined,
+  turn: Pick<
+    ProtectedTurn,
+    "profileId" | "runId" | "signal" | "assertCurrent" | "revalidate" | "fileActions"
+  > & {
+    input: Pick<ProtectedTurn["input"], "attachments">;
+    target: Pick<ProtectedTurn["target"], "nativeSessionId">;
+  },
+) {
   if (!broker?.availability().available) {
     return undefined;
   }
-  return broker.openSession({
+  const attachments = turn.input.attachments ?? [];
+  let remaining = SCRIPT_INPUT_MAX_BYTES;
+  const admitted = attachments.filter(({ metadata, bytes }) => {
+    if (metadata.size !== bytes.length) {
+      throw new Error("The admitted script input size changed.");
+    }
+    if (bytes.length > remaining) {
+      return false;
+    }
+    remaining -= bytes.length;
+    return true;
+  });
+  const session = broker.openSession({
     memberId: turn.profileId,
     sessionId: turn.target.nativeSessionId,
     runId: turn.runId,
@@ -201,11 +214,11 @@ export function openScriptSession(broker: ProtectedScriptBroker | undefined, tur
     assertCurrent: turn.assertCurrent,
     revalidate: turn.revalidate,
     ...(turn.fileActions ? { files: turn.fileActions } : {}),
-    inputs: (turn.input.attachments ?? []).map(({ metadata, bytes }) => {
-      if (metadata.size !== bytes.length) {
-        throw new Error("The admitted script input size changed.");
-      }
-      return { id: metadata.id, bytes };
-    }),
+    inputs: admitted.map(({ metadata, bytes }) => ({ id: metadata.id, bytes })),
   });
+  return {
+    session,
+    inputs: admitted.map(({ metadata: { id, name, size } }) => ({ id, name, size })),
+    omitted: attachments.length - admitted.length,
+  };
 }

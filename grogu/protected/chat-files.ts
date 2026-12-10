@@ -28,7 +28,9 @@ export function chatArtifactsDirectory(chatId: string) {
 }
 
 export function isChatAttachmentFilename(name: string) {
-  return /^attachment-[a-f0-9-]{36}\.(?:png|jpg|webp|gif|txt|md|csv|json|bin)$/u.test(name);
+  return /^attachment-[a-f0-9-]{36}\.(?:png|jpg|webp|gif|heic|heif|txt|md|csv|json|bin)$/u.test(
+    name,
+  );
 }
 
 export function chatGeneratedArtifactsDirectory(chatId: string) {

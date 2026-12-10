@@ -1666,6 +1666,7 @@ formats and binary files are stored unchanged and downloaded as
 `application/octet-stream`.
 Images reach the provider as image parts. HEIC and HEIF are converted to JPEG
 at the original dimensions for model input; the chat retains the original.
+The download sends the unchanged original with the image type detected from its bytes.
 An attachment that exceeds the script workspace's remaining 2 MiB input budget
 is not available to `script_input`. It stays attached to the chat.
 Interactive native chats

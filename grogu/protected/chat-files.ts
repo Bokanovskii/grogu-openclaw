@@ -27,10 +27,15 @@ export function chatArtifactsDirectory(chatId: string) {
   return `${chatFilesDirectory(chatId)}/web-fetch`;
 }
 
+const chatAttachmentFilename =
+  /^attachment-[a-f0-9-]{36}\.(?:(png|jpg|webp|gif|heic|heif)|txt|md|csv|json|bin)$/u;
+
 export function isChatAttachmentFilename(name: string) {
-  return /^attachment-[a-f0-9-]{36}\.(?:png|jpg|webp|gif|heic|heif|txt|md|csv|json|bin)$/u.test(
-    name,
-  );
+  return chatAttachmentFilename.test(name);
+}
+
+export function isChatImageAttachmentFilename(name: string) {
+  return chatAttachmentFilename.exec(name)?.[1] !== undefined;
 }
 
 export function chatGeneratedArtifactsDirectory(chatId: string) {

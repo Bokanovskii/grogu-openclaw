@@ -114,6 +114,7 @@ import {
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
+import { openProtectedMemberFilesRoot } from "./member-files.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
@@ -5479,6 +5480,29 @@ void test("explicit reshare fences the old projection and keeps a split pin deni
   ]);
   assert.equal((await remote("second", `/shares/${revokedLinkId}/claim`, "POST")).status, 404);
   assert.equal((await read("second")).status, 404);
+});
+
+void test("chat downloads serve the original HEIC bytes with their detected image type", async (t) => {
+  const { call, ok, stateDir, id } = await createSharingFixture(t);
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const filename = `attachment-${randomUUID()}.heic`;
+  // The download sniffs the container brand. It does not decode the image.
+  const bytes = Buffer.from("000000186674797068656963000000006d69663168656963", "hex");
+  const files = await createAuthorizedUserFiles({
+    usersRoot: await openProtectedMemberFilesRoot(stateDir),
+    profileId: id("owner"),
+    assertCurrent() {},
+    maxBytes: 4096,
+  });
+  try {
+    await files.write(`chats/${chat.id}/${filename}`, bytes);
+  } finally {
+    files.dispose();
+  }
+  const download = await call("owner", `/files/${chat.id}~${filename}`);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-type"), "image/heic");
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
 });
 
 void test("chat links grant live read-only access until revoked", async (t) => {

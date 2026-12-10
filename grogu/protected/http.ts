@@ -298,6 +298,7 @@ import {
   chatArtifactsDirectory,
   chatWidgetsDirectory,
   isChatAttachmentFilename,
+  isChatImageAttachmentFilename,
   removeChatFilesDirectory,
 } from "./chat-files.js";
 import {
@@ -10856,7 +10857,7 @@ export function createProtectedHttp(options: {
             const directory = chatArtifactsDirectory(chatId);
             const bytes = await owned.read(`${directory}/${filename}`);
             let contentType = "application/octet-stream";
-            if (/\.(?:png|jpg|webp|gif)$/u.test(filename)) {
+            if (isChatImageAttachmentFilename(filename)) {
               const mime = await detectMime({ buffer: bytes });
               if (
                 !mime ||

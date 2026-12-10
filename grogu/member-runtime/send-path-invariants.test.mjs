@@ -337,6 +337,12 @@ for (const [reopened, sparky] of [
       opened = ready.type === "ready";
       assert.equal(ready.type, "ready");
       assert.equal(ready.prepareSdk, true);
+      for (const name of warmPreparation) {
+        assert.ok(
+          work.some(({ phase: at, name: method }) => at === "warm" && method === name),
+          `${name} must finish before warm readiness.`,
+        );
+      }
 
       phase = "send";
       const sentAt = clock;
@@ -378,13 +384,6 @@ for (const [reopened, sparky] of [
         [],
         "Warm Send did GitHub MCP auth, catalog loading or SDK session creation.",
       );
-      assert.ok(
-        work.some(({ phase: at, name }) => at === "warm" && name === "session.mcp.list"),
-        "Warm-up must prepare the GitHub MCP host before Send.",
-      );
-      for (const name of warmPreparation) {
-        assert.ok(!onSend.includes(name), `${name} ran on Send`);
-      }
       assert.ok(dispatchedAt !== undefined, "Send never dispatched inference.");
       assert.ok(
         dispatchedAt - sentAt <= sendToDispatchBudgetMs,
@@ -487,18 +486,19 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
         assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
         frame = await receive();
       }
-      const deferred = new Set(
-        registered.filter(({ defer }) => defer !== "never").map(({ name }) => name),
-      );
+      const registeredByName = new Map(registered.map(({ name, defer }) => [name, defer]));
       assert.ok(
         !registered.some(({ name }) => name === "web_fetch"),
         `${kind}: a custom tool shadows the SDK's built-in web_fetch`,
       );
       for (const name of [...baseHostTools, ...(automation ?? [])]) {
-        assert.ok(!deferred.has(name), `${kind}: base tool ${name} is deferred`);
+        assert.equal(registeredByName.get(name), "never", `${kind}: ${name} must be eager`);
       }
       for (const name of connectors) {
-        assert.ok(deferred.has(name), `${kind}: connector ${name} should wait for tool search`);
+        assert.ok(
+          registeredByName.has(name) && registeredByName.get(name) !== "never",
+          `${kind}: connector ${name} should wait for tool search`,
+        );
       }
       send({ type: "close" });
       await worker;

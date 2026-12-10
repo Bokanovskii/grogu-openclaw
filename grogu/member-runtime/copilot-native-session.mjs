@@ -315,6 +315,7 @@ function bindTools(definitions, turn, socket) {
       throw new Error("Invalid native session tool definition.");
     }
     names.add(name);
+    // Keep base tools eager; see "base tools stay present and undeferred".
     return {
       name,
       description,
@@ -1009,6 +1010,7 @@ export async function runNativeCopilotSocket(
           });
         }
         let openTiming;
+        // Warm and foreground opens share this builder; see the warm Send and eager base tool invariants.
         const admit = () =>
           createNativeCopilotSession({
             directory,

@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before as beforeSuite, describe, mock, test, type TestContext } from "node:test";
+import { PROTECTED_SHARED_CHAT_ACCOUNT_ID } from "@openclaw/gateway-protocol/protected";
 import type {
   ProtectedActivity,
   ProtectedChatResponse,
@@ -72,6 +73,7 @@ async function prepareNativeTurns(
   const copilotModel = "gpt-6-luna";
   const otherCopilotModel = "claude-haiku-4.5";
   const delegationPat = "github_pat_syntheticDedicated";
+  const sharedDefaultJobs = new Set<string>();
   let catalogLookups = 0;
   let expectPreparedProposalModels = false;
   const timingRecords: Record<string, unknown>[] = [];
@@ -706,6 +708,9 @@ async function prepareNativeTurns(
                 }
                 if (frame.github?.token === delegationPat) {
                   delegatedGithubToolJobs.add(request.jobId);
+                  if (frame.model === copilotModel) {
+                    sharedDefaultJobs.add(request.jobId);
+                  }
                 }
                 if (frame.model === copilotModel) {
                   copilotOpens++;
@@ -2848,5 +2853,67 @@ async function prepareNativeTurns(
       }),
     );
     assert.equal(restartedGrant.grant.id, grant.id);
+
+    const patch = {
+      method: "PUT",
+      body: { defaultModel: { provider: "github-copilot", id: copilotModel } },
+    };
+    assert.equal((await call("second", "/model-fallback", patch)).status, 403);
+    const sharedStatus = await ok(await call("admin", "/model-fallback", patch));
+    assert.equal(sharedStatus.defaultModel.provider, patch.body.defaultModel.provider);
+    assert.equal(sharedStatus.defaultModel.id, copilotModel);
+    assert.equal(sharedStatus.defaultModel.label, copilotModel);
+    assert.ok(sharedStatus.defaultModel.attachments);
+    assert.equal(sharedStatus.enabled, false);
+    const defaults = await ok(await call("second", "/account/model-defaults"));
+    assert.deepEqual(defaults, {
+      chat: null,
+      automation: null,
+      sharedChatModel: sharedStatus.defaultModel,
+    });
+    const sharedModel = {
+      provider: defaults.sharedChatModel.provider,
+      model: defaults.sharedChatModel.id,
+      account: "server",
+      accountGrantId: PROTECTED_SHARED_CHAT_ACCOUNT_ID,
+    };
+    const sharedInput = () => ({
+      ...sharedModel,
+      text: "Synthetic quota question.",
+      requestId: randomUUID(),
+    });
+    const sharedJobsBefore = sharedDefaultJobs.size;
+    const sharedTurn = await call("second", "/first-turns", {
+      method: "POST",
+      body: sharedInput(),
+    });
+    assert.equal(sharedTurn.status, 200);
+    assert.match(await sharedTurn.text(), /Synthetic Copilot reply/u);
+    assert.ifError(failure);
+    assert.equal(sharedDefaultJobs.size, sharedJobsBefore + 1);
+    const grantsBeforeSharedTurn = await ok(await call("admin", groupedPath, {}));
+    const recipientSharedTurn = await call("recipient", "/first-turns", {
+      method: "POST",
+      body: sharedInput(),
+    });
+    assert.match(await recipientSharedTurn.text(), /Synthetic Copilot reply/u);
+    assert.ifError(failure);
+    assert.deepEqual(await ok(await call("admin", groupedPath, {})), grantsBeforeSharedTurn);
+    const automationCatalog = await ok(await call("second", "/automations/catalog"));
+    assert.ok(
+      automationCatalog.models.every(
+        ({ accountGrantId }: { accountGrantId?: string }) =>
+          accountGrantId !== PROTECTED_SHARED_CHAT_ACCOUNT_ID,
+      ),
+    );
+    await ok(
+      await call("admin", "/model-fallback", { method: "PUT", body: { defaultModel: null } }),
+    );
+    const cleared = await call("second", "/first-turns", {
+      method: "POST",
+      body: sharedInput(),
+    });
+    assert.equal(cleared.status, 403);
+    assert.equal(await fixture.errorCode(cleared), "model_account_grant_unavailable");
   };
 }

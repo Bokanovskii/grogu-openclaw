@@ -46,6 +46,7 @@ import {
   type ProtectedAutomationResponse,
   type ProtectedChat,
   type ProtectedChatModelFallbackStatus,
+  type ProtectedSharedChatModel,
   type ProtectedChatStorage,
   type ProtectedChatSummary,
   type ProtectedCreateSideChatResponse,
@@ -97,6 +98,11 @@ import {
   type ProtectedModelAccountGrantWithUsage,
   PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
+import {
+  PROTECTED_SHARED_CHAT_ACCOUNT_ID,
+  isProtectedSharedChatModel,
+  isProtectedSharedChatModelPatch,
+} from "../../packages/gateway-protocol/src/protected-model-defaults.js";
 import {
   serializeProtectedWorkerStartFailure,
   type ProtectedWorkerStartFailure,
@@ -425,6 +431,7 @@ import { createProtectedModelAccounts } from "./model-accounts.js";
 import {
   automationModelDefaultPreference,
   chatModelDefaultPreference,
+  sharedChatModelDefaultPreference,
 } from "./model-default-preferences.js";
 import {
   createProtectedCopilotModelLookup,
@@ -1458,12 +1465,14 @@ export function createProtectedHttp(options: {
   const mutations = new Set<string>();
   const shutdown = new AbortController();
   const sparkyHealth = createSparkyHealth();
-  let fallbackSettings: Omit<ProtectedChatModelFallbackStatus, "sparkyHealth"> =
+  let fallbackSettings: Pick<ProtectedChatModelFallbackStatus, "enabled" | "replacementModel"> =
     defaultChatModelFallback;
   let fallbackReplacementLabel: string | undefined;
+  let sharedChatModel: ProtectedSharedChatModel | null = null;
   let sparkyHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
-  const fallbackStatus = (): ProtectedChatModelFallbackStatus => ({
+  const fallbackStatus = (includeSharedDefault: boolean): ProtectedChatModelFallbackStatus => ({
     ...fallbackSettings,
+    ...(includeSharedDefault && { defaultModel: sharedChatModel }),
     replacementModel:
       fallbackSettings.replacementModel && fallbackReplacementLabel
         ? { ...fallbackSettings.replacementModel, label: fallbackReplacementLabel }
@@ -3104,7 +3113,7 @@ export function createProtectedHttp(options: {
     }
     assertCopilotTestAdmission(admission);
   };
-  const prepareChatReplacementAccount = async (
+  const prepareSharedChatAccount = async (
     authority: Parameters<typeof modelAccounts.prepare>[0],
   ) => {
     await authority.revalidate();
@@ -3125,6 +3134,31 @@ export function createProtectedHttp(options: {
       async revalidate() {
         await revalidateCopilotTestAdmission(owner);
         await authority.revalidate();
+      },
+    });
+  };
+  const prepareSharedChatDefault = (
+    authority: Parameters<typeof modelAccounts.prepare>[0],
+    modelId: string | undefined,
+  ) => {
+    const selection = sharedChatModel;
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      if (!selection || selection !== sharedChatModel || selection.id !== modelId) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "The shared chat model changed. Choose a current model.",
+        );
+      }
+    };
+    assertCurrent();
+    return prepareSharedChatAccount({
+      ...authority,
+      assertCurrent,
+      async revalidate() {
+        await authority.revalidate();
+        assertCurrent();
       },
     });
   };
@@ -3268,6 +3302,14 @@ export function createProtectedHttp(options: {
     }
     const scheduledCopilot =
       context.ownerCopilot === "scheduled" || context.ownerCopilot === "scheduled-test-grant";
+    const usesSharedChatDefault = data.accountGrantId === PROTECTED_SHARED_CHAT_ACCOUNT_ID;
+    if (usesSharedChatDefault && (!context.humanChat || context.automationId)) {
+      throw new ProtectedError(
+        403,
+        "model_account_grant_unavailable",
+        "The shared chat model is available only for member chats.",
+      );
+    }
     const testCopilot =
       (context.ownerCopilot === "test-grant" || context.ownerCopilot === "scheduled-test-grant") &&
       data.accountGrantId !== undefined;
@@ -3294,7 +3336,7 @@ export function createProtectedHttp(options: {
       }
     }
     const ownerCopilot =
-      context.ownerCopilot === "owner" ||
+      (context.ownerCopilot === "owner" && !usesSharedChatDefault) ||
       ((context.ownerCopilot === "owner-wide" || scheduledCopilot) &&
         data.accountGrantId === undefined) ||
       testCopilot;
@@ -3306,6 +3348,7 @@ export function createProtectedHttp(options: {
         context.ownerCopilot === "scheduled");
     if (
       context.ownerCopilot === "owner" &&
+      !usesSharedChatDefault &&
       data.provider === "github-copilot" &&
       (data.account !== "server" ||
         data.accountGrantId !== undefined ||
@@ -3336,10 +3379,12 @@ export function createProtectedHttp(options: {
     const serverAccount =
       data.account === "server"
         ? await timing.admissionStep("storedAccount", () =>
-            modelAccounts.prepare(accountAuthority, {
-              accountGrantId: data.accountGrantId,
-              modelId: data.model,
-            }),
+            usesSharedChatDefault
+              ? prepareSharedChatDefault(accountAuthority, data.model)
+              : modelAccounts.prepare(accountAuthority, {
+                  accountGrantId: data.accountGrantId,
+                  modelId: data.model,
+                }),
           )
         : undefined;
     if (serverAccount?.grant) {
@@ -4368,7 +4413,7 @@ export function createProtectedHttp(options: {
                   assertCurrent();
                 },
               };
-              const account = await prepareChatReplacementAccount(fallbackAuthority);
+              const account = await prepareSharedChatAccount(fallbackAuthority);
               const candidate = (
                 await fetchServerCopilotModels(fallbackSignal, account, {
                   backgroundRefresh: turnCatalogRefresh,
@@ -4737,7 +4782,7 @@ export function createProtectedHttp(options: {
                       !sessionEntry.protectedAutomationRunId && {
                         nativeWarmBindings(githubToolsAccountId) {
                           const accountId = serverAccount?.authProfileId ?? githubToolsAccountId;
-                          const grantId = serverAccount?.grant?.id;
+                          const grantId = input.accountGrantId;
                           return {
                             binding: chatWarmBinding(sessionHash, accountId ?? null, grantId),
                             ...(!grantId &&
@@ -4941,7 +4986,13 @@ export function createProtectedHttp(options: {
                             });
                         }
                       }
-                      if (!grantId || record.provider !== "github-copilot" || !record.model) {
+                      if (
+                        !grantId ||
+                        (grantId !== serverAccount?.grant?.id &&
+                          grantId !== fallbackServerAccount?.grant?.id) ||
+                        record.provider !== "github-copilot" ||
+                        !record.model
+                      ) {
                         return;
                       }
                       if (record.inputTokens === null && record.outputTokens === null) {
@@ -9920,7 +9971,7 @@ export function createProtectedHttp(options: {
               "Only the Alcove owner can view the replacement catalog.",
             );
           }
-          const account = await prepareChatReplacementAccount({
+          const account = await prepareSharedChatAccount({
             profileId: profile.id,
             assertCurrent,
             revalidate,
@@ -9936,10 +9987,50 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(
               403,
               "owner_required",
-              "Only the Alcove owner can change chat fallback.",
+              "Only the Alcove owner can change shared chat models.",
             );
           }
           const settings = await body(request);
+          if (isProtectedSharedChatModelPatch(settings)) {
+            let model: ProtectedSharedChatModel | null = null;
+            if (settings.defaultModel) {
+              const account = await prepareSharedChatAccount({
+                profileId: profile.id,
+                assertCurrent,
+                revalidate,
+              });
+              const models = await fetchServerCopilotModels(request.signal, account);
+              const selected = models.find(
+                (candidate) => candidate.model.id === settings.defaultModel?.id,
+              );
+              if (!selected) {
+                throw new ProtectedError(
+                  422,
+                  "model_unavailable",
+                  "Choose a model available to the shared Copilot account.",
+                );
+              }
+              await account.revalidateOwnSelection();
+              const { label, attachments } = selected.model;
+              model = { ...settings.defaultModel, label, ...(attachments && { attachments }) };
+            }
+            await revalidate();
+            const saved = await setCanonicalUserPreferences(
+              profile.id,
+              { [sharedChatModelDefaultPreference]: model },
+              { env: chats.env, assertCurrent, requireExactProfile: true },
+            );
+            if (!saved?.ok) {
+              throw new ProtectedError(
+                409,
+                "account_settings_not_saved",
+                "Could not save the shared chat default.",
+              );
+            }
+            assertCurrent();
+            sharedChatModel = model;
+            return json(fallbackStatus(true));
+          }
           if (!isChatModelFallbackSettings(settings)) {
             return invalid();
           }
@@ -9953,7 +10044,7 @@ export function createProtectedHttp(options: {
             (settings.enabled ||
               settings.replacementModel.id !== fallbackSettings.replacementModel?.id)
           ) {
-            const account = await prepareChatReplacementAccount({
+            const account = await prepareSharedChatAccount({
               profileId: profile.id,
               assertCurrent,
               revalidate,
@@ -9989,7 +10080,7 @@ export function createProtectedHttp(options: {
         } else {
           await revalidate();
         }
-        return json(fallbackStatus());
+        return json(fallbackStatus(identity.kind === "human"));
       }
       if (pathname === "/model-health" && method === "GET") {
         await revalidate();
@@ -11510,6 +11601,7 @@ export function createProtectedHttp(options: {
         const defaults: ProtectedModelDefaults = {
           chat: isProtectedChatModelDefault(chat) ? chat : null,
           automation: isProtectedAutomationModelDefault(automation) ? automation : null,
+          ...(sharedChatModel && identity.kind === "human" && { sharedChatModel }),
         };
         return json(defaults);
       }
@@ -12903,10 +12995,12 @@ export function createProtectedHttp(options: {
         };
         const account =
           input.provider === "github-copilot"
-            ? await modelAccounts.prepare(warmAuthority, {
-                accountGrantId: input.accountGrantId,
-                modelId: model,
-              })
+            ? input.accountGrantId === PROTECTED_SHARED_CHAT_ACCOUNT_ID
+              ? await prepareSharedChatDefault(warmAuthority, model)
+              : await modelAccounts.prepare(warmAuthority, {
+                  accountGrantId: input.accountGrantId,
+                  modelId: model,
+                })
             : undefined;
         const githubTools =
           input.provider === "sparky"
@@ -12964,7 +13058,7 @@ export function createProtectedHttp(options: {
               revalidate: revalidateWarm,
               shutdownSignal: shutdown.signal,
             },
-            chatWarmBinding(session.sessionHash, authProfileId ?? null, account?.grant?.id),
+            chatWarmBinding(session.sessionHash, authProfileId ?? null, input.accountGrantId),
             model,
             github,
             undefined,
@@ -12990,7 +13084,9 @@ export function createProtectedHttp(options: {
                 }
               : undefined,
             prime,
-            authProfileId && !account?.grant ? ownCopilotSpareBinding(authProfileId) : undefined,
+            authProfileId && !input.accountGrantId
+              ? ownCopilotSpareBinding(authProfileId)
+              : undefined,
           );
         }
       }
@@ -15568,10 +15664,17 @@ export function createProtectedHttp(options: {
       if (owner) {
         const preferences = await getCanonicalUserPreferences(
           owner.profileId,
-          [chatModelFallbackPreference],
+          [chatModelFallbackPreference, sharedChatModelDefaultPreference],
           { env: chats.env, requireExactProfile: true },
         );
         await revalidateCopilotTestAdmission(owner);
+        const savedDefault = preferences?.entries[sharedChatModelDefaultPreference];
+        if (savedDefault != null) {
+          if (!isProtectedSharedChatModel(savedDefault)) {
+            throw new Error("The stored shared chat default is invalid.");
+          }
+          sharedChatModel = savedDefault;
+        }
         const saved = preferences?.entries[chatModelFallbackPreference];
         if (saved !== undefined) {
           if (!isChatModelFallbackSettings(saved)) {
@@ -15581,11 +15684,11 @@ export function createProtectedHttp(options: {
         }
         const settings = fallbackSettings;
         const replacement = settings.replacementModel;
-        if (replacement && options.ownerCopilotDelegation) {
+        if ((replacement || sharedChatModel) && options.ownerCopilotDelegation) {
           const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(10_000)]);
           void track(
             (async () => {
-              const account = await prepareChatReplacementAccount({
+              const account = await prepareSharedChatAccount({
                 profileId: owner.profileId,
                 assertCurrent: () => {
                   signal.throwIfAborted();
@@ -15597,7 +15700,7 @@ export function createProtectedHttp(options: {
               await account.revalidateOwnSelection();
               account.assertCurrent();
               if (fallbackSettings === settings) {
-                fallbackReplacementLabel = models.find(({ model }) => model.id === replacement.id)
+                fallbackReplacementLabel = models.find(({ model }) => model.id === replacement?.id)
                   ?.model.label;
               }
             })().catch((error: unknown) => {

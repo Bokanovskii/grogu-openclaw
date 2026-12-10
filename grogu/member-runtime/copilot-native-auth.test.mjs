@@ -1859,6 +1859,8 @@ test("native journal saves the first message before inference and continues it a
   const payload = Buffer.concat(chunks).toString("utf8");
   assert.equal(payload.split(prompt).length, 2);
   assert.equal(payload.split(context).length, 2);
+  const { max_tokens, max_completion_tokens } = JSON.parse(payload);
+  assert.equal(max_completion_tokens ?? max_tokens, 8192);
   const reply = "Synthetic first answer.";
   const complete = async (sendFrame, receiveFrame, id) => {
     const response = { type: "sparkyResponse", turnId, requestId: id };
@@ -3302,7 +3304,13 @@ async function checkNativeToolCatalog(t, provider) {
   );
   assert.ok(!config.tools.availableTools.includes("mcp:*"));
   assert.equal(config.github.capi.enabled, !isSparky);
-  assert.deepEqual(config.inference?.models, isSparky ? [{ id: "fixture", provider }] : undefined);
+  assert.deepEqual(
+    config.inference?.models?.map(({ id, provider: modelProvider }) => ({
+      id,
+      provider: modelProvider,
+    })),
+    isSparky ? [{ id: "fixture", provider }] : undefined,
+  );
   for (const streamReasoning of [undefined, true]) {
     const turnId = streamReasoning ? "catalog-thinking" : "catalog-turn";
     send({

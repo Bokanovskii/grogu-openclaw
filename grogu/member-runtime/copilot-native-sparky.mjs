@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener, once } from "node:events";
 import { createServer } from "node:http";
 
+export const sparkyMaxOutputTokens = 8192;
+
 const maxRequestBytes = 4 * 1024 * 1024;
 const chunkBytes = 48 * 1024;
 const maxWaiting = 8;

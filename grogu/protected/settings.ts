@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
 import { registerSecretValueForRedaction } from "../../src/logging/secret-redaction-registry.js";
+import { sparkyMaxOutputTokens } from "../member-runtime/copilot-native-sparky.mjs";
 import type { StorageLimits } from "./capacity.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { parseDeploySettings } from "./deployment-settings.js";
@@ -318,7 +319,7 @@ export function protectedOpenClawConfig(
               input: ["text", "image"],
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               contextWindow: sparkyContextWindow,
-              maxTokens: 8192,
+              maxTokens: sparkyMaxOutputTokens,
               // Sparky sends reasoning on a separate field, so the answer after it can stream live;
               // without this opt-in the transport withholds the whole answer until the model ends.
               params: { structuredReasoningStreaming: true },

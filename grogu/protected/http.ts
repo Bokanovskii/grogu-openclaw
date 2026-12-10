@@ -410,6 +410,7 @@ import {
   managedResearchMemberPatchKeys,
 } from "./managed-research.js";
 import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
+import { bindProtectedMemberFiles, openProtectedMemberFilesRoot } from "./member-files.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import {
   MemberWorkerFailure,
@@ -943,12 +944,12 @@ export function createProtectedHttp(options: {
         throw error;
       }
     },
-    async reserveRelocation(scope, chatId, sourceBytes, entry) {
+    async reserveRelocation(scope, chatId, sourceBytes, entry, retiringChat) {
       const storage = await admitStorage?.(
         scope.profileId,
         scope.assertCurrent,
         "artifact",
-        await scope.storageLimit?.(),
+        retiringChat ? null : await scope.storageLimit?.(),
       );
       if (!storage) {
         return { settle() {}, rollback() {} };
@@ -2582,31 +2583,44 @@ export function createProtectedHttp(options: {
       binding,
     );
   };
-  const withProtectedFiles = <T>(
+  let memberFilesRoot: Awaited<ReturnType<typeof openProtectedMemberFilesRoot>> | undefined;
+  const getMemberFilesRoot = async () =>
+    (memberFilesRoot ??= await openProtectedMemberFilesRoot(options.stateDir));
+  const withProtectedFiles = async <T>(
     profileId: string,
     use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
     assertCurrent: () => void,
     signal: AbortSignal,
-  ) =>
-    createAuthorizedUserFiles({
-      ...options,
+  ) => {
+    const custody = {
+      usersRoot: options.usersRoot,
       encryption,
       profileId,
       assertCurrent,
       signal,
       maxBytes: options.maxFileBytes,
-    }).then(async (owned) => {
-      try {
-        return await use(owned);
-      } catch (error) {
-        if (error instanceof FsSafeError && error.code === "not-found") {
-          return notFound();
-        }
-        throw error;
-      } finally {
-        owned.dispose();
+    };
+    const encrypted = await createAuthorizedUserFiles(custody);
+    let owned = encrypted;
+    try {
+      owned = bindProtectedMemberFiles(
+        encrypted,
+        await createAuthorizedUserFiles({
+          ...custody,
+          usersRoot: await getMemberFilesRoot(),
+          encryption: undefined,
+        }),
+      );
+      return await use(owned);
+    } catch (error) {
+      if (error instanceof FsSafeError && error.code === "not-found") {
+        return notFound();
       }
-    });
+      throw error;
+    } finally {
+      owned.dispose();
+    }
+  };
   const automationAuthority = (
     member: {
       id: string;
@@ -15455,12 +15469,11 @@ export function createProtectedHttp(options: {
     recoverTransient(assertCurrent: () => void) {
       return chats.recoverTransient(assertCurrent);
     },
-    recoverFirstTurnFiles(assertCurrent: () => void) {
+    async recoverFirstTurnFiles(assertCurrent: () => void) {
       return recoverFirstTurnFiles(
         {
-          usersRoot: options.usersRoot,
+          usersRoot: await getMemberFilesRoot(),
           maxBytes: options.maxFileBytes,
-          encryption,
           assertCurrent,
         },
         chats,

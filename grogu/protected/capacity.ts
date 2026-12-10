@@ -118,6 +118,9 @@ export function measureStorageLimits(stateDir: string): StorageLimits {
 
 type StorageMeasurementOptions = {
   usersRoot: Parameters<typeof measureAuthorizedUserFileTrees>[0]["usersRoot"];
+  openMemberFilesRoot?: () => Promise<
+    Parameters<typeof measureAuthorizedUserFileTrees>[0]["usersRoot"]
+  >;
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   chats: Pick<ProtectedChats, "capacityEntries" | "transcriptBytes">;
   maxFileBytes: number | null;
@@ -151,6 +154,7 @@ export async function measureProtectedStorage(
   let personalBytes = 0;
   let chatCount = 0;
   let lastChatActivityAt: number | null = null;
+  const memberFilesRoot = await options.openMemberFilesRoot?.();
   for (const entry of await options.chats.capacityEntries()) {
     assertCurrent();
     if (!includeOtherProfiles && entry.profileId !== profileId) {
@@ -163,7 +167,16 @@ export async function measureProtectedStorage(
       maxBytes: options.maxFileBytes,
       encryption: options.encryption,
     });
+    let workspace: Awaited<ReturnType<typeof createAuthorizedUserFiles>> | undefined;
     try {
+      if (memberFilesRoot) {
+        workspace = await createAuthorizedUserFiles({
+          usersRoot: memberFilesRoot,
+          profileId: entry.profileId,
+          assertCurrent,
+          maxBytes: options.maxFileBytes,
+        });
+      }
       const bytes =
         chatBytes +
         (entry.authoringDraftBytes ?? 0) +
@@ -172,7 +185,14 @@ export async function measureProtectedStorage(
           files,
           chatFilesDirectory(entry.id),
           storageEntryOverheadBytes,
-        ));
+        )) +
+        (workspace
+          ? await measureAuthorizedUserFileTree(
+              workspace,
+              chatFilesDirectory(entry.id),
+              storageEntryOverheadBytes,
+            )
+          : 0);
       globalBytes += bytes;
       onEntry?.(entry, bytes);
       if (entry.profileId === profileId) {
@@ -190,6 +210,7 @@ export async function measureProtectedStorage(
         }
       }
     } finally {
+      workspace?.dispose();
       files.dispose();
     }
   }

@@ -18,7 +18,7 @@ import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 
 const location = Type.String({
   pattern:
-    "^(artifacts/artifact-[a-f0-9-]{36}/([a-f0-9-]{36}|content|cv_[a-f0-9]{32})|chats/[a-f0-9-]{36}/(widgets/[A-Za-z0-9._-]+|web-fetch/[A-Za-z0-9._-]+|artifacts/[A-Za-z0-9._-]+))$",
+    "^(artifacts/artifact-[a-f0-9-]{36}/([a-f0-9-]{36}|content|workspace|cv_[a-f0-9]{32})|chats/[a-f0-9-]{36}/(widgets/[A-Za-z0-9._-]+|web-fetch/[A-Za-z0-9._-]+|artifacts/[A-Za-z0-9._-]+))$",
 });
 const recordSchema = Type.Object(
   {

@@ -389,18 +389,16 @@ function chargesChatBudget(entry: SessionEntry) {
   return !isProtectedMainChat(entry);
 }
 
-function sameSdkJournalImages(
+function matchesSdkJournalImageTypes(
   saved: ProtectedMessage["attachments"],
-  expected: readonly { mimeType: string; size: number }[] | undefined,
+  expected: readonly string[] = [],
 ): boolean {
+  // The SDK may re-encode model images before saving them. Upload metadata is
+  // attached separately; the journal projection already requires an admitted asset.
   const savedImages = saved?.filter(({ kind }) => kind === "image") ?? [];
-  const expectedImages = expected ?? [];
   return (
-    savedImages.length === expectedImages.length &&
-    expectedImages.every(
-      ({ mimeType, size }, index) =>
-        savedImages[index]?.mimeType === mimeType && savedImages[index]?.size === size,
-    )
+    savedImages.length === expected.length &&
+    expected.every((mimeType, index) => savedImages[index]?.mimeType === mimeType)
   );
 }
 
@@ -1549,7 +1547,7 @@ export function createProtectedChats(options: {
               requestId: string;
               userText: string;
               attachments?: ProtectedMessage["attachments"];
-              modelImages?: readonly { mimeType: string; size: number }[];
+              modelImageTypes?: readonly string[];
               ownerTestSessionHash?: string;
               mainPostSequence?: number;
             },
@@ -1571,7 +1569,7 @@ export function createProtectedChats(options: {
                   user.requestId !== expected.requestId ||
                   user.text !== expected.userText ||
                   !event ||
-                  !sameSdkJournalImages(user.attachments, expected.modelImages)
+                  !matchesSdkJournalImageTypes(user.attachments, expected.modelImageTypes)
                 ) {
                   throw new Error("The SDK journal did not publish the admitted first message.");
                 }
@@ -1629,7 +1627,7 @@ export function createProtectedChats(options: {
               facts: NonNullable<SdkJournalProjection["replyRepeatEvidence"]>,
             ) => void;
             attachments?: ProtectedMessage["attachments"];
-            modelImages?: readonly { mimeType: string; size: number }[];
+            modelImageTypes?: readonly string[];
             reply?: Pick<
               ProtectedMessage,
               | "answeringModel"
@@ -1742,7 +1740,7 @@ export function createProtectedChats(options: {
               }
               const attachmentsMatch = hasAdmittedFirstMessage
                 ? isDeepStrictEqual(user.attachments, before?.messages.at(-1)?.attachments)
-                : sameSdkJournalImages(user.attachments, expected.modelImages);
+                : matchesSdkJournalImageTypes(user.attachments, expected.modelImageTypes);
               if (!attachmentsMatch) {
                 throw new JournalProjectionMismatch("attachments");
               }

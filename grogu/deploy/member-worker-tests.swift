@@ -448,6 +448,22 @@ precondition(storedStop.map(String.init) == [
 ])
 try hostBoot.claim(rootFD)
 precondition(cleanStopReceipt(rootFD) == nil)
+let panicBoot = "667e03de-2f4d-4817-ab64-7c47b8855246"
+let panicConsole = GuestDeathConsole()
+let panicPipe = Pipe()
+let panicReader = try GuestConsoleReader(descriptor: panicPipe.fileHandleForReading.fileDescriptor) { data in
+  _ = panicConsole.consume(data) { reason in
+    try! WorkerDiskBoot.recordPanic(
+      rootFD, bootId: panicBoot, reason: reason, unixSeconds: 1_800_000_000)
+  }
+}
+try panicPipe.fileHandleForWriting.write(contentsOf: Data("""
+  Userspace reported Kernel panic - not syncing: out
+  [   23.263] Kernel panic - not syncing: Out of memory: private detail
+  Kernel panic - not syncing: Fatal exception
+
+  """.utf8))
+panicReader.finish()
 // Simulate exit before settlement: the lock dies with the process, not the stop record.
 precondition(flock(rootFD, LOCK_UN) == 0)
 let replacementFD = open(stage.appendingPathComponent("root.img").path, O_RDWR | O_NOFOLLOW)
@@ -458,6 +474,13 @@ expectRefusal { try hostBoot.claim(replacementFD) }
 try WorkerDiskBoot(boot: UUID()).claim(replacementFD)
 try WorkerDiskBoot.settle(replacementFD)
 precondition(cleanStopReceipt(replacementFD) == nil)
+var panicReceipt = [UInt8](repeating: 0, count: 96)
+let panicReceiptLength = fgetxattr(
+  replacementFD, WorkerDiskBoot.panicMarker, &panicReceipt, panicReceipt.count, 0, 0)
+precondition(panicReceiptLength > 0)
+precondition(String(decoding: panicReceipt.prefix(panicReceiptLength), as: UTF8.self)
+  == "v1:667e03de-2f4d-4817-ab64-7c47b8855246:1800000000:out-of-memory")
+precondition(fremovexattr(replacementFD, WorkerDiskBoot.panicMarker, 0) == 0)
 
 let jobID = "f126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
 let workspaceID = "a126f4e5-c18d-4f0e-8e61-7a386b5e39c5"

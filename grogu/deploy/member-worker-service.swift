@@ -147,6 +147,7 @@ func borrowDisk(_ state: Int32) throws -> Int32 {
 struct WorkerDiskBoot {
   private static let marker = "com.grogu.member-worker.vm-owner"
   static let cleanStopMarker = "com.grogu.member-worker.clean-stop"
+  static let panicMarker = "com.grogu.member-worker.last-panic"
   let boot: UUID
 
   static func current() throws -> Self {
@@ -179,6 +180,17 @@ struct WorkerDiskBoot {
       fsetxattr(disk, Self.marker, $0.baseAddress, $0.count, 0, 0)
     }
     try require(result == 0 && fsync(disk) == 0, "Cannot record disk ownership before VM boot.")
+  }
+
+  static func recordPanic(
+    _ disk: Int32, bootId: String, reason: GuestPanicReason, unixSeconds: Int64
+  ) throws {
+    try require(UUID(uuidString: bootId) != nil && unixSeconds > 0, "Invalid guest panic receipt.")
+    let receipt = "v1:\(bootId):\(unixSeconds):\(reason.rawValue)"
+    let result = Array(receipt.utf8).withUnsafeBytes {
+      fsetxattr(disk, panicMarker, $0.baseAddress, $0.count, 0, 0)
+    }
+    try require(result == 0 && fsync(disk) == 0, "Cannot persist the guest panic receipt.")
   }
 
   static func settle(_ disk: Int32, cleanGuestShutdown: Bool = false) throws {
@@ -1349,6 +1361,7 @@ final class WorkerService: VMOwner {
   let peer: PeerIdentity
   let console: Pipe
   let rootCheck = RootCheckConsole()
+  private var consoleReader: GuestConsoleReader?
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
   var proofClockReady: (() -> Bool)?
@@ -1416,24 +1429,41 @@ final class WorkerService: VMOwner {
     IONotificationPortSetDispatchQueue(powerPort, .main)
     let rootCheck = self.rootCheck
     let guestDeath = GuestDeathConsole()
+    let panicDisk = recordedDiskBoot ? disk : nil
+    let bootId = startup.bootId
     #if MEMBER_WORKER_TEST
     let proofConsole = self.proofConsole
     #endif
-    console.fileHandleForReading.readabilityHandler = { handle in
-      let bytes = handle.availableData
-      #if MEMBER_WORKER_TEST
-      proofConsole?(bytes)
-      #endif
-      if let result = rootCheck.consume(bytes) {
-        workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
-      }
-      for report in guestDeath.consume(bytes) {
-        if report.hasPrefix("GROGU_") {
-          workerLog.notice("Guest diagnostic: \(report, privacy: .public)")
-        } else {
-          workerLog.error("Guest death receipt: \(report, privacy: .public)")
+    do {
+      consoleReader = try GuestConsoleReader(descriptor: console.fileHandleForReading.fileDescriptor) { bytes in
+        #if MEMBER_WORKER_TEST
+        proofConsole?(bytes)
+        #endif
+        if let result = rootCheck.consume(bytes) {
+          workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
+        }
+        for report in guestDeath.consume(bytes, onPanic: { reason in
+          workerLog.fault("Guest kernel panic classification: \(reason.rawValue, privacy: .public)")
+          guard let panicDisk else { return }
+          do {
+            try WorkerDiskBoot.recordPanic(
+              panicDisk, bootId: bootId, reason: reason,
+              unixSeconds: Int64(Date().timeIntervalSince1970))
+          } catch {
+            workerLog.error("Could not persist the bounded guest panic receipt.")
+          }
+        }) {
+          if report.hasPrefix("GROGU_") {
+            workerLog.notice("Guest diagnostic: \(report, privacy: .public)")
+          } else {
+            workerLog.error("Guest death receipt: \(report, privacy: .public)")
+          }
         }
       }
+    } catch {
+      vmStartPending = false
+      finish(code: 69, message: "Guest console reader is unavailable.")
+      return
     }
     DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
       if !self.startup.hasAdmitted { self.finishBootTimeout() }
@@ -1894,8 +1924,8 @@ final class WorkerService: VMOwner {
   override func settle() {
     // The installer owns this disk even after confirmed VM destruction.
     // Process exit closes I/O descriptors only after pending work loses the VM.
+    consoleReader?.finish()
     _ = rootCheck.seal()
-    console.fileHandleForReading.readabilityHandler = nil
     if recordedDiskBoot {
       do { try WorkerDiskBoot.settle(disk, cleanGuestShutdown: guestShutdownCompleted) }
       catch {

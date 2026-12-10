@@ -209,6 +209,16 @@ It reports when the inode list exceeds its limit. If diagnostic capture fails,
 the checker still runs. Compose the initrd on the reviewed build host with
 `zstd` and the system `ar`.
 
+The native worker classifies kernel panic lines without logging guest console
+text. The host unified log records the classification. The disk's
+`com.grogu.member-worker.last-panic` attribute keeps the most recent receipt
+across worker and host restarts, including if recovery quarantines that inode.
+Read it as an operator from the retained image with `xattr -p`. The receipt
+contains the worker boot ID, host Unix seconds, and a fixed reason category.
+An unclassified reason confirms a panic, not its trigger. Compare the receipt
+with the authenticated guest memory-target events before attributing a panic
+to a memory change.
+
 If the guest connection closes before the worker sends a member request, the
 worker returns `not-ready` without stopping the guest. Look for
 `GROGU_WORKER_CLOSE` in the host unified log. The relay reports a fixed reason

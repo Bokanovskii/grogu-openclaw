@@ -14,6 +14,7 @@ import {
   createProtectedRuntimeDisclosureTransport,
   getStorageAlertAction,
   getTurnToolEvidenceRunId,
+  ownerConnectionsStatusAction,
   ownerCopilotQualificationAction,
   ownerGmailDelegationAction,
   seatsAeroLoginAction,
@@ -701,6 +702,10 @@ async function startProtectedRuntimeWithEntries({
         }
       } else if (action === ownerGmailDelegationAction) {
         result = ownerGmail ? await ownerGmail.delegateAccess(signal) : { status: "unavailable" };
+      } else if (action === ownerConnectionsStatusAction && behindReleaseEntry) {
+        result = await app.readInstalledOwnerConnectionsStatus(
+          AbortSignal.any([signal, runtimeLifetime.signal, AbortSignal.timeout(25_000)]),
+        );
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
         result = await app.drainUserRequests();

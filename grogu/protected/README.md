@@ -6333,6 +6333,17 @@ rules to fill gaps in this matrix.
 
 ### Candidate proof lane
 
+For Personal Connections status, the candidate proof calls
+`owner-connections-status` on the installed service's private
+`runtime-control.sock`. The installed runtime selects and revalidates its
+configured owner and returns the normal status response, including Gmail.
+The operation accepts no profile or credentials and does not enable
+connectors on the candidate. Gmail status uses the installed reader's normal
+refresh behavior; grants and credentials stay with that reader. The proof
+retains only connector kinds and states. Install the status operation on the
+serving backend before using it in a disposable proof. A missing or refused
+operation fails the check; the proof never substitutes local or saved status.
+
 Before a browser proof, sign in with the candidate client and call
 `prepareBrowserProfile()`. It saves a synthetic display name on the disposable
 loopback account if setup is required. Without a name, the app shows account

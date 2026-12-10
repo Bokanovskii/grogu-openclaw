@@ -5980,9 +5980,11 @@ packaged skills, example prompts, and presentation hints can differ.
 - Saved chats with a retired `general`, `research`, or `travel` selection now
   use Grogu and keep their existing chat history.
 
-Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
-`sessions_search`, `sessions_history`, and `sessions_send`. They reach only the
-signed-in member's own chats, the public web, and widgets in the current chat.
+Shared tools include `web_search`, `web_fetch`, `file`, `sessions_list`,
+`sessions_search`, `sessions_history`, `sessions_send`, and `skills_read`.
+The current turn's grants determine which tools are available. `show_widget`
+is not part of the native catalog. The temporary file and script tools are
+still available when the turn has an admitted script session.
 Capability replies use the connections admitted for the current turn and the
 plugin skills that loaded successfully. Connection and skill metadata supply
 their names and whether they can read or take permitted actions. An offered

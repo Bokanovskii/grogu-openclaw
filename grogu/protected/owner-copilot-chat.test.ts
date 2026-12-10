@@ -1691,11 +1691,14 @@ async function prepareNativeTurns(
       }[]) {
         const requestId = randomUUID();
         const sparky = selectedModel === model.id;
-        const warmed = await call("admin", "/chat-warm", {
-          method: "POST",
-          body: { provider: "github-copilot", model: copilotModel, chatId: turnChatId },
-        });
-        assert.equal(warmed.status, 204, await warmed.text());
+        // The first reopened Send must use the exact worker from GET without a composer hint.
+        if (label !== "resumed") {
+          const warmed = await call("admin", "/chat-warm", {
+            method: "POST",
+            body: { provider: "github-copilot", model: copilotModel, chatId: turnChatId },
+          });
+          assert.equal(warmed.status, 204, await warmed.text());
+        }
         const response = await call("admin", `/chats/${turnChatId}/turns`, {
           method: "POST",
           body: {

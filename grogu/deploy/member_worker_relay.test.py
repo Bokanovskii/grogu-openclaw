@@ -1932,6 +1932,32 @@ class IdleLifecycleTest(unittest.TestCase):
         self.relay.expire(700)
         self.assert_cleaned()
 
+    def test_warm_close_acknowledges_guest_retirement_without_a_second_request(self):
+        self.relay.warm[WORKSPACE_ID] = relay_module.WarmWorkspace(REQUEST_ID, 100)
+        finish = threading.Event()
+        cleanup = self.workspace.close
+
+        def close():
+            if finish.wait(timeout=2):
+                cleanup()
+
+        self.workspace.close = close
+        wait_for = self.relay.capacity_changed.wait_for
+
+        def release_cleanup(predicate, *, timeout):
+            finish.set()
+            return wait_for(predicate, timeout=timeout)
+
+        try:
+            with patch.object(self.relay.capacity_changed, "wait_for", side_effect=release_cleanup):
+                receipt = self.relay.dispatch(request("workspace.close", workspaceId=WORKSPACE_ID))
+            self.assertTrue(receipt["settled"])
+            self.assert_cleaned()
+            self.assertNotIn(WORKSPACE_ID, self.relay.warm)
+        finally:
+            finish.set()
+            self.cleaned.wait(timeout=2)
+
     def test_relay_shutdown_retires_unexpired_sdk_receipts(self):
         engine = sys.modules["member_worker_relay_engine"]
         root = self.scratch.parent / "native-sdk"

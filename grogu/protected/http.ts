@@ -7863,6 +7863,16 @@ export function createProtectedHttp(options: {
     let automationCatalog = catalogFor();
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
+    const isChatWarm = path === `${base}${chatWarmPath}` && request.method === "POST";
+    let warmChatId: string | null = null;
+    const logChatWarmFailure = (reason: string, status: number) => {
+      if (isChatWarm) {
+        console.info(
+          "[protected-chat-warm]",
+          JSON.stringify({ reason, status, chatId: warmChatId, elapsedMs: timing.elapsedMs() }),
+        );
+      }
+    };
     let reportPhase:
       | "chat_lookup"
       | "submission"
@@ -7900,6 +7910,7 @@ export function createProtectedHttp(options: {
         isProtectedUserMutation(request, path) &&
         !isProtectedMaintenanceControl(request)
       ) {
+        logChatWarmFailure("service_maintenance", 503);
         return protectedMaintenanceResponse();
       }
       if (shutdown.signal.aborted) {
@@ -12702,7 +12713,7 @@ export function createProtectedHttp(options: {
         }
         return json({ chats: result });
       }
-      if (pathname === chatWarmPath && method === "POST") {
+      if (isChatWarm) {
         const warm = options.turns.requestNativeChatWarm;
         if (!usesNativeChatWarm || !warm) {
           return notFound();
@@ -12712,6 +12723,7 @@ export function createProtectedHttp(options: {
         if (!isProtectedChatWarmRequest(input)) {
           return invalid();
         }
+        warmChatId = "chatId" in input ? input.chatId : null;
         if (input.accountGrantId && input.provider !== "github-copilot") {
           return invalid();
         }
@@ -14712,6 +14724,7 @@ export function createProtectedHttp(options: {
       return notFound();
     } catch (error) {
       const issue = publicError(error);
+      logChatWarmFailure(issue.code, issue.status);
       finishReport(issue.code, issue.status);
       if (path === `${base}/chats` && request.method === "GET" && issue.status === 503) {
         console.info(

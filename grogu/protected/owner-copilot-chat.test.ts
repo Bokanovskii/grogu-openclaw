@@ -77,6 +77,7 @@ async function prepareNativeTurns(
   const timingRecords: Record<string, unknown>[] = [];
   const authoringRecords: Record<string, unknown>[] = [];
   const proposalFailures: Record<string, unknown>[] = [];
+  const warmFailures: Record<string, unknown>[] = [];
   const originalInfo = console.info;
   t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
     if (tag === "[protected-turn-timing]" && typeof payload === "string") {
@@ -85,6 +86,8 @@ async function prepareNativeTurns(
       authoringRecords.push(JSON.parse(payload));
     } else if (tag === "[protected-automation-proposal-failure]" && typeof payload === "string") {
       proposalFailures.push(JSON.parse(payload));
+    } else if (tag === "[protected-chat-warm]" && typeof payload === "string") {
+      warmFailures.push(JSON.parse(payload));
     } else {
       originalInfo(tag, payload);
     }
@@ -1634,6 +1637,21 @@ async function prepareNativeTurns(
       );
       await ok(await call("admin", "/me", {}));
       await firstPreparedOpen.promise;
+      const missingChatId = randomUUID();
+      for (const [chatId, status] of [
+        ["not-a-chat-id", 400],
+        [missingChatId, 404],
+      ] as const) {
+        assert.equal(
+          (
+            await call("admin", "/chat-warm", {
+              method: "POST",
+              body: { provider: "github-copilot", model: copilotModel, chatId },
+            })
+          ).status,
+          status,
+        );
+      }
       const freshId = randomUUID();
       await ok(
         await call("admin", "/chat-warm", {
@@ -1641,6 +1659,16 @@ async function prepareNativeTurns(
           body: { provider: "github-copilot", model: copilotModel, draftRequestId: freshId },
         }),
         204,
+      );
+      assert.deepEqual(
+        warmFailures.map(({ reason, status, chatId }) => ({ reason, status, chatId })),
+        [
+          { reason: "invalid_request", status: 400, chatId: null },
+          { reason: "not_found", status: 404, chatId: missingChatId },
+        ],
+      );
+      assert.ok(
+        warmFailures.every(({ elapsedMs }) => typeof elapsedMs === "number" && elapsedMs >= 0),
       );
       const fresh = await call("admin", "/first-turns", {
         method: "POST",

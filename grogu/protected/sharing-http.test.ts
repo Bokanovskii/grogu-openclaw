@@ -1937,11 +1937,11 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   const { app, call, ok, id, stateDir, useCanonicalTurns } = await createSharingFixture(t);
   const entered = createDeferredCore<void>();
   const allowProposal = createDeferredCore<void>();
-  const { chatId } = await ok(await call("owner", "/conversations/main", {}));
-  const target = { ownerProfileId: id("owner"), chatId };
+  const { chatId } = await ok(await call("admin", "/conversations/main", {}));
+  const target = { ownerProfileId: id("admin"), chatId };
   const name = "Synthetic museum watch";
   const { automation } = await ok(
-    await call("owner", "/automations", {
+    await call("admin", "/automations", {
       method: "POST",
       body: {
         name,
@@ -1956,7 +1956,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   await app.startAutomations(() => {});
   const route = `/automations/${automation.id}`;
   const { automation: enabled } = await ok(
-    await call("owner", route, {
+    await call("admin", route, {
       method: "PATCH",
       headers: { "if-match": automation.version },
       body: { enabled: true },
@@ -1995,7 +1995,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   });
   useCanonicalTurns(canonical.turns);
   await connectSyntheticCopilot(stateDir, target.ownerProfileId);
-  const response = await call("owner", `/chats/${chatId}/turns`, {
+  const response = await call("admin", `/chats/${chatId}/turns`, {
     method: "POST",
     body: { provider: "sparky", model: "synthetic", text: "Update the museum watch." },
   });
@@ -2024,17 +2024,17 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   assert.equal(proposal?.kind, "update");
   assert.equal(proposal.automationId, enabled.id);
   assert.deepEqual(proposal.patch, patch);
-  const { chat } = await ok(await call("owner", `/chats/${chatId}`, {}));
+  const { chat } = await ok(await call("admin", `/chats/${chatId}`, {}));
   assert.deepEqual(
     chat.messages.find(({ automationProposal }: ProtectedMessage) => automationProposal)
       ?.automationProposal,
     proposal,
   );
-  const unchanged = await ok(await call("owner", route));
+  const unchanged = await ok(await call("admin", route));
   assert.equal(unchanged.automation.version, enabled.version);
   assert.equal(unchanged.automation.instructions, enabled.instructions);
   const { automation: saved } = await ok(
-    await call("owner", route, {
+    await call("admin", route, {
       method: "PATCH",
       headers: { "if-match": proposal.expectedVersion },
       body: proposal.patch,
@@ -2042,6 +2042,25 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   );
   assert.equal(saved.enabled, true);
   assert.equal(saved.instructions, patch.instructions);
+
+  const messages: ProtectedMessage[] = chat.messages;
+  const [user, reply, card] = messages.slice(-3);
+  assert.ok(
+    user?.role === "user" && reply?.role === "assistant",
+    `Unexpected proposal turn: ${messages.map(({ role, status }) => `${role}:${status}`).join(", ")}`,
+  );
+  assert.equal(card?.automationProposal?.id, proposal.id);
+  const chatRoute = `/chats/${chatId}`;
+  await ok(
+    await call("admin", `${chatRoute}/messages/tail`, {
+      method: "DELETE",
+      headers: { "if-match": chat.version },
+      body: { userMessageId: user.id, replyMessageId: reply.id },
+    }),
+    204,
+  );
+  assert.deepEqual((await ok(await call("admin", chatRoute))).chat.messages, messages.slice(0, -3));
+  assert.equal((await ok(await call("admin", route))).automation.version, saved.version);
 });
 
 function memberResearchFactory() {

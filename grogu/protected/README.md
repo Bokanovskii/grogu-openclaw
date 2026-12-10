@@ -3055,8 +3055,9 @@ does not settle, retry with the same request ID.
 
 When Main has a committed SDK journal, `DELETE /chats/:id/messages/tail`
 requires the current `If-Match` version and a JSON body with `userMessageId`
-and `replyMessageId`. It removes the named user message and everything after
-it only if the named pair still forms the tail. A newer post or a busy chat
+and `replyMessageId`. It removes the named pair and any automation proposal
+cards that turn appended, only if they still form the tail. This does not undo
+a saved automation edit. A newer post or a busy chat
 leaves the journal unchanged. The route returns `204` after commit.
 The owner test service can delete only a pair saved by its own test session.
 

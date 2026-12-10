@@ -420,7 +420,39 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                              or frame.get("websocketFallbackStartedThisCall") is True),
                         "The disposable native reply contained invalid usage.")
                 continue
-            text_keys = set(frame) - ({"sdkFirstTextMs"} if frame["type"] == "delta" else set())
+            text_keys = set(frame) - (
+                {"sdkFirstTextMs"} if frame["type"] == "delta" else {"sdkTurnOrder"}
+            )
+            if "sdkTurnOrder" in frame:
+                attempts = frame["sdkTurnOrder"]
+                require(isinstance(attempts, list) and 1 <= len(attempts) <= 2,
+                        "Invalid native SDK turn order.")
+                remaining = 128
+                for index, order in enumerate(attempts):
+                    require(isinstance(order, dict) and set(order) == {"events", "truncated"}
+                            and type(order["truncated"]) is bool
+                            and isinstance(order["events"], list)
+                            and 1 <= len(order["events"]) <= remaining,
+                            "Invalid native SDK attempt order.")
+                    remaining -= len(order["events"])
+                    previous = 0
+                    for offset, entry in enumerate(order["events"]):
+                        require(isinstance(entry, dict) and type(entry.get("elapsedMs")) is int
+                                and previous <= entry["elapsedMs"] <= 2**53 - 1,
+                                "Invalid native SDK turn timing.")
+                        previous = entry["elapsedMs"]
+                        kind = entry.get("kind")
+                        if offset == len(order["events"]) - 1:
+                            require(set(entry) == {"kind", "elapsedMs"}
+                                    and kind == ("final" if index == len(attempts) - 1 else "no-final"),
+                                    "Invalid native SDK attempt verdict.")
+                        elif kind in ("tool-start", "tool-settle"):
+                            require(set(entry) == {"kind", "elapsedMs", "tool"}
+                                    and type(entry["tool"]) is int and 1 <= entry["tool"] <= 128,
+                                    "Invalid native SDK tool ordinal.")
+                        else:
+                            require(set(entry) == {"kind", "elapsedMs"} and kind == "narration",
+                                    "Invalid native SDK reply order.")
             require(text_keys == {"type", "turnId", "text"} and isinstance(frame["text"], str)
                     and ("sdkFirstTextMs" not in frame
                          or type(frame["sdkFirstTextMs"]) is int and 0 <= frame["sdkFirstTextMs"] <= 120_000),

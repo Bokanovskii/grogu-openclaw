@@ -166,6 +166,7 @@ export type ProtectedTurn = {
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
   noteNativeToolExposure?: ProtectedTurnTimer["nativeToolExposure"];
+  noteNativeSdkTurnOrder?: ProtectedTurnTimer["nativeSdkTurnOrder"];
   noteNativeSparkyRequestTools?: ProtectedTurnTimer["nativeSparkyRequestTools"];
   noteReplyRepeat?: ProtectedTurnTimer["noteReplyRepeat"];
   noteSparkyRequestOutcome?: ProtectedTurnTimer["noteSparkyRequestOutcome"];

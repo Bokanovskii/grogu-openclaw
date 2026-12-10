@@ -408,6 +408,7 @@ async function sendTurn(
     onReasoning,
     onUsage,
     onEvent,
+    onOrderEvent,
     onSdkSend,
     onContinuation,
     commitFirstMessage,
@@ -540,6 +541,7 @@ async function sendTurn(
       ) {
         blockReplay();
       }
+      onOrderEvent?.(event);
       onEvent?.(event);
       if (event.agentId) {
         return;
@@ -1769,12 +1771,14 @@ export async function createNativeCopilotSession({
                   cause: error,
                 });
               }
+              turn.onOrderContinuation?.();
               const reply = await sendTurn(session, {
                 clientTurnId: turn.clientTurnId,
                 finishWithCurrentHistory: true,
                 onContinuationReply: fallback.onReply,
                 native: true,
                 signal,
+                onOrderEvent: turn.onOrderEvent,
                 onDelta: turn.onDelta,
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,

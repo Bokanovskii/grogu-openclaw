@@ -23,11 +23,19 @@ import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { chromium } from "playwright";
 import { createNativeSdkTiming } from "./copilot-sdk-timing.mjs";
 
+function withoutSdkTurnOrder({ sdkTurnOrder: _order, ...terminal }) {
+  return terminal;
+}
+
 test("native SDK timing releases only fixed phases and removes its raw export", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => 1_800_000_000_000 + elapsed);
+  t.mock.method(performance, "now", () => elapsed);
   const timing = await createNativeSdkTiming(scratch);
   assert.equal(timing.telemetry.captureContent, false);
+  elapsed = 10;
   const sendMs = timing.startSend();
   const timestamp = (ms) => [Math.floor(ms / 1000), (ms % 1000) * 1e6];
   const start = Date.now();
@@ -702,7 +710,11 @@ test("successive native sends reuse unchanged settings and apply changed model s
     ["back-to-default", "low", undefined],
   ]) {
     send({ type: "turn", turnId, model, reasoningEffort, contextTier, prompt: turnId, tools: [] });
-    assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
+    assert.deepEqual(withoutSdkTurnOrder(await receive()), {
+      type: "complete",
+      turnId,
+      text: turnId,
+    });
   }
   const nextModel = "gpt-6-luna";
   for (const [turnId, reasoningEffort, reasoningSummary] of [
@@ -718,7 +730,11 @@ test("successive native sends reuse unchanged settings and apply changed model s
       prompt: turnId,
       tools: [],
     });
-    assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
+    assert.deepEqual(withoutSdkTurnOrder(await receive()), {
+      type: "complete",
+      turnId,
+      text: turnId,
+    });
   }
   const dispatched = sendAndWait.mock.callCount();
   send({
@@ -789,7 +805,11 @@ test("a reopened Luna session clears inherited effort on the first Haiku 4.5 sen
   assert.equal((await receive()).type, "ready");
   for (const turnId of ["switch", "follow-up"]) {
     send({ type: "turn", turnId, model: haiku, prompt: turnId, tools: [] });
-    assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
+    assert.deepEqual(withoutSdkTurnOrder(await receive()), {
+      type: "complete",
+      turnId,
+      text: turnId,
+    });
   }
   send({ type: "close" });
   await worker;
@@ -2128,6 +2148,10 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
     1,
   );
   assert.equal(final.text, answer);
+  assert.deepEqual(
+    final.sdkTurnOrder?.map(({ events }) => events.at(-1).kind),
+    ["no-final", "final"],
+  );
   const events = (
     await readFile(join(directory, "session-state", sessionId, "events.jsonl"), "utf8")
   )
@@ -2260,7 +2284,9 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
           data: { toolCallId: callId, success: false, ...data },
         });
       }
-      return { data: { content: `${results.length} lookups.` } };
+      const reply = { type: "assistant.message", data: { content: `${results.length} lookups.` } };
+      emit(reply);
+      return reply;
     },
   }));
   const { send, receive, worker } = await nativeSocketFixture(t);
@@ -2479,12 +2505,14 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   const paragraph = await receive();
   assert.equal(paragraph.type, "delta");
   assert.equal(paragraph.text, "\n\nFinal answer.");
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject the terminal SDK event.
+  session._dispatchEvent({ type: "assistant.message", data: { content: "Final answer." } });
   finish[0].resolve({
     response: { type: "assistant.message", data: { content: "Final answer." } },
   });
   await attributionRequested.promise;
   t.mock.timers.tick(100);
-  const { sdkToolExposure, ...completion } = await receive();
+  const { sdkToolExposure, ...completion } = withoutSdkTurnOrder(await receive());
   assert.deepEqual(completion, {
     type: "complete",
     turnId: "progressing",
@@ -2506,9 +2534,9 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   assert.equal(stalled.status, null);
   assert.equal(stalled.replaySafe, false);
   assert.equal(calls, 2);
-  assert.equal(stop.mock.callCount(), 1);
   send({ type: "close" });
   await worker;
+  assert.equal(stop.mock.callCount(), 1);
 });
 
 test("a Sparky GitHub identity failure reports no readiness or private error details", async (t) => {
@@ -2657,7 +2685,7 @@ test("the native socket acknowledges idle retention only for the last completed 
           },
         });
       }
-      assert.deepEqual(await receive(), {
+      assert.deepEqual(withoutSdkTurnOrder(await receive()), {
         type: "complete",
         turnId: "follow-up",
         text: "Complete.",
@@ -3065,7 +3093,7 @@ test("native provider exceptions reach the bound turn without exposing credentia
       });
       assert.equal((await receive()).type, "ready");
       send({ type: "turn", model, turnId: "failure-turn", prompt: "Hello.", tools: [] });
-      const { diagnostic, ...frame } = await receive();
+      const { diagnostic, ...frame } = withoutSdkTurnOrder(await receive());
       assert.deepEqual(frame, {
         type: "requestFailed",
         turnId: "failure-turn",
@@ -3081,6 +3109,76 @@ test("native provider exceptions reach the bound turn without exposing credentia
       send({ type: "close" });
       await worker;
     });
+  }
+});
+
+test("native failure preserves narration then settled tools without assistant text", async (t) => {
+  const model = "claude-haiku-5.5";
+  let emit;
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on(listener) {
+      emit = listener;
+      return () => {};
+    },
+    async sendAndWait() {
+      const narration = {
+        type: "assistant.message",
+        data: { content: "Synthetic Messages page read. Per-item lookups for this page:" },
+      };
+      emit(narration);
+      emit({
+        type: "tool.execution_start",
+        data: { toolCallId: "fixture-private-call-id", toolName: "fixture_tool" },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: { toolCallId: "fixture-private-call-id", success: true },
+      });
+      return narration;
+    },
+  }));
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(t);
+  try {
+    send({
+      type: "open",
+      sessionId: randomUUID(),
+      model,
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic_fixture_token" },
+      sparky: null,
+    });
+    assert.equal((await receive()).type, "ready");
+    send({ type: "turn", model, turnId: "ordered-failure", prompt: "Hello.", tools: [] });
+    let frame;
+    do {
+      frame = await receive();
+      assert.ok(["activity", "requestFailed"].includes(frame.type));
+    } while (frame.type !== "requestFailed");
+    assert.equal(frame.reason, "no_response");
+    assert.equal(frame.sdkTurnOrder?.length, 1);
+    const [order] = frame.sdkTurnOrder;
+    assert.equal(order.truncated, false);
+    assert.deepEqual(
+      order.events.map(({ kind, tool }) => ({ kind, tool })),
+      [
+        { kind: "narration", tool: undefined },
+        { kind: "tool-start", tool: 1 },
+        { kind: "tool-settle", tool: 1 },
+        { kind: "no-final", tool: undefined },
+      ],
+    );
+    assert.ok(
+      order.events.every(
+        ({ elapsedMs }, index, events) =>
+          Number.isSafeInteger(elapsedMs) && elapsedMs >= (events[index - 1]?.elapsedMs ?? 0),
+      ),
+    );
+    assert.doesNotMatch(JSON.stringify(frame.sdkTurnOrder), /Messages|fixture-private-call-id/u);
+  } finally {
+    disconnect();
+    await worker.catch(() => {});
   }
 });
 
@@ -3196,7 +3294,7 @@ async function checkNativeToolCatalog(t, provider) {
       ],
     );
     send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
-    assert.deepEqual(await receiveWhileRunning(), {
+    assert.deepEqual(withoutSdkTurnOrder(await receiveWhileRunning()), {
       type: "complete",
       turnId,
       text: "Tool replied.",
@@ -4508,7 +4606,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
       "https://example.test/anthropic",
     ],
   });
-  assert.deepEqual(await receive(), {
+  assert.deepEqual(withoutSdkTurnOrder(await receive()), {
     type: "complete",
     turnId,
     text: "Public sources read.",
@@ -4537,7 +4635,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     prompt: "Return a long reply.",
     tools: [],
   });
-  assert.deepEqual(await receive(), {
+  assert.deepEqual(withoutSdkTurnOrder(await receive()), {
     type: "complete",
     turnId: "large-reply",
     text: largeReply,

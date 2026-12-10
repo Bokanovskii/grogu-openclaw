@@ -268,6 +268,17 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   };
   const sdkErrorDiagnostic =
     'native-sdk:{"phase":"sdk_session","code":"ERR_INVALID_STATE","message":"Synthetic SDK detail."}';
+  const sdkTurnOrder = [
+    {
+      events: [
+        { kind: "narration", elapsedMs: 2 },
+        { kind: "tool-start", elapsedMs: 4, tool: 1 },
+        { kind: "tool-settle", elapsedMs: 8, tool: 1 },
+        { kind: "no-final", elapsedMs: 9 },
+      ],
+      truncated: false,
+    },
+  ];
   const records = Array.from({ length: 25 }, (_, accessChecks) =>
     JSON.stringify({
       admissionMs: 1,
@@ -296,6 +307,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
             nativeSdk,
+            sdkTurnOrder,
             sdkToolExposure: [
               { phase: "dispatch", tools: registeredTools },
               { phase: "first-response", promptProfile, activatedTools },
@@ -542,11 +554,16 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   );
   const exact = await run(requestId);
   assert.equal(exact.code, 0, exact.stderr);
-  assert.deepEqual(JSON.parse(exact.stdout), { ...record(19), toolEvidence, sdkErrorDiagnostic });
+  assert.deepEqual(JSON.parse(exact.stdout), {
+    ...record(19),
+    sdkTurnOrder,
+    toolEvidence,
+    sdkErrorDiagnostic,
+  });
   removeProtectedChatFeedbackEvidence(database, { profileId, chatId, overheadBytes: 0 });
   const deleted = await run(requestId);
   assert.equal(deleted.code, 0, deleted.stderr);
-  assert.deepEqual(JSON.parse(deleted.stdout), record(19));
+  assert.deepEqual(JSON.parse(deleted.stdout), { ...record(19), sdkTurnOrder });
   const older = await run(olderRequestId);
   assert.equal(older.code, 0, older.stderr);
   assert.equal(JSON.parse(older.stdout).requestId, olderRequestId);

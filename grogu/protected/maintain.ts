@@ -22,8 +22,10 @@ import {
   isNativePromptProfile,
   isNativeRegisteredTools,
   isNativeSdkTiming,
+  isNativeSdkTurnOrder,
   isNativeSparkyRequestTools,
   isNativeToolNames,
+  nativeSdkTurnOrderLimit,
 } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
 import { stampReleaseTiming } from "./release-timing.js";
@@ -643,6 +645,17 @@ async function main() {
         }
         if (isNativeSdkTiming(record.nativeSdk)) {
           printed.nativeSdk = record.nativeSdk;
+        }
+        if (
+          arg !== undefined &&
+          Array.isArray(record.sdkTurnOrder) &&
+          record.sdkTurnOrder.length > 0 &&
+          record.sdkTurnOrder.length <= nativeSdkTurnOrderLimit &&
+          record.sdkTurnOrder.every(isNativeSdkTurnOrder) &&
+          record.sdkTurnOrder.reduce((count, order) => count + order.events.length, 0) <=
+            nativeSdkTurnOrderLimit
+        ) {
+          printed.sdkTurnOrder = record.sdkTurnOrder;
         }
         if (Array.isArray(record.sdkToolExposure)) {
           const dispatch = record.sdkToolExposure.find(

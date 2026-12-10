@@ -3,11 +3,6 @@ import { Value } from "typebox/value";
 import { ProtectedAutomationIdSchema } from "./protected-automation.js";
 import { id, node } from "./protected-fields.js";
 
-export const ProtectedAttachmentInputSchema = node({
-  name: Type.String({ minLength: 1, maxLength: 128 }),
-  mimeType: Type.String({ minLength: 1, maxLength: 100 }),
-  data: Type.String({ minLength: 1, maxLength: 2796204 }),
-});
 export const ProtectedAttachmentSchema = node({
   id,
   name: Type.String({ minLength: 1, maxLength: 128 }),
@@ -34,7 +29,6 @@ export const ProtectedTurnReceiptResponseSchema = node({
   runId: Type.Optional(id),
   messageId: Type.Optional(id),
 });
-export type ProtectedAttachmentInput = Static<typeof ProtectedAttachmentInputSchema>;
 export type ProtectedAttachment = Static<typeof ProtectedAttachmentSchema>;
 export type ProtectedAttachmentPolicy = Static<typeof ProtectedAttachmentPolicySchema>;
 export type ProtectedModelAttachments = Static<typeof ProtectedModelAttachmentsSchema>;

@@ -20,6 +20,7 @@ export const SCRIPT_TOOL_NAMES = [
 ] as const;
 
 export const SCRIPT_WORKSPACE_BUSY = "script_workspace_busy";
+export const SCRIPT_INPUT_MAX_BYTES = 2 * 1024 * 1024;
 
 export function scriptRefusalText(code: unknown): string | undefined {
   switch (code) {

@@ -18,6 +18,7 @@ import { NativeSparePreparationFailure } from "./member-worker-native-session.js
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
+import { openScriptSession } from "./turn-runner-context.js";
 
 function fixture(
   reply?: (
@@ -3656,6 +3657,59 @@ test("owned jobs bind the network and revoke it before native cancellation", asy
   const cancellation = f.calls.findIndex((call) => call.op === "workspace.cancel");
   assert.ok(revocation > binding && cancellation > revocation);
   assert.deepEqual(f.errors, []);
+});
+
+test("a large chat photo does not block script setup or grant its bytes to scripts", async (t) => {
+  const { broker, calls } = fixture();
+  t.after(() => broker.shutdown());
+  await broker.start();
+  const { scope } = invocation();
+  const photo = Buffer.alloc(2_500_000);
+  const note = Buffer.from("Admitted chat note.");
+  const scripts = openScriptSession(broker, {
+    profileId: scope.memberId,
+    target: { nativeSessionId: scope.sessionId },
+    runId: scope.runId,
+    signal: scope.signal,
+    assertCurrent: scope.assertCurrent,
+    revalidate: scope.revalidate,
+    input: {
+      attachments: [
+        {
+          metadata: {
+            id: "photo",
+            name: "photo.png",
+            size: photo.length,
+            kind: "image",
+            mimeType: "image/png",
+          },
+          bytes: photo,
+          modelImage: { mimeType: "image/png", bytes: photo },
+        },
+        {
+          metadata: {
+            id: "note",
+            name: "note.txt",
+            size: note.length,
+            kind: "document",
+            mimeType: "text/plain",
+          },
+          bytes: note,
+        },
+      ],
+    },
+  });
+  assert.ok(scripts);
+  t.after(() => scripts.session.close());
+  assert.deepEqual(scripts.inputs, [{ id: "note", name: "note.txt", size: note.length }]);
+  await assert.rejects(
+    scripts.session.bindings.input({ attachmentId: "photo", path: "photo.png" }),
+    { code: "script_input_unavailable" },
+  );
+  await scripts.session.bindings.input({ attachmentId: "note", path: "note.txt" });
+  const staged = calls.find((call) => call.op === "workspace.write");
+  assert.ok(staged);
+  assert.deepEqual(Buffer.from(staged.data, "base64"), note);
 });
 
 test("private script jobs stage only admitted bytes, execute locally, and revoke their own workspace", async (t) => {

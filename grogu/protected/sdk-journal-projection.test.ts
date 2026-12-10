@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { isProtectedRunDetails } from "../../src/state/protected-run-details.js";
 import {
   createCopilotAssistantStream,
   joinCopilotAssistantText,
@@ -10,6 +11,11 @@ import {
   sdkJournalTailBoundary,
   verifySdkJournalAppend,
 } from "./sdk-journal-projection.js";
+import {
+  journalFailureForHealth,
+  JournalProjectionMismatch,
+  journalPublishFailure,
+} from "./turn-diagnostics.js";
 
 const chatId = "fixture-chat";
 const project = (events: unknown[]) =>
@@ -17,6 +23,50 @@ const project = (events: unknown[]) =>
     chatId,
     events.map((event) => ({ event })),
   );
+
+test("classifies missing checkpoint image assets without exposing the SDK blob", async () => {
+  for (const [blob, rejected] of [
+    [{ omittedReason: "unsupported_format" }, "asset_unsupported_format"],
+    [{ data: "c3ludGhldGlj" }, "asset_inline"],
+    [{ omittedReason: "private SDK detail" }, "asset_missing"],
+  ] as const) {
+    const projection = await projectSdkJournal(
+      chatId,
+      [
+        {
+          event: {
+            type: "user.message",
+            id: "00000000-0000-4000-8000-000000000001",
+            data: {
+              messageId: "first",
+              clientTurnId: "request",
+              content: "Synthetic checkpoint",
+              attachments: [{ type: "blob", mimeType: "image/jpeg", ...blob }],
+            },
+          },
+        },
+      ],
+      undefined,
+      { firstMessageId: "first" },
+    );
+    const checkpoint = projection.firstMessageAttachments;
+    assert.deepEqual(checkpoint, { entries: 1, references: 0, rejected });
+    assert.equal(projection.messages[0]?.attachments, undefined);
+    assert.equal(projection.images.size, 0);
+    const journalFailure = journalPublishFailure(
+      new JournalProjectionMismatch("attachments", undefined, {
+        ...checkpoint,
+        expected: 1,
+        projected: 0,
+      }),
+    );
+    assert.equal(journalFailure.checkpointAttachments?.rejected, rejected);
+    assert.equal(isProtectedRunDetails({ journalFailure }), false);
+    const summary = journalFailureForHealth(journalFailure);
+    assert.equal(summary.checkpointAttachments?.rejected, "asset_id");
+    assert.ok(isProtectedRunDetails({ journalFailure: summary }));
+  }
+});
 
 test("continues an interrupted sentence without splitting normal answer paragraphs", async () => {
   const chunks = [

@@ -9,10 +9,11 @@ import type {
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import {
   journalCheckpointAttachmentShapeSchema,
+  journalCheckpointAttachmentTimingShapeSchema,
   journalHistoryMismatchField,
   journalHistoryMismatchSchema,
   journalProjectionMismatches,
-  type JournalCheckpointAttachmentShape,
+  type JournalCheckpointAttachmentTimingShape,
   type JournalHistoryMismatch,
 } from "../../src/state/protected-run-details.js";
 import { ProtectedError } from "./errors.js";
@@ -107,7 +108,7 @@ export class JournalProjectionMismatch extends Error {
   constructor(
     readonly mismatch: (typeof journalProjectionMismatches)[number],
     readonly history?: JournalHistoryMismatch,
-    readonly checkpointAttachments?: JournalCheckpointAttachmentShape,
+    readonly checkpointAttachments?: JournalCheckpointAttachmentTimingShape,
   ) {
     super(journalProjectionMismatch);
   }
@@ -118,7 +119,7 @@ const journalPublishFailureSchema = Type.Object(
     reason: Type.Enum([...Object.values(journalPublishReasons), "unknown"] as const),
     mismatch: Type.Optional(Type.Enum(journalProjectionMismatches)),
     history: Type.Optional(journalHistoryMismatchSchema),
-    checkpointAttachments: Type.Optional(journalCheckpointAttachmentShapeSchema),
+    checkpointAttachments: Type.Optional(journalCheckpointAttachmentTimingShapeSchema),
   },
   { additionalProperties: false },
 );
@@ -137,6 +138,19 @@ export function journalPublishFailure(error: unknown): Static<typeof journalPubl
     error instanceof Error ? Object.getOwnPropertyDescriptor(error, "message")?.value : undefined;
   const known = Object.entries(journalPublishReasons).find(([text]) => text === message);
   return { phase: "journal_publish", reason: known?.[1] ?? "unknown" };
+}
+
+export function journalFailureForHealth(failure: ReturnType<typeof journalPublishFailure>) {
+  const { checkpointAttachments: checkpoint, ...details } = failure;
+  // Keep the durable health record readable by the previous backend after rollback.
+  return {
+    ...details,
+    ...(checkpoint && {
+      checkpointAttachments: Value.Check(journalCheckpointAttachmentShapeSchema, checkpoint)
+        ? checkpoint
+        : { ...checkpoint, rejected: "asset_id" as const },
+    }),
+  };
 }
 
 export function boundedNativeReplyFailure(

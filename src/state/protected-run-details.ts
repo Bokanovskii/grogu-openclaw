@@ -28,18 +28,35 @@ export const journalHistoryMismatchSchema = Type.Object(
 export type JournalHistoryMismatch = Static<typeof journalHistoryMismatchSchema>;
 
 const journalAttachmentCount = Type.Integer({ minimum: 0, maximum: 100 });
+const journalAttachmentRejections = ["event_id", "entry_type", "asset_id", "mime", "size"] as const;
 export const journalCheckpointAttachmentShapeSchema = Type.Object(
   {
     expected: journalAttachmentCount,
     entries: journalAttachmentCount,
     references: journalAttachmentCount,
     projected: journalAttachmentCount,
-    rejected: Type.Optional(Type.Enum(["event_id", "entry_type", "asset_id", "mime", "size"])),
+    rejected: Type.Optional(Type.Enum(journalAttachmentRejections)),
   },
   { additionalProperties: false },
 );
-export type JournalCheckpointAttachmentShape = Static<
-  typeof journalCheckpointAttachmentShapeSchema
+export const journalCheckpointAttachmentTimingShapeSchema = Type.Object(
+  {
+    ...journalCheckpointAttachmentShapeSchema.properties,
+    rejected: Type.Optional(
+      Type.Enum([
+        ...journalAttachmentRejections,
+        "asset_missing",
+        "asset_inline",
+        "asset_too_large",
+        "asset_unavailable",
+        "asset_unsupported_format",
+      ]),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type JournalCheckpointAttachmentTimingShape = Static<
+  typeof journalCheckpointAttachmentTimingShapeSchema
 >;
 
 const schema = Type.Object(

@@ -172,7 +172,7 @@ struct GuestMemory {
       Set(object.keys) == keys
     else { throw WorkerError.refused("Invalid guest memory status.") }
     let total = try boundedInteger(
-      object["totalBytes"], maximum: Int(WorkerMemoryEnvelope.ceiling), minimum: 1)
+      object["totalBytes"], maximum: WorkerMemoryEnvelope.wireMaximum, minimum: 1)
     self.total = UInt64(total)
     available = UInt64(try boundedInteger(object["availableBytes"], maximum: total, minimum: 0))
     stalled = try boolean(object["stalled"])
@@ -310,7 +310,7 @@ struct BootExchange {
       }
       if let memoryBudget {
         let reported = try boundedInteger(
-          object["memoryBudgetBytes"], maximum: Int(WorkerMemoryEnvelope.ceiling), minimum: 1)
+          object["memoryBudgetBytes"], maximum: WorkerMemoryEnvelope.wireMaximum, minimum: 1)
         try require(UInt64(reported) == memoryBudget, "Boot memory budget binding changed.")
         keys.insert("memoryBudgetBytes")
       }

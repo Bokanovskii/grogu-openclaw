@@ -13,7 +13,9 @@ import {
 } from "../../src/state/protected-tool-telemetry.js";
 import {
   maxNativeSparkyRequestToolLists,
+  nativeSdkTurnOrderLimit,
   type NativeSdkTiming,
+  type NativeSdkTurnOrder,
   type NativeToolExposure,
 } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
@@ -234,6 +236,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let toolCalls = 0;
   let toolMs = 0;
   let nativeSdk: NativeSdkTiming | undefined;
+  const sdkTurnOrder: NativeSdkTurnOrder[] = [];
+  let remainingTurnOrderEvents = nativeSdkTurnOrderLimit;
   let warmWorkerFailure: ProtectedWorkerStartFailure | undefined;
   let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
@@ -245,6 +249,24 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const calls = new Map<string, { started: number; evidence: ProtectedToolCall }>();
   let truncated = false;
   return {
+    nativeSdkTurnOrder(order: NativeSdkTurnOrder) {
+      if (remainingTurnOrderEvents === 0) {
+        const last = sdkTurnOrder.at(-1);
+        if (last) {
+          last.truncated = true;
+        }
+        return;
+      }
+      const events =
+        order.events.length <= remainingTurnOrderEvents
+          ? order.events
+          : [...order.events.slice(0, remainingTurnOrderEvents - 1), order.events.at(-1)!];
+      remainingTurnOrderEvents -= events.length;
+      sdkTurnOrder.push({
+        events,
+        truncated: order.truncated || events.length < order.events.length,
+      });
+    },
     noteSparkyRequestOutcome(outcome: SparkyRequestOutcome) {
       sparkyRequestOutcomes ??= { requests: [], truncated: false };
       appendSparkyRequestOutcome(sparkyRequestOutcomes, outcome);
@@ -491,6 +513,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           admissionSteps: admission,
           ...(scriptReport ? { scripts: scriptReport } : {}),
           ...(nativeSdk ? { nativeSdk } : {}),
+          ...(sdkTurnOrder.length > 0 ? { sdkTurnOrder } : {}),
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
           ...(replyRepeatEvidence ? { replyRepeatEvidence } : {}),

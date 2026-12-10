@@ -408,6 +408,7 @@ async function sendTurn(
     onReasoning,
     onUsage,
     onEvent,
+    onOrderEvent,
     onSdkSend,
     onContinuation,
     commitFirstMessage,
@@ -540,6 +541,7 @@ async function sendTurn(
       ) {
         blockReplay();
       }
+      onOrderEvent?.(event);
       onEvent?.(event);
       if (event.agentId) {
         return;
@@ -828,6 +830,9 @@ export async function createNativeCopilotSession({
   ) {
     throw new Error("Native Copilot requires the credential for its admitted GitHub account.");
   }
+  const dualProvider = Boolean(
+    prepareSdk && github && sparky && !initialModel.startsWith("sparky/"),
+  );
   if (
     sparky &&
     (typeof sparky.baseUrl !== "string" ||
@@ -835,11 +840,11 @@ export async function createNativeCopilotSession({
       !/^[A-Za-z0-9._-]{1,128}$/u.test(sparky.model) ||
       typeof sparky.key !== "string" ||
       !sparky.key ||
-      initialModel !== `sparky/${sparky.model}`)
+      (!dualProvider && initialModel !== `sparky/${sparky.model}`))
   ) {
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
-  const allowCopilotInference = Boolean(github) && !sparky;
+  const allowCopilotInference = Boolean(github) && (!sparky || dualProvider);
   const availableTools = allowCopilotInference
     ? [...nativeAssistantToolFilter, `builtin:${nativeImageTool}`]
     : nativeAssistantToolFilter;
@@ -1045,11 +1050,12 @@ export async function createNativeCopilotSession({
           inference: {
             ...config.inference,
             // Omission preserves the previous BYOK default, which is invalid with CAPI.
-            defaultProvider: sparky
-              ? "sparky"
-              : historyOnly && !allowCopilotInference
-                ? journalProvider.name
-                : null,
+            defaultProvider:
+              sparky && !dualProvider
+                ? "sparky"
+                : historyOnly && !allowCopilotInference
+                  ? journalProvider.name
+                  : null,
           },
           continuePendingWork: false,
           allowTranscriptRecovery: false,
@@ -1081,17 +1087,29 @@ export async function createNativeCopilotSession({
         };
         const modelCatalog = preparePhase("model-catalog", async () => {
           const { list } = await session.rpc.model.list();
-          if (!list.some((model) => model?.id === initialModel)) {
+          if (
+            !list.some((model) => model?.id === initialModel) ||
+            (dualProvider && !list.some((model) => model?.id === `sparky/${sparky.model}`))
+          ) {
             throw new Error("The admitted model is not in the session catalog.");
           }
         });
-        const [modelCatalogMs, githubToolsMs] = await Promise.all([
+        const prepareTools = async () => {
+          // SDK auth must finish before readiness; see "a warm-claimed ... chat Send does no SDK preparation".
+          const prepareMcp = () => preparePhase("github-catalog", () => session.rpc.mcp.list());
+          const validateTools = () =>
+            preparePhase("github-tools", () => session.rpc.tools.initializeAndValidate());
+          // Keep both barriers before readiness; reopened warm-up can run them together.
+          const [githubMcpMs, githubToolsMs] = retainedState?.resume
+            ? await Promise.all([prepareMcp(), validateTools()])
+            : [await prepareMcp(), await validateTools()];
+          return { githubMcpMs, githubToolsMs };
+        };
+        const [modelCatalogMs, toolTimings] = await Promise.all([
           modelCatalog,
-          github && !historyOnly
-            ? preparePhase("github-tools", () => session.rpc.tools.initializeAndValidate())
-            : undefined,
+          github && !historyOnly ? prepareTools() : undefined,
         ]);
-        preparationTiming = { modelCatalogMs, githubToolsMs };
+        preparationTiming = { modelCatalogMs, ...toolTimings };
       } finally {
         cancelPreparation[Symbol.dispose]();
       }
@@ -1303,9 +1321,11 @@ export async function createNativeCopilotSession({
       }
       active = true;
       promptContext = turn.promptContext;
-      publishGeneratedImages = onGeneratedImages
-        ? (result) => onGeneratedImages(result, signal)
-        : undefined;
+      const sparkyTurn = (model ?? initialModel).startsWith("sparky/");
+      publishGeneratedImages =
+        !sparkyTurn && onGeneratedImages
+          ? (result) => onGeneratedImages(result, signal)
+          : undefined;
       const setup = Promise.withResolvers();
       const setupTimer = setTimeout(() => {
         setup.reject(
@@ -1391,26 +1411,30 @@ export async function createNativeCopilotSession({
             prompt = `${prompt}\n\n${skill}`;
           }
         }
+        // Apply settings on this SDK session; see "a warm-claimed ... chat Send does no SDK preparation".
         const effectiveTier =
           contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
-        if (reasoningSummary && !allowCopilotInference) {
+        if (reasoningSummary && (sparkyTurn || !allowCopilotInference)) {
           throw new Error("This session cannot stream Copilot reasoning summaries.");
         }
         if (
           model !== undefined &&
           (model !== (selectedModel?.id ?? initialModel) ||
-            (selectedModel === undefined && retainedState?.resume && !sparky) ||
+            (selectedModel === undefined && retainedState?.resume && (!sparky || dualProvider)) ||
             reasoningEffort !== selectedModel?.reasoningEffort ||
             reasoningSummary !== selectedModel?.reasoningSummary ||
             contextSize !== selectedModel?.contextSize ||
             (effectiveTier ?? "default") !== (selectedModel?.contextTier ?? "default") ||
             (effectiveTier !== undefined && selectedModel === undefined))
         ) {
-          if (sparky && model !== `sparky/${sparky.model}`) {
+          if (!sparkyTurn && !allowCopilotInference) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
+          if (sparkyTurn && (!sparky || model !== `sparky/${sparky.model}`)) {
+            throw new Error("The selected model is not admitted to this session.");
+          }
           if (
-            !sparky &&
+            !sparkyTurn &&
             selectedModel?.id === model &&
             reasoningEffort !== undefined &&
             reasoningSummary === selectedModel.reasoningSummary &&
@@ -1431,7 +1455,7 @@ export async function createNativeCopilotSession({
               ...(summary && { reasoningSummary: summary }),
               ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
             };
-            if (sparky) {
+            if (sparkyTurn && !dualProvider) {
               await Promise.race([
                 setup.promise,
                 session.setModel(model, {
@@ -1449,6 +1473,10 @@ export async function createNativeCopilotSession({
                   modelId: model,
                   // Omission keeps the SDK's previous effort, including across resume.
                   reasoningEffort: reasoningEffort ?? null,
+                  ...(sparkyTurn &&
+                    contextSize !== undefined && {
+                      modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+                    }),
                 }),
               ]);
               if (
@@ -1676,7 +1704,7 @@ export async function createNativeCopilotSession({
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           signal,
           native: true,
-          replayEmptySparkyResponse: Boolean(sparky),
+          replayEmptySparkyResponse: sparkyTurn,
         });
         await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
         if (seatsAttached) {
@@ -1696,7 +1724,7 @@ export async function createNativeCopilotSession({
         try {
           await onBeforeFailureClose?.();
           if (
-            sparky &&
+            sparkyTurn &&
             retainedState?.journal &&
             turn.clientTurnId &&
             failure.reason === "no_response" &&
@@ -1746,12 +1774,14 @@ export async function createNativeCopilotSession({
                   cause: error,
                 });
               }
+              turn.onOrderContinuation?.();
               const reply = await sendTurn(session, {
                 clientTurnId: turn.clientTurnId,
                 finishWithCurrentHistory: true,
                 onContinuationReply: fallback.onReply,
                 native: true,
                 signal,
+                onOrderEvent: turn.onOrderEvent,
                 onDelta: turn.onDelta,
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,

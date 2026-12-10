@@ -51,11 +51,8 @@ current turn's admitted proposal tools directly available to the model after
 loading, without adding tools to the shared first-request catalog or granting
 network access.
 
-An unmeasured build clears the inherited `ai.grogu.native-workspace-peak-bytes`
-label. The build refuses to export a runtime with a nonempty peak label.
-The guest caps unmeasured admission at two workspaces and does not offer warm
-admission. Measure the rebuilt image on a disposable worker before qualifying
-it for warm admission. A receipt for an older image cannot qualify a rebuild.
+The worker decides when to open another workspace from current guest memory
+pressure and available memory. The image does not need a measured peak label.
 
 On the networked native route, the SDK owns `web_fetch` and `web_search`.
 `web_search` comes from the SDK's built-in GitHub MCP server
@@ -183,34 +180,10 @@ Scratch paths and task-specific instructions are not part of the Alcove prefix.
 The adapter does not sign in or receive credentials. The smoke does not expose
 the adapter to member jobs or enable owner chat routing.
 
-The separate `copilot-owner-turn.mjs` entry reads a bounded `{ model, prompt }`
-record with optional host-issued search, skill read, and script capabilities from a fixed
-read-only job mount. It sends completion and permitted tool requests only to
-the job's Unix inference socket and emits bounded text, usage, and completion
-records. The socket owner must validate the authorized model and current turn
-before forwarding a request. The image alone provides no broker socket,
-worker job admission, or chat route.
-
-The relay accepts a second inference request only if the authenticated host
-explicitly continues the completed response. It accepts at most eight requests
-per job and keeps the existing aggregate response limit and job deadline. A
-normal finish does not allow another request. The host admits at most three
-exact provider-issued tool calls and builds each follow-up from the host's
-result, not the guest's copy. Search remains separately gated.
-
-With matching worker media, the host offers `skills_read` from the selected
-agent's admitted catalog. The first request carries names and descriptions only.
-The host returns complete instructions for an exact admitted name on demand.
-Reading a skill does not grant the tools it describes or expose a filesystem
-path. Older worker media can still run turns without skill reads.
-
-When scripts are enabled and the installed worker supports pairing, Copilot
-can stage a temporary file and execute it. The host opens one separate,
-networkless workspace bound to the same live SDK turn and member. It reports
-the exit status and bounded output only after the native receipt confirms
-settlement, then retires scratch with the turn. This adds no browser, network,
-attachment, or durable file grant and does not change the two-workspace limit.
-Older worker media report no paired capability and do not offer these tools.
+Member Copilot turns run through `copilot-native-session.mjs`. The host offers
+only the tools admitted for the current turn; the image alone grants no host
+tools or chat route. Networkless script execution remains a separate worker
+operation.
 
 Regenerate locks with normal package managers, then review their complete diff:
 
@@ -372,10 +345,10 @@ host IPC. If AppArmor/user namespaces/seccomp prevent the browser sandbox,
 retain the exact refusal and review the minimal guest/profile dependency with
 that owner. Never disable security globally.
 
-Content success is not resource or feature readiness. Still measure script
-and actual MCP/Chromium workloads under **1 CPU / 512 MiB / 64 PIDs / 60 seconds /
+Content success is not resource or feature readiness. Test script
+and actual MCP/Chromium workloads under **1 CPU / 64 PIDs / 60 seconds /
 256 MiB scratch / 64 KiB output**, with private `/dev/shm` charged to memory.
-Aggregate jobs remain **1 CPU / 1 GiB, two jobs, one browser**. Prove cancellation,
+Aggregate jobs retain the CPU and browser concurrency limits. Prove cancellation,
 descendant cleanup and guest block I/O limits through the supervisor.
 Do not increase budgets to obtain a passing smoke.
 

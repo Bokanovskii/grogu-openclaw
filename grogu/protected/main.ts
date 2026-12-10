@@ -14,6 +14,7 @@ import {
   createProtectedRuntimeDisclosureTransport,
   getStorageAlertAction,
   getTurnToolEvidenceRunId,
+  ownerConnectionsStatusAction,
   ownerCopilotQualificationAction,
   ownerGmailDelegationAction,
   seatsAeroLoginAction,
@@ -418,16 +419,25 @@ async function startProtectedRuntimeWithEntries({
     copilotTestSubject !== undefined;
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
-    ownerCopilotEnabled,
     control: createMemberWorkerControl(settings.memberWorkerEndpoint),
     onCleanupError: (error) => {
+      if (error instanceof NativeSparePreparationFailure) {
+        process.stderr.write(
+          `${JSON.stringify({
+            event: "protected-native-spare-prepare-failed",
+            phase: error.phase,
+            reason: error.reason,
+            openElapsedMs: error.openElapsedMs,
+          })}\n`,
+        );
+        return;
+      }
       const reason =
         error instanceof MemberWorkerFailure
           ? `: ${error.reason}${error.operation ? ` (${error.operation})` : ""}`
           : "";
-      const phase = error instanceof NativeSparePreparationFailure ? ` at ${error.phase}` : "";
       process.stderr.write(
-        `Protected script cleanup failed (${publicError(error).code}${reason}${phase}).\n`,
+        `Protected script cleanup failed (${publicError(error).code}${reason}).\n`,
       );
     },
   });
@@ -692,6 +702,10 @@ async function startProtectedRuntimeWithEntries({
         }
       } else if (action === ownerGmailDelegationAction) {
         result = ownerGmail ? await ownerGmail.delegateAccess(signal) : { status: "unavailable" };
+      } else if (action === ownerConnectionsStatusAction && behindReleaseEntry) {
+        result = await app.readInstalledOwnerConnectionsStatus(
+          AbortSignal.any([signal, runtimeLifetime.signal, AbortSignal.timeout(25_000)]),
+        );
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
         result = await app.drainUserRequests();

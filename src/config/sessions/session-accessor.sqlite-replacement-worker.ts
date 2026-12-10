@@ -275,12 +275,24 @@ export function prepareSessionEntryReplacementDatabase(
   options: ReplacementDatabaseOptions,
   assertCurrent: () => void,
   retainedExecution?: OpenClawAgentDatabaseExecution,
+  prewarmCreation?: true,
 ): Promise<void> {
   return withSessionEntryWorker(
     options,
     undefined,
     assertCurrent,
-    (execution, source) => execution.prepare(source),
+    async (execution, source) => {
+      await execution.prepare(source);
+      if (prewarmCreation) {
+        const prepared = await execution.runExisting(source, async (worker) => {
+          await worker.execute({ type: "session.entry.creation.prewarm", input: undefined });
+          return true;
+        });
+        if (!prepared) {
+          throw new Error("Session creation warm-up lost its admitted writer");
+        }
+      }
+    },
     undefined,
     retainedExecution,
   );

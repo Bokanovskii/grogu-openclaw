@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { chmod, lstat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate as yieldControl } from "node:timers/promises";
+import { promisify } from "node:util";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   callProtectedDeploymentControl,
   callProtectedSeatsAeroLogin,
   createProtectedDeploymentControl,
+  ownerConnectionsStatusAction,
+  readProtectedInstalledOwnerConnectionsStatus,
   seatsAeroLoginAction,
 } from "./deployment-control.js";
 
@@ -95,6 +99,42 @@ test("private runtime control carries only fixed empty operations", async (t) =>
   }
 });
 
+test("candidate reads current owner connector status without accepting credentials", async (t) => {
+  const connections = [
+    { id: "owner-gmail", kind: "gmail", state: "connected" },
+    { id: "fixture-messages", kind: "seaglass", state: "connected" },
+  ];
+  let result: unknown = { connections };
+  const f = await fixture(t, async (action, signal) => {
+    assert.equal(action, ownerConnectionsStatusAction);
+    signal.throwIfAborted();
+    return result;
+  });
+  const read = () => readProtectedInstalledOwnerConnectionsStatus(f.socketPath);
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `import path from "node:path";
+     await import(path.resolve("scripts/tsx.mjs"));
+     const { readProtectedInstalledOwnerConnectionsStatus } = await import(
+       path.resolve("grogu/protected/deployment-control.ts")
+     );
+     console.log(JSON.stringify(await readProtectedInstalledOwnerConnectionsStatus(process.argv[1])));`,
+    f.socketPath,
+  ]);
+  assert.deepEqual(JSON.parse(stdout), { connections });
+  result = {
+    connections: [{ ...connections[0], state: "disconnected", nextStep: { kind: "sign_in" } }],
+  };
+  assert.deepEqual(await read(), result);
+  result = { connections, accessToken: "synthetic-must-not-be-accepted" };
+  await assert.rejects(read(), /status was invalid/u);
+  assert.throws(
+    () => callProtectedDeploymentControl(f.socketPath, ownerConnectionsStatusAction, "entry"),
+    /Unknown/u,
+  );
+});
+
 test("private control rejects methods, payloads and caller-selected options before dispatch", async (t) => {
   let calls = 0;
   const f = await fixture(t, async () => {
@@ -105,6 +145,7 @@ test("private control rejects methods, payloads and caller-selected options befo
     { method: "GET", route: "/member-worker-acceptance" },
     { method: "POST", route: "/member-worker-acceptance?runId=chosen" },
     { method: "POST", route: "/qualify-owner-copilot?profile=chosen" },
+    { method: "POST", route: "/owner-connections-status?profile=chosen" },
     { method: "POST", route: "/host-storage-alert-30?profile=chosen" },
     { method: "POST", route: "/host-storage-alert-25" },
     { method: "POST", route: "/execute" },

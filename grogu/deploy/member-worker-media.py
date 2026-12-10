@@ -67,21 +67,20 @@ SERVICE_RELAY_SOURCE = (
 )
 COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
 OWNER_SERVICE_RELAY_SOURCE = (
-    "b7b242a497f3780dd4f6ffa8442eda522239bd52",
+    "c063fa25226a399f632842bf1c625f91dc6c74ff",
     {
         **SERVICE_RELAY_SOURCE[1],
-        "member_worker_owner_inference.py": "776987042756c9c5ed5f8d8ee297b307585cd6f312474cde1cd21d26fd8fec31",
-        "member_worker_relay.py": "0801e4a74f34d896ae747e68ae42d9e30fb8978a916168cb004c9e8e8242ceee",
-        "member_worker_relay_engine.py": "7318da80d7fd160377e254a9a00b80948eabcb168b5e4f3887157d73b29c1262",
-        "member_worker_relay_files.py": "85921f3426dbfa16169cd2a3449940e1f902c22954982c72d272553107e393ab",
+        "member_worker_relay.py": "213bd6c0c608d3bd09c50faca42b85421159421330fdcf7a532339f93a6b2392",
+        "member_worker_relay_engine.py": "1baefa96880e6c5b92aed8f39ecc0d2269b65353878477b4ac9adb6667438858",
+        "member_worker_relay_files.py": "f2c5bb1ed17526367dbc7c532fd5e2aeb8fed5c57b792c6ac453deaba9c7ee63",
         "member_worker_relay_ipc.py": "e5e1013a8efe18b341be01ad7e99307f76b059eccd92362ff324c3cfcb01c673",
-        "member_worker_relay_protocol.py": "9b441bceb7a87bbab6b69172652da8bb430e38424d85da6eca527b8405208125",
+        "member_worker_relay_protocol.py": "1eae4d48cc1fca340b0f4c1651b790551432ce354d0572ca4910861428f9edcb",
         "member_worker_resources.py": "52307bdc0b1a900e852c654d11a1b99bf63136cda7b42ca4effc0e5e907439b0",
     },
 )
 OWNER_SERVICE_OCI = (
-    "sha256:dd176be9e36ef4a29a0fd8e0bec4c9f72f9e5d6a128147df028fb9a41325dde5",
-    "7913725bc9d3b0c6aa44a382e33beb86693b88dee225f1d4ad919c489da29b6f",
+    "sha256:0c1bcc777165c7af0184bd7063c73cc27a92679f88e3ac0a625348b6f988379a",
+    "a0caa12fa796d5a286da2a2f49de1c0e21c2489b1a75bac24f1536d5fd2c7456",
 )
 
 
@@ -130,8 +129,8 @@ def safe_entries(archive, limit=LIMIT):
     return entries
 
 
-def fetch_relay_sources(owner, revision, pins, *, owner_copilot=False):
-    files = owner.OWNER_RELAY_FILES if owner_copilot else owner.RELAY_FILES
+def fetch_relay_sources(owner, revision, pins):
+    files = owner.RELAY_FILES
     if (not isinstance(pins, dict)
             or set(pins) != set(files) | {"member_worker_resources.py"}
             or not isinstance(revision, str) or len(revision) != 40
@@ -164,7 +163,7 @@ def fetch_relay_sources(owner, revision, pins, *, owner_copilot=False):
     return sources
 
 
-def require_owner_workspace_label(archive, image_digest):
+def verify_owner_service_oci(archive, image_digest):
     directory = Path(__file__).resolve().parent
     spec = importlib.util.spec_from_file_location(
         "member_worker_guest_inspector", directory / "member-worker-guest.py",
@@ -176,8 +175,7 @@ def require_owner_workspace_label(archive, image_digest):
         spec.loader.exec_module(guest)
     finally:
         sys.path.pop(0)
-    _, config = guest.inspect_service_oci(archive, image_digest)
-    guest.require_measured_workspace(config)
+    guest.inspect_service_oci(archive, image_digest)
 
 
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
@@ -246,7 +244,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         engine = Path(__file__).with_name("member_worker_relay_engine.py")
         if digest(engine) != pins[engine.name]:
             raise ValueError("Production guest and pinned relay engine must use matching source.")
-    relay_sources = (fetch_relay_sources(owner, revision, pins, owner_copilot=owner_copilot)
+    relay_sources = (fetch_relay_sources(owner, revision, pins)
                      if operation in ("relay-proof", "service") else None)
     if browser_proof_artifact is not None:
         try:
@@ -275,7 +273,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         with tarfile.open(inputs) as archive:
             safe_entries(archive, media_limit)
         if owner_copilot:
-            require_owner_workspace_label(inputs, image_digest)
+            verify_owner_service_oci(inputs, image_digest)
         owner.prepare(stage, production=True)
     directory = stage / "control-media"
     directory.mkdir(mode=0o700)
@@ -429,7 +427,7 @@ if __name__ == "__main__":
     parser.add_argument("--copilot-control-proof", action="store_true",
                         help="Select the fixed SDK control proof for relay-proof or service media.")
     parser.add_argument("--owner-copilot", action="store_true",
-                        help="Select the exact qualified OCI and relay closure for owner orchestration.")
+                        help="Select the exact qualified OCI and relay closure for native Copilot.")
     parser.add_argument("--refresh-seed", action="store_true")
     parser.add_argument("--export-plan", action="store_true")
     args = parser.parse_args()

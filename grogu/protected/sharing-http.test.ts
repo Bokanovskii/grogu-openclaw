@@ -1035,6 +1035,8 @@ void test("a failed scheduled turn records its normal failure with a source writ
     }
     failOrdinaryTurn = false;
     const postMessage = Worker.prototype.postMessage;
+    let failAdmission = true;
+    let admissionEvidenceBeforeSettlement: unknown;
     let blockedDelivery = false;
     const orphanId = randomUUID();
     let orphanDiagnosticWrittenBeforeSettlement = false;
@@ -1050,6 +1052,15 @@ void test("a failed scheduled turn records its normal failure with a source writ
         ) {
           const operation: unknown = deserialize(message.input);
           if (
+            failAdmission &&
+            isRecord(operation) &&
+            operation.type === "protectedAutomationLifecycle.runChat" &&
+            isRecord(operation.input) &&
+            operation.input.automationId === automation.id
+          ) {
+            throw new ProtectedError(503, "script_unavailable", "Synthetic admission failure.");
+          }
+          if (
             isRecord(operation) &&
             operation.type === "protectedAutomationLifecycle.prepare" &&
             isRecord(operation.input) &&
@@ -1057,6 +1068,11 @@ void test("a failed scheduled turn records its normal failure with a source writ
             operation.input.command.automationId === automation.id
           ) {
             const command = operation.input.command;
+            if (failAdmission && command.kind === "finish" && typeof command.runId === "string") {
+              admissionEvidenceBeforeSettlement = db
+                .prepare("SELECT diagnostics_json FROM protected_feedback_runs WHERE id = ?")
+                .get(command.runId)?.diagnostics_json;
+            }
             if (!blockedDelivery && command.kind === "deliver") {
               blockedDelivery = true;
               throw new ProtectedError(507, "storage_full", "Synthetic inbox write rejected.");
@@ -1073,6 +1089,11 @@ void test("a failed scheduled turn records its normal failure with a source writ
         return postMessage.apply(this, args);
       },
     );
+    assert.ok(scheduled && "atMs" in scheduled);
+    await scheduled.run();
+    failAdmission = false;
+    assert.ok(typeof admissionEvidenceBeforeSettlement === "string");
+    assert.match(admissionEvidenceBeforeSettlement, /"reason":"worker_unavailable"/u);
     assert.ok(scheduled && "atMs" in scheduled);
     const due = scheduled;
     await assert.rejects(async () => due.run(), /Protected automation inbox delivery failed/u);
@@ -2236,8 +2257,8 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   const resetView = await ok(await invoke(`/chats/${chatId}`));
   assert.deepEqual(await loadTranscriptEvents(legacyScope), []);
   assert.deepEqual(
-    resetView.chat.messages.map(({ id }: ProtectedMessage) => id),
-    alerts.slice(0, 12).map(({ id }) => id),
+    resetView.chat.messages.map(({ id: messageId }: ProtectedMessage) => messageId),
+    alerts.slice(0, 12).map(({ id: alertId }) => alertId),
   );
   const quote = {
     postId: alerts[0]!.id,
@@ -3914,7 +3935,9 @@ void test("protected chat persists a reply before member automation startup", as
     assert.equal((await health()).status, 503);
     assert.deepEqual(await status(), { status: "unavailable" });
     probe.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     assert.equal((await health()).status, 200);
     assert.deepEqual(await status(), { status: "ready" });
     await ok(await call("owner", "/me", {}));

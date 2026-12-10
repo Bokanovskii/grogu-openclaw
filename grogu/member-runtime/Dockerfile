@@ -63,12 +63,11 @@ RUN --mount=type=bind,source=artifacts/npm-cache,target=/tmp/npm-seed \
 
 FROM system AS runtime
 LABEL ai.grogu.native-sdk-cache="1"
-LABEL ai.grogu.native-workspace-peak-bytes=""
 COPY --from=build /tmp/node/bin/node /usr/local/bin/node
 COPY --from=build /opt/member-runtime /opt/member-runtime
 COPY --from=build /opt/python-site /opt/python-site
 COPY --from=build /opt/chromium /opt/chromium
-COPY --chmod=0644 smoke.py smoke.mjs browser-process.mjs copilot-assistant-text.mjs copilot-turn.mjs copilot-turn-proof.mjs copilot-control-proof.mjs copilot-owner-turn.mjs /opt/member-runtime/
+COPY --chmod=0644 smoke.py smoke.mjs browser-process.mjs copilot-assistant-text.mjs copilot-turn.mjs copilot-turn-proof.mjs copilot-control-proof.mjs /opt/member-runtime/
 COPY --chmod=0644 copilot-native-seats.mjs copilot-native-session.mjs copilot-native-sparky.mjs copilot-sdk-timing.mjs /opt/member-runtime/
 COPY travel/ /opt/member-runtime/travel/
 COPY automations/ /opt/member-runtime/automations/

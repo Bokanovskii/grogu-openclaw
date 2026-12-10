@@ -410,6 +410,7 @@ import {
   managedResearchMemberPatchKeys,
 } from "./managed-research.js";
 import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
+import { bindProtectedMemberFiles, openProtectedMemberFilesRoot } from "./member-files.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import {
   MemberWorkerFailure,
@@ -566,6 +567,7 @@ type ProtectedTurnCompletion = {
   errorCode: string | null;
   providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
+  sdkJournalGeneration?: string;
 };
 const turnTelemetryOrigin = (context: {
   profile: { id: string };
@@ -942,12 +944,12 @@ export function createProtectedHttp(options: {
         throw error;
       }
     },
-    async reserveRelocation(scope, chatId, sourceBytes, entry) {
+    async reserveRelocation(scope, chatId, sourceBytes, entry, retiringChat) {
       const storage = await admitStorage?.(
         scope.profileId,
         scope.assertCurrent,
         "artifact",
-        await scope.storageLimit?.(),
+        retiringChat ? null : await scope.storageLimit?.(),
       );
       if (!storage) {
         return { settle() {}, rollback() {} };
@@ -1058,7 +1060,11 @@ export function createProtectedHttp(options: {
     const ownGithub = nativeSessionCredential(own?.credential.accessToken);
     if (own && ownGithub) {
       await own.revalidateOwnSelection();
-      return { github: ownGithub, assertCurrent: own.assertCurrent };
+      return {
+        github: ownGithub,
+        authProfileId: own.authProfileId,
+        assertCurrent: own.assertCurrent,
+      };
     }
     return undefined;
   };
@@ -1084,6 +1090,7 @@ export function createProtectedHttp(options: {
         await authority.revalidate();
         return {
           github: delegatedGithub,
+          authProfileId: undefined,
           assertCurrent() {
             assertCopilotTestAdmission(owner);
             authority.assertCurrent();
@@ -1449,6 +1456,84 @@ export function createProtectedHttp(options: {
     localForegroundRecentMessages ??
     syntheticForegroundRecentMessages;
   const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
+  const observeForegroundConnections = (profileId: string, sessionId: string) => [
+    ...(foregroundCalendar?.status && foregroundCalendar.available(profileId, sessionId)
+      ? [foregroundCalendar.status]
+      : []),
+    ...(foregroundMessages?.status &&
+    foregroundMessages.available(
+      profileId,
+      localForegroundMessagesReader?.mainOnly
+        ? localForegroundMessagesReader.operator.sessionId
+        : sessionId,
+    )
+      ? [foregroundMessages.status]
+      : []),
+  ];
+  async function collectPersonalConnectionsStatus(input: {
+    profileId: string;
+    signal: AbortSignal;
+    foreground: ReturnType<typeof observeForegroundConnections>;
+    independent?: typeof options.readPersonalConnectionsStatus;
+    gmail?: typeof ownerGmail;
+    gmailAuthority?: Parameters<NonNullable<typeof ownerGmail>["status"]>[0];
+    revalidate(): Promise<void>;
+    assertCurrent(): void;
+  }): Promise<ProtectedPersonalConnectionsStatusV2> {
+    await input.revalidate();
+    let rows: readonly ObservedPersonalConnection[];
+    try {
+      const independent = await input.independent?.(input.profileId, input.signal);
+      const observed = await Promise.all(
+        input.foreground.map((status) => status.observe(input.signal)),
+      );
+      rows = [
+        ...(independent ?? []).filter(
+          ({ id, kind }) =>
+            !(input.gmail && kind === "gmail") &&
+            !input.foreground.some((status) => status.kind === kind && status.id === id),
+        ),
+        ...observed.filter((row) => row !== undefined),
+      ];
+    } catch {
+      throw new ProtectedError(503, "unavailable", "Personal connection status is unavailable.");
+    } finally {
+      await input.revalidate();
+    }
+    let gmailRow: ProtectedPersonalConnectionsStatusV2["connections"][number] | undefined;
+    if (input.gmail && input.gmailAuthority) {
+      try {
+        const state = await input.gmail.status(input.gmailAuthority);
+        gmailRow =
+          state === "connected"
+            ? { id: input.gmail.connectionId, kind: "gmail", state }
+            : { id: input.gmail.connectionId, kind: "gmail", state, nextStep: { kind: "sign_in" } };
+      } catch {
+        throw new ProtectedError(503, "unavailable", "Gmail status is unavailable.");
+      }
+    }
+    await input.revalidate();
+    input.assertCurrent();
+    const status: ProtectedPersonalConnectionsStatusV2 = {
+      connections: rows.flatMap<ProtectedPersonalConnectionsStatusV2["connections"][number]>(
+        ({ id, kind, state, revoked }) => {
+          if (revoked?.aborted) {
+            return [];
+          }
+          return kind === "gmail" && state === "reauthorization_required"
+            ? [{ id, kind, state, nextStep: { kind: "contact_administrator" } }]
+            : [{ id, kind, state }];
+        },
+      ),
+    };
+    if (gmailRow) {
+      status.connections.push(gmailRow);
+    }
+    if (!isProtectedPersonalConnectionsStatusV2(status)) {
+      throw new ProtectedError(503, "unavailable", "Personal connection status is unavailable.");
+    }
+    return status;
+  }
   // Native owner chats get the owner's connectors as ordinary tools. Binding is synchronous so
   // opening a chat waits on no connector I/O; each call reads lazily and may repeat.
   const bindNativeOwnerConnectors = (authority: {
@@ -2409,6 +2494,28 @@ export function createProtectedHttp(options: {
     void work.then(settled, settled);
     return work;
   };
+  let warmingChatStorage: Promise<void> | undefined;
+  const warmChatStorage = (profileId: string, id: string, assertCurrent: () => void) => {
+    warmingChatStorage ??= track(
+      chats.prewarmEntryCreation(
+        {
+          profileId,
+          assertCurrent: () => {
+            shutdown.signal.throwIfAborted();
+            assertCurrent();
+          },
+        },
+        id,
+      ),
+    )
+      .catch((error: unknown) => {
+        console.warn("[protected-chat-storage-warm]", publicError(error).code);
+      })
+      .finally(() => {
+        warmingChatStorage = undefined;
+      });
+    return warmingChatStorage;
+  };
   const turnCatalogRefresh = {
     signal: shutdown.signal,
     track(refresh: Promise<void>) {
@@ -2457,6 +2564,7 @@ export function createProtectedHttp(options: {
       return;
     }
     const binding = ownCopilotSpareBinding(account.authProfileId);
+    void warmChatStorage(memberId, sessionId, account.assertCurrent);
     options.turns.requestNativeChatWarm?.(
       {
         memberId,
@@ -2475,31 +2583,44 @@ export function createProtectedHttp(options: {
       binding,
     );
   };
-  const withProtectedFiles = <T>(
+  let memberFilesRoot: Awaited<ReturnType<typeof openProtectedMemberFilesRoot>> | undefined;
+  const getMemberFilesRoot = async () =>
+    (memberFilesRoot ??= await openProtectedMemberFilesRoot(options.stateDir));
+  const withProtectedFiles = async <T>(
     profileId: string,
     use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
     assertCurrent: () => void,
     signal: AbortSignal,
-  ) =>
-    createAuthorizedUserFiles({
-      ...options,
+  ) => {
+    const custody = {
+      usersRoot: options.usersRoot,
       encryption,
       profileId,
       assertCurrent,
       signal,
       maxBytes: options.maxFileBytes,
-    }).then(async (owned) => {
-      try {
-        return await use(owned);
-      } catch (error) {
-        if (error instanceof FsSafeError && error.code === "not-found") {
-          return notFound();
-        }
-        throw error;
-      } finally {
-        owned.dispose();
+    };
+    const encrypted = await createAuthorizedUserFiles(custody);
+    let owned = encrypted;
+    try {
+      owned = bindProtectedMemberFiles(
+        encrypted,
+        await createAuthorizedUserFiles({
+          ...custody,
+          usersRoot: await getMemberFilesRoot(),
+          encryption: undefined,
+        }),
+      );
+      return await use(owned);
+    } catch (error) {
+      if (error instanceof FsSafeError && error.code === "not-found") {
+        return notFound();
       }
-    });
+      throw error;
+    } finally {
+      owned.dispose();
+    }
+  };
   const automationAuthority = (
     member: {
       id: string;
@@ -4112,6 +4233,7 @@ export function createProtectedHttp(options: {
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
+          let sdkJournalGeneration: string | undefined;
           let tokens: number | null = null;
           let answeringModel: ProtectedMessage["answeringModel"];
           let fallbackReason: ProtectedMessage["fallbackReason"];
@@ -4539,21 +4661,22 @@ export function createProtectedHttp(options: {
                     },
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
                     traceNativeSdk: context.traceNativeSdk,
+                    // Background turns have no warm authority; see "only interactive turns receive warm workers".
                     ...(context.allowNativeHot &&
-                      run.sessionHash &&
+                      sessionHash &&
                       (serverAccount || input.provider === "sparky") &&
                       !sessionEntry.protectedAutomationRunId && {
-                        nativeHotBinding: chatWarmBinding(
-                          run.sessionHash,
-                          serverAccount?.authProfileId ?? null,
-                          serverAccount?.grant?.id,
-                        ),
-                        ...(serverAccount &&
-                          !serverAccount.grant && {
-                            nativeHotStartupBinding: ownCopilotSpareBinding(
-                              serverAccount.authProfileId,
-                            ),
-                          }),
+                        nativeWarmBindings(githubToolsAccountId) {
+                          const accountId = serverAccount?.authProfileId ?? githubToolsAccountId;
+                          const grantId = serverAccount?.grant?.id;
+                          return {
+                            binding: chatWarmBinding(sessionHash, accountId ?? null, grantId),
+                            ...(!grantId &&
+                              accountId && {
+                                startupBinding: ownCopilotSpareBinding(accountId),
+                              }),
+                          };
+                        },
                         recordWarmWorkerFailure: timing.warmWorkerFailure,
                       }),
                     ...((context.interactiveOwner || context.automationOwner) &&
@@ -4684,6 +4807,7 @@ export function createProtectedHttp(options: {
                     noteTiming: timing.note,
                     noteNativeSdkTiming: timing.nativeSdk,
                     noteNativeToolExposure: timing.nativeToolExposure,
+                    noteNativeSdkTurnOrder: timing.nativeSdkTurnOrder,
                     noteNativeSparkyRequestTools: timing.nativeSparkyRequestTools,
                     noteReplyRepeat: timing.noteReplyRepeat,
                     noteSparkyRequestOutcome: timing.noteSparkyRequestOutcome,
@@ -4968,6 +5092,9 @@ export function createProtectedHttp(options: {
                 ? { answeringModel, ...(fallbackReason ? { fallbackReason } : {}) }
                 : {}),
             });
+            if (context.allowNativeHot && !saved.entry.protectedAutomationRunId) {
+              sdkJournalGeneration = saved.entry.protectedSdkJournal?.generation;
+            }
             outcome = "complete";
           } catch (error) {
             recordWriteFailure(error);
@@ -5378,6 +5505,7 @@ export function createProtectedHttp(options: {
             outcome,
             errorCode,
             responseId,
+            ...(outcome === "complete" && sdkJournalGeneration && { sdkJournalGeneration }),
             ...(outcome === "failed" && providerFailure && { providerFailure }),
           };
         };
@@ -5829,6 +5957,7 @@ export function createProtectedHttp(options: {
     releaseChatCreation: (() => void) | undefined,
     savedStateCiphertext: string | undefined,
     startedAtMs: number,
+    onTurnAdmission: () => void,
     closeScheduledPersonalRead?: () => void,
     coverage: string[] = [],
   ) => {
@@ -6105,6 +6234,7 @@ export function createProtectedHttp(options: {
       !definition.model.accountGrantId
         ? await readCopilotTestAdmission(options.ownerSubject)
         : undefined;
+    onTurnAdmission();
     const turn = await startProtectedTurn({
       request,
       id: chatId,
@@ -7357,7 +7487,6 @@ export function createProtectedHttp(options: {
               throw new Error("The scheduled Calendar owner changed.");
             }
           }
-          invokedTurn = true;
           const turn = await executeProtectedAutomationTurn(
             member,
             automation,
@@ -7368,6 +7497,7 @@ export function createProtectedHttp(options: {
             chatCreation?.release,
             binding.stateCiphertext,
             startedAtMs,
+            () => (invokedTurn = true),
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
             coverage,
           );
@@ -7641,40 +7771,7 @@ export function createProtectedHttp(options: {
           if (errorCode === "member_inactive") {
             activeAutomations.delete(automation.id);
           }
-          const finished =
-            errorCode === "member_inactive"
-              ? await writeProtectedAutomationLifecycleForOwner(
-                  options.stateDir,
-                  command,
-                  automationOwnerAuthority(member.profileId, false),
-                )
-              : await writeProtectedAutomationLifecycle(
-                  options.stateDir,
-                  command,
-                  scheduledReadFailure
-                    ? {
-                        ...lifecycle,
-                        assertCurrent() {
-                          lifecycle.assertCurrent();
-                          if (!isDeepStrictEqual(automationOperator, member)) {
-                            throw new Error("The scheduled personal read owner changed.");
-                          }
-                          scheduledReadFailure?.assertCurrent();
-                        },
-                      }
-                    : lifecycle,
-                );
-          if (finished.status !== "committed" && finished.status !== "unchanged") {
-            throw new Error("Protected automation failure could not be recorded.", {
-              cause: error,
-            });
-          }
-          if (
-            finished.status === "committed" &&
-            !invokedTurn &&
-            !skipped &&
-            !scheduledReadFailure
-          ) {
+          if (!invokedTurn && !skipped && !scheduledReadFailure) {
             const diagnostics: ProtectedTurnDiagnostics = {
               runId,
               durationMs: Math.max(0, Date.now() - queuedAtMs),
@@ -7707,6 +7804,34 @@ export function createProtectedHttp(options: {
               );
               await logUnstoredTurnDiagnostics(memberAuthority.authority, runChatId, diagnostics);
             }
+          }
+          const finished =
+            errorCode === "member_inactive"
+              ? await writeProtectedAutomationLifecycleForOwner(
+                  options.stateDir,
+                  command,
+                  automationOwnerAuthority(member.profileId, false),
+                )
+              : await writeProtectedAutomationLifecycle(
+                  options.stateDir,
+                  command,
+                  scheduledReadFailure
+                    ? {
+                        ...lifecycle,
+                        assertCurrent() {
+                          lifecycle.assertCurrent();
+                          if (!isDeepStrictEqual(automationOperator, member)) {
+                            throw new Error("The scheduled personal read owner changed.");
+                          }
+                          scheduledReadFailure?.assertCurrent();
+                        },
+                      }
+                    : lifecycle,
+                );
+          if (finished.status !== "committed" && finished.status !== "unchanged") {
+            throw new Error("Protected automation failure could not be recorded.", {
+              cause: error,
+            });
           }
           return finished.status === "committed" ? finished.check : undefined;
         } finally {
@@ -10023,21 +10148,7 @@ export function createProtectedHttp(options: {
       // Main-only Messages observes the host registration, not a browser read grant.
       const observedForegroundConnections =
         isOwner && identity.kind === "human"
-          ? [
-              ...(foregroundCalendar?.status &&
-              foregroundCalendar.available(principal.id, identity.sessionId)
-                ? [foregroundCalendar.status]
-                : []),
-              ...(foregroundMessages?.status &&
-              foregroundMessages.available(
-                principal.id,
-                localForegroundMessagesReader?.mainOnly
-                  ? localForegroundMessagesReader.operator.sessionId
-                  : identity.sessionId,
-              )
-                ? [foregroundMessages.status]
-                : []),
-            ]
+          ? observeForegroundConnections(principal.id, identity.sessionId)
           : [];
       const availableMessagesConversation = () =>
         isOwner &&
@@ -11009,79 +11120,18 @@ export function createProtectedHttp(options: {
           return notFound();
         }
         requireProfile("Reload before viewing the current account's personal connections.");
-        await revalidate();
-        let rows: readonly ObservedPersonalConnection[];
-        try {
-          const independent = await readPersonalConnectionsStatus?.(principal.id, request.signal);
-          const observed = hasObservedForegroundStatus
-            ? await Promise.all(
-                observedForegroundConnections.map((status) => status.observe(request.signal)),
-              )
-            : [];
-          rows = [
-            ...(independent ?? [])
-              .filter(
-                ({ id, kind }) =>
-                  !(gmailStatus && kind === "gmail") &&
-                  !observedForegroundConnections.some(
-                    (status) => status.kind === kind && status.id === id,
-                  ),
-              )
-              .map(({ id, kind, state, revoked }) => ({ id, kind, state, revoked })),
-            ...observed.filter((row) => row !== undefined),
-          ];
-        } catch {
-          // Reader failures may contain connector diagnostics; they are not public HTTP errors.
-          throw new ProtectedError(
-            503,
-            "unavailable",
-            "Personal connection status is unavailable.",
-          );
-        } finally {
-          await revalidate();
-        }
-        let ownerGmailRow: ProtectedPersonalConnectionsStatusV2["connections"][number] | undefined;
-        if (gmailStatus) {
-          try {
-            const state = await gmailStatus.status(gmailAuthority());
-            ownerGmailRow =
-              state === "connected"
-                ? { id: gmailStatus.connectionId, kind: "gmail", state }
-                : {
-                    id: gmailStatus.connectionId,
-                    kind: "gmail",
-                    state,
-                    nextStep: { kind: "sign_in" },
-                  };
-          } catch {
-            throw new ProtectedError(503, "unavailable", "Gmail status is unavailable.");
-          }
-        }
-        assertCurrent();
-        // The connection can be revoked while HTTP revalidates the member.
-        const status: ProtectedPersonalConnectionsStatusV2 = {
-          connections: rows.flatMap<ProtectedPersonalConnectionsStatusV2["connections"][number]>(
-            ({ id, kind, state, revoked }) => {
-              if (revoked?.aborted) {
-                return [];
-              }
-              return kind === "gmail" && state === "reauthorization_required"
-                ? [{ id, kind, state, nextStep: { kind: "contact_administrator" } }]
-                : [{ id, kind, state }];
-            },
-          ),
-        };
-        if (ownerGmailRow) {
-          status.connections.push(ownerGmailRow);
-        }
-        if (!isProtectedPersonalConnectionsStatusV2(status)) {
-          throw new ProtectedError(
-            503,
-            "unavailable",
-            "Personal connection status is unavailable.",
-          );
-        }
-        return json(status);
+        return json(
+          await collectPersonalConnectionsStatus({
+            profileId: principal.id,
+            signal: request.signal,
+            independent: readPersonalConnectionsStatus,
+            foreground: observedForegroundConnections,
+            gmail: gmailStatus,
+            gmailAuthority: gmailStatus ? gmailAuthority() : undefined,
+            revalidate,
+            assertCurrent,
+          }),
+        );
       }
       if ((method === "GET" && (pathname === "/memory" || memoryReference)) || deletesMemory) {
         const requireMemoryProfile = () =>
@@ -12530,7 +12580,7 @@ export function createProtectedHttp(options: {
             ...(expiresAt === undefined ? {} : { expiresAt }),
             ...(login ? { login } : {}),
           });
-          await warmOwnCopilotCatalog();
+          await warmOwnCopilotCatalog(true);
           return json({ account });
         }
         if (!relay || !modelAccounts.available()) {
@@ -12555,7 +12605,7 @@ export function createProtectedHttp(options: {
             return json(result);
           }
           const account = await modelAccounts.connect(accountAuthority, result.credential);
-          await warmOwnCopilotCatalog();
+          await warmOwnCopilotCatalog(true);
           return json({ status: "authorized", account });
         }
         if (accountConnection?.[1] && method === "DELETE") {
@@ -12685,6 +12735,7 @@ export function createProtectedHttp(options: {
             : firstTurnChatId(authorizedUserFilesDirectory(profile.id), input.draftRequestId);
         const journalGeneration = entry?.protectedSdkJournal?.generation;
         await Promise.all([
+          warmChatStorage(profile.id, id, assertGrant),
           warmAutomationModels(),
           prepareChatWarm(
             { provider: input.provider, accountGrantId: input.accountGrantId },
@@ -12727,7 +12778,7 @@ export function createProtectedHttp(options: {
         warmingAutomationModels.set(proposalModelKey, warm);
         return warm;
       }
-      function warmOwnCopilotCatalog() {
+      function warmOwnCopilotCatalog(primeSpare?: true) {
         if (identity.kind !== "human" || !modelAccounts.available()) {
           return;
         }
@@ -12739,6 +12790,13 @@ export function createProtectedHttp(options: {
               revalidate: checkGrant,
             });
             if (account) {
+              if (primeSpare && usesNativeChatWarm) {
+                startOwnCopilotSpare(
+                  profile.id,
+                  protectedConversationId(profile.id, "main"),
+                  account,
+                );
+              }
               await warmCopilotAccount(account);
             }
           })(),
@@ -12751,7 +12809,7 @@ export function createProtectedHttp(options: {
         id: string,
         model: string,
         journalGeneration?: string,
-        prime?: true,
+        prime?: true | "idle",
       ) {
         const warm = options.turns.requestNativeChatWarm;
         if (!warm) {
@@ -12788,6 +12846,7 @@ export function createProtectedHttp(options: {
         const github = account
           ? nativeSessionCredential(account.credential.accessToken)
           : (githubTools?.github ?? null);
+        const authProfileId = account?.authProfileId ?? githubTools?.authProfileId;
         if (account && !github) {
           throw new ProtectedError(
             401,
@@ -12824,11 +12883,7 @@ export function createProtectedHttp(options: {
               revalidate: revalidateWarm,
               shutdownSignal: shutdown.signal,
             },
-            chatWarmBinding(
-              session.sessionHash,
-              account?.authProfileId ?? null,
-              account?.grant?.id,
-            ),
+            chatWarmBinding(session.sessionHash, authProfileId ?? null, account?.grant?.id),
             model,
             github,
             undefined,
@@ -12854,16 +12909,20 @@ export function createProtectedHttp(options: {
                 }
               : undefined,
             prime,
-            account && !account.grant ? ownCopilotSpareBinding(account.authProfileId) : undefined,
+            authProfileId && !account?.grant ? ownCopilotSpareBinding(authProfileId) : undefined,
           );
         }
       }
-      function primeChatDefault(id: string, generation?: string) {
+      function primeChatDefault(id: string, generation?: string, prime: true | "idle" = true) {
         if (usesNativeChatWarm) {
           options.turns.observeNativeChatWarmActivity?.(profile.id);
+          if (generation === undefined) {
+            void warmChatStorage(profile.id, id, assertGrant);
+          }
         }
         const canPrime = () =>
-          usesNativeChatWarm && options.turns.canPrimeNativeChatWarm?.(profile.id, generation);
+          usesNativeChatWarm &&
+          options.turns.canPrimeNativeChatWarm?.(profile.id, generation, prime);
         if (!canPrime()) {
           return;
         }
@@ -12891,7 +12950,7 @@ export function createProtectedHttp(options: {
                 id,
                 selected.id,
                 generation,
-                true,
+                prime,
               );
             } else if (generation !== undefined) {
               const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
@@ -12901,7 +12960,7 @@ export function createProtectedHttp(options: {
                   id,
                   model.id,
                   generation,
-                  true,
+                  prime,
                 );
               }
             } else {
@@ -12966,6 +13025,16 @@ export function createProtectedHttp(options: {
           timing,
         });
         await turn.firstAdmission;
+        if (usesNativeChatWarm && !traceNativeSdk) {
+          void turn.settled.then(
+            ({ sdkJournalGeneration }) => {
+              if (sdkJournalGeneration && !releaseMaintenance.active) {
+                primeChatDefault(id, sdkJournalGeneration, "idle");
+              }
+            },
+            () => {}, // Settlement already records and reports the failure.
+          );
+        }
         return turn.response;
       };
       const firstTurn = pathname === "/first-turns";
@@ -14855,6 +14924,49 @@ export function createProtectedHttp(options: {
   }
   return {
     seedDelegatedUsage,
+    async readInstalledOwnerConnectionsStatus(signal: AbortSignal) {
+      const owner = (await listProtectedAdmissions(options.stateDir)).find(
+        (entry) =>
+          entry.status === "approved" &&
+          entry.issuer === options.accessIssuer &&
+          entry.subject === options.ownerSubject,
+      );
+      if (!owner?.profileId || !owner.subject) {
+        throw new ProtectedError(503, "unavailable", "Personal connection status is unavailable.");
+      }
+      const profileId = owner.profileId;
+      const authority = automationAuthority({ ...owner, profileId, subject: owner.subject });
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        authority.assertCurrent();
+      };
+      const revalidate = () => authority.checkGrant(assertCurrent);
+      const sessionHash =
+        localForegroundCalendarList?.operator.sessionId ??
+        localForegroundMessagesReader?.operator.sessionId ??
+        localForegroundRecentMessages?.operator.sessionId ??
+        "installed-status-proof";
+      const gmail = ownerGmail?.available(profileId) ? ownerGmail : undefined;
+      return collectPersonalConnectionsStatus({
+        profileId,
+        signal,
+        independent: options.readPersonalConnectionsStatus,
+        foreground: observeForegroundConnections(profileId, sessionHash),
+        gmail,
+        gmailAuthority: gmail
+          ? {
+              profileId,
+              sessionHash,
+              signal,
+              expiresAt: Date.now() + 30_000,
+              assertCurrent,
+              revalidate,
+            }
+          : undefined,
+        revalidate,
+        assertCurrent,
+      });
+    },
     async initializeStorageMeasurement() {
       if (!admitStorage) {
         return;
@@ -15357,12 +15469,11 @@ export function createProtectedHttp(options: {
     recoverTransient(assertCurrent: () => void) {
       return chats.recoverTransient(assertCurrent);
     },
-    recoverFirstTurnFiles(assertCurrent: () => void) {
+    async recoverFirstTurnFiles(assertCurrent: () => void) {
       return recoverFirstTurnFiles(
         {
-          usersRoot: options.usersRoot,
+          usersRoot: await getMemberFilesRoot(),
           maxBytes: options.maxFileBytes,
-          encryption,
           assertCurrent,
         },
         chats,

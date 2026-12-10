@@ -299,10 +299,8 @@ struct ControlRequest {
   private static let copilotEventLimit = 32
   private static let copilotTextBytes = 512
   private static let readinessOps: Set<String> = [
-    "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-    "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
-    "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-    "readiness.ownerFetch", "readiness.native", "readiness.nativeJournal", "readiness.disk",
+    "readiness", "readiness.networkless", "readiness.orchestration", "readiness.native",
+    "readiness.nativeJournal", "readiness.disk",
   ]
   let object: [String: Any]
   let op: String
@@ -315,10 +313,6 @@ struct ControlRequest {
   }
   var requiresOrchestrationAdmission: Bool {
     op == "orchestration.start" || op == "orchestration.exchange"
-  }
-  var requiresOwnerAdmission: Bool {
-    op == "owner.start" || op == "owner.inference" ||
-      (op == "workspace.open" && object["parentWorkspaceId"] != nil)
   }
 
   init(_ bytes: Data) throws {
@@ -357,25 +351,15 @@ struct ControlRequest {
       keys.insert("journalRouting")
     }
     switch op {
-    case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-      "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
-      "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-      "readiness.ownerFetch", "readiness.native", "readiness.nativeJournal", "readiness.disk",
+    case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.native",
+      "readiness.nativeJournal", "readiness.disk",
       "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
       if let priority = object["priority"] {
         keys.insert("priority")
-        try require(
-          priority as? String == "warm" && object["parentWorkspaceId"] == nil,
-          "Invalid speculative workspace priority.")
-      }
-      if let parent = object["parentWorkspaceId"] {
-        keys.insert("parentWorkspaceId")
-        try require(
-          canonicalUUID(parent) && parent as? String != object["workspaceId"] as? String,
-          "A distinct parent workspace UUID is required.")
+        try require(priority as? String == "warm", "Invalid speculative workspace priority.")
       }
     case "workspace.write":
       keys.formUnion(["path", "transferId", "offset", "totalBytes", "sha256", "data"])
@@ -715,61 +699,6 @@ struct ControlRequest {
     case "orchestration.exchange":
       keys.formUnion(["jobId", "afterSequence"])
       _ = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
-    case "owner.start":
-      keys.formUnion(["jobId", "model", "prompt"])
-      if let webSearch = object["webSearch"] {
-        keys.insert("webSearch")
-        try require(try boolean(webSearch), "Invalid owner search capability.")
-      }
-      if let skillsRead = object["skillsRead"] {
-        keys.insert("skillsRead")
-        try require(try boolean(skillsRead), "Invalid owner skill capability.")
-      }
-      if let tools = object["scriptTools"] {
-        keys.insert("scriptTools")
-        guard let definitions = tools as? [[String: Any]],
-          definitions.compactMap({ $0["name"] as? String }) == ["temporary_file_write", "script_execute"],
-          definitions.count == 2,
-          definitions.allSatisfy({ Set($0.keys) == ["name", "description", "parameters"]
-            && $0["description"] is String && $0["parameters"] is [String: Any] })
-        else { throw WorkerError.refused("Invalid owner script capability.") }
-      }
-      if let tools = object["automationTools"] {
-        keys.insert("automationTools")
-        guard let definitions = tools as? [[String: Any]], (1...18).contains(definitions.count),
-          Set(definitions.compactMap({ $0["name"] as? String })).count == definitions.count,
-          definitions.allSatisfy({
-            Set($0.keys) == ["name", "description", "parameters"]
-              && ["notification_decision", "next_check", "automation_complete", "automation_state", "sessions_send",
-                  "research_topics", "member_context", "attachment_read", "web_fetch",
-                  "browser_open", "browser_snapshot", "browser_follow_link", "browser_back",
-                  "gmail_search_threads", "gmail_read_thread", "recent_messages", "count_messages",
-                  "search_messages"].contains($0["name"] as? String ?? "")
-              && $0["description"] is String && $0["parameters"] is [String: Any]
-          })
-        else { throw WorkerError.refused("Invalid owner automation tools.") }
-      }
-      guard let model = object["model"] as? String, (1...128).contains(model.utf8.count),
-        model.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-".contains($0) }),
-        let prompt = object["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        prompt.utf8.count <= 32 * 1024
-      else { throw WorkerError.refused("Invalid owner turn input.") }
-    case "owner.inference":
-      keys.formUnion(["jobId", "action"])
-      guard let action = object["action"] as? [String: Any],
-        let phase = action["phase"] as? String
-      else { throw WorkerError.refused("Invalid owner inference action.") }
-      switch phase {
-      case "poll", "finish", "continue":
-        try require(Set(action.keys) == ["phase"], "Unexpected owner inference fields.")
-      case "status":
-        try require(Set(action.keys) == ["phase", "status"], "Unexpected owner inference fields.")
-        _ = try boundedInteger(action["status"], maximum: 200, minimum: 200)
-      case "data":
-        try require(Set(action.keys) == ["phase", "data"], "Unexpected owner inference fields.")
-        try require(try !chunk(action["data"]).isEmpty, "Invalid owner inference data.")
-      default: throw WorkerError.refused("Unknown owner inference action.")
-      }
     case "workspace.output":
       keys.formUnion(["jobId", "offset", "limit"])
       _ = try boundedInteger(object["offset"], maximum: 65536)
@@ -924,10 +853,8 @@ struct ControlRequest {
       }
     } else {
       switch op {
-      case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
-        "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
-        "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-        "readiness.ownerFetch", "readiness.native", "readiness.nativeJournal":
+      case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.native",
+        "readiness.nativeJournal":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
         if op == "readiness.native", let sdkCache = result["sdkCache"] {
@@ -1008,7 +935,7 @@ struct ControlRequest {
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
-      case "workspace.execute", "workspace.executeLocal", "orchestration.start", "owner.start", "native.start":
+      case "workspace.execute", "workspace.executeLocal", "orchestration.start", "native.start":
         keys.insert("accepted")
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
       case "native.exchange":
@@ -1116,23 +1043,6 @@ struct ControlRequest {
         } else {
           keys.insert("complete")
           _ = try boolean(result["complete"])
-        }
-      case "owner.inference":
-        let action = object["action"] as? [String: Any]
-        if action?["phase"] as? String == "poll" {
-          if result["pending"] != nil {
-            keys.insert("pending")
-            try require(try boolean(result["pending"]), "Invalid owner inference pending response.")
-          } else {
-            keys.formUnion(["data", "offset", "totalBytes"])
-            let total = try boundedInteger(result["totalBytes"], maximum: 96 * 1024, minimum: 1)
-            let offset = try boundedInteger(result["offset"], maximum: total - 1)
-            let data = try chunk(result["data"])
-            try require(!data.isEmpty && offset + data.count <= total, "Invalid owner inference chunk.")
-          }
-        } else {
-          keys.insert("accepted")
-          try require(try boolean(result["accepted"]), "Guest did not accept inference response.")
         }
       case "workspace.status":
         keys.formUnion([
@@ -1324,7 +1234,8 @@ final class FramedSocket {
 struct WorkerBalloon {
   private static let step: UInt64 = 512 * 1024 * 1024
   private static let tolerance: UInt64 = 128 * 1024 * 1024
-  private(set) var target = WorkerMemoryEnvelope.ceiling
+  private let capacity: UInt64
+  private(set) var target: UInt64
   private var baseline: UInt64?
   private(set) var awaiting = false
   private var shrinking = false
@@ -1332,15 +1243,18 @@ struct WorkerBalloon {
   private var pendingSince: UInt64 = 0
   private var shrinkProposal: UInt64?
   private var lastSampleAt: UInt64?
-  private var confirmedTarget = WorkerMemoryEnvelope.ceiling
   var awaitingShrink: Bool { awaiting && shrinking }
 
+  init(capacity: UInt64) {
+    self.capacity = capacity
+    self.target = capacity
+  }
+
   var memoryBudget: UInt64? {
-    baseline.map { total in
-      let reduction = WorkerMemoryEnvelope.ceiling - min(confirmedTarget, shrinkProposal ?? target)
-      let margin = reduction > 0 ? Self.tolerance : 0
-      return max(1, total - min(total, reduction + margin))
+    guard let requested = shrinkProposal ?? (awaitingShrink ? target : nil) else {
+      return nil
     }
+    return baseline.map { max(1, $0 - min($0, capacity - requested + Self.tolerance)) }
   }
 
   mutating func update(_ sample: GuestMemory?, hostPressured: Bool, now: UInt64) -> Bool {
@@ -1349,10 +1263,9 @@ struct WorkerBalloon {
       lastSampleAt = now
       if baseline == nil { baseline = sample.total }
       guard let baseline else { return false }
-      let expected = baseline - min(baseline, WorkerMemoryEnvelope.ceiling - target)
+      let expected = baseline - min(baseline, capacity - target)
       if sample.total + Self.tolerance >= expected && sample.total <= expected + Self.tolerance {
         awaiting = false
-        confirmedTarget = target
       }
     }
     let needsMemory = sample.map {
@@ -1369,23 +1282,24 @@ struct WorkerBalloon {
       } else {
         return false
       }
-    } else if awaiting && shrinking {
-      // Do not reverse an in-flight shrink before observing it. An old high
-      // sample could otherwise lift the guard before the lower target lands.
-      return false
+    } else if awaitingShrink {
+      guard unsettled, !hostPressured else { return false }
+      // Cancel a stuck shrink without reopening admission until the guest
+      // confirms the restored allocation.
+      target = capacity
     } else if !hostPressured && (stale || unsettled) {
       // Stop stepping when feedback is lost. The ceiling is the boot allocation.
-      target = WorkerMemoryEnvelope.ceiling
+      target = capacity
     } else if awaiting {
       return false
-    } else if needsMemory && !hostPressured && target < WorkerMemoryEnvelope.ceiling {
-      target += Self.step
+    } else if needsMemory && !hostPressured && target < capacity {
+      target += min(Self.step, capacity - target)
     } else if let sample, !needsMemory, target > WorkerMemoryEnvelope.floor,
       sample.available >= Self.step + max(512 * 1024 * 1024, sample.total / 4)
     {
       healthySamples += 1
       if healthySamples >= 3 {
-        shrinkProposal = target - Self.step
+        shrinkProposal = max(WorkerMemoryEnvelope.floor, target - Self.step)
         pendingSince = now
         healthySamples = 0
       }
@@ -1393,9 +1307,9 @@ struct WorkerBalloon {
       healthySamples = 0
     }
     guard previous != target else { return false }
+    shrinking = target < previous || awaitingShrink
     awaiting = true
     pendingSince = now
-    shrinking = target < previous
     healthySamples = 0
     return true
   }
@@ -1467,7 +1381,6 @@ final class WorkerService: VMOwner {
   private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
-  private var ownerAdmitted = false
   private let recordedDiskBoot: Bool
   var clockTransportAvailable: Bool { !hostSleeping && !guestResuming && vm.state == .running }
   override var starting: Bool { super.starting || !clockTransportAvailable || !startup.admitted }
@@ -1481,7 +1394,9 @@ final class WorkerService: VMOwner {
     self.peer = peer
     self.console = console
     self.recordedDiskBoot = recordedDiskBoot
-    if !configuration.memoryBalloonDevices.isEmpty { balloonPolicy = WorkerBalloon() }
+    if !configuration.memoryBalloonDevices.isEmpty {
+      balloonPolicy = WorkerBalloon(capacity: configuration.memorySize)
+    }
     super.init(configuration: configuration)
   }
 
@@ -1655,7 +1570,7 @@ final class WorkerService: VMOwner {
       if balloonUnsettled == 6 {
         if policy.awaitingShrink {
           memoryLog.error(
-            "Guest has not confirmed the shrink. The aggregate limit remains low. Check the balloon driver and recycle the worker if it does not recover.")
+            "Guest has not confirmed the shrink. Workspace admission remains paused. Check the balloon driver and recycle the worker if it does not recover.")
         } else {
           memoryLog.error("Guest has not confirmed the last memory target.")
         }
@@ -1793,7 +1708,6 @@ final class WorkerService: VMOwner {
       return
     }
     if starting || (request.requiresOrchestrationAdmission && !orchestrationAdmitted)
-      || (request.requiresOwnerAdmission && !ownerAdmitted)
       || (request.op == "workspace.executeLocal" && !networklessAdmitted)
       || (request.expectedBootGeneration.map { $0 != startup.bootId } ?? false)
     {
@@ -1873,18 +1787,12 @@ final class WorkerService: VMOwner {
                 !self.finishing && self.startup.hasAdmitted
                   && self.startup.bootId == boot.bootId,
                 "Worker boot custody was revoked before reply.")
-              if request.isOptionalReadiness || request.requiresOrchestrationAdmission
-                || request.requiresOwnerAdmission
-              {
+              if request.isOptionalReadiness || request.requiresOrchestrationAdmission {
                 try require(DispatchTime.now().uptimeNanoseconds < proof.expiresAt,
                             "Worker boot custody was revoked before reply.")
               }
-              try require(
-                !request.requiresOwnerAdmission || self.ownerAdmitted,
-                "Owner worker admission was revoked before reply.")
               if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
               if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
-              if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
             }
           }
           switch exchange {

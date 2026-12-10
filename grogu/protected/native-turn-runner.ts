@@ -73,6 +73,10 @@ export function createNativeProtectedTurns(options: {
 }) {
   const warmBroker = options.scripts;
   const sparkyBaseUrl = options.config.models?.providers?.sparky?.baseUrl;
+  const defaultSparkyModel = options.models.find(({ provider }) => provider === "sparky")?.id;
+  const defaultCopilotModel = options.models.find(
+    ({ provider }) => provider === "github-copilot",
+  )?.id;
   return {
     ...(options.config.tools?.web?.search?.enabled === true
       ? { webSearchAvailable: true as const }
@@ -90,37 +94,35 @@ export function createNativeProtectedTurns(options: {
       traceSdk: true | undefined,
       provider: "github-copilot" | "sparky",
       journal: Parameters<typeof warmBroker.requestHot>[6] = { generation: null },
-      prime?: true,
+      prime?: Parameters<typeof warmBroker.requestHot>[7],
       startupBinding?: string,
     ) {
-      if (provider === "github-copilot" && github) {
-        warmBroker.requestHot(
-          invocation,
-          binding,
-          model,
-          github,
-          traceSdk,
-          undefined,
-          journal,
-          prime,
-          startupBinding,
-        );
-      } else if (provider === "sparky" && sparkyBaseUrl) {
-        warmBroker.requestHot(
-          invocation,
-          binding,
-          `sparky/${model}`,
-          github,
-          traceSdk,
-          {
-            model,
-            baseUrl: sparkyBaseUrl,
-            resolveCredential: options.resolveSparkyKey,
-          },
-          journal,
-          prime,
-        );
+      if (!github || (provider === "sparky" && !sparkyBaseUrl)) {
+        return;
       }
+      const sparkyModel =
+        provider === "sparky" ? model : startupBinding ? defaultSparkyModel : undefined;
+      const sparky =
+        sparkyModel && sparkyBaseUrl
+          ? {
+              model: sparkyModel,
+              baseUrl: sparkyBaseUrl,
+              resolveCredential: options.resolveSparkyKey,
+            }
+          : undefined;
+      warmBroker.requestHot(
+        invocation,
+        binding,
+        provider === "github-copilot"
+          ? model
+          : (startupBinding && defaultCopilotModel) || `sparky/${model}`,
+        github,
+        traceSdk,
+        sparky,
+        journal,
+        prime,
+        startupBinding,
+      );
     },
     models: options.models.map<ProtectedModel>((model) => ({
       ...model,

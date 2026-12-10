@@ -2,12 +2,8 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
-import { ATTACHMENT_TOOL_NAME, AttachmentReadSchema } from "./attachment-tools/contract.js";
-import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
-import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
@@ -15,10 +11,10 @@ import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
-  OWNER_WORKER_EXTENDED_PROMPT,
   type MemberWorkerControl,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
+import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
@@ -30,14 +26,6 @@ function fixture(
   ) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
-  ownerCopilot?: {
-    ready: boolean;
-    scriptsReady?: boolean;
-    scheduledReady?: boolean;
-    researchReady?: boolean;
-    memberContextReady?: boolean;
-    documentsReady?: boolean;
-  },
   beforeDispatch?: (request: MemberWorkerRequest) => Promise<void>,
 ) {
   const calls: MemberWorkerRequest[] = [];
@@ -45,12 +33,6 @@ function fixture(
   const errors: unknown[] = [];
   const control: MemberWorkerControl = {
     supportsNetworklessExecution,
-    supportsOwnerCopilot: ownerCopilot ? async () => ownerCopilot.ready : undefined,
-    supportsOwnerScripts: ownerCopilot ? async () => ownerCopilot.scriptsReady === true : undefined,
-    supportsOwnerScheduled: ownerCopilot?.scheduledReady ? async () => true : undefined,
-    supportsOwnerResearch: ownerCopilot?.researchReady ? async () => true : undefined,
-    supportsOwnerMemberContext: ownerCopilot?.memberContextReady ? async () => true : undefined,
-    supportsOwnerDocuments: ownerCopilot?.documentsReady ? async () => true : undefined,
     async exchange(request, assertCurrent, _signal, onDispatch, warmLease) {
       assertCurrent();
       if (beforeDispatch) {
@@ -132,7 +114,6 @@ function fixture(
   };
   const broker = makeBroker({
     enabled: true,
-    ownerCopilotEnabled: ownerCopilot !== undefined,
     control,
     onCleanupError: (error) => errors.push(error),
   });
@@ -227,7 +208,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   const { broker, errors } = fixture(async (request, warmLease) => {
     switch (request.op) {
       case "readiness.native":
-        return { ready: true, bootGeneration, warmAdmission: true };
+        return { ready: true, bootGeneration, warmAdmission: true, memoryAdmission: true };
       case "readiness.nativeJournal":
         assert.ok(warmLease && "background" in warmLease && warmLease.background);
         return { ready: true, bootGeneration, journalRouting: true };
@@ -406,7 +387,17 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     true,
   );
   await emptyOpenStarted.promise;
-  assert.equal(emptyJobs.size, 1);
+  broker.requestHot(
+    { ...scope, sessionId: randomUUID() },
+    "binding",
+    "another-model",
+    github,
+    undefined,
+    undefined,
+    { generation: null },
+  );
+  await setImmediate();
+  assert.equal(emptyJobs.size, 1, "A second draft hint must reuse this member's opening spare.");
   assert.deepEqual(errors, []);
   const journal = {
     generation,
@@ -434,6 +425,16 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal, true);
   await setImmediate();
   assert.ok(operations.includes("prepared"), "Opening history must not wait for the fresh worker.");
+  broker.requestHot(
+    { ...scope, sessionId: randomUUID() },
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    { ...journal, generation: randomUUID() },
+    "idle",
+  );
   const freshClaim = broker.takeReadyHot(
     { ...scope, sessionId: randomUUID() },
     "binding",
@@ -465,12 +466,18 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   assert.ok(fresh.session.freshJournal);
   assert.equal(fresh.session.restoredJournal, undefined);
   assert.equal(await fresh.session.claim(scope), true);
+  await setImmediate();
+  assert.equal(emptyJobs.size, 2, "Refill on claim, before closing the claimed worker.");
   await fresh.session.close();
   assert.ok(timingNotes.includes("new_worker_starting"));
   assert.ok(!timingNotes.includes("exact_worker_starting"));
   finishRestoreOpen.resolve();
   const hot = await firstClaim;
-  assert.equal(hot.outcome, "ready", "A different journal must not displace the waiting Send.");
+  assert.equal(
+    hot.outcome,
+    "ready",
+    "A background refill must not displace the requested history.",
+  );
   assert.ok(timingNotes.includes("exact_worker_starting"));
   const { session } = hot;
   try {
@@ -673,29 +680,6 @@ test("Main journal resume refusal names the SDK reopen failure and retires the w
   );
   assert.equal(calls.at(-1)?.op, "workspace.close");
   assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
-});
-
-test("the broker declines member Research when either worker capability is missing", async () => {
-  const { signal, assertCurrent } = invocation().scope;
-  for (const [researchReady, memberContextReady] of [
-    [false, true],
-    [true, false],
-    [true, true],
-  ] as const) {
-    const { broker, calls } = fixture(undefined, undefined, undefined, {
-      ready: true,
-      scheduledReady: true,
-      researchReady,
-      memberContextReady,
-    });
-    assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal), true);
-    assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal, true), researchReady);
-    assert.equal(
-      await broker.supportsOwnerScheduled(assertCurrent, signal, true, true),
-      researchReady && memberContextReady,
-    );
-    assert.deepEqual(calls, []);
-  }
 });
 
 test("a failed native start does not disable later turns after workspace settlement", async (t) => {
@@ -936,6 +920,7 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
     }
     return undefined;
   });
+
   t.after(() => {
     failOpen.resolve();
     return broker.shutdown();
@@ -978,6 +963,38 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
   );
   await recovered.session.close();
   await awakened.session.close();
+});
+
+test("failed warm MCP preparation reports its phase and host open time", async (t) => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const { broker, errors } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, warmAdmission: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame === null) {
+          return { admitted: true, frame: null };
+        }
+        assert.equal(request.frame?.type, "open");
+        now += 37;
+        return { admitted: true, frame: { type: "prepareFailed", phase: "github-tools" } };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  broker.requestHot(invocation().scope, "binding", "fixture", {
+    kind: "member-oauth",
+    token: "gho_synthetic",
+  });
+  await setImmediate();
+  const [failure] = errors;
+  assert.ok(failure instanceof NativeSparePreparationFailure);
+  assert.equal(failure.phase, "github-tools");
+  assert.equal(failure.openElapsedMs, 37);
 });
 
 test("focus restarts a pending warm refill after readiness recovers", async (t) => {
@@ -2174,7 +2191,6 @@ async function testCanceledWorkspaceWaiter(t: TestContext, phase: "backoff" | "b
     },
     undefined,
     undefined,
-    undefined,
     async (request) => {
       if (request.op === "workspace.open" && request.workspaceId === deniedWorkspace) {
         connecting.resolve();
@@ -3294,470 +3310,6 @@ function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = 
   };
 }
 
-test("owner Copilot refuses old worker media before sending input or resolving credentials", async () => {
-  const { broker, calls } = fixture(undefined, undefined, undefined, { ready: false });
-  const { scope } = invocation();
-  await assert.rejects(
-    broker.runOwnerCopilotTurn(scope, {
-      model: "sparky/example",
-      prompt: "Owner turn",
-      baseUrl: "https://provider.test/v1",
-      resolveCredential: async () => assert.fail("Unadmitted worker requested a credential"),
-      onEvent: () => assert.fail("Unadmitted worker emitted output"),
-    }),
-    { code: "script_unavailable" },
-  );
-  assert.deepEqual(
-    calls.map(({ op }) => op),
-    ["readiness"],
-  );
-});
-
-test("owner automation decisions require matching media before opening a workspace", async () => {
-  const { broker, calls } = fixture(undefined, undefined, undefined, { ready: true });
-  const { scope } = invocation();
-  const tool = createNotificationDecisionTool({
-    assertInvocationCurrent: scope.assertCurrent,
-    toolRuntimeBindings: {
-      [AUTOMATIONS_CHAT_PLUGIN_ID]: {
-        decideNotification: () => assert.fail("Unexpected decision"),
-      },
-    },
-  });
-  assert.ok(tool);
-  await assert.rejects(
-    broker.runOwnerCopilotTurn(scope, {
-      provider: "github-copilot",
-      model: "fixture-model",
-      prompt: "Record an automation decision.",
-      baseUrl: "https://api.individual.githubcopilot.com",
-      resolveCredential: async () => assert.fail("Unexpected credential request"),
-      onEvent: () => assert.fail("Unexpected worker event"),
-      automationTools: [tool],
-    }),
-    { code: "script_unavailable" },
-  );
-  assert.deepEqual(
-    calls.map(({ op }) => op),
-    ["readiness"],
-  );
-});
-
-test("owner document reads dispatch only with matching media", async () => {
-  for (const documentsReady of [false, true]) {
-    const stop = new Error("Stopped at owner.start.");
-    const { broker, calls } = fixture(
-      async (request) => {
-        if (request.op === "owner.start") {
-          assert.deepEqual(
-            request.automationTools?.map(({ name }) => name),
-            [ATTACHMENT_TOOL_NAME],
-          );
-          throw stop;
-        }
-        return undefined;
-      },
-      undefined,
-      undefined,
-      { ready: true, documentsReady },
-    );
-    const { scope } = invocation();
-    const run = broker.runOwnerCopilotTurn(scope, {
-      provider: "github-copilot",
-      model: "fixture-model",
-      prompt: "Read the attached document.",
-      baseUrl: "https://api.individual.githubcopilot.com",
-      resolveCredential: async () => assert.fail("Unexpected credential request"),
-      onEvent: () => assert.fail("Unexpected worker event"),
-      documentTool: {
-        name: ATTACHMENT_TOOL_NAME,
-        description: "Read an admitted document.",
-        parameters: AttachmentReadSchema,
-        execute: async () => assert.fail("Unexpected document read"),
-      },
-    });
-    if (documentsReady) {
-      await assert.rejects(run, (error) => error === stop);
-    } else {
-      await assert.rejects(run, { code: "script_unavailable" });
-    }
-    assert.deepEqual(
-      calls.map(({ op }) => op),
-      documentsReady
-        ? ["readiness", "workspace.open", "owner.start", "workspace.close"]
-        : ["readiness"],
-    );
-  }
-});
-
-test("owner Copilot keeps provider backpressure authoritative and closes the worker workspace", async (t) => {
-  const model = "sparky/example";
-  const body = Buffer.from(
-    JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Owner turn" }] }),
-  );
-  const provider = t.mock.method(
-    globalThis,
-    "fetch",
-    async () => new Response(null, { status: 429, headers: { "retry-after": "120" } }),
-  );
-  const { broker, calls } = fixture(
-    async (call) => {
-      switch (call.op) {
-        case "owner.start":
-          return { accepted: true };
-        case "owner.inference":
-          assert.equal(call.action.phase, "poll");
-          return { data: body.toString("base64"), offset: 0, totalBytes: body.length };
-        case "workspace.output":
-          return { data: "", eof: false, totalBytes: 0 };
-        default:
-          return undefined;
-      }
-    },
-    createProtectedScriptBroker,
-    undefined,
-    { ready: true },
-  );
-  const { scope } = invocation();
-  await assert.rejects(
-    broker.runOwnerCopilotTurn(scope, {
-      model,
-      prompt: "Owner turn",
-      baseUrl: "https://provider.test/v1",
-      resolveCredential: async () => "synthetic-credential",
-      onEvent: () => assert.fail("Rejected turn emitted output"),
-    }),
-    { code: "provider_busy" },
-  );
-  assert.equal(provider.mock.callCount(), 1);
-  assert.equal(calls.at(-1)?.op, "workspace.close");
-});
-
-test("settled owner replies survive cleanup refusal without releasing the workspace", async (t) => {
-  const model = "sparky/example";
-  const request = Buffer.from(
-    JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Owner turn" }] }),
-  );
-  const response = "data: [DONE]\n\n";
-  t.mock.method(
-    globalThis,
-    "fetch",
-    async () => new Response(response, { headers: { "content-type": "text/event-stream" } }),
-  );
-  const text = "Caf\u00e9";
-  const output = Buffer.from(
-    JSON.stringify({ type: "delta", text }) +
-      "\n" +
-      JSON.stringify({ type: "usage", outputTokens: 2 }) +
-      "\n" +
-      JSON.stringify({ type: "complete", text }) +
-      "\n",
-  );
-  const split = output.indexOf(0xc3) + 1;
-  let finished = false;
-  let recoverCleanup = false;
-  const { broker, calls, errors } = fixture(
-    async (call) => {
-      switch (call.op) {
-        case "owner.start":
-          finished = false;
-          return { accepted: true };
-        case "workspace.close":
-          return recoverCleanup ? undefined : { error: "internal-error" };
-        case "owner.inference":
-          switch (call.action.phase) {
-            case "poll":
-              return { offset: 0, totalBytes: request.length, data: request.toString("base64") };
-            case "data":
-              assert.equal(Buffer.from(call.action.data, "base64").toString(), response);
-              break;
-            case "finish":
-              finished = true;
-              break;
-          }
-          return { accepted: true };
-        case "workspace.output": {
-          const end = call.offset === 0 ? split : output.length;
-          return {
-            data: finished ? output.subarray(call.offset, end).toString("base64") : "",
-            totalBytes: finished ? output.length : 0,
-            eof: finished && end === output.length,
-          };
-        }
-        case "workspace.status":
-          return {
-            state: "exited",
-            settled: true,
-            executionSettled: true,
-            workspaceClosed: false,
-            exitCode: 0,
-            textBytes: output.length,
-            textTruncated: false,
-          };
-        default:
-          return undefined;
-      }
-    },
-    undefined,
-    undefined,
-    { ready: true },
-  );
-  const { scope } = invocation();
-  const events: unknown[] = [];
-  const run = (actor: typeof scope) =>
-    broker.runOwnerCopilotTurn(actor, {
-      model,
-      prompt: "Owner turn",
-      baseUrl: "https://provider.test/v1",
-      resolveCredential: async () => "synthetic-credential",
-      onEvent: (event) => {
-        events.push(event);
-      },
-    });
-  assert.equal(await run(scope), text);
-  assert.deepEqual(events, [
-    { type: "delta", text },
-    { type: "usage", outputTokens: 2 },
-  ]);
-  assert.deepEqual(
-    calls.slice(-4).map(({ op }) => op),
-    ["workspace.status", "workspace.close", "workspace.close", "workspace.close"],
-  );
-  assert.ok(
-    errors.some((error) => error instanceof Error && /internal-error/u.test(error.message)),
-  );
-  assert.equal(await run(invocation().scope), text);
-  recoverCleanup = true;
-  assert.equal(await run(invocation().scope), text);
-  await broker.shutdown();
-});
-
-async function provePairedSdkScript(
-  t: TestContext,
-  stopAt?: "workspace.open" | "workspace.executeLocal",
-  extended = false,
-) {
-  const model = "fixture-model";
-  const path = "proof.py";
-  const prompt = "Run the fixture.";
-  const fullPrompt = `Extended history: ${"Earlier turn. ".repeat(24_000)}\n${prompt}`;
-  const sdkPrefix = "<current_datetime>2026-01-01T00:00:00Z</current_datetime>\n\n";
-  const tool = (id: string, name: string, args: object) => ({
-    type: "function_call",
-    status: "completed",
-    call_id: id,
-    name,
-    arguments: JSON.stringify(args),
-  });
-  const write = tool("call_write", "temporary_file_write", { path, text: "print(42)" });
-  const execute = tool("call_run", "script_execute", { path, language: "python" });
-  const input = {
-    model,
-    stream: true,
-    messages: [
-      { role: "user", content: extended ? sdkPrefix + OWNER_WORKER_EXTENDED_PROMPT : prompt },
-    ],
-  };
-  const runTool = (call: typeof write) => ({
-    type: "alcove.tool",
-    id: call.call_id,
-    name: call.name,
-    arguments: JSON.parse(call.arguments),
-  });
-  const follow = (call: typeof write) => ({
-    ...input,
-    messages: [...input.messages, { role: "tool", tool_call_id: call.call_id, content: "forged" }],
-  });
-  const requests = [input, runTool(write), follow(write), runTool(execute), follow(execute)];
-  let round = 0;
-  let nativeFinished = false;
-  let ownerId: string | undefined;
-  const reply = Buffer.from('{"type":"complete","text":"Done."}\n');
-  const scriptOutput = Buffer.from("42\n");
-  const { scope, controller } = invocation();
-  const { broker, calls, errors } = fixture(
-    async (call) => {
-      if (
-        (stopAt === "workspace.open" && call.op === stopAt && call.parentWorkspaceId) ||
-        (stopAt === "workspace.executeLocal" && call.op === stopAt)
-      ) {
-        controller.abort();
-      }
-      switch (call.op) {
-        case "owner.start":
-          ownerId = call.workspaceId;
-          return { accepted: true };
-        case "owner.inference":
-          if (call.action.phase === "poll") {
-            const bytes = Buffer.from(JSON.stringify(requests[round]));
-            return { offset: 0, totalBytes: bytes.length, data: bytes.toString("base64") };
-          }
-          if (call.action.phase === "continue") {
-            round++;
-          } else if (call.action.phase === "finish") {
-            nativeFinished = true;
-          }
-          return { accepted: true };
-        case "workspace.output": {
-          const bytes =
-            call.workspaceId !== ownerId ? scriptOutput : nativeFinished ? reply : Buffer.alloc(0);
-          return {
-            data: bytes.toString("base64"),
-            totalBytes: bytes.length,
-            eof: call.workspaceId !== ownerId || nativeFinished,
-          };
-        }
-        case "workspace.status":
-          return {
-            state: "exited",
-            settled: true,
-            executionSettled: true,
-            workspaceClosed: false,
-            exitCode: 0,
-            textBytes: call.workspaceId === ownerId ? reply.length : scriptOutput.length,
-            textTruncated: false,
-          };
-        default:
-          return undefined;
-      }
-    },
-    undefined,
-    async () => true,
-    { ready: true, scriptsReady: true },
-  );
-  await broker.start();
-  const payloads: Record<string, unknown>[] = [];
-  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
-    payloads.push(JSON.parse(String(init.body)));
-    if (!stopAt && !extended) {
-      assert.equal(new Headers(init.headers).get("Copilot-Vision-Request"), "true");
-    }
-    const call = round === 0 ? write : round === 2 ? execute : undefined;
-    const response = {
-      type: "response.completed",
-      response: { status: "completed", output: call ? [call] : [] },
-    };
-    return new Response(`data: ${JSON.stringify(response)}\n\n`, {
-      headers: { "content-type": "text/event-stream" },
-    });
-  });
-  const result = broker.runOwnerCopilotTurn(scope, {
-    model,
-    prompt: extended ? fullPrompt : prompt,
-    provider: "github-copilot",
-    baseUrl: "https://api.individual.githubcopilot.com",
-    resolveCredential: async () => "synthetic",
-    scripts: { observe: async () => {} },
-    ...(extended && { extendedContext: { size: 872_000, maxOutputTokens: 1024 } }),
-    ...(!stopAt &&
-      !extended && {
-        images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
-        imageHistory: [
-          {
-            role: "user",
-            text: "Earlier user image.",
-            images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
-          },
-          { role: "assistant", text: "Earlier assistant answer." },
-        ],
-      }),
-    onEvent() {},
-  });
-  if (stopAt) {
-    await assert.rejects(result, { name: "AbortError" });
-    await broker.closeTurn(scope);
-    const [owner, pair] = calls.filter((call) => call.op === "workspace.open");
-    assert.ok(owner && pair);
-    assert.deepEqual(
-      new Set(
-        calls.filter((call) => call.op === "workspace.close").map((call) => call.workspaceId),
-      ),
-      new Set([owner.workspaceId, pair.workspaceId]),
-    );
-    const next = broker.openSession(invocation("member-b").scope);
-    await next.bindings.write({ path, text: "print(43)" });
-    await next.close();
-    assert.deepEqual(errors, []);
-    return;
-  }
-  assert.equal(await result, "Done.");
-  assert.equal(payloads.length, 3);
-  for (const { input: providerInput } of payloads) {
-    assert.ok(Array.isArray(providerInput));
-    const conversation = providerInput.filter(
-      ({ role }) => role === "user" || role === "assistant",
-    );
-    const visionPart = {
-      type: "input_image",
-      image_url: `data:image/png;base64,${INLINE_PNG_BASE64}`,
-      detail: "auto",
-    };
-    assert.deepEqual(
-      conversation,
-      extended
-        ? [{ role: "user", content: sdkPrefix + fullPrompt }]
-        : [
-            {
-              role: "user",
-              content: [{ type: "input_text", text: "Earlier user image." }, visionPart],
-            },
-            { role: "assistant", content: "Earlier assistant answer." },
-            {
-              role: "user",
-              content: [{ type: "input_text", text: "Run the fixture." }, visionPart],
-            },
-          ],
-    );
-  }
-  assert.ok(calls.some(({ op }) => op === "owner.start"));
-  assert.ok(!JSON.stringify(calls).includes(INLINE_PNG_BASE64));
-  assert.ok(!JSON.stringify(calls).includes("Earlier user image."));
-  if (extended) {
-    assert.ok(
-      calls.some(
-        (call) => call.op === "owner.start" && call.prompt === OWNER_WORKER_EXTENDED_PROMPT,
-      ),
-    );
-    assert.ok(!JSON.stringify(calls).includes("Extended history:"));
-    assert.ok(payloads.every((payload) => payload.max_output_tokens === 1024));
-  }
-  const continued = JSON.stringify(payloads[2]?.input);
-  assert.match(continued, /"exitCode\\":0/u);
-  assert.match(continued, /42/u);
-  assert.doesNotMatch(continued, /forged/u);
-  const [owner, pair] = calls.filter((call) => call.op === "workspace.open");
-  assert.ok(owner && pair);
-  assert.equal(pair.parentWorkspaceId, owner.workspaceId);
-  assert.equal(pair.memberKey, owner.memberKey);
-  const staged = calls.find((call) => call.op === "workspace.write");
-  assert.ok(staged);
-  assert.equal(staged.workspaceId, pair.workspaceId);
-  assert.equal(Buffer.from(staged.data, "base64").toString(), "print(42)");
-  const runs = calls.filter((call) => call.op === "workspace.executeLocal");
-  assert.equal(runs.length, 1);
-  assert.equal(runs[0]?.workspaceId, pair.workspaceId);
-  assert.equal(
-    calls.some((call) => call.op === "workspace.execute" || call.op === "network.exchange"),
-    false,
-  );
-  assert.deepEqual(
-    calls.filter((call) => call.op === "workspace.close").map((call) => call.workspaceId),
-    [pair.workspaceId, owner.workspaceId],
-  );
-  assert.deepEqual(errors, []);
-}
-
-test("owner SDK stages and executes a script in one paired networkless workspace", (t) =>
-  provePairedSdkScript(t));
-
-test("owner SDK keeps extended context on the host through tool continuations", (t) =>
-  provePairedSdkScript(t, undefined, true));
-
-for (const stopAt of ["workspace.open", "workspace.executeLocal"] as const) {
-  test(`stopping a paired SDK script during ${stopAt} leaves the broker ready`, (t) =>
-    provePairedSdkScript(t, stopAt));
-}
-
 function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
   let factory: OpenClawPluginToolFactory<2> | undefined;
   scriptPlugin.register(
@@ -4240,7 +3792,7 @@ test("script admission does not send an open when the deadline elapses before di
   t.mock.method(AbortSignal, "timeout", (ms: number) =>
     ms === 6_000 ? deadline.signal : timeout(ms),
   );
-  const f = fixture(undefined, undefined, undefined, undefined, async (request) => {
+  const f = fixture(undefined, undefined, undefined, async (request) => {
     if (request.op === "workspace.open") {
       deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
     }

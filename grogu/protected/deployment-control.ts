@@ -3,6 +3,7 @@ import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import { isProtectedPersonalConnectionsStatusV2 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
@@ -33,6 +34,7 @@ const acceptanceAction = "member-worker-acceptance";
 export const ownerCopilotQualificationAction = "qualify-owner-copilot";
 export const seatsAeroLoginAction = "seats-aero-login";
 export const ownerGmailDelegationAction = "owner-gmail-delegation";
+export const ownerConnectionsStatusAction = "owner-connections-status";
 const turnToolEvidencePrefix = "turn-tool-evidence/";
 
 export function getTurnToolEvidenceRunId(action: string): string | undefined {
@@ -106,6 +108,7 @@ const actionsByTarget = {
     ownerCopilotQualificationAction,
     seatsAeroLoginAction,
     ownerGmailDelegationAction,
+    ownerConnectionsStatusAction,
     ...Object.keys(storageAlertActions),
   ],
   entry: ["begin", "ready", "status", "probe"],
@@ -422,6 +425,7 @@ export async function callProtectedTurnToolEvidence(socketPath: string, runId: s
   if (!getTurnToolEvidenceRunId(action)) {
     throw new Error("Invalid retained tool evidence run UUID.");
   }
+
   const result = await callControl(socketPath, action);
   if (result === null) {
     return null;
@@ -441,6 +445,19 @@ export async function callProtectedTurnToolEvidence(socketPath: string, runId: s
     throw new Error("Invalid retained turn evidence response.");
   }
   return { toolEvidence, sdkErrorDiagnostic };
+}
+
+export async function readProtectedInstalledOwnerConnectionsStatus(socketPath: string) {
+  const status = await callControl(
+    socketPath,
+    ownerConnectionsStatusAction,
+    undefined,
+    AbortSignal.timeout(30_000),
+  );
+  if (!isProtectedPersonalConnectionsStatusV2(status)) {
+    throw new Error("Installed owner connection status was invalid.");
+  }
+  return status;
 }
 
 export class DeploymentControlHttpError extends Error {

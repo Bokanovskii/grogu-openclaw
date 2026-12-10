@@ -61,7 +61,7 @@ do {
 
 do {
   let identity = "11111111-1111-4111-8111-111111111111"
-  for op in ["readiness", "workspace.open", "readiness.owner"] {
+  for op in ["readiness", "workspace.open", "readiness.native"] {
     var object = ["version": workerVersion, "requestId": identity, "op": op]
     if op == "workspace.open" {
       object["workspaceId"] = identity
@@ -323,17 +323,23 @@ let nativeProduction = try makeConfiguration(
 try validateIsolation(nativeProduction, control: true, nativeNetwork: true)
 expectRefusal { try validateIsolation(nativeProduction, control: true) }
 expectRefusal { try validateIsolation(nativeProduction, control: true, nativeNetwork: true, memory: .elastic) }
-if ProcessInfo.processInfo.physicalMemory >= WorkerMemoryEnvelope.ceiling + WorkerMemoryEnvelope.hostReserve {
+if WorkerMemoryEnvelope.capacity(physicalMemory: ProcessInfo.processInfo.physicalMemory) > 0 {
   let elastic = try makeConfiguration(
     stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
     production: true, nativeNetwork: true, memory: .elastic)
+  precondition(elastic.memorySize == WorkerMemoryEnvelope.capacity(
+    physicalMemory: ProcessInfo.processInfo.physicalMemory))
   expectRefusal { try validateIsolation(elastic, control: true, nativeNetwork: true) }
   let balloon = elastic.memoryBalloonDevices[0]
   elastic.memoryBalloonDevices = [balloon, VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
   expectRefusal { try validateIsolation(elastic, control: true, nativeNetwork: true, memory: .elastic) }
 }
 do {
-  let ceiling = WorkerMemoryEnvelope.ceiling
+  let gib: UInt64 = 1024 * 1024 * 1024
+  precondition(WorkerMemoryEnvelope.capacity(physicalMemory: 7 * gib) == 0)
+  precondition(WorkerMemoryEnvelope.capacity(physicalMemory: 12 * gib) == 6 * gib)
+  let ceiling = WorkerMemoryEnvelope.capacity(physicalMemory: 24 * gib)
+  precondition(ceiling == min(18 * gib, VZVirtualMachineConfiguration.maximumAllowedMemorySize))
   let step: UInt64 = 512 * 1024 * 1024
   func sample(_ total: UInt64, available: UInt64, demand: Bool = false, ready: Bool? = nil)
     throws -> GuestMemory
@@ -347,7 +353,7 @@ do {
   let refused = try sample(ceiling, available: ceiling / 2, ready: false)
   let acknowledged = try sample(ceiling, available: ceiling / 2, ready: true)
   let smaller = try sample(ceiling - step, available: ceiling / 2, demand: true)
-  var policy = WorkerBalloon()
+  var policy = WorkerBalloon(capacity: ceiling)
   let beforeShrink = [0, 5, 10].map {
     policy.update(initial, hostPressured: false, now: UInt64($0) * 1_000_000_000)
   }
@@ -359,7 +365,7 @@ do {
   precondition(policy.awaiting)
   let partial = try sample(ceiling - step / 2, available: ceiling / 2, demand: true)
   let shrinkBudget = policy.memoryBudget
-  precondition(!policy.update(partial, hostPressured: false, now: 50_000_000_000))
+  precondition(!policy.update(partial, hostPressured: false, now: 45_000_000_000))
   precondition(policy.awaitingShrink && policy.memoryBudget == shrinkBudget)
   precondition(!policy.update(smaller, hostPressured: true, now: 55_000_000_000))
   precondition(!policy.awaiting)
@@ -367,12 +373,25 @@ do {
   precondition(policy.update(smaller, hostPressured: false, now: 60_000_000_000))
   precondition(policy.target == ceiling && policy.awaiting && policy.memoryBudget == confirmedBudget)
   precondition(!policy.update(initial, hostPressured: false, now: 65_000_000_000))
-  precondition(!policy.awaiting && policy.memoryBudget == ceiling)
+  precondition(!policy.awaiting && policy.memoryBudget == nil)
   precondition(!policy.update(initial, hostPressured: false, now: 70_000_000_000))
   precondition(!policy.update(initial, hostPressured: false, now: 75_000_000_000))
-  precondition(policy.memoryBudget != ceiling)
+  precondition(policy.memoryBudget != nil)
   precondition(!policy.update(acknowledged, hostPressured: false, now: 105_000_000_000))
-  precondition(policy.target == ceiling && policy.memoryBudget == ceiling)
+  precondition(policy.target == ceiling && policy.memoryBudget == nil)
+
+  var stalled = WorkerBalloon(capacity: ceiling)
+  for t: UInt64 in [0, 5, 10] {
+    precondition(!stalled.update(initial, hostPressured: false, now: t * 1_000_000_000))
+  }
+  precondition(stalled.update(acknowledged, hostPressured: false, now: 15_000_000_000))
+  precondition(!stalled.update(nil, hostPressured: true, now: 45_000_000_000))
+  precondition(stalled.update(nil, hostPressured: false, now: 50_000_000_000))
+  precondition(stalled.target == ceiling && stalled.awaitingShrink && stalled.memoryBudget != nil)
+  precondition(!stalled.update(partial, hostPressured: false, now: 55_000_000_000))
+  precondition(stalled.awaitingShrink)
+  precondition(!stalled.update(initial, hostPressured: false, now: 60_000_000_000))
+  precondition(!stalled.awaiting && stalled.memoryBudget == nil)
 }
 expectRefusal {
   _ = try makeConfiguration(
@@ -800,32 +819,6 @@ for language in ["bash", "python", "node", "browser"] {
       "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
     ]))
 }
-let continueInference: [String: Any] = [
-  "version": workerVersion, "op": "owner.inference", "requestId": requestID,
-  "workspaceId": workspaceID, "jobId": jobID, "action": ["phase": "continue"],
-]
-let continued = try ControlRequest(json(continueInference))
-try continued.validateResponse(
-  json([
-    "version": workerVersion, "op": "owner.inference", "requestId": requestID,
-    "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
-  ]))
-expectRefusal {
-  var invalid = continueInference
-  invalid["action"] = ["phase": "continue", "limit": 256]
-  _ = try ControlRequest(json(invalid))
-}
-let pairedOpen: [String: Any] = [
-  "version": workerVersion, "op": "workspace.open", "requestId": requestID,
-  "workspaceId": workspaceID, "memberKey": requestID, "parentWorkspaceId": jobID,
-]
-let paired = try ControlRequest(json(pairedOpen))
-precondition(paired.requiresOwnerAdmission)
-expectRefusal {
-  var invalid = pairedOpen
-  invalid["parentWorkspaceId"] = workspaceID
-  _ = try ControlRequest(json(invalid))
-}
 let localProbe = try ControlRequest(
   json(["version": workerVersion, "op": "readiness.networkless", "requestId": requestID]))
 try localProbe.validateResponse(
@@ -833,25 +826,6 @@ try localProbe.validateResponse(
     "version": workerVersion, "op": "readiness.networkless", "requestId": requestID, "ready": true,
   ]))
 try localProbe.validateResponse(localProbe.notReady())
-let skillsProbe = try ControlRequest(
-  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID]))
-precondition(skillsProbe.isOptionalReadiness)
-try skillsProbe.validateResponse(
-  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID,
-    "ready": true]))
-try skillsProbe.validateResponse(skillsProbe.notReady())
-let ownerStart: [String: Any] = [
-  "version": workerVersion, "op": "owner.start", "requestId": requestID,
-  "workspaceId": workspaceID, "jobId": jobID, "model": "fixture", "prompt": "Hello",
-  "skillsRead": true,
-]
-let skillStart = try ControlRequest(json(ownerStart))
-precondition(skillStart.requiresOwnerAdmission)
-expectRefusal {
-  var invalid = ownerStart
-  invalid["skillsRead"] = false
-  _ = try ControlRequest(json(invalid))
-}
 for hasPartialHeader in [false, true] {
   var pair: [Int32] = [0, 0]
   precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)

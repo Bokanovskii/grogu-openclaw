@@ -116,6 +116,7 @@ class HostStorageCleanup(unittest.TestCase):
         db = self.home / "db"
         state = db / "ai.grogu.host-storage"
         retiring = state / "retiring"
+        state.mkdir(mode=0o700, parents=True)
         retiring.mkdir(parents=True)
         protected = self.home / "protected"
         for directory, commit in (("service", live), ("releases/previous", previous)):
@@ -262,6 +263,68 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue(running.exists())
         self.assertIn(cleanup.entry(running.name, "lease held by a running proof"), result["kept"])
 
+    def test_legacy_variant_media_respects_release_custody_and_active_proofs(self):
+        db, state, retiring, roles = self.media_fixture("a" * 40, "b" * 40)
+        roles[2][1].mkdir()
+        (roles[2][1] / "grogu-release.json").write_text(json.dumps({"sourceCommit": "e" * 40}))
+        live = db / "ai.grogu.matched-aaaaaaaa-clock-diag-measurement"
+        candidate = db / "ai.grogu.matched-eeeeeeee-clock-pause-measurement"
+        listed = db / "ai.grogu.matched-ffffffff-clock-pause-measurement"
+        active = db / "ai.grogu.matched-11111111-clock-diag-measurement"
+        closed = db / "ai.grogu.matched-22222222-clock-pause-measurement"
+        retired_seal = db / "ai.grogu.matched-release-33333333"
+        unknown = [db / "ai.grogu.clock-resume-abcdef", db / "ai.grogu.row219-active"]
+        backup = db / "ai.grogu.member-worker-install.py.fixture-displaced"
+        backup.touch()
+        for path in [live, candidate, listed, active, closed, retired_seal, *unknown]:
+            path.mkdir()
+            (path / "proof").write_text("synthetic")
+        (active / cleanup.MEDIA_LEASE).touch()
+        with cleanup.lease(active / cleanup.MEDIA_LEASE, os.O_RDONLY):
+            result = self.retire(db, state, retiring, roles, keep=json.dumps(["f" * 40]))
+        self.assertEqual(result["failures"], [])
+        self.assertFalse(closed.exists())
+        self.assertFalse(retired_seal.exists())
+        for path in [live, candidate, listed, active, *unknown, backup]:
+            self.assertTrue(path.exists(), path.name)
+        self.assertIn(cleanup.entry(active.name, "lease held by a running proof"), result["kept"])
+
+    def test_run_media_registration_is_atomic_with_cleanup(self):
+        db, state, _, _ = self.media_fixture("a" * 40)
+        (state / "daemon.lock").touch()
+        real_mkdtemp = cleanup.tempfile.mkdtemp
+        created = []
+
+        def mkdir(*args, **kwargs):
+            path = real_mkdtemp(*args, **kwargs)
+            if kwargs.get("dir") == db:
+                created.append(Path(path))
+                with self.assertRaises(BlockingIOError):
+                    with cleanup.lease(state / "daemon.lock", os.O_RDONLY):
+                        self.fail("Cleanup can enter before the media lease exists.")
+            return path
+
+        def producer(_command, env, _lock):
+            with cleanup.lease(state / "daemon.lock", os.O_RDONLY):
+                with self.assertRaises(BlockingIOError):
+                    with cleanup.lease(Path(env["GROGU_MEDIA"]) / cleanup.MEDIA_LEASE, os.O_RDONLY):
+                        self.fail("Cleanup can take the running producer's media lease.")
+            return 0
+
+        def media_held(_path):
+            with self.assertRaises(BlockingIOError):
+                with cleanup.lease(state / "daemon.lock", os.O_RDONLY):
+                    self.fail("Cleanup can drain quarantine during the producer's removal.")
+            return False
+
+        with (patch.object(cleanup, "HOST_DB", db), patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup.tempfile, "mkdtemp", side_effect=mkdir),
+              patch.object(cleanup, "supervise", side_effect=producer),
+              patch.object(cleanup, "media_held", side_effect=media_held)):
+            self.assertEqual(cleanup.run_media("a" * 40, ["synthetic"]), 0)
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists())
+
     def test_retired_image_queue_and_helper_copies_are_removed(self):
         db, state, retiring, _ = self.media_fixture("a" * 40)
         (state / "images").mkdir()
@@ -312,6 +375,16 @@ class HostStorageCleanup(unittest.TestCase):
         (legacy / "old.img").write_bytes(b"legacy")
         unrelated = self.home / "unrelated"
         unrelated.mkdir()
+        other_proofs = [
+            self.home / "worker-pair-5a6d7896-proof",
+            self.home / "grogu-member-proof",
+            self.home / "grogu-wm-096e4cf1",
+            self.home / "p0-qualification",
+            self.home / "haiku-tier-fixture",
+            self.home / "grogu-launch" / "scheduler-fixture",
+        ]
+        for path in other_proofs:
+            path.mkdir(mode=0o700, parents=True)
         (legacy / "link").symlink_to(unrelated)
         root_state = self.home / "state"
         root_state.mkdir()
@@ -332,6 +405,7 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(result["failures"], [])
         self.assertFalse(legacy.exists())
         self.assertTrue(unrelated.exists())
+        self.assertTrue(all(path.exists() for path in other_proofs))
 
     def test_legacy_sdk_scratch_that_opens_during_cleanup_stays_in_quarantine(self):
         legacy = self.home / cleanup.LEGACY_SDK_SCRATCH

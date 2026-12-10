@@ -46,7 +46,7 @@ import {
   memberWorkerAdmissionCode,
   nativeSessionCredential,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
-  OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+  NATIVE_TURN_REQUEST_BYTES,
   type NativeBrowserFailure,
 } from "./member-worker-contract.js";
 import {
@@ -1262,7 +1262,7 @@ export async function runNativeProtectedTurn(options: {
           },
         }),
       );
-    if (requestBytes(request) > OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+    if (requestBytes(request) > NATIVE_TURN_REQUEST_BYTES) {
       throw new ProtectedError(
         422,
         "native_turn_size",
@@ -1279,7 +1279,7 @@ export async function runNativeProtectedTurn(options: {
         prompt: protectedUserModelText(turn.input.text, context),
         displayPrompt: turn.input.text,
       };
-      if (requestBytes(candidate) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+      if (requestBytes(candidate) <= NATIVE_TURN_REQUEST_BYTES) {
         Object.assign(request, candidate);
         break;
       }
@@ -1382,6 +1382,7 @@ export async function runNativeProtectedTurn(options: {
           dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
       },
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
+      onSdkTurnOrder: turn.noteNativeSdkTurnOrder,
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
       onSparkyRequestOutcome: turn.noteSparkyRequestOutcome,
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
@@ -1438,19 +1439,20 @@ export async function runNativeProtectedTurn(options: {
         },
       );
     };
-    const hotBinding = selected === selection ? turn.nativeHotBinding : undefined;
-    if (hotBinding) {
+    const hotBindings =
+      selected === selection ? turn.nativeWarmBindings?.(githubTools?.authProfileId) : undefined;
+    if (hotBindings) {
       turn.markStep("nativeHotLookupStarted");
     }
-    const hot = hotBinding
+    const hot = hotBindings
       ? await scriptBroker.takeReadyHot(
           invocation,
-          hotBinding,
+          hotBindings.binding,
           model,
           github,
           undefined,
           generation ?? undefined,
-          turn.nativeHotStartupBinding,
+          hotBindings.startupBinding,
           turn.noteTiming,
           turn.markStep,
         )

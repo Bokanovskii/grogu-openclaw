@@ -315,6 +315,7 @@ function bindTools(definitions, turn, socket) {
       throw new Error("Invalid native session tool definition.");
     }
     names.add(name);
+    // Keep base tools eager; see "base tools stay present and undeferred".
     return {
       name,
       description,
@@ -1009,6 +1010,7 @@ export async function runNativeCopilotSocket(
           });
         }
         let openTiming;
+        // Warm and foreground opens share this builder; see "native chat opens use one shared session builder".
         const admit = () =>
           createNativeCopilotSession({
             directory,
@@ -1459,6 +1461,7 @@ export async function runNativeCopilotSocket(
         await seatsEndpoint.accept(frame);
         continue;
       }
+      const sparkyTurn = typeof frame.model === "string" && frame.model.startsWith("sparky/");
       if (
         frame.type !== "turn" ||
         historyOnly ||
@@ -1507,7 +1510,7 @@ export async function runNativeCopilotSocket(
         (frame.contextTier !== undefined &&
           (!["default", "long_context"].includes(frame.contextTier) ||
             frame.contextSize !== undefined ||
-            sparky)) ||
+            sparkyTurn)) ||
         (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
         (pendingImages &&
           (pendingImages.turnId !== frame.turnId || pendingImages.chunks.length > 0)) ||
@@ -1527,8 +1530,91 @@ export async function runNativeCopilotSocket(
       const exposure = [];
       const activatedToolNames = new Set();
       let toolEvidenceTruncated = false;
+      let orderStarted = performance.now();
+      const orderEvents = [];
+      const toolOrdinals = new Map();
+      let orderTruncated = false;
+      let replyCandidate;
+      let primaryOrder;
+      const elapsedMs = () => Math.round(performance.now() - orderStarted);
+      function recordOrder(event) {
+        if (event.checkpoint) {
+          return;
+        }
+        if (event.type === "tool.execution_start" || event.type === "tool.execution_complete") {
+          if (event.type === "tool.execution_start") {
+            replyCandidate = undefined;
+          }
+          if (orderEvents.length >= 127) {
+            orderTruncated = true;
+            return;
+          }
+          const id = event.data.toolCallId;
+          const tool = toolOrdinals.get(id) ?? toolOrdinals.size + 1;
+          toolOrdinals.set(id, tool);
+          orderEvents.push({
+            kind: event.type === "tool.execution_start" ? "tool-start" : "tool-settle",
+            elapsedMs: elapsedMs(),
+            tool,
+          });
+        } else if (
+          event.type === "assistant.message" &&
+          !event.agentId &&
+          !event.ephemeral &&
+          !event.data.fusion
+        ) {
+          replyCandidate = undefined;
+          if (event.data.content?.trim()) {
+            if (orderEvents.length >= 127) {
+              orderTruncated = true;
+              return;
+            }
+            const entry = { kind: "narration", elapsedMs: elapsedMs() };
+            orderEvents.push(entry);
+            if (!event.data.toolRequests?.length) {
+              replyCandidate = entry;
+            }
+          }
+        }
+      }
+      function finishOrder(final) {
+        return {
+          events: [
+            ...orderEvents.filter((entry) => !final || entry !== replyCandidate),
+            { kind: final ? "final" : "no-final", elapsedMs: elapsedMs() },
+          ],
+          truncated: orderTruncated,
+        };
+      }
+      function truncateOrder(order, keep) {
+        return order.events.length <= keep
+          ? order
+          : { events: [...order.events.slice(0, keep - 1), order.events.at(-1)], truncated: true };
+      }
+      function startContinuationOrder() {
+        primaryOrder = truncateOrder(finishOrder(false), 127);
+        orderStarted = performance.now();
+        orderEvents.length = 0;
+        toolOrdinals.clear();
+        orderTruncated = false;
+        replyCandidate = undefined;
+      }
       const withExposure = (event) => {
-        const terminal = toolEvidenceTruncated ? { ...event, toolEvidenceTruncated: true } : event;
+        const current = finishOrder(event.type === "complete");
+        const attempts = primaryOrder
+          ? [primaryOrder, truncateOrder(current, 128 - primaryOrder.events.length)]
+          : [current];
+        let terminal = toolEvidenceTruncated ? { ...event, toolEvidenceTruncated: true } : event;
+        for (let count = 128; count > 0; count = Math.floor(count / 2)) {
+          const withOrder = {
+            ...terminal,
+            sdkTurnOrder: attempts.map((order) => truncateOrder(order, count)),
+          };
+          if (fitsExposureFrame(socket, withOrder)) {
+            terminal = withOrder;
+            break;
+          }
+        }
         const retained = exposure.slice();
         const first = retained.findIndex(({ phase }) => phase === "first-response");
         if (first >= 0 || activatedToolNames.size) {
@@ -1688,7 +1774,8 @@ export async function runNativeCopilotSocket(
                   failureTiming = await readTurnTiming();
                 },
               }),
-            ...(sparky &&
+            ...(sparkyTurn &&
+              sparky &&
               retainedState?.journal &&
               frame.clientTurnId && {
                 async onRecoverSettledTurn(signal) {
@@ -1766,6 +1853,8 @@ export async function runNativeCopilotSocket(
             },
             onUsage: (usage) =>
               writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
+            onOrderEvent: recordOrder,
+            onOrderContinuation: startContinuationOrder,
             onEvent(event) {
               if (!event.checkpoint && !event.agentId && event.type === "tool_search.activated") {
                 for (const name of event.data.toolNames) {

@@ -80,12 +80,15 @@ export type ProtectedTurn = {
   priorAutomationProposal?: ProtectedMessage["automationProposal"];
   preloadSkill?: "automations";
   nativeOwner?: true;
-  nativeHotBinding?: string;
-  nativeHotStartupBinding?: string;
+  nativeWarmBindings?: (githubToolsAccountId?: string) => {
+    binding: string;
+    startupBinding?: string;
+  };
   recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<
     | {
         github: NativeSessionCredential;
+        authProfileId?: string;
         assertCurrent(): void;
       }
     | undefined
@@ -163,6 +166,7 @@ export type ProtectedTurn = {
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
   noteNativeToolExposure?: ProtectedTurnTimer["nativeToolExposure"];
+  noteNativeSdkTurnOrder?: ProtectedTurnTimer["nativeSdkTurnOrder"];
   noteNativeSparkyRequestTools?: ProtectedTurnTimer["nativeSparkyRequestTools"];
   noteReplyRepeat?: ProtectedTurnTimer["noteReplyRepeat"];
   noteSparkyRequestOutcome?: ProtectedTurnTimer["noteSparkyRequestOutcome"];

@@ -237,16 +237,7 @@ An unconfirmed stop records its native PID and preserves `run/` for inspection.
 Inspect a failed result instead of replaying it.
 Keep only files needed by active review or handoff.
 
-For a measured native runtime, give the same `runtime` operation the verified
-unmeasured OCI as `--inputs` and a reviewed qualification archive as `--recipe`.
-The archive contains only `native-measurement.json` (the completed sealed pair
-receipt with its exact input image digest and archive SHA-256) and
-`qualification.json` (`sourceImageDigest`, `sourceArchiveSHA256`,
-`measurementSHA256`, and `measuredSealSHA256`). The build checks that the receipt
-matches the input, derives the label from the highest observed workspace peak,
-and runs a BuildKit label-only build on that input by digest. It refuses output
-if the root filesystem or runtime configuration changes beyond that label.
-Keep ordinary recipe builds unmeasured. Do not apply a peak from an older image.
+The build does not require a memory measurement or embed a peak label.
 
 The separate `proof` operation imports that exact archive without rebuilding it.
 It runs fixed synthetic container jobs and the image owner's content/sandbox smoke.
@@ -334,7 +325,7 @@ Without this artifact, the existing relay campaign runs unchanged.
 Other operations, including `service`, reject the option.
 
 Trusted browser Jobs use a bounded 256-task budget, including the charged staging helper and Docker child.
-Ordinary Bash, Python, and Node Jobs remain at 64 tasks; every Job keeps 512 MiB, no swap, private 64 MiB shared memory, and the 60-second deadline.
+Ordinary Bash, Python, and Node jobs keep 64 tasks. All jobs keep zero swap, private 64 MiB shared memory, and the 60-second deadline.
 Only the existing trusted browser binding selects the higher budget, for both staged member-browser admission and the fixed MCP proof.
 The workspace starts at 64 tasks, borrows 256 only at browser launch, and restores 64 after complete child and input settlement, before another Job can be admitted.
 Controller writes require the creation owner's root-owned directory/file custody and current Job authority; failed writes or restoration disable admission and retain unsettled custody when necessary.
@@ -476,15 +467,15 @@ Member identity and one-job-per-member admission belong to the later broker.
 A cgroup is a Linux group with shared resource limits.
 Both aggregate and per-job controls must exist before the guest accepts a job.
 
-| Boundary               | Required limit                                                                      |
-| ---------------------- | ----------------------------------------------------------------------------------- |
-| VM                     | Two vCPUs, 2 GiB guest memory, fixed 8 GiB disk with host reservation, no snapshots |
-| Aggregate job cgroup   | One CPU, 1 GiB memory                                                               |
-| Ordinary script job    | One CPU, 512 MiB memory, 64 tasks (processes and threads), 256 MiB private scratch  |
-| Trusted browser job    | Same CPU, memory, and scratch limits; 256 tasks through the trusted browser binding |
-| Execution and output   | 60 seconds, 64 KiB returned text                                                    |
-| Admission              | One active job per member, two across the worker, at most one browser job           |
-| Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                            |
+| Boundary               | Required limit                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| VM                     | Two vCPUs, elastic service memory, fixed 8 GiB disk with host reservation, no snapshots |
+| Aggregate job cgroup   | One CPU, zero swap                                                                      |
+| Ordinary script job    | One CPU, 64 tasks (processes and threads), 256 MiB private scratch                      |
+| Trusted browser job    | Same CPU and scratch limits, 256 tasks through the trusted browser binding              |
+| Execution and output   | 60 seconds, 64 KiB returned text                                                        |
+| Admission              | One active job per member, two across the worker, at most one browser job               |
+| Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                                |
 
 Private `/dev/shm` counts toward memory.
 Jobs must run as non-root with a read-only tool image, no new privileges, dropped capabilities, and reviewed seccomp.
@@ -512,7 +503,6 @@ Do not use `--no-sandbox`, `SYS_ADMIN`, or privileged containers.
 Reduce concurrency before proposing a larger budget.
 Missing isolation must refuse execution with a visible reason.
 The pinned stock browser smoke currently reaches the 64-task ceiling during thread creation.
-Its memory peak stays below 512 MiB, and no memory OOM occurs.
 Do not raise the task ceiling without revised approval.
 A browser-only budget trial or a supported reduction of browser tasks must precede acceptance.
 The exact minimum above 64 remains unmeasured.

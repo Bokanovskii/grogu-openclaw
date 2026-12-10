@@ -38,6 +38,7 @@ resources = load("member_worker_resources")
 sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
 retained_proof = load("member-worker-retained-proof")
+native_measurement = load("member_worker_native_measurement")
 
 
 class BootstrapTests(unittest.TestCase):
@@ -169,73 +170,11 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("\x1b", str(failure.exception))
         self.assertLess(len(str(failure.exception)), 1200)
 
-    def test_owner_proof_checks_returned_usage_and_closes_the_workspace(self):
-        body = json.dumps({
-            "model": "owner-proof", "stream": True,
-            "messages": [
-                {"role": "user", "content": "SDK context."},
-                {"role": "user", "content": "Use this exact disposable worker proof request."},
-            ],
-        }).encode()
-
-        def encoded(data):
-            return base64.b64encode(data).decode("ascii")
-
-        for tokens in (4, 5):
-            with self.subTest(tokens=tokens):
-                output = b"\n".join(json.dumps(event).encode() for event in (
-                    {"type": "delta", "text": "From the disposable worker."},
-                    {"type": "usage", "inputTokens": 17, "outputTokens": tokens},
-                    {"type": "complete", "text": "From the disposable worker."},
-                )) + b"\n"
-                calls = []
-                provider_finished = False
-
-                def exchange(op, **fields):
-                    nonlocal provider_finished
-                    calls.append(op)
-                    if op in ("readiness", "readiness.native", "readiness.owner"):
-                        return {"ready": True}
-                    if op == "workspace.open":
-                        return {"opened": True}
-                    if op == "owner.start":
-                        return {"accepted": True}
-                    if op == "owner.inference":
-                        action = fields["action"]
-                        if action["phase"] == "poll":
-                            return {"offset": 0, "totalBytes": len(body), "data": encoded(body)}
-                        if action["phase"] == "data":
-                            self.assertIn(b"From the disposable worker.", base64.b64decode(action["data"]))
-                        if action["phase"] == "finish":
-                            provider_finished = True
-                        return {"accepted": True}
-                    if op == "workspace.output":
-                        if not provider_finished:
-                            return {"data": "", "totalBytes": 0, "eof": False}
-                        return {"data": encoded(output), "totalBytes": len(output), "eof": True}
-                    if op == "workspace.status":
-                        return {"state": "exited", "executionSettled": True, "exitCode": 0,
-                                "textBytes": len(output), "textTruncated": False}
-                    if op == "workspace.close":
-                        return {"closing": True, "settled": True}
-                    self.fail(f"Unexpected proof operation: {op}")
-
-                with patch.object(retained_proof, "exchange", exchange):
-                    child = SimpleNamespace(poll=lambda: None)
-                    if tokens == 4:
-                        self.assertEqual(retained_proof.probe("next", child, True), 3)
-                    else:
-                        with self.assertRaisesRegex(RuntimeError, "lost ordered text, usage, or completion"):
-                            retained_proof.probe("next", child, True)
-                self.assertEqual(calls[:3], ["readiness", "readiness.native", "readiness.owner"])
-                self.assertEqual(calls[-1], "workspace.close")
-
     def test_native_retained_proof_refuses_completion_without_native_inference(self):
         child = SimpleNamespace(poll=lambda: None)
-        with patch.object(retained_proof, "exchange", return_value={"ready": True}), \
-                patch.object(retained_proof, "owner_fixture", return_value=3) as owner:
-            self.assertEqual(retained_proof.probe("old", child, "native"), 3)
-            owner.assert_called_once_with(web_search=False, member_research=False)
+        with patch.object(retained_proof, "exchange", return_value={"ready": True}) as control:
+            self.assertEqual(retained_proof.probe("old", child, "native"), 0)
+            control.assert_called_once_with("readiness")
 
         def exchange(op, **fields):
             if op == "readiness.native":
@@ -256,7 +195,7 @@ class BootstrapTests(unittest.TestCase):
                         reply = {"type": "ready"}
                     else:
                         reply = {"type": "complete", "turnId": frame["turnId"],
-                                 "text": retained_proof.OWNER_REPLY}
+                                 "text": retained_proof.FIXTURE_REPLY}
                 return {"admitted": True, "frame": reply}
             self.fail(f"Unexpected proof operation: {op}")
 
@@ -327,6 +266,28 @@ class BootstrapTests(unittest.TestCase):
                 retained_proof.read_native_measurements(console)
             with self.assertRaisesRegex(RuntimeError, "baseline emitted instrumented"):
                 retained_proof.read_native_measurements(console, instrumented=False)
+
+    def test_native_measurement_preserves_working_set_inputs_and_pressure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory)
+            counters = {
+                "memory.current": "512\n",
+                "memory.peak": "512\n",
+                "memory.stat": "anon 70\nfile 410\nkernel 20\nactive_file 10\ninactive_file 400\n",
+                "memory.events": "low 0\nhigh 1\nmax 2\noom 0\noom_kill 0\n",
+                "memory.pressure": ("some avg10=0.01 avg60=0.00 avg300=0.00 total=50\n"
+                                    "full avg10=0.00 avg60=0.00 avg300=0.00 total=20\n"),
+                "cpu.stat": "usage_usec 12\nnr_throttled 0\nthrottled_usec 0\n",
+            }
+            for name, content in counters.items():
+                (group / name).write_text(content)
+            sample = native_measurement._counters(group)
+            self.assertEqual(sample["memoryBytes"],
+                             {"anon": 70, "file": 410, "kernel": 20, "active_file": 10})
+            self.assertEqual(sample["memoryPressureUs"], {"some": 50, "full": 20})
+            (group / "memory.pressure").write_text(counters["memory.pressure"].splitlines()[0])
+            with self.assertRaises(KeyError):
+                native_measurement._counters(group)
 
     def test_retained_proof_requires_both_settled_shutdown_and_success(self):
         started = b"Disposable native control listener started.\n"
@@ -513,8 +474,6 @@ class BootstrapTests(unittest.TestCase):
         descriptor = {"bytes": media.BROWSER_PROOF_BYTES,
                       "sha256": media.BROWSER_PROOF_SHA256}
         proof_path = Path(__file__).with_name("member_worker_relay_proof.py")
-        self.assertEqual(hashlib.sha256(proof_path.read_bytes()).hexdigest(),
-                         media.RELAY_SOURCE_PINS[proof_path.name])
         proof_pins = {node.targets[0].id: ast.literal_eval(node.value)
                       for node in ast.parse(proof_path.read_bytes()).body
                       if isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -801,14 +760,7 @@ class BootstrapTests(unittest.TestCase):
                     process.assert_not_called()
                 self.assertFalse(stage.exists())
 
-    def test_owner_service_oci_refuses_a_missing_or_empty_measured_workspace_label(self):
-        for labels in ({}, {control.WORKSPACE_PEAK_LABEL: ""}, {control.WORKSPACE_PEAK_LABEL: "0"}):
-            with self.subTest(labels=labels), self.assertRaisesRegex(
-                    ValueError, "measured native workspace peak"):
-                control.require_measured_workspace({"config": {"Labels": labels}})
-        self.assertEqual(control.require_measured_workspace({
-            "config": {"Labels": {control.WORKSPACE_PEAK_LABEL: "536870912"}},
-        }), 536870912)
+    def test_owner_service_oci_verifier_loads_without_operator_python_path(self):
         with tempfile.TemporaryDirectory() as directory:
             script = """
 import importlib.util
@@ -818,7 +770,7 @@ spec = importlib.util.spec_from_file_location("media", sys.argv[1])
 media = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(media)
 try:
-    media.require_owner_workspace_label(Path(sys.argv[2]), "sha256:" + "a" * 64)
+    media.verify_owner_service_oci(Path(sys.argv[2]), "sha256:" + "a" * 64)
 except FileNotFoundError:
     pass
 else:
@@ -1005,7 +957,7 @@ else:
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
-                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle,
+                                                 **({"sdk_idle": engine.sdk_idle,
                                                      "memory_admission": engine.memory_admission}
                                                     if seed else {}))
 
@@ -1178,12 +1130,7 @@ else:
                 prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
                                    copilot_control_proof=True)
                 owner_image = "sha256:" + "d" * 64
-                with self.assertRaisesRegex(ValueError, "exact admitted relay closure"):
-                    prepare.seed_user_data("pass", "service", "b" * 64, relay_sources, "c" * 40,
-                                           owner_image=owner_image)
-                adapter = "member_worker_owner_inference.py"
-                owner_sources = {**relay_sources, adapter: Path(__file__).with_name(adapter).read_text()}
-                prepare.write_seed(stage, "service", "b" * 64, owner_sources, "c" * 40,
+                prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
                                    owner_image=owner_image)
             self.assertEqual(network_configs[0], "version: 2\nethernets: {}\n")
             self.assertEqual(set(network_configs[1:]), {"version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"})
@@ -1196,12 +1143,10 @@ else:
             self.assertNotIn("SERVICE_PROOF_PINS = ", bodies[2])
             self.assertIn("SERVICE_PROOF_PINS = ", bodies[3])
             self.assertNotEqual(identities[3], identities[4])
-            self.assertNotIn(f"path: /usr/local/lib/{adapter}", bodies[3])
-            self.assertIn(f"path: /usr/local/lib/{adapter}", bodies[4])
             self.assertIn(f"docker.io/library/grogu-runtime@{owner_image}", bodies[4])
             self.assertIn("'ownerCopilot': True", bodies[4])
 
-    def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
+    def test_shared_policy_keeps_task_boundaries_without_workspace_memory_caps(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
             for name, trial, browser, tasks, shm in (
                 ("grogu-relay-ordinary", False, False, "64", "64"),
@@ -1211,14 +1156,15 @@ else:
             ):
                 group = resources.create_leaf(name, capacity_trial=trial, browser=browser)
                 self.assertEqual((group / "pids.max").read_text(), tasks)
-                self.assertEqual((group / "memory.max").read_text(), str(512 * 1024**2))
+                self.assertEqual((group / "memory.max").read_text(), "max")
+                self.assertEqual((group / "memory.high").read_text(), "max")
                 self.assertEqual((group / "memory.swap.max").read_text(), "0")
                 args = resources.container_args(name, name, "fixture-image", Path("/fixture"),
                                                 capacity_trial=trial, browser=browser)
                 for flag in ("--pids-limit=" + tasks, "--shm-size=" + shm + "m",
-                             "--network=none", "--read-only", "--cap-drop=ALL",
-                             "--memory=512m", "--memory-swap=512m"):
+                             "--network=none", "--read-only", "--cap-drop=ALL"):
                     self.assertIn(flag, args)
+                self.assertFalse(any(arg.startswith("--memory") for arg in args))
             with self.assertRaises(ValueError):
                 resources.create_leaf("grogu-relay-forbidden", capacity_trial=True)
             with self.assertRaises(ValueError):
@@ -1254,8 +1200,15 @@ else:
                 patch.object(Path, "read_text", new=read_device):
             group = Path(directory)
             for name, value in (("cpu.max", "100000 100000"),
-                                ("memory.max", "1073741824"), ("memory.swap.max", "0")):
+                                ("memory.max", "max"), ("memory.high", "max"), ("memory.swap.max", "0")):
                 (group / name).write_text(value)
+            (group / "io.max").write_text("253:0 rbps=10485760 wbps=10485760\n")
+            for name in ("memory.max", "memory.high"):
+                with self.subTest(capped=name):
+                    (group / name).write_text("1073741824")
+                    with self.assertRaisesRegex(RuntimeError, "aggregate resource contract"):
+                        resources.verify_aggregate()
+                    (group / name).write_text("max")
             for record in (
                 "253:0 rbps=10485760 wbps=10485760 riops=max wiops=max\n",
                 "253:0 wiops=max wbps=10485760 riops=max rbps=10485760\n",
@@ -1478,99 +1431,6 @@ else:
             self.assertEqual((stage / "apt-plan.txt").read_text(), "bounded synthetic plan\n")
             self.assertEqual((stage / "apt-plan.txt").stat().st_mode & 0o777, 0o600)
 
-    def test_unmeasured_runtime_export_refuses_a_stale_workspace_peak_label(self):
-        with tempfile.TemporaryDirectory() as directory:
-            layout = Path(directory)
-            blobs = layout / "blobs/sha256"
-            blobs.mkdir(parents=True)
-            (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
-
-            def blob(value):
-                payload = json.dumps(value).encode()
-                digest = hashlib.sha256(payload).hexdigest()
-                (blobs / digest).write_bytes(payload)
-                return {"digest": "sha256:" + digest, "size": len(payload)}
-
-            for peak in ("67108864", ""):
-                with self.subTest(peak=peak):
-                    config = blob({"architecture": "arm64", "os": "linux", "config": {
-                        "Labels": {"ai.grogu.native-workspace-peak-bytes": peak},
-                    }})
-                    manifest = blob({"config": config, "layers": []})
-                    (layout / "index.json").write_text(json.dumps({"manifests": [manifest]}))
-                    if peak:
-                        with self.assertRaisesRegex(ValueError, "unqualified native workspace peak"):
-                            control.runtime_payload(control.inspect_oci(layout)[1], "")
-                    else:
-                        self.assertEqual(control.runtime_payload(control.inspect_oci(layout)[1], ""),
-                                         {"architecture": "arm64", "os": "linux",
-                                          "config": {"Labels": {}}})
-
-    def test_qualification_uses_the_peak_from_the_exact_measured_oci(self):
-        with tempfile.TemporaryDirectory() as directory:
-            context = Path(directory)
-            image = "sha256:" + "1" * 64
-            inputs = "2" * 64
-            seal = "3" * 64
-            observed_peak = 512 * 1024**2 + 24 * 1024
-            memory = {"peakBytes": observed_peak, "memoryEvents": {"oom": 0, "oom_kill": 0}}
-            sample = {"phase": "turn-complete", "session": memory, "aggregate": memory}
-            config = {"rootfs": {"diff_ids": ["sha256:" + "4" * 64]},
-                      "config": {"Env": ["HOME=/work/home"], "Labels": {}}}
-            control_archive = context / "control.iso"
-            manifest = json.dumps({
-                "kind": "member-worker-service-v1", "operation": "service", "imageDigest": image,
-                "files": {"inputs.tar": {"sha256": inputs}},
-            }).encode()
-            with tarfile.open(control_archive, "w") as archive:
-                entry = tarfile.TarInfo("manifest.json")
-                entry.size = len(manifest)
-                archive.addfile(entry, io.BytesIO(manifest))
-            receipt = {"nativeMeasurement": {
-                "image": retained_proof.native_measurement_image(control_archive),
-                "baseline": {"shutdownExitCode": 143},
-                "measure": {"manifestSha256": seal, "shutdownExitCode": 143,
-                            "overload": {"completed": 2}, "resources": [sample] * 17},
-            }}
-
-            def write_plan():
-                measurement = context / "native-measurement.json"
-                measurement.write_text(json.dumps(receipt))
-                (context / "qualification.json").write_text(json.dumps({
-                    "sourceImageDigest": image, "sourceArchiveSHA256": inputs,
-                    "measurementSHA256": control.sha(measurement), "measuredSealSHA256": seal,
-                }))
-
-            write_plan()
-            with patch.object(control, "OPERATION", "runtime", create=True), \
-                 patch.object(control, "EVIDENCE", {}) as evidence, \
-                 patch.object(control, "inspect_service_oci", return_value=(image, config)) as inspect, \
-                 patch.object(control, "import_oci") as import_image, \
-                 patch.object(control, "execute"):
-                peak, payload = control.prepare_qualification(context, inputs)
-                self.assertEqual(evidence["nativeWorkspaceQualification"]["peakBytes"], observed_peak)
-                recipe = (context / "Dockerfile").read_text()
-                self.assertIn(f"@{image} AS runtime", recipe)
-                self.assertIn(f'LABEL ai.grogu.native-workspace-peak-bytes="{observed_peak}"', recipe)
-                self.assertEqual(control.runtime_payload({
-                    **config, "history": [{"empty_layer": True}],
-                    "config": {**config["config"], "Labels": {control.WORKSPACE_PEAK_LABEL: peak}},
-                }, peak), payload)
-                inspect.assert_called_once_with(control.MEDIA / "inputs.tar", image)
-                import_image.assert_called_once()
-
-                memory["peakBytes"] = 1024**3 + 1
-                write_plan()
-                with self.assertRaisesRegex(ValueError, "outside the reservation bounds"):
-                    control.prepare_qualification(context, inputs)
-                import_image.assert_called_once()
-
-                receipt["nativeMeasurement"]["image"]["digest"] = "sha256:" + "5" * 64
-                write_plan()
-                with self.assertRaisesRegex(ValueError, "exact completed measurement pair"):
-                    control.prepare_qualification(context, inputs)
-                import_image.assert_called_once()
-
     def test_oci_import_refuses_changed_blob_and_outside_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
             layout = Path(directory) / "layout"
@@ -1600,6 +1460,7 @@ else:
             archive_layout()
             self.assertEqual(control.inspect_service_oci(archive_path, "sha256:" + manifest_sha)[0],
                              "sha256:" + manifest_sha)
+            media.verify_owner_service_oci(archive_path, "sha256:" + manifest_sha)
             with self.assertRaisesRegex(ValueError, "The base digest changed"):
                 control.inspect_oci(layout, "sha256:" + config_sha)
             (blobs / config_sha).write_bytes(config + b"changed")

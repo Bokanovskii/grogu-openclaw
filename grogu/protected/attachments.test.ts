@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  attachmentPath,
   attachmentRequestMaxBytes,
   createAttachmentBindings,
   prepareProtectedAttachments,
@@ -26,7 +27,7 @@ const prepare = (
   modelInputs: readonly string[] = ["text", "image"],
 ) =>
   prepareProtectedAttachments(
-    "chat",
+    "00000000-0000-4000-8000-000000000001",
     inputs,
     policy,
     protectedModelAttachments(provider, modelInputs),
@@ -92,7 +93,7 @@ void test("the model decides how many images it receives", async () => {
   assert.equal((await prepare([text("note.txt", 4)], "sparky", ["text"])).length, 1);
 });
 
-void test("unsupported document types and malformed text are refused", async () => {
+void test("arbitrary file types preserve their bytes and are never passed to the text reader", async () => {
   const bytes = Buffer.from("x").toString("base64");
   for (const input of [
     { name: "paper.pdf", mimeType: "application/pdf", data: bytes },
@@ -106,7 +107,23 @@ void test("unsupported document types and malformed text are refused", async () 
       data: Buffer.from([0xc3, 0x28]).toString("base64"),
     },
   ]) {
-    await assert.rejects(prepare([input]), refused(422, "attachment_invalid"), input.name);
+    const [file] = await prepare([input]);
+    assert.ok(file, input.name);
+    assert.deepEqual(file.bytes, Buffer.from(input.data, "base64"));
+    assert.equal(file.metadata.mimeType, "application/octet-stream");
+    assert.match(attachmentPath(file.metadata), /\.bin$/u);
+    await assert.rejects(
+      createAttachmentBindings(
+        {
+          async read() {
+            assert.fail("A binary file must not be opened by a text reader.");
+          },
+        },
+        [file.metadata],
+        async () => {},
+      ).read({ id: file.metadata.id }),
+      refused(422, "attachment_invalid"),
+    );
   }
   const supported = [
     { name: "a.md", mimeType: "text/markdown", data: bytes },

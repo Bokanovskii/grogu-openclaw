@@ -33,7 +33,7 @@ def compose(stage, manifest, image=None):
     media.private(stage.parent, directory=True)
     stage.mkdir(mode=0o700)
     revision, pins = media.OWNER_SERVICE_RELAY_SOURCE
-    sources = media.fetch_relay_sources(prepare, revision, pins, owner_copilot=True)
+    sources = media.fetch_relay_sources(prepare, revision, pins)
     name = "member_worker_relay.py"
     measurement = Path(__file__).resolve().with_name("member_worker_native_measurement.py")
     info = measurement.lstat()

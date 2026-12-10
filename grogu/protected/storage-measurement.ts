@@ -10,6 +10,7 @@ import {
 } from "./capacity.js";
 import { readProtectedFeedbackStorageUsage } from "./feedback-store.js";
 import { runProtectedArtifacts } from "./member-artifacts.js";
+import { openProtectedMemberFilesRoot } from "./member-files.js";
 import { readProtectedResearchStorageUsage } from "./research-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
@@ -23,6 +24,7 @@ export function protectedStorageMeasurement(
 ) {
   return {
     ...options,
+    openMemberFilesRoot: () => openProtectedMemberFilesRoot(options.stateDir),
     automationUsage: (profileId: string | null, assertCurrent: () => void) =>
       readProtectedAutomationStorageUsage(options.stateDir, profileId, assertCurrent),
     storedDataUsage: async (_profileId: string | null, assertCurrent: () => void) => [

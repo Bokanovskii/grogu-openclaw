@@ -31,12 +31,6 @@ FRAME_SECONDS = 5
 COPILOT_EVENT_LIMIT = 32
 COPILOT_TEXT_BYTES = 512
 IDLE_SECONDS = 600
-OWNER_RESEARCH_TOOL = "research_topics"
-OWNER_MEMBER_CONTEXT_TOOL = "member_context"
-OWNER_DOCUMENT_TOOL = "attachment_read"
-OWNER_WEB_FETCH_TOOL = "web_fetch"
-OWNER_PUBLIC_WEB_TOOLS = (OWNER_WEB_FETCH_TOOL, "browser_open", "browser_snapshot",
-                          "browser_follow_link", "browser_back")
 HANDLE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
@@ -44,7 +38,6 @@ FIELDS = {
     "readiness": set(),
     "readiness.networkless": set(),
     "readiness.orchestration": set(),
-    "readiness.owner": set(),
     "readiness.native": set(),
     "readiness.nativeJournal": set(),
     "workspace.open": {"workspaceId", "memberKey"},
@@ -57,16 +50,6 @@ FIELDS = {
     "workspace.executeLocal": {"workspaceId", "jobId", "language", "path"},
     "orchestration.start": {"workspaceId", "jobId"},
     "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
-    "readiness.ownerScripts": set(),
-    "readiness.ownerSkills": set(),
-    "readiness.ownerScheduled": set(),
-    "readiness.ownerResearch": set(),
-    "readiness.ownerMemberContext": set(),
-    "readiness.ownerDocuments": set(),
-    "readiness.ownerWeb": set(),
-    "readiness.ownerFetch": set(),
-    "owner.start": {"workspaceId", "jobId", "prompt", "model"},
-    "owner.inference": {"workspaceId", "jobId", "action"},
     "native.start": {"workspaceId", "jobId"},
     "native.claim": {"workspaceId", "jobId"},
     "native.exchange": {"workspaceId", "jobId", "frame"},
@@ -157,7 +140,7 @@ def validate_request(value):
     op = value.get("op")
     if not isinstance(op, str) or op not in FIELDS:
         raise Refused("unknown_operation")
-    optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
+    optional = set()
     if op == "readiness.nativeJournal" and value.get("journalRouting") is True:
         optional.add("journalRouting")
     if op == "native.start" and value.get("traceSdk") is True:
@@ -185,44 +168,15 @@ def validate_request(value):
             raise Refused("invalid-request")
         handle(journal["leaseId"])
         optional.add("journal")
-    if op == "owner.start" and "scriptTools" in value:
-        optional.add("scriptTools")
-        tools = value["scriptTools"]
-        if (not isinstance(tools, list) or len(tools) != 2
-                or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
-                           and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
-                           for tool in tools)
-                or [tool["name"] for tool in tools] != ["temporary_file_write", "script_execute"]):
-            raise Refused("invalid-request")
-    if op == "owner.start" and "automationTools" in value:
-        optional.add("automationTools")
-        tools = value["automationTools"]
-        if (not isinstance(tools, list) or not 1 <= len(tools) <= 18
-                or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
-                           and tool["name"] in ("notification_decision", "next_check",
-                                                "automation_complete", "automation_state", "sessions_send",
-                                                OWNER_RESEARCH_TOOL, OWNER_MEMBER_CONTEXT_TOOL,
-                                                OWNER_DOCUMENT_TOOL, *OWNER_PUBLIC_WEB_TOOLS,
-                                                "gmail_search_threads", "gmail_read_thread", "recent_messages",
-                                                "count_messages", "search_messages")
-                           and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
-                           for tool in tools)
-                or len({tool["name"] for tool in tools}) != len(tools)):
-            raise Refused("invalid-request")
     if op == "workspace.open" and "priority" in value:
-        if value["priority"] != "warm" or "parentWorkspaceId" in value:
+        if value["priority"] != "warm":
             raise Refused("invalid-request")
         optional.add("priority")
-    if op == "workspace.open" and "parentWorkspaceId" in value:
-        optional.add("parentWorkspaceId")
-        if value["parentWorkspaceId"] == value.get("workspaceId"):
-            raise Refused("invalid-request")
     if set(value) != {"version", "requestId", "op"} | FIELDS[op] | optional:
         raise Refused("invalid_fields")
     if value["version"] != VERSION:
         raise Refused("invalid_version")
-    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId", "leaseId",
-                 "parentWorkspaceId"):
+    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId", "leaseId"):
         if name in value:
             handle(value[name])
     if "path" in value:
@@ -253,27 +207,6 @@ def validate_request(value):
         raise Refused("invalid_language")
     if op == "orchestration.exchange":
         integer(value["afterSequence"], 0, COPILOT_EVENT_LIMIT)
-    if op == "owner.start":
-        if (not isinstance(value["prompt"], str) or not value["prompt"].strip()
-                or not isinstance(value["model"], str)
-                or not re.fullmatch(r"[a-zA-Z0-9._/-]{1,128}", value["model"])):
-            raise Refused("invalid-request")
-        owner_input(value)
-    if op == "owner.inference":
-        action = value["action"]
-        if not isinstance(action, dict):
-            raise Refused("invalid-request")
-        phase = action.get("phase")
-        if phase in ("poll", "finish", "continue") and set(action) == {"phase"}:
-            pass
-        elif phase == "status" and set(action) == {"phase", "status"}:
-            if type(action["status"]) is not int or action["status"] != 200:
-                raise Refused("invalid-request")
-        elif phase == "data" and set(action) == {"phase", "data"}:
-            if not decode_chunk(action["data"]):
-                raise Refused("invalid-request")
-        else:
-            raise Refused("invalid-request")
     if op == "native.exchange":
         frame = value["frame"]
         if frame is not None:
@@ -492,18 +425,6 @@ def validate_request(value):
     return value
 
 
-def owner_input(request):
-    try:
-        keys = ("model", "prompt", "webSearch", "skillsRead", "scriptTools", "automationTools")
-        body = json.dumps({key: request[key] for key in keys if key in request},
-                          ensure_ascii=False, separators=(",", ":")).encode()
-    except UnicodeEncodeError:
-        raise Refused("invalid-request") from None
-    if len(body) > 32 * 1024:
-        raise Refused("invalid-request")
-    return body
-
-
 def validate_boot_request(value):
     if not isinstance(value, dict):
         raise Refused("invalid_request")
@@ -514,7 +435,7 @@ def validate_boot_request(value):
     if op == "ready" and value.get("control") is False and value.get("sampleMemory") is True:
         fields = fields | {"sampleMemory"}
         if "memoryBudgetBytes" in value:
-            integer(value["memoryBudgetBytes"], 1, 10 * 1024**3)
+            integer(value["memoryBudgetBytes"], 1, 2**53 - 1)
             fields = fields | {"memoryBudgetBytes"}
     if set(value) != fields:
         raise Refused("invalid_fields")
@@ -570,7 +491,7 @@ def validate_boot_response(request, value):
             raise Refused("invalid_fields")
         if "budgetReady" in memory_fields and type(memory["budgetReady"]) is not bool:
             raise Refused("invalid_fields")
-        integer(memory["totalBytes"], 1, 10 * 1024**3)
+        integer(memory["totalBytes"], 1, 2**53 - 1)
         integer(memory["availableBytes"], 0, memory["totalBytes"])
         fields = fields | {"memory"}
     if (not isinstance(value, dict)

@@ -167,18 +167,28 @@ profile with an approved connection for a live Sparky proof.
 The server applies the same account and grant checks as Send. The worker can
 keep one speculative workspace and SDK session per recently active member,
 as memory and disk permit. Compatible Copilot models share a spare for the
-same account and grant; Sparky spares remain bound to the model.
+same account and grant. For a member using their own server GitHub account,
+the spare also prepares the configured Sparky relay before reporting ready.
+Changing providers on that account uses the existing worker, without granting
+Sparky access to the Copilot turn's authority or sharing another account's tools.
+This requires matching host and worker media; older workers cannot prepare both
+providers in one session.
 It does not create a chat, send a provider turn, or start Playwright. Ordinary
-spares do not load a transcript. The spare checks the model catalog and prepares
-the SDK's GitHub MCP `web_search` catalog. Send binds the tools
-authorized for the current turn.
+spares do not load a transcript. Before reporting ready, a warm worker checks the
+model catalog, authenticates the SDK's GitHub MCP connection, and prepares the
+eager `web_search` catalog. Send binds the tools authorized for the current turn.
 
 After member admission, `/me` or opening an eligible chat can fully prepare
 an empty SDK session for the member's own Copilot account, even without a
-saved chat model. A saved Sparky default can also prime an empty Sparky
-session. Opening a saved journal starts a separate worker for that exact
+saved chat model. A saved Sparky default uses the same account-bound warm path.
+Opening a saved journal starts a separate worker for that exact
 history; it does not take the empty session. These reads neither use a
-delegated account nor wait for preparation. Both Send routes can claim a
+delegated account nor wait for preparation. Member warm-up also prepares the
+shared chat database's reader and writer without creating a chat or transcript.
+A successful interactive turn can start warming its newly committed journal
+after the turn settles, without waiting for the chat to reopen or displacing
+another chat's prepared history.
+Both Send routes can claim a
 compatible worker without a prior `/chat-warm`
 request.
 
@@ -187,8 +197,8 @@ current turn to finish. If the member uses the app before the spare expires,
 the broker refills it after the expired workspace closes. Idle spares do not
 renew indefinitely.
 
-At listener startup, the host can start an empty Copilot spare for an approved
-member's own server account before that member opens a chat. The member's
+At listener startup or after a member connects their own server account, the host
+can start an empty Copilot spare before that member opens a chat. The member's
 current account and credential must match at Send. Main journal restores,
 delegated accounts, and traced turns do not claim this startup spare.
 
@@ -208,7 +218,8 @@ The report does not infer raw first-byte time or hidden retries from first outpu
 Only interactive Send may claim a warm worker. A compatible new chat,
 including Main or a side chat with no committed journal, takes the empty slot.
 A returning chat takes its exact-history slot. The first real turn sets the
-selected model and binds the tools authorized for that turn.
+selected provider, model, and supported reasoning and context settings in the
+existing session, and binds the tools authorized for that turn.
 Send uses the restored lease only for the same journal generation and worker.
 If the journal changed, Send opens the current generation instead.
 An acknowledged hint is not proof that the spare is ready. When Send finds a
@@ -217,6 +228,10 @@ workspace. Send can cancel its wait without canceling the preparation. If
 preparation fails, Send can still open a session through the normal cold path.
 Other warm hints cannot replace a spare while Send waits for it.
 Focus and typing hints reuse compatible preparation in the corresponding slot.
+Opening a saved chat requests its exact-history worker. If it replaces an old
+warm worker, the guest can acknowledge cleanup on the first close request as
+soon as it releases that workspace. The broker still waits for that receipt
+before it opens the replacement.
 The broker refills the empty slot as soon as the guest confirms custody or
 settles a refused claim. It does not reopen an exact journal that Send consumed.
 Unused warm workers follow the worker's ten-minute native idle lifecycle.
@@ -1321,20 +1336,13 @@ request. The host does not include those reads in the starting prompt.
 History excludes private chats, side chats, authoring chats, and other
 automations' run chats.
 
-With `ownerCopilotScheduled` enabled and matching worker media installed,
-the owner's managed Research can use the same SDK runner with a compatible
-Copilot model. The scheduler picks the lane and grants access only to that
-lane's topics. The member lane also gets the bounded, read-only context tool
-described above and needs worker media that supports host web fetch. The SDK receives pacing and
-notification tools and can make at most eight tool calls. A finding can be
-staged for Main or an exact linked chat using the topic's current delivery context. The host
-still checks, commits, and delivers it. This does not add connector access.
+Managed Research runs as a member automation. It uses the shared SDK runner
+with its current topic, pacing, and notification tools. A finding can be
+staged for Main or an exact linked chat using the topic's current delivery
+context. The host checks, commits, and delivers the result.
 
-Eligible owner Copilot turns can use `web_fetch` where their agent already allows
-it, but only on worker media that supports the host tool overriding the SDK's
-built-in fetch. The host reads public pages with no saved credentials, private
-network access, fetch provider fallback, or file writes. Earlier worker media
-can still offer the fresh browser without fetch.
+Chats, Main, side chats, and automation runs use the native SDK session builder
+and its built-in `web_fetch`. The host does not register a replacement tool.
 If the runtime enables fresh browsing and admits the turn, the host also offers
 `browser_open`, `browser_snapshot`, `browser_follow_link`, and `browser_back`.
 These tools use the existing read-only browser. The browser does not share logins
@@ -1363,10 +1371,8 @@ On Grogubot, read the daily totals with
 If the output says `truncated: true`, the totals cover only the last 4 MiB of
 the current log and can omit earlier batches.
 
-The owner SDK broker can carry the host's bounded Messages and Gmail read tools
-on matching worker media. No live route binds these tools to the SDK yet. The
-adapter accepts only reads granted by the host and does not change public web
-tool availability. Calendar stays on its existing route.
+The native runner binds personal connectors only when the current member and
+turn have access. Connector availability does not change the public web tools.
 
 When member scripts and the hidden Access test account are enabled, the owner
 can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.
@@ -1642,11 +1648,15 @@ unadmitted batch with the same ID, not a new ID. A saved user message is input
 custody, not proof that its assistant finished; use the saved reply status.
 
 Saved user messages carry `requestId` and ordered
-`attachments: [{id, name, mimeType, size, kind}]`. Files and metadata are encrypted
-under the existing member owners and charged to their existing storage budget.
+`attachments: [{id, name, mimeType, size, kind}]`. New attachment bytes are plain
+files under the protected state directory's dedicated `member-files` root,
+separate from encrypted journals and attachment metadata. The upload size
+limit is unchanged. Unsupported text formats and arbitrary binary bytes are
+stored unchanged and downloaded as `application/octet-stream`.
 Images reach the provider as actual image parts. Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
-references from this chat, including its inherited side-chat context.
+references from this chat, including its inherited side-chat context. It
+does not open binary attachments.
 With no admitted documents it reports that there are no attachments.
 
 Read saved bytes through `/files/:id`; these are downloads, never executable
@@ -1655,8 +1665,14 @@ route. Sharing revocation, member removal, chat deletion and artifact indexing
 retain their existing owners. Rejected/canceled input files with no saved user
 message are removed at settlement; no server drafts or backups are retained.
 After restart, saved request IDs reconcile from the committed SDK journal.
-Deleting a chat also deletes its input custody and files; do not retry a request
-against a deleted chat.
+Deleting a chat with keep-files moves input bytes to detached library files;
+delete-files removes them. Neither choice leaves inputs in the deleted chat's
+workspace. Do not retry a request against a deleted chat. There is no import
+or fallback to the old ciphertext attachment path.
+This is a forward-only storage cutover. Do not certify `rollbackCompatibleWith`
+for a predecessor that does not understand the plaintext attachment store and
+its retained artifact locations; the release guard then refuses the predecessor
+switch. The operator must settle old data separately before activation.
 
 Historical widgets can carry `replaces`, the id of the newest earlier widget
 with the same title in that chat. A side chat's chain starts after the forked
@@ -4037,6 +4053,17 @@ in order, including turns with no final answer. Each entry carries the
 provider's allowlisted `finishReason`, `promptTokens`, and `completionTokens`
 when reported. It omits unavailable fields rather than substituting turn
 totals. `truncated` indicates that older requests were dropped.
+The exact `turn-timings REQUEST_ID` output can include `sdkTurnOrder`: the
+ordered, elapsed event types for each
+native attempt, with turn-local tool ordinals and a final or no-final
+decision. Across attempts the host retains at most 128 events and marks
+truncation. The receipt keeps no event IDs, message text, tool names, arguments,
+results, or URLs. It uses the existing private timing-log retention and is
+only returned for an exact request. A worker that disconnects before its
+terminal frame cannot supply this evidence. The host accepts older worker
+frames without it. Deploy the accepting host before enabling an emitting
+worker, or qualify and deploy the pair together.
+
 The exact `turn-timings REQUEST_ID` output can also include `replyRepeatEvidence`.
 It reports adjacent repeated words in the first 64 Ki UTF-16 code units at the
 Sparky response, unjoined SDK messages, and saved reply boundaries. It reports
@@ -5965,9 +5992,11 @@ packaged skills, example prompts, and presentation hints can differ.
 - Saved chats with a retired `general`, `research`, or `travel` selection now
   use Grogu and keep their existing chat history.
 
-Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
-`sessions_search`, `sessions_history`, and `sessions_send`. They reach only the
-signed-in member's own chats, the public web, and widgets in the current chat.
+Shared tools include `web_search`, `web_fetch`, `file`, `sessions_list`,
+`sessions_search`, `sessions_history`, `sessions_send`, and `skills_read`.
+The current turn's grants determine which tools are available. `show_widget`
+is not part of the native catalog. The temporary file and script tools are
+still available when the turn has an admitted script session.
 Capability replies use the connections admitted for the current turn and the
 plugin skills that loaded successfully. Connection and skill metadata supply
 their names and whether they can read or take permitted actions. An offered
@@ -6322,6 +6351,35 @@ rules to fill gaps in this matrix.
 
 ### Candidate proof lane
 
+For Personal Connections status, the candidate proof calls
+`owner-connections-status` on the installed service's private
+`runtime-control.sock`. The installed runtime selects and revalidates its
+configured owner and returns the normal status response, including Gmail.
+The operation accepts no profile or credentials and does not enable
+connectors on the candidate. Gmail status uses the installed reader's normal
+refresh behavior; grants and credentials stay with that reader. The proof
+retains only connector kinds and states. Install the status operation on the
+serving backend before using it in a disposable proof. A missing or refused
+operation fails the check; the proof never substitutes local or saved status.
+
+Before a browser proof, sign in with the candidate client and call
+`prepareBrowserProfile()`. It saves a synthetic display name on the disposable
+loopback account if setup is required. Without a name, the app shows account
+setup instead of the chat list.
+
+For the seeded managed Research proof, use the candidate client's
+`observeScheduledResearch(automationId, deadlineMs)`. Pass the already-admitted
+Research ID and the absolute deadline after
+reserving cleanup time. It binds the scheduled run to the automation's armed
+`nextCheckAt` and requires ten minutes after that wake for the run to finish.
+It never uses Run now. A timeout preserves the last observed lifecycle status
+so an unadmitted check is not mistaken for a running or failed run.
+For a failed or skipped run, copy the observer's `failure` field into the
+durable proof receipt before pausing the automation or removing the disposable
+state. It records the run error code and timestamps, plus available provider
+reason, HTTP status, and up to four attempt outcomes. Do not export the raw run
+or diagnostic summaries, model IDs, or message text.
+
 Before cutover, Release can prove the exact candidate host and guest against the
 owner's real accounts without touching production storage. Run it on Grogubot as
 the protected service user, from the reviewed candidate host checkout (with its
@@ -6330,8 +6388,24 @@ client build), using the same pinned worker inputs that the retained proof uses:
 ```sh
 node grogu/deploy/candidate-proof-lane.mjs --host /reviewed/host \
   --inputs /reviewed/inputs --pin INPUTS_SHA256 [--port 19889] [--samples 6] \
+  --evidence /private/new-candidate-receipt.jsonl \
   [--gmail-query 'in:inbox newer_than:30d']
 ```
+
+Keep the new evidence file outside disposable state, in an operator-private
+directory. The proof appends and flushes exact-run Health evidence before
+deleting a fixture. It records unavailable evidence explicitly instead of
+claiming the run was unobserved. It omits request content, raw errors, and
+model IDs. If evidence export fails, reconcile the reported disposable state
+before running another proof.
+
+In Release's Research, WebKit, timing, and parity drivers, use the same
+`openCandidateProofEvidence` writer in `grogu/deploy/candidate-proof-evidence.mjs`.
+Collect existing bounded receipts under the candidate's own owner grant. Flush
+them before fixture cleanup, then stream those JSONL files into the private
+operator receipt before the managed media lease ends. Keep a settled fixture
+when its expected evidence is missing; a rejected request that never started
+should instead record its refusal and the absence of a run.
 
 The script:
 

@@ -25,6 +25,7 @@ import {
   type NativeHistoryImportMessage,
   type NativeSessionEvent,
   type NativeSessionFrame,
+  type NativeSdkTurnOrder,
   type NativeSettledTurnSelection,
   type SeatsResponsePhase,
 } from "./member-worker-contract.js";
@@ -115,6 +116,7 @@ type TurnInput = {
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
+  onSdkTurnOrder?(order: NativeSdkTurnOrder): void;
   onSparkyRequestTools?(names: string[] | null): void;
   onSparkyReply?: Parameters<typeof exchangeNativeSparkyResponse>[7];
   onSparkyRequestOutcome?: Parameters<typeof exchangeNativeSparkyResponse>[8];
@@ -188,7 +190,10 @@ export class NativeGithubToolsUnavailable extends Error {
 }
 
 export class NativeSparePreparationFailure extends MemberWorkerFailure {
-  constructor(readonly phase: Extract<NativeSessionEvent, { type: "prepareFailed" }>["phase"]) {
+  constructor(
+    readonly phase: Extract<NativeSessionEvent, { type: "prepareFailed" }>["phase"],
+    readonly openElapsedMs: number,
+  ) {
     super("execution-failed", "native.exchange");
   }
 }
@@ -241,7 +246,7 @@ export async function openMemberWorkerNativeSession(options: {
   const { traceSdk, sdkCache, ...opening } = options.opening;
   const journal = options.journal;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
-  let resolveCredential = options.sparky?.resolveCredential;
+  let resolveCredential = warm ? undefined : options.sparky?.resolveCredential;
   const jobId = journal?.jobId ?? randomUUID();
   const lifetime = new AbortController();
   const startupDeadline = AbortSignal.timeout(30_000);
@@ -556,7 +561,8 @@ export async function openMemberWorkerNativeSession(options: {
       throw error;
     }
     options.markSetup?.("nativeWorkerReady");
-    options.markSetup?.("nativeSdkOpenExchangeStarted");
+    const openStartedAt = performance.now();
+    options.markSetup?.("nativeSdkOpenExchangeStarted", openStartedAt);
     let event = (
       await exchange(
         { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
@@ -616,7 +622,10 @@ export async function openMemberWorkerNativeSession(options: {
       throw new NativeSdkCacheMiss();
     }
     if (event.type === "prepareFailed" && warm && opening.prepareSdk) {
-      throw new NativeSparePreparationFailure(event.phase);
+      throw new NativeSparePreparationFailure(
+        event.phase,
+        Math.round(performance.now() - openStartedAt),
+      );
     }
     if (
       event.type !== "ready" ||
@@ -851,9 +860,7 @@ export async function openMemberWorkerNativeSession(options: {
         claimed = parseMemberWorkerResponse(request, { claimed: Type.Boolean() }, response).claimed;
         if (claimed) {
           exchangeAuthority = current;
-          resolveCredential = pendingWarm
-            ? (resolveSparkyCredential ?? resolveCredential)
-            : resolveSparkyCredential;
+          resolveCredential = resolveSparkyCredential;
         } else if (pendingWarm) {
           void close().catch(onCleanupError);
         } else {
@@ -1140,6 +1147,14 @@ export async function openMemberWorkerNativeSession(options: {
               event.sdkToolExposure
             ) {
               input.onToolExposure?.(event.sdkToolExposure);
+            }
+            if (
+              (event.type === "complete" || event.type === "requestFailed") &&
+              event.sdkTurnOrder
+            ) {
+              for (const order of event.sdkTurnOrder) {
+                input.onSdkTurnOrder?.(order);
+              }
             }
           }
           switch (event?.type) {

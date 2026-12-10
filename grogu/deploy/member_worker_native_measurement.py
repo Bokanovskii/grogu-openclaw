@@ -14,11 +14,19 @@ def _numbers(path, names):
 
 
 def _counters(group):
+    pressure = {}
+    for line in (group / "memory.pressure").read_text().splitlines():
+        name, *fields = line.split()
+        pressure[name] = int(dict(field.split("=", 1) for field in fields)["total"])
+    pressure = {name: pressure[name] for name in ("some", "full")}
+    if any(value < 0 for value in pressure.values()):
+        raise ValueError("Negative pressure counter.")
     return {
         "currentBytes": int((group / "memory.current").read_text()),
         "peakBytes": int((group / "memory.peak").read_text()),
-        "memoryBytes": _numbers(group / "memory.stat", ("anon", "file", "kernel")),
+        "memoryBytes": _numbers(group / "memory.stat", ("anon", "file", "kernel", "active_file")),
         "memoryEvents": _numbers(group / "memory.events", ("high", "max", "oom", "oom_kill")),
+        "memoryPressureUs": pressure,
         "cpu": _numbers(group / "cpu.stat", ("usage_usec", "nr_throttled", "throttled_usec")),
     }
 

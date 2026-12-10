@@ -753,6 +753,24 @@ def prepare_qualification(context, inputs_sha):
     # Match MemoryAdmission's reservation range. The kernel can briefly exceed the leaf limit.
     require(type(peak) is int and 64 * 1024**2 <= peak <= 1024**3,
             "Native workspace qualification peak is outside the reservation bounds.")
+    summary = {}
+    for group in ("session", "aggregate"):
+        samples = [row[group] for row in resources]
+        summary[group] = {
+            "sampledAnonPeakBytes": max(sample["memoryBytes"]["anon"] for sample in samples),
+            "sampledWorkingSetPeakBytes": max(
+                sum(sample["memoryBytes"][key] for key in ("anon", "kernel", "active_file"))
+                for sample in samples
+            ),
+            "memoryEventsMax": {
+                key: max(sample["memoryEvents"][key] for sample in samples)
+                for key in ("high", "max", "oom", "oom_kill")
+            },
+            "memoryPressureMaxUs": {
+                key: max(sample["memoryPressureUs"][key] for sample in samples)
+                for key in ("some", "full")
+            },
+        }
     image = plan["sourceImageDigest"]
     _, config = inspect_service_oci(MEDIA / "inputs.tar", image)
     payload = runtime_payload(config, "")
@@ -761,7 +779,7 @@ def prepare_qualification(context, inputs_sha):
     execute(ctr("images", "tag", ref, QUALIFICATION_IMAGE_NAME + ":latest"))
     (context / "Dockerfile").write_text(
         f'FROM {ref} AS runtime\nLABEL {WORKSPACE_PEAK_LABEL}="{peak}"\n')
-    EVIDENCE["nativeWorkspaceQualification"] = {**plan, "peakBytes": peak}
+    EVIDENCE["nativeWorkspaceQualification"] = {**plan, "peakBytes": peak, "memory": summary}
     return str(peak), payload
 
 

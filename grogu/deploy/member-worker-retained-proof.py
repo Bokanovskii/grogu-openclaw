@@ -529,8 +529,9 @@ def read_native_measurements(console, *, instrumented=True):
     phases = {"workspace-open": 17, "sdk-ready": 17, "turn-complete": 17,
               "host-tool-request": 5, "browser-complete": 5}
     group = {"currentBytes": None, "peakBytes": None,
-             "memoryBytes": dict.fromkeys(("anon", "file", "kernel")),
+             "memoryBytes": dict.fromkeys(("anon", "file", "kernel", "active_file")),
              "memoryEvents": dict.fromkeys(("high", "max", "oom", "oom_kill")),
+             "memoryPressureUs": dict.fromkeys(("some", "full")),
              "cpu": dict.fromkeys(("usage_usec", "nr_throttled", "throttled_usec"))}
     schema = {"guestMonotonicNs": None, "guestAvailableBytes": None,
               "session": group, "aggregate": group}

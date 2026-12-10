@@ -38,6 +38,7 @@ resources = load("member_worker_resources")
 sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
 retained_proof = load("member-worker-retained-proof")
+native_measurement = load("member_worker_native_measurement")
 
 
 class BootstrapTests(unittest.TestCase):
@@ -265,6 +266,28 @@ class BootstrapTests(unittest.TestCase):
                 retained_proof.read_native_measurements(console)
             with self.assertRaisesRegex(RuntimeError, "baseline emitted instrumented"):
                 retained_proof.read_native_measurements(console, instrumented=False)
+
+    def test_native_measurement_preserves_working_set_inputs_and_pressure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory)
+            counters = {
+                "memory.current": "512\n",
+                "memory.peak": "512\n",
+                "memory.stat": "anon 70\nfile 410\nkernel 20\nactive_file 10\ninactive_file 400\n",
+                "memory.events": "low 0\nhigh 1\nmax 2\noom 0\noom_kill 0\n",
+                "memory.pressure": ("some avg10=0.01 avg60=0.00 avg300=0.00 total=50\n"
+                                    "full avg10=0.00 avg60=0.00 avg300=0.00 total=20\n"),
+                "cpu.stat": "usage_usec 12\nnr_throttled 0\nthrottled_usec 0\n",
+            }
+            for name, content in counters.items():
+                (group / name).write_text(content)
+            sample = native_measurement._counters(group)
+            self.assertEqual(sample["memoryBytes"],
+                             {"anon": 70, "file": 410, "kernel": 20, "active_file": 10})
+            self.assertEqual(sample["memoryPressureUs"], {"some": 50, "full": 20})
+            (group / "memory.pressure").write_text(counters["memory.pressure"].splitlines()[0])
+            with self.assertRaises(KeyError):
+                native_measurement._counters(group)
 
     def test_retained_proof_requires_both_settled_shutdown_and_success(self):
         started = b"Disposable native control listener started.\n"
@@ -1444,7 +1467,12 @@ else:
             inputs = "2" * 64
             seal = "3" * 64
             observed_peak = 512 * 1024**2 + 24 * 1024
-            memory = {"peakBytes": observed_peak, "memoryEvents": {"oom": 0, "oom_kill": 0}}
+            memory = {
+                "peakBytes": observed_peak,
+                "memoryBytes": {"anon": 70, "kernel": 20, "active_file": 10, "file": 400},
+                "memoryEvents": {"high": 0, "max": 2, "oom": 0, "oom_kill": 0},
+                "memoryPressureUs": {"some": 50, "full": 20},
+            }
             sample = {"phase": "turn-complete", "session": memory, "aggregate": memory}
             config = {"rootfs": {"diff_ids": ["sha256:" + "4" * 64]},
                       "config": {"Env": ["HOME=/work/home"], "Labels": {}}}
@@ -1480,6 +1508,12 @@ else:
                  patch.object(control, "execute"):
                 peak, payload = control.prepare_qualification(context, inputs)
                 self.assertEqual(evidence["nativeWorkspaceQualification"]["peakBytes"], observed_peak)
+                self.assertEqual(evidence["nativeWorkspaceQualification"]["memory"]["session"], {
+                    "sampledAnonPeakBytes": 70,
+                    "sampledWorkingSetPeakBytes": 100,
+                    "memoryEventsMax": {"high": 0, "max": 2, "oom": 0, "oom_kill": 0},
+                    "memoryPressureMaxUs": {"some": 50, "full": 20},
+                })
                 recipe = (context / "Dockerfile").read_text()
                 self.assertIn(f"@{image} AS runtime", recipe)
                 self.assertIn(f'LABEL ai.grogu.native-workspace-peak-bytes="{observed_peak}"', recipe)

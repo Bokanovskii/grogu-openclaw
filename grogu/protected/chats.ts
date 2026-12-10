@@ -391,10 +391,10 @@ function chargesChatBudget(entry: SessionEntry) {
 
 function sameSdkJournalImages(
   saved: ProtectedMessage["attachments"],
-  expected: ProtectedMessage["attachments"],
+  expected: readonly { mimeType: string; size: number }[] | undefined,
 ): boolean {
   const savedImages = saved?.filter(({ kind }) => kind === "image") ?? [];
-  const expectedImages = expected?.filter(({ kind }) => kind === "image") ?? [];
+  const expectedImages = expected ?? [];
   return (
     savedImages.length === expectedImages.length &&
     expectedImages.every(
@@ -1549,6 +1549,7 @@ export function createProtectedChats(options: {
               requestId: string;
               userText: string;
               attachments?: ProtectedMessage["attachments"];
+              modelImages?: readonly { mimeType: string; size: number }[];
               ownerTestSessionHash?: string;
               mainPostSequence?: number;
             },
@@ -1570,7 +1571,7 @@ export function createProtectedChats(options: {
                   user.requestId !== expected.requestId ||
                   user.text !== expected.userText ||
                   !event ||
-                  !sameSdkJournalImages(user.attachments, expected.attachments)
+                  !sameSdkJournalImages(user.attachments, expected.modelImages)
                 ) {
                   throw new Error("The SDK journal did not publish the admitted first message.");
                 }
@@ -1628,6 +1629,7 @@ export function createProtectedChats(options: {
               facts: NonNullable<SdkJournalProjection["replyRepeatEvidence"]>,
             ) => void;
             attachments?: ProtectedMessage["attachments"];
+            modelImages?: readonly { mimeType: string; size: number }[];
             reply?: Pick<
               ProtectedMessage,
               | "answeringModel"
@@ -1738,7 +1740,10 @@ export function createProtectedChats(options: {
               ) {
                 throw new JournalProjectionMismatch("tail");
               }
-              if (!sameSdkJournalImages(user.attachments, expected.attachments)) {
+              const attachmentsMatch = hasAdmittedFirstMessage
+                ? isDeepStrictEqual(user.attachments, before?.messages.at(-1)?.attachments)
+                : sameSdkJournalImages(user.attachments, expected.modelImages);
+              if (!attachmentsMatch) {
                 throw new JournalProjectionMismatch("attachments");
               }
               await authority.revalidate();

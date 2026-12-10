@@ -2,7 +2,6 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedActivitySchema } from "./protected-activity.js";
 import {
-  ProtectedAttachmentInputSchema,
   ProtectedAttachmentSchema,
   ProtectedModelAttachmentsSchema,
 } from "./protected-attachments.js";
@@ -151,9 +150,6 @@ export const ProtectedTurnRequestSchema = node({
     Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z][A-Za-z0-9_+/-]*$" }),
   ),
   requestId: Type.Optional(ProtectedAutomationIdSchema),
-  attachments: Type.Optional(
-    Type.Array(ProtectedAttachmentInputSchema, { minItems: 1, maxItems: 10 }),
-  ),
   model: Type.Optional(id),
   provider: ProtectedProviderSchema,
   credential: Type.Optional(ProtectedCredentialSchema),

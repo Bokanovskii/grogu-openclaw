@@ -41,7 +41,6 @@ import {
   turnCapabilityGuidance,
   withProtectedGatewayAuthority,
   isProtectedTurnProvider,
-  scriptInputs,
   openScriptSession,
 } from "./turn-runner-context.js";
 import {
@@ -187,7 +186,8 @@ export function createNativeProtectedTurns(options: {
         const researchTopics =
           turn.automationContextAccess === "isolated" ? undefined : turn.researchTopics;
         const fileActions = turn.fileActions;
-        scriptSession = openScriptSession(options.scripts, turn);
+        const scripts = openScriptSession(options.scripts, turn);
+        scriptSession = scripts?.session;
         if (options.memberMemory && turn.automationContextAccess !== "isolated") {
           if (!turn.memoryFiles || !turn.sessionEntry) {
             throw new Error("Member memory requires admitted storage and a current session.");
@@ -261,8 +261,9 @@ export function createNativeProtectedTurns(options: {
           attachmentBindings ? attachmentGuidance(turn.availableAttachments ?? []) : "",
           protectedScriptGuidance(
             Boolean(scriptSession),
-            scriptInputs(turn),
+            scripts?.inputs,
             scriptSession?.bindings,
+            scripts?.omitted,
           ),
         ].join("\n\n");
         const toolRuntimeBindings = {

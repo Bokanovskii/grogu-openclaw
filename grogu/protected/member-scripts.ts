@@ -47,6 +47,7 @@ import {
   isTemporaryEdit,
   isTemporaryRead,
   isTemporaryWrite,
+  SCRIPT_INPUT_MAX_BYTES,
   SCRIPT_WORKSPACE_BUSY,
   type ScriptBindings,
   type ScriptStatus,
@@ -55,7 +56,6 @@ import {
 } from "./script-tools/contract.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 
-const maxInputsBytes = 2 * 1024 * 1024;
 export type ScriptInvocation = {
   memberId: string;
   sessionId: string;
@@ -2326,7 +2326,7 @@ export function createProtectedScriptBroker(options: {
     }
     for (const input of invocation.inputs) {
       totalBytes += input.bytes.byteLength;
-      if (!input.id || inputIds.has(input.id) || totalBytes > maxInputsBytes) {
+      if (!input.id || inputIds.has(input.id) || totalBytes > SCRIPT_INPUT_MAX_BYTES) {
         invalid();
       }
       inputIds.add(input.id);
@@ -2434,7 +2434,12 @@ export function createProtectedScriptBroker(options: {
               end: input.end,
               data: bytes.toString("base64"),
             },
-            { writtenBytes: Type.Integer({ minimum: 0, maximum: maxInputsBytes + chunkBytes }) },
+            {
+              writtenBytes: Type.Integer({
+                minimum: 0,
+                maximum: SCRIPT_INPUT_MAX_BYTES + chunkBytes,
+              }),
+            },
           ),
         );
       },

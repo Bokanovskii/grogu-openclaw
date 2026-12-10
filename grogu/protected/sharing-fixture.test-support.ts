@@ -328,13 +328,32 @@ export async function admitSyntheticReply(
   const { append, manifest, read } = await openSyntheticJournal(checkpoint.opening);
   const messageId = randomUUID();
   const requestId = turn.input.requestId ?? turn.runId;
+  const images = (turn.input.attachments ?? []).flatMap(({ modelImage }) => {
+    if (!modelImage) {
+      return [];
+    }
+    const { bytes, mimeType } = modelImage;
+    const asset = {
+      assetId: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+      mimeType,
+      byteLength: bytes.length,
+    };
+    append("session.binary_asset", { ...asset, type: "image", data: bytes.toString("base64") });
+    return [{ ...asset, type: "blob" }];
+  });
   const admitted = {
     requestId,
     userText: turn.input.text,
     attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+    modelImages: images.map(({ mimeType, byteLength }) => ({ mimeType, size: byteLength })),
     ownerTestSessionHash: turn.ownerTestSessionHash,
   };
-  append("user.message", { messageId, clientTurnId: requestId, content: turn.input.text });
+  append("user.message", {
+    messageId,
+    clientTurnId: requestId,
+    content: turn.input.text,
+    ...(images.length && { attachments: images }),
+  });
   if (checkpoint.publishFirstMessage) {
     await checkpoint.publishFirstMessage(manifest(), read, { ...admitted, messageId });
     await journal.onFirstMessage?.();
@@ -555,10 +574,14 @@ export async function createSharingFixture(
           origin,
           "x-test-subject": subjects[member],
           ...(profiles.has(member) ? { "x-grogu-profile": profiles.get(member)! } : {}),
-          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...(init.body && !(init.body instanceof FormData)
+            ? { "content-type": "application/json" }
+            : {}),
           ...init.headers,
         },
-        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+        ...(init.body
+          ? { body: init.body instanceof FormData ? init.body : JSON.stringify(init.body) }
+          : {}),
       }),
     );
   const ok = async (response: Response, status = 200) => {

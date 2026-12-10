@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
+import { crc32, deflateSync } from "node:zlib";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { isRecord } from "../../src/utils.js";
@@ -24,6 +25,28 @@ import { admitSyntheticReply } from "./sharing-fixture.test-support.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { projectToolResult } from "./tool-events.js";
+
+function syntheticPhoto(height: number) {
+  const width = 2500;
+  const chunk = (type: string, bytes: Buffer) => {
+    const frame = Buffer.alloc(bytes.length + 12);
+    frame.writeUInt32BE(bytes.length);
+    frame.write(type, 4);
+    bytes.copy(frame, 8);
+    frame.writeUInt32BE(crc32(frame.subarray(4, -4)), frame.length - 4);
+    return frame;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.alloc((width + 1) * height), { level: 0 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 void test("first turn admission at the member storage limit", async (t) => {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
@@ -45,6 +68,8 @@ void test("first turn admission at the member storage limit", async (t) => {
   const spendRemainder = createDeferred<number | undefined>();
   let quotaProbePassed = false;
   const draftFile = Buffer.from([0, 255, 128, 10, 13, 0]);
+  const photos = [syntheticPhoto(1000), syntheticPhoto(2400)];
+  let photoFailure: unknown;
   const requestedFile = "Requested first-turn result.";
   let expireAfterUpload: string | undefined;
   const availableAfterHold = 68 * 1024;
@@ -82,7 +107,14 @@ void test("first turn admission at the member storage limit", async (t) => {
       };
     },
     turns: {
-      models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+      models: [
+        {
+          provider: "sparky",
+          id: "synthetic",
+          label: "Synthetic",
+          attachments: { inputs: ["text", "image"], maxImages: 2 },
+        },
+      ],
       async run(turn) {
         if (turn.input.text === "Hold reservation") {
           const remaining = await spendRemainder.promise;
@@ -97,6 +129,26 @@ void test("first turn admission at the member storage limit", async (t) => {
             await turn.memoryFiles!.removeFileIfBytesMatch(file, contents, turn.revalidate),
           );
           quotaProbePassed = true;
+          return;
+        }
+        if (turn.input.text === "Inspect the photos") {
+          try {
+            const publish = await admitSyntheticReply(turn);
+            const batch = turn.input.attachments ?? [];
+            assert.equal(batch.length, photos.length);
+            for (const [index, attachment] of batch.entries()) {
+              assert.ok(attachment.modelImage);
+              assert.ok(photos[index]?.equals(attachment.modelImage.bytes));
+              assert.equal(attachment.modelImage.mimeType, "image/png");
+              assert.ok(
+                photos[index]?.equals(await turn.files.read(attachmentPath(attachment.metadata))),
+              );
+            }
+            await publish("Both photos received");
+          } catch (error) {
+            photoFailure = error;
+            throw error;
+          }
           return;
         }
         const publish = await admitSyntheticReply(turn);
@@ -148,10 +200,10 @@ void test("first turn admission at the member storage limit", async (t) => {
         headers: {
           origin,
           cookie: subject,
-          "content-type": "application/json",
+          ...(data && !(data instanceof FormData) ? { "content-type": "application/json" } : {}),
           ...(profile ? { "x-grogu-profile": profile } : {}),
         },
-        ...(data ? { body: JSON.stringify(data) } : {}),
+        ...(data ? { body: data instanceof FormData ? data : JSON.stringify(data) } : {}),
       }),
     );
   const me = await call("alice", "/me");
@@ -181,18 +233,21 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(storage.limitBytes, storageLimits.userBytes);
   await truncate(fill, 128 + storage.limitBytes - storage.usedBytes - 40 * 1024);
   const request = { provider: "sparky", text: "First message", requestId: randomUUID() };
-  const draft = {
+  const draftData = {
     ...request,
     title: "Trip",
     selectedAgentId: "grogu",
-    attachments: [
-      {
-        name: "draft.bin",
-        mimeType: "application/octet-stream",
-        data: draftFile.toString("base64"),
-      },
-    ],
   };
+  const upload = (data: object, ...files: File[]) => {
+    const form = new FormData();
+    form.set("turn", JSON.stringify(data));
+    for (const file of files) {
+      form.append("file", file);
+    }
+    return form;
+  };
+  const file = new File([new Uint8Array(draftFile)], "draft.bin");
+  const draft = upload(draftData, file);
   const recovery = `/first-turns/${request.requestId}`;
   const rejected = await call("alice", "/first-turns", alice, draft);
   assert.equal(rejected.status, 413, await rejected.clone().text());
@@ -233,7 +288,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   };
   const beforeFailures = await usedWhileHeld();
   const memberDirectory = authorizedUserFilesDirectory(alice);
-  const target = firstTurnChatId(memberDirectory, draft.requestId);
+  const target = firstTurnChatId(memberDirectory, draftData.requestId);
   const workspaceRoot = await openProtectedMemberFilesRoot(stateDir);
   const actualFiles = path.join(
     workspaceRoot.rootReal,
@@ -248,18 +303,28 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await revoked.json()).error.code, "unauthorized");
   assert.equal((await call("alice", recovery, alice)).status, 404);
   assert.deepEqual(await readdir(path.dirname(dir)), directories);
-  const rollback = await call("alice", "/first-turns", alice, {
-    ...draft,
-    text: "x".repeat(12 * 1024),
-  });
+  const rollback = await call(
+    "alice",
+    "/first-turns",
+    alice,
+    upload(
+      {
+        ...draftData,
+        text: "x".repeat(12 * 1024),
+      },
+      file,
+    ),
+  );
   assert.equal(rollback.status, 200, await rollback.clone().text());
   assert.match(await rollback.text(), /"type":"error","code":"quota_exceeded"/u);
   assert.equal((await call("alice", recovery, alice)).status, 404);
   assert.deepEqual(await readdir(path.dirname(dir)), directories);
-  const invalidAttachment = await call("alice", "/first-turns", alice, {
-    ...draft,
-    attachments: [{ ...draft.attachments[0], data: "not base64" }],
-  });
+  const invalidAttachment = await call(
+    "alice",
+    "/first-turns",
+    alice,
+    upload(draftData, new File([], "empty.txt")),
+  );
   assert.equal((await invalidAttachment.json()).error.code, "attachment_invalid");
   // Only durable diagnostics, not the rolled-back reservations, reduce the active turn's budget.
   const diagnosticsBytes = (await usedWhileHeld()) - beforeFailures;
@@ -290,7 +355,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(running.chat.id, start.chatId);
   assert.equal(running.chat.selectedAgentId, "grogu");
   assert.equal(running.chat.messages.length, 1);
-  assert.equal(running.chat.messages[0].requestId, draft.requestId);
+  assert.equal(running.chat.messages[0].requestId, draftData.requestId);
   assert.equal((await readdir(actualFiles)).length, 1);
   assert.equal((await call("bob", recovery, bob)).status, 404);
   assert.equal((await call("bob", `/chats/${start.chatId}`, bob)).status, 404);
@@ -459,7 +524,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   await mkdir(untouched, { mode: 0o700 });
   const markers = path.join(member, "first-turn-files");
   await mkdir(path.join(markers, interruptedNonce), { mode: 0o700 });
-  await mkdir(path.join(markers, draft.requestId), { mode: 0o700 });
+  await mkdir(path.join(markers, draftData.requestId), { mode: 0o700 });
   const [filename] = await readdir(actualFiles);
   assert.deepEqual(await readFile(path.join(actualFiles, filename!)), draftFile);
   await app.recoverFirstTurnFiles(() => {});
@@ -495,4 +560,28 @@ void test("first turn admission at the member storage limit", async (t) => {
   const download = await call("alice", `/artifacts/${savedInput.id}/download`, alice);
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), draftFile);
+  const photoTurn = { provider: "sparky", text: "Inspect the photos", requestId: randomUUID() };
+  const photoResponse = await call(
+    "bob",
+    "/first-turns",
+    bob,
+    upload(
+      photoTurn,
+      ...photos.map(
+        (photo, index) =>
+          new File([new Uint8Array(photo)], `photo-${index}.png`, { type: "image/png" }),
+      ),
+    ),
+  );
+  assert.equal(photoResponse.status, 200, await photoResponse.clone().text());
+  const photoReply = await photoResponse.text();
+  assert.ifError(photoFailure);
+  assert.match(photoReply, /"type":"done"/u);
+  const photoChat = (await (await call("bob", `/first-turns/${photoTurn.requestId}`, bob)).json())
+    .chat;
+  assert.equal(photoChat.messages.at(-1)?.text, "Both photos received");
+  assert.deepEqual(
+    photoChat.messages[0]?.attachments.map(({ name }: { name: string }) => name),
+    ["photo-0.png", "photo-1.png"],
+  );
 });

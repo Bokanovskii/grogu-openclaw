@@ -1609,11 +1609,11 @@ transcript rewrite or model change.
 `/me` includes
 `capabilities.attachments`: `maxAttachments`, `maxTotalBytes`, `maxFileBytes`,
 `maxImageBytes`, `maxRequestBytes`, `imageMimeTypes`, and `documentMimeTypes`.
-Limits are decoded bytes except `maxRequestBytes`, which bounds the complete
-JSON request. The protected default is ten items, 2 MiB total and per file,
-and 2,844,204 request bytes. Smaller configured file budgets reduce decoded
-limits. These budgets preserve the existing encrypted-file and per-operation
-storage limits; personal Gateway media storage is never used.
+The protected default is ten files, up to 95 MB per file and per message.
+`maxRequestBytes` includes 128 KiB for the multipart envelope and turn
+metadata. Smaller configured file budgets reduce these limits. Uploads count
+against storage quotas and the disk floor, not the turn's generated-write
+budget. Model images have a separate 6 MiB per-image and 24 MiB batch limit.
 
 The fixed and account-discovered model lists include
 `attachments: {inputs, maxImages}`. Input support comes from the configured
@@ -1625,29 +1625,23 @@ two images. It never rewrites saved messages or removes their attachments.
 
 Keep drafts in the client tab until sending. There is no public upload or
 durable staging route. Send an ordered batch on the existing
-`POST /chats/:chatId/turns`, with the current `X-Grogu-Profile`:
+`POST /chats/:chatId/turns` or `POST /first-turns`, with the current
+`X-Grogu-Profile`. Send `multipart/form-data` with a `turn` field containing
+the normal turn JSON and one `file` part per attachment, in order. The file
+parts carry the original bytes, filename, and media type. Text-only turns
+still send JSON.
 
-```json
-{
-  "requestId": "00000000-0000-4000-8000-000000000001",
-  "provider": "sparky",
-  "text": "",
-  "attachments": [{ "name": "note.txt", "mimeType": "text/plain", "data": "SGVsbG8=" }]
-}
-```
-
-`requestId` is a canonical UUID v4 and is required for attachments. `data`
-is canonical base64, without a data-URL prefix. An empty `text` is valid only
-with attachments; the server does not fabricate user text. Ordinary and side
+`requestId` is a canonical UUID v4 and is required for attachments. An empty
+`text` is valid only with attachments. Ordinary and side
 chats use the same turn route. Shared chats and automation run records remain
 read-only, and automation authoring and scheduled turns cannot attach files.
 A busy chat returns `409 busy`; queue the batch in the tab for the next turn,
 never convert it to steering.
 
-Accepted types are inspected PNG, JPEG, WebP and GIF images, plus UTF-8
-`.txt`, `.md`/`.markdown`, `.csv` and valid `.json` documents with matching MIME
-types. SVG, PDF, office archives, audio, video and executable/binary documents
-are unsupported. The backend rejects invalid bytes, unsupported models,
+The server inspects PNG, JPEG, WebP, GIF, HEIC and HEIF images. It exposes
+matching UTF-8 `.txt`, `.md`/`.markdown`, `.csv`, and valid `.json` documents
+to the text reader. Other files, including PDFs, remain downloads. The backend
+rejects invalid images, unsupported models,
 excessive image counts and quota failures before provider dispatch. Errors
 include `attachment_invalid`, `attachment_images_unavailable`,
 `attachment_too_large`, `attachments_unavailable`, and the existing
@@ -1666,10 +1660,14 @@ custody, not proof that its assistant finished; use the saved reply status.
 Saved user messages carry `requestId` and ordered
 `attachments: [{id, name, mimeType, size, kind}]`. New attachment bytes are plain
 files under the protected state directory's dedicated `member-files` root,
-separate from encrypted journals and attachment metadata. The upload size
-limit is unchanged. Unsupported text formats and arbitrary binary bytes are
-stored unchanged and downloaded as `application/octet-stream`.
-Images reach the provider as actual image parts. Interactive native chats
+separate from encrypted journals and attachment metadata. Unsupported text
+formats and binary files are stored unchanged and downloaded as
+`application/octet-stream`.
+Images reach the provider as image parts. HEIC and HEIF are converted to JPEG
+at the original dimensions for model input; the chat retains the original.
+An attachment that exceeds the script workspace's remaining 2 MiB input budget
+is not available to `script_input`. It stays attached to the chat.
+Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
 references from this chat, including its inherited side-chat context. It
 does not open binary attachments.
@@ -1749,9 +1747,10 @@ Chat deletion and scheduled expiry credit report and run evidence only after
 the database commits the cleanup. The background measurement reconciles
 rating rows, partial cleanup, and uncertain commits.
 
-The 8 MiB limit applies to charges per admission, not to writes outside the
-service. An out-of-band increase can make a prepared total too small by the
-number of bytes added. There is no fixed byte bound on such writes. Offline
+The 8 MiB generated-write budget applies to charges per admission. Member
+uploads use the separate attachment limits above. An out-of-band increase can
+make a prepared total too small by the number of bytes added. There is no
+fixed byte bound on such writes. Offline
 maintenance must acquire the state-owner lock; a running listener holds it.
 The preparation changes no stored data. A restart begins with a fresh scan.
 

@@ -194,7 +194,7 @@ import {
   validGeneratedFilename,
 } from "./artifacts.js";
 import {
-  attachmentRequestMaxBytes,
+  attachmentTooLarge,
   storeTurnAttachments,
   prepareProtectedAttachments,
   protectedAttachmentPolicy,
@@ -529,6 +529,7 @@ import { buildProtectedWidgetMeasurementDocument } from "./widget-measurement.js
 const base = "/api/protected/v1";
 const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const maxBodyBytes = 48_000;
+const maxTurnMetadataBytes = 112 * 1024;
 const directoryPreference = "grogu.protected.directory";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const ownerPushTestCooldownMs = 60_000;
@@ -723,6 +724,64 @@ function replayFeedbackReport(responseId: string, prior: { id: string; createdAt
     report: { id: prior.id, status: "open", createdAt: prior.createdAt },
     feedback: { responseId, rating: "down", reportId: prior.id },
   });
+}
+async function turnUpload(request: Request, maxFileBytes: number | null) {
+  const contentType = request.headers.get("content-type");
+  if (contentType?.split(";")[0]?.trim() !== "multipart/form-data") {
+    return { data: await body(request, false, maxTurnMetadataBytes), attachments: [] };
+  }
+  if (!request.body) {
+    return invalid();
+  }
+  const policy = protectedAttachmentPolicy(maxFileBytes);
+  const checkUploadSize = (size: number) => {
+    if (size > policy.maxRequestBytes) {
+      attachmentTooLarge(policy.maxTotalBytes);
+    }
+  };
+  checkUploadSize(Number(request.headers.get("content-length")));
+  let bytes = 0;
+  const bounded = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        checkUploadSize(bytes);
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  let form: FormData;
+  try {
+    form = await new Response(bounded, { headers: { "content-type": contentType } }).formData();
+  } catch (error) {
+    if (error instanceof TypeError && !request.signal.aborted) {
+      return invalid();
+    }
+    throw error;
+  }
+  const fields = form.getAll("turn");
+  const [field] = fields;
+  const attachments = form.getAll("file");
+  if (
+    fields.length !== 1 ||
+    typeof field !== "string" ||
+    Buffer.byteLength(field) > maxTurnMetadataBytes ||
+    !attachments.length ||
+    !attachments.every((part) => part instanceof File) ||
+    Array.from(form.keys()).some((key) => key !== "turn" && key !== "file")
+  ) {
+    return invalid();
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(field);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return invalid();
+    }
+    throw error;
+  }
+  return { data, attachments };
 }
 async function body(request: Request, optional = false, maxBytes = maxBodyBytes) {
   const isJson = request.headers.get("content-type")?.split(";")[0]?.trim() === "application/json";
@@ -3131,6 +3190,7 @@ export function createProtectedHttp(options: {
     first?: {
       input: ProtectedFirstTurnRequest;
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
+      attachments: readonly File[];
     };
     profile: { id: string; displayName?: string | null };
     /** The owner test profile's acting member; `profile` remains its storage root. */
@@ -3207,22 +3267,25 @@ export function createProtectedHttp(options: {
       !isManagedResearchAutomation(profile.id, context.automationId);
     const researchLane = context.automationContextAccess === "isolated" ? "isolated" : "member";
     const automationCatalog = startingAutomationMembers.has(profile.id) ? undefined : catalogFor();
-    const requestBody = context.first
-      ? undefined
-      : await timing.admissionStep("body", () => body(request, false, attachmentRequestMaxBytes));
+    const upload = context.first
+      ? { data: context.first.input, attachments: context.first.attachments }
+      : await timing.admissionStep("body", () => turnUpload(request, options.maxFileBytes));
     timing.at("bodyParsed");
     let data: ProtectedTurnRequest;
     if (context.first) {
       data = context.first.input;
-    } else if (isProtectedTurnRequest(requestBody)) {
-      data = requestBody;
+    } else if (isProtectedTurnRequest(upload.data)) {
+      data = upload.data;
     } else {
       return invalid();
     }
     if (data.timeZone !== undefined && !resolveTimezone(data.timeZone)) {
       throw new ProtectedError(400, "invalid_time_zone", "Use a named IANA time zone.");
     }
-    if ((data.attachments && !data.requestId) || (!data.text.trim() && !data.attachments?.length)) {
+    if (
+      (upload.attachments.length && !data.requestId) ||
+      (!data.text.trim() && !upload.attachments.length)
+    ) {
       return invalid();
     }
     context.replySource.validTurn = true;
@@ -3598,7 +3661,7 @@ export function createProtectedHttp(options: {
             "This message was already admitted. Read its turn receipt.",
           );
         }
-        if (data.attachments) {
+        if (upload.attachments.length) {
           if (currentEntry.protectedAutomationRunId || context.automationId) {
             throw new ProtectedError(
               422,
@@ -3608,7 +3671,7 @@ export function createProtectedHttp(options: {
           }
           input.attachments = await prepareProtectedAttachments(
             id,
-            data.attachments,
+            upload.attachments,
             protectedAttachmentPolicy(options.maxFileBytes),
             model.attachments ?? protectedModelAttachments(model.provider),
           );
@@ -3669,7 +3732,11 @@ export function createProtectedHttp(options: {
               firstAbsent = false;
               await files(async (owned) => {
                 await beginFirstTurnFiles(owned, id, firstRequestId);
-                await storeTurnAttachments(storage?.files(owned) ?? owned, attachments, revalidate);
+                await storeTurnAttachments(
+                  storage?.files(owned, "attachment-input") ?? owned,
+                  attachments,
+                  revalidate,
+                );
               }, assertAdmission);
             }
             await revalidate();
@@ -4578,7 +4645,7 @@ export function createProtectedHttp(options: {
                 if (!context.first) {
                   try {
                     await storeTurnAttachments(
-                      storageFiles ?? owned,
+                      storage?.files(owned, "attachment-input") ?? owned,
                       input.attachments ?? [],
                       checkRun,
                       createdAttachments,
@@ -13152,9 +13219,9 @@ export function createProtectedHttp(options: {
         if (firstTurn) {
           requireProfile();
         }
-        const readBody = () =>
-          body(request, false, firstTurn ? attachmentRequestMaxBytes : maxBodyBytes);
-        const data = firstTurn ? await timing.admissionStep("body", readBody) : await readBody();
+        const { data, attachments } = firstTurn
+          ? await timing.admissionStep("body", () => turnUpload(request, options.maxFileBytes))
+          : { data: await body(request), attachments: [] };
         const firstInput = firstTurn && isProtectedFirstTurnRequest(data) ? data : undefined;
         const selection =
           firstInput ?? (!firstTurn && isProtectedCreateChat(data) ? data : undefined);
@@ -13178,11 +13245,7 @@ export function createProtectedHttp(options: {
               authorizedUserFilesDirectory(profile.id),
               firstInput.requestId,
             );
-            const starter = (
-              firstInput.text.trim() ||
-              firstInput.attachments?.[0]?.name ||
-              "New chat"
-            )
+            const starter = (firstInput.text.trim() || attachments[0]?.name || "New chat")
               .slice(0, CONVERSATION_TITLE_MAX_CHARS)
               .trimEnd();
             const firstTitle =
@@ -13194,7 +13257,7 @@ export function createProtectedHttp(options: {
                 firstTurn: true,
               }),
             );
-            return await postTurn(id, { input: firstInput, entry });
+            return await postTurn(id, { input: firstInput, entry, attachments });
           }
           storage = await admitStorage?.(
             profile.id,
@@ -14824,6 +14887,11 @@ export function createProtectedHttp(options: {
       const issue = publicError(error);
       logChatWarmFailure(issue.code, issue.status);
       finishReport(issue.code, issue.status);
+      if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
+        process.stderr.write(
+          `${JSON.stringify({ event: "protected_attachment_upload_rejected", code: issue.code, status: issue.status })}\n`,
+        );
+      }
       if (path === `${base}/chats` && request.method === "GET" && issue.status === 503) {
         console.info(
           "[protected-chat-list-unavailable]",

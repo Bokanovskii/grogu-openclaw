@@ -404,6 +404,20 @@ export async function projectSdkJournal(
           if (!isRecord(attachment) || attachment.type !== "blob") {
             return recordRejection("entry_type");
           }
+          if (attachment.assetId === undefined) {
+            switch (attachment.omittedReason) {
+              case "too_large":
+                return recordRejection("asset_too_large");
+              case "asset_unavailable":
+                return recordRejection("asset_unavailable");
+              case "unsupported_format":
+                return recordRejection("asset_unsupported_format");
+              default:
+                return recordRejection(
+                  typeof attachment.data === "string" ? "asset_inline" : "asset_missing",
+                );
+            }
+          }
           if (
             typeof attachment.assetId !== "string" ||
             !/^sha256:[a-f0-9]{64}$/u.test(attachment.assetId)

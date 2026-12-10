@@ -34,7 +34,20 @@ export const journalCheckpointAttachmentShapeSchema = Type.Object(
     entries: journalAttachmentCount,
     references: journalAttachmentCount,
     projected: journalAttachmentCount,
-    rejected: Type.Optional(Type.Enum(["event_id", "entry_type", "asset_id", "mime", "size"])),
+    rejected: Type.Optional(
+      Type.Enum([
+        "event_id",
+        "entry_type",
+        "asset_id",
+        "asset_missing",
+        "asset_inline",
+        "asset_too_large",
+        "asset_unavailable",
+        "asset_unsupported_format",
+        "mime",
+        "size",
+      ]),
+    ),
   },
   { additionalProperties: false },
 );

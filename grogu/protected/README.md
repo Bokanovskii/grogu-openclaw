@@ -3890,7 +3890,7 @@ If the client supplied a UUID request ID, `requestId` links the record to that r
 On a native SDK failure, the timing record keeps the selected provider/model,
 recognized error code and class, and known host frames when available. It keeps
 only allowlisted static exception messages; arbitrary SDK text can contain
-private inputs. A failure while saving the SDK journal includes
+private inputs. A failure while saving the first message or final reply to the SDK journal includes
 `sdkFailure.journal` with phase `journal_publish` and a bounded reason.
 For `projection_mismatch`, its `mismatch` field identifies the failed comparison
 without storing any of the compared messages or attachments.

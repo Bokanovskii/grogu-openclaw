@@ -227,6 +227,9 @@ matching preparation in progress, it waits for it instead of opening a second
 workspace. This includes an exact worker queued behind cleanup of the previous
 worker in its slot. Send can cancel its wait without canceling the preparation. If
 preparation fails, Send can still open a session through the normal cold path.
+For a warm POST that does not return 204, the private runtime log records
+`[protected-chat-warm]` with the public error code, HTTP status, and elapsed
+time. It includes a validated saved chat ID when available, but no request body.
 Other warm hints cannot replace a spare while Send waits for it.
 Focus and typing hints reuse compatible preparation in the corresponding slot.
 Opening a saved chat requests its exact-history worker. If it replaces an old

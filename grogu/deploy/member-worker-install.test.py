@@ -76,10 +76,83 @@ class WorkerCustodyTest(unittest.TestCase):
         for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],
                      ["bootstrap", "--sha256", "0" * 64],
                      ["replace-guest-media", "--sha256", "0" * 64],
-                     ["rollback-guest-media", "/tmp/installer"], ["restart"], []):
+                     ["rollback-guest-media", "/tmp/installer"],
+                     ["recover-disk", "/tmp/disk.img"], ["restart"], []):
             with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
                 with self.assertRaisesRegex(worker.Refused, "Usage"):
                     worker.main(args)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.uname().machine == "arm64",
+                         "Uses native disk reservation and atomic exchange.")
+    def test_disk_recovery_preserves_original_inode_and_bytes(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self.check_disk_recovery(interrupted)
+
+    def check_disk_recovery(self, interrupted):
+        base = self.path / ("interrupted" if interrupted else "complete")
+        base.mkdir(mode=0o700)
+        state = base / "state"
+        source = base / "source"
+        state.mkdir(mode=0o750)
+        source.mkdir(mode=0o700)
+        pristine = b"reviewed root image"
+        (source / "root.img").write_bytes(pristine)
+        (source / "root.img").chmod(0o600)
+        size = 8 * 1024**2
+        disk = state / "disk.img"
+        damaged = b"damaged guest disk" + bytes(size - len(b"damaged guest disk"))
+        disk.write_bytes(damaged)
+        disk.chmod(0o600)
+        original = disk.stat()
+        quarantine = base / worker.DISK_QUARANTINE
+        start = base / worker.MEDIA_START
+
+        @contextlib.contextmanager
+        def fixture_directory(path):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+
+        pins = {"root.img": "0" * 64 if interrupted else hashlib.sha256(pristine).hexdigest()}
+        inhibited = False
+
+        def inhibit(disabled):
+            nonlocal inhibited
+            inhibited = disabled
+
+        with patch.object(worker, "BASE", str(base)), \
+                patch.object(worker, "INPUT", str(source)), \
+                patch.object(worker, "DISK_BYTES", size), \
+                patch.object(worker, "directory", fixture_directory), \
+                patch.object(worker, "admission"), \
+                patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "worker_disabled", side_effect=lambda: inhibited), \
+                patch.object(worker, "set_worker_disabled", side_effect=inhibit):
+            with self.assertRaisesRegex(worker.Refused, "named disk"):
+                worker.recover_disk(f"{original.st_dev}:{original.st_ino + 1}", pins)
+            self.assertFalse(quarantine.exists())
+            self.assertFalse(inhibited)
+            if interrupted:
+                with self.assertRaisesRegex(worker.Refused, "Root image failed"):
+                    worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+                self.assertTrue(inhibited)
+                self.assertFalse(start.exists())
+                self.assertEqual(disk.stat().st_ino, original.st_ino)
+                self.assertEqual(disk.read_bytes(), damaged)
+                return
+            worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+
+        self.assertTrue(inhibited)
+        self.assertEqual(start.read_bytes(), b"start\n")
+        retained = quarantine / "disk.img"
+        self.assertEqual(retained.stat().st_ino, original.st_ino)
+        self.assertEqual(retained.read_bytes(), damaged)
+        self.assertEqual(retained.stat().st_mode & 0o777, 0o400)
+        self.assertEqual(quarantine.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(disk.read_bytes(), pristine + bytes(size - len(pristine)))
 
     def test_guest_media_requires_a_reviewed_transition_before_the_host_lock(self):
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):

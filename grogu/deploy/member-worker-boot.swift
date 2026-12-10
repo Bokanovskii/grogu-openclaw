@@ -5,6 +5,72 @@ import Virtualization
 let bootVersion = "member-worker-boot-v1"
 let bootFrameLimit = 1024
 
+enum GuestPanicReason: String {
+  case outOfMemory = "out-of-memory"
+  case initExit = "init-exit"
+  case fatalException = "fatal-exception"
+  case rootMount = "root-mount"
+  case hungTask = "hung-task"
+  case lockup
+  case unclassified
+
+  init(_ message: Substring) {
+    let reason = message.trimmingCharacters(in: .whitespaces)
+    if reason.hasPrefix("Out of memory") { self = .outOfMemory }
+    else if reason.hasPrefix("Attempted to kill init!") { self = .initExit }
+    else if reason.hasPrefix("Fatal exception") { self = .fatalException }
+    else if reason.hasPrefix("VFS: Unable to mount root fs") { self = .rootMount }
+    else if reason.hasPrefix("hung_task:") { self = .hungTask }
+    else if reason.hasPrefix("softlockup:") || reason.hasPrefix("Hard LOCKUP") { self = .lockup }
+    else { self = .unclassified }
+  }
+}
+
+final class GuestConsoleReader: @unchecked Sendable {
+  private let descriptor: Int32
+  private let consume: @Sendable (Data) -> Void
+  private let queue = DispatchQueue(label: "ai.grogu.member-worker.console")
+  private let source: DispatchSourceRead
+
+  init(descriptor: Int32, consume: @escaping @Sendable (Data) -> Void) throws {
+    let flags = fcntl(descriptor, F_GETFL)
+    try require(flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0,
+                "Cannot configure the guest console reader.")
+    self.descriptor = descriptor
+    self.consume = consume
+    source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
+    source.setEventHandler { [weak self] in self?.drain(limit: 16) }
+    source.resume()
+  }
+
+  func finish() {
+    source.cancel()
+    // The VM has stopped. Wait for any receipt write and drain the remaining pipe bytes.
+    queue.sync { drain(limit: nil) }
+  }
+
+  private func drain(limit: Int?) {
+    var bytes = [UInt8](repeating: 0, count: 4096)
+    var chunks = 0
+    while limit.map({ chunks < $0 }) ?? true {
+      let count = read(descriptor, &bytes, bytes.count)
+      if count > 0 {
+        consume(Data(bytes.prefix(count)))
+        chunks += 1
+      } else if count == 0 {
+        source.cancel()
+        return
+      } else if errno != EINTR {
+        if errno != EAGAIN {
+          workerLog.error("Could not read the guest console.")
+          source.cancel()
+        }
+        return
+      }
+    }
+  }
+}
+
 final class GuestDeathConsole: @unchecked Sendable {
   private let lock = NSLock()
   private var line: [UInt8] = []
@@ -18,7 +84,10 @@ final class GuestDeathConsole: @unchecked Sendable {
   private static let relayDiagnostic = #"^GROGU_WORKER_CLOSE:(invalid-peer|eof|timeout|invalid-frame|bad-framing|bad-json|value-error|not-ready|refused|io)$"#
   private static let exitDiagnostic = #"^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)$"#
 
-  func consume(_ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [String] {
+  func consume(
+    _ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    onPanic: (GuestPanicReason) -> Void = { _ in }
+  ) -> [String] {
     lock.lock()
     defer { lock.unlock() }
     var reports: [String] = []
@@ -26,11 +95,13 @@ final class GuestDeathConsole: @unchecked Sendable {
       if byte == 10 || byte == 13 {
         let text = String(decoding: line, as: UTF8.self)
         if !reportedPanic && text.contains("Kernel panic - not syncing:"),
-          text.range(of: #"^(?:\[\s?[0-9 ]+\.[0-9]+\]\s*)?Kernel panic - not syncing:"#,
-                     options: .regularExpression) != nil
+          let prefix = text.range(
+            of: #"^(?:\[\s?[0-9 ]+\.[0-9]+\]\s*)?Kernel panic - not syncing:"#,
+            options: .regularExpression)
         {
           reports.append("kernel-panic")
           reportedPanic = true
+          onPanic(GuestPanicReason(text[prefix.upperBound...]))
         } else if !overflow && !reportedReceipt && text.hasPrefix("GROGU_WORKER_DEATH:"),
           text.range(
             of: #"^GROGU_WORKER_DEATH:(exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply):(-|[0-9]{1,12}(,[0-9]{1,12}){3}(;[0-9]{1,12}(,[0-9]{1,12}){3}){0,3})$"#,

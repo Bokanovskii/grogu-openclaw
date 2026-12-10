@@ -8,9 +8,11 @@ import type {
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import {
+  journalCheckpointAttachmentShapeSchema,
   journalHistoryMismatchField,
   journalHistoryMismatchSchema,
   journalProjectionMismatches,
+  type JournalCheckpointAttachmentShape,
   type JournalHistoryMismatch,
 } from "../../src/state/protected-run-details.js";
 import { ProtectedError } from "./errors.js";
@@ -105,6 +107,7 @@ export class JournalProjectionMismatch extends Error {
   constructor(
     readonly mismatch: (typeof journalProjectionMismatches)[number],
     readonly history?: JournalHistoryMismatch,
+    readonly checkpointAttachments?: JournalCheckpointAttachmentShape,
   ) {
     super(journalProjectionMismatch);
   }
@@ -115,6 +118,7 @@ const journalPublishFailureSchema = Type.Object(
     reason: Type.Enum([...Object.values(journalPublishReasons), "unknown"] as const),
     mismatch: Type.Optional(Type.Enum(journalProjectionMismatches)),
     history: Type.Optional(journalHistoryMismatchSchema),
+    checkpointAttachments: Type.Optional(journalCheckpointAttachmentShapeSchema),
   },
   { additionalProperties: false },
 );
@@ -125,6 +129,7 @@ export function journalPublishFailure(error: unknown): Static<typeof journalPubl
       reason: "projection_mismatch",
       mismatch: error.mismatch,
       ...(error.history && { history: error.history }),
+      ...(error.checkpointAttachments && { checkpointAttachments: error.checkpointAttachments }),
     };
   }
 

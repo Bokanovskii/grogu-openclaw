@@ -3894,6 +3894,10 @@ private inputs. A failure while saving the first message or final reply to the S
 `sdkFailure.journal` with phase `journal_publish` and a bounded reason.
 For `projection_mismatch`, its `mismatch` field identifies the failed comparison
 without storing any of the compared messages or attachments.
+For first-message attachment failures, `checkpointAttachments` counts expected
+model images, SDK attachment entries, accepted references, and projected
+images. It classifies the first rejected entry without retaining filenames,
+hashes, MIME values, or file contents.
 The detail distinguishes a final reply that disagrees with the sealed journal
 from `no_response`, where the SDK produced no final reply at all. Both use fixed
 messages rather than saving provider output or exception text.

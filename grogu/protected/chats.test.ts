@@ -20,6 +20,7 @@ import {
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
+import { isProtectedRunDetails } from "../../src/state/protected-run-details.js";
 import { createProtectedAgentCatalog } from "./agents.js";
 import { selectMainAutomationLedgerPosts } from "./automation-notification-text.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
@@ -36,6 +37,7 @@ import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
 import { openCommittedSdkJournal, publishSdkJournalSnapshot } from "./sdk-journal-storage.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
+import { journalPublishFailure } from "./turn-diagnostics.js";
 
 async function createChats(t: TestContext) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-chat-"));
@@ -85,34 +87,35 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const messageId = randomUUID();
   const turnId = randomUUID();
   const userText = "Synthetic durable first question.";
-  const firstEntry = await chats.prepareNewEntry(authority, chatId, "New chat", "grogu", {
-    firstTurn: true,
-  });
   const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
-  const admitted = await chats.prepareSdkJournalTurn({
-    authority,
-    chatId,
-    expectedGeneration: null,
-    firstEntry,
-    worker,
-    readWorkerFence: () => worker,
-    files,
-    retainForRecovery: () => assert.fail("The test journal must settle."),
-  });
+  const prepare = async (id: string) =>
+    chats.prepareSdkJournalTurn({
+      authority,
+      chatId: id,
+      expectedGeneration: null,
+      firstEntry: await chats.prepareNewEntry(authority, id, "New chat", "grogu", {
+        firstTurn: true,
+      }),
+      worker,
+      readWorkerFence: () => worker,
+      files,
+      retainForRecovery: () => assert.fail("The test journal must settle."),
+    });
+  const admitted = await prepare(chatId);
   assert.equal(admitted.opening.restore, undefined);
   const user = {
     type: "user.message",
     id: randomUUID(),
     data: { messageId, clientTurnId: requestId, content: userText },
   };
-  const snapshot = (...events: object[]) => {
+  const snapshot = (leaseId: string, ...events: object[]) => {
     const sources = {
       "events.jsonl": Buffer.from(events.map((event) => `${JSON.stringify(event)}\n`).join("")),
       "workspace.yaml": Buffer.from("fixture: true\n"),
     };
     return {
       manifest: {
-        leaseId: admitted.opening.leaseId,
+        leaseId,
         sdkSessionId,
         files: Object.entries(sources).map(([name, content]) => ({
           name,
@@ -127,8 +130,57 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       },
     };
   };
+  await t.test(
+    "reports the rejected checkpoint shape without retaining journal contents",
+    async () => {
+      const refusedChat = randomUUID();
+      const refused = await prepare(refusedChat);
+      assert.ok(refused.publishFirstMessage);
+      const bad = snapshot(refused.opening.leaseId, {
+        ...user,
+        data: {
+          ...user.data,
+          attachments: [
+            { type: "file", path: "private-name.jpg" },
+            {
+              type: "blob",
+              assetId: `sha256:${"a".repeat(64)}`,
+              mimeType: "image/jpeg",
+              byteLength: 100,
+            },
+          ],
+        },
+      });
+      await assert.rejects(
+        refused.publishFirstMessage(bad.manifest, bad.read, {
+          messageId,
+          requestId,
+          userText,
+          modelImageTypes: ["image/jpeg", "image/jpeg"],
+        }),
+        (error: unknown) => {
+          const journalFailure = journalPublishFailure(error);
+          assert.deepEqual(journalFailure, {
+            phase: "journal_publish",
+            reason: "projection_mismatch",
+            mismatch: "attachments",
+            checkpointAttachments: {
+              expected: 2,
+              entries: 2,
+              references: 1,
+              projected: 0,
+              rejected: "entry_type",
+            },
+          });
+          assert.ok(isProtectedRunDetails({ journalFailure }));
+          return true;
+        },
+      );
+      await assert.rejects(chats.read(authority, refusedChat), { status: 404 });
+    },
+  );
   await assert.rejects(chats.read(authority, chatId), { status: 404 });
-  const first = snapshot(user);
+  const first = snapshot(admitted.opening.leaseId, user);
   const posts = Array.from({ length: 12 }, (_, index) => ({
     sequence: index + 1,
     text: `Synthetic alert ${index + 1}`,
@@ -180,6 +232,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const preamble = "I’ll check the source.";
   const toolTurnId = randomUUID();
   const completed = snapshot(
+    admitted.opening.leaseId,
     user,
     { type: "session.resume", id: randomUUID(), data: {} },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId: toolTurnId } },

@@ -4,6 +4,7 @@ import type { ProtectedAttachment } from "../../packages/gateway-protocol/src/pr
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import type { ProtectedSdkJournalMessage } from "../../src/config/sessions/types.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
+import type { JournalCheckpointAttachmentShape } from "../../src/state/protected-run-details.js";
 import { joinCopilotAssistantText } from "../member-runtime/copilot-assistant-text.mjs";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { collectSdkReplyRepeats, type ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
@@ -19,6 +20,10 @@ export type SdkJournalProjection = {
   messages: ProtectedMessage[];
   userEventByMessageId: ReadonlyMap<string, string>;
   images: ReadonlyMap<string, SdkJournalImage>;
+  firstMessageAttachments?: Pick<
+    JournalCheckpointAttachmentShape,
+    "entries" | "references" | "rejected"
+  >;
   firstMessageCheckpointErrorId?: string;
   lastMessageId?: string;
   trailingProposalCount: number;
@@ -243,6 +248,7 @@ export async function projectSdkJournal(
   let nativeFirstMessage = false;
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
+  let firstMessageAttachments: SdkJournalProjection["firstMessageAttachments"];
   let lastMessageId: string | undefined;
   let trailingProposalCount = 0;
   const recordTail = (id: string, proposal = false) => {
@@ -375,38 +381,66 @@ export async function projectSdkJournal(
         nativeFirstMessage = legacy?.native === true && legacy.nativeFirstMessage === true;
         reasoning.clear();
       }
-      const attachments = Array.isArray(data.attachments)
-        ? data.attachments.slice(0, imagePolicy.maxAttachments).flatMap((attachment, index) => {
-            const filename = `sdk-image-${event.id}-${index}`;
-            if (
-              !sdkJournalImageFilename.test(filename) ||
-              !isRecord(attachment) ||
-              attachment.type !== "blob" ||
-              typeof attachment.assetId !== "string" ||
-              !/^sha256:[a-f0-9]{64}$/u.test(attachment.assetId) ||
-              typeof attachment.mimeType !== "string" ||
-              !imagePolicy.imageMimeTypes.includes(attachment.mimeType) ||
-              typeof attachment.byteLength !== "number" ||
-              !Number.isSafeInteger(attachment.byteLength) ||
-              attachment.byteLength < 1 ||
-              attachment.byteLength > imagePolicy.maxImageBytes
-            ) {
-              return [];
-            }
-            const metadata: ProtectedAttachment = {
-              id: `sdk-image~${chatId}~${filename}`,
-              name:
-                typeof attachment.displayName === "string" && attachment.displayName.trim()
-                  ? attachment.displayName.slice(0, 128)
-                  : "Image",
-              kind: "image",
-              mimeType: attachment.mimeType,
-              size: attachment.byteLength,
-            };
-            imageReferences.set(filename, { metadata, assetId: attachment.assetId });
-            return [metadata];
-          })
-        : [];
+      const entries = Array.isArray(data.attachments) ? data.attachments : [];
+      const shape: SdkJournalProjection["firstMessageAttachments"] =
+        id === checkpoint?.firstMessageId
+          ? { entries: Math.min(entries.length, imagePolicy.maxAttachments + 1), references: 0 }
+          : undefined;
+      const recordRejection = (
+        rejected: NonNullable<JournalCheckpointAttachmentShape["rejected"]>,
+      ) => {
+        if (shape) {
+          shape.rejected ??= rejected;
+        }
+        return [];
+      };
+      const attachments = entries
+        .slice(0, imagePolicy.maxAttachments)
+        .flatMap((attachment, index) => {
+          const filename = `sdk-image-${event.id}-${index}`;
+          if (!sdkJournalImageFilename.test(filename)) {
+            return recordRejection("event_id");
+          }
+          if (!isRecord(attachment) || attachment.type !== "blob") {
+            return recordRejection("entry_type");
+          }
+          if (
+            typeof attachment.assetId !== "string" ||
+            !/^sha256:[a-f0-9]{64}$/u.test(attachment.assetId)
+          ) {
+            return recordRejection("asset_id");
+          }
+          if (
+            typeof attachment.mimeType !== "string" ||
+            !imagePolicy.imageMimeTypes.includes(attachment.mimeType)
+          ) {
+            return recordRejection("mime");
+          }
+          if (
+            typeof attachment.byteLength !== "number" ||
+            !Number.isSafeInteger(attachment.byteLength) ||
+            attachment.byteLength < 1 ||
+            attachment.byteLength > imagePolicy.maxImageBytes
+          ) {
+            return recordRejection("size");
+          }
+          const metadata: ProtectedAttachment = {
+            id: `sdk-image~${chatId}~${filename}`,
+            name:
+              typeof attachment.displayName === "string" && attachment.displayName.trim()
+                ? attachment.displayName.slice(0, 128)
+                : "Image",
+            kind: "image",
+            mimeType: attachment.mimeType,
+            size: attachment.byteLength,
+          };
+          imageReferences.set(filename, { metadata, assetId: attachment.assetId });
+          return [metadata];
+        });
+      if (shape) {
+        shape.references = attachments.length;
+        firstMessageAttachments = shape;
+      }
       append(
         {
           ...(legacy?.native && publicImportedMessage(legacy, data.content)),
@@ -552,6 +586,7 @@ export async function projectSdkJournal(
     messages,
     userEventByMessageId,
     images,
+    ...(firstMessageAttachments && { firstMessageAttachments }),
     ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),
     lastMessageId,
     trailingProposalCount,

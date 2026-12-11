@@ -1746,11 +1746,12 @@ export async function createNativeCopilotSession({
         try {
           await onBeforeFailureClose?.();
           if (
-            sparkyTurn &&
             retainedState?.journal &&
             turn.clientTurnId &&
             failure.reason === "no_response" &&
-            failure.journalContinuation &&
+            (sparkyTurn
+              ? failure.journalContinuation
+              : failure.journalContinuation === "settled-tools") &&
             onRecoverSettledTurn &&
             !signal.aborted &&
             !(await session.rpc.metadata.activity()).hasActiveWork
@@ -1769,32 +1770,34 @@ export async function createNativeCopilotSession({
               await session.setTools([]);
               await session.rpc.options.update({
                 tools: { availableTools: [] },
-                inference: { defaultProvider: null },
+                ...(sparkyTurn && { inference: { defaultProvider: null } }),
               });
-              const installed = await session.rpc.gitHubAuth.setCredentials({
-                credentials: { type: "token", host: "https://github.com", token: fallbackToken },
-              });
-              if (!installed.success) {
-                throw new Error("The SDK could not install the admitted Copilot credential.", {
-                  cause: error,
+              if (sparkyTurn) {
+                const installed = await session.rpc.gitHubAuth.setCredentials({
+                  credentials: { type: "token", host: "https://github.com", token: fallbackToken },
                 });
-              }
-              await session.rpc.options.update({
-                github: { capi: { enabled: true, enableWebSocketResponses: false } },
-              });
-              const applied = await session.rpc.model.switchTo({
-                modelId: fallback.model,
-                reasoningEffort: fallback.reasoningEffort ?? null,
-              });
-              if (
-                applied.deferred ||
-                applied.confirmation ||
-                applied.status === "confirmation_required" ||
-                (applied.modelId !== undefined && applied.modelId !== fallback.model)
-              ) {
-                throw new Error("The SDK could not select the admitted continuation model.", {
-                  cause: error,
+                if (!installed.success) {
+                  throw new Error("The SDK could not install the admitted Copilot credential.", {
+                    cause: error,
+                  });
+                }
+                await session.rpc.options.update({
+                  github: { capi: { enabled: true, enableWebSocketResponses: false } },
                 });
+                const applied = await session.rpc.model.switchTo({
+                  modelId: fallback.model,
+                  reasoningEffort: fallback.reasoningEffort ?? null,
+                });
+                if (
+                  applied.deferred ||
+                  applied.confirmation ||
+                  applied.status === "confirmation_required" ||
+                  (applied.modelId !== undefined && applied.modelId !== fallback.model)
+                ) {
+                  throw new Error("The SDK could not select the admitted continuation model.", {
+                    cause: error,
+                  });
+                }
               }
               turn.onOrderContinuation?.();
               const reply = await sendTurn(session, {

@@ -106,6 +106,7 @@ type SealedSdkJournal = {
 };
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
+  finishSettledTools?: true;
   images?: NativeImages;
   authority: Authority;
   onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall, callId: string): void;
@@ -1213,7 +1214,7 @@ export async function openMemberWorkerNativeSession(options: {
               return { type: "complete", text: event.text } as const;
             case "continuationReady":
               if (
-                !opening.sparky ||
+                (!opening.sparky && !input.finishSettledTools) ||
                 !journal ||
                 !input.turn.clientTurnId ||
                 firstMessagePending ||

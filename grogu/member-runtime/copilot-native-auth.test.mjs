@@ -3166,52 +3166,117 @@ test("native provider exceptions reach the bound turn without exposing credentia
   }
 });
 
-test("native failure preserves narration then settled tools without assistant text", async (t) => {
-  const model = "claude-haiku-5.5";
+test("native failure preserves narration then settled tools without assistant text", (t) =>
+  checkNativeSettledToolsWithoutReply(t, false));
+
+test("a native Luna automation finishes after settled tool work without replay", (t) =>
+  checkNativeSettledToolsWithoutReply(t, true));
+
+async function checkNativeSettledToolsWithoutReply(t, finishSettledTools) {
+  const model = "gpt-6-luna";
+  const github = { kind: "delegated-copilot", token: "github_pat_synthetic_fixture_token" };
+  const clientTurnId = randomUUID();
+  const directory = await mkdtemp(join(tmpdir(), "native-luna-finish-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const finalReply = {
+    type: "assistant.message",
+    id: randomUUID(),
+    data: { content: "The messages check is complete." },
+  };
   let emit;
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const setTools = t.mock.fn(async () => {});
+  const sendMessages = t.mock.fn(async () => emit(finalReply));
+  const sendAndWait = t.mock.fn(async () => {
+    const narration = {
+      type: "assistant.message",
+      data: { content: "Synthetic Messages page read. Per-item lookups for this page:" },
+    };
+    emit(narration);
+    emit({
+      type: "tool.execution_start",
+      data: { toolCallId: "fixture-private-call-id", toolName: "fixture_tool" },
+    });
+    emit({
+      type: "tool.execution_complete",
+      data: { toolCallId: "fixture-private-call-id", success: true },
+    });
+    return narration;
+  });
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setTools: async () => {},
+    setTools,
+    disconnect: async () => {},
     on(listener) {
       emit = listener;
       return () => {};
     },
-    async sendAndWait() {
-      const narration = {
-        type: "assistant.message",
-        data: { content: "Synthetic Messages page read. Per-item lookups for this page:" },
-      };
-      emit(narration);
-      emit({
-        type: "tool.execution_start",
-        data: { toolCallId: "fixture-private-call-id", toolName: "fixture_tool" },
-      });
-      emit({
-        type: "tool.execution_complete",
-        data: { toolCallId: "fixture-private-call-id", success: true },
-      });
-      return narration;
+    sendAndWait,
+    rpc: {
+      metadata: { activity: async () => ({ hasActiveWork: false }) },
+      options: { update: async () => {} },
+      sendMessages,
     },
   }));
-  const { send, receive, worker, disconnect } = await nativeSocketFixture(t);
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
   try {
     send({
       type: "open",
       sessionId: randomUUID(),
       model,
-      github: { kind: "delegated-copilot", token: "github_pat_synthetic_fixture_token" },
+      github,
       sparky: null,
     });
     assert.equal((await receive()).type, "ready");
-    send({ type: "turn", model, turnId: "ordered-failure", prompt: "Hello.", tools: [] });
+    const turnId = "ordered-failure";
+    send({
+      type: "turn",
+      model,
+      turnId,
+      prompt: "Hello.",
+      tools: finishSettledTools
+        ? [
+            {
+              name: "automation_state",
+              description: "Read saved progress markers.",
+              parameters: { type: "object" },
+            },
+          ]
+        : [],
+      clientTurnId,
+    });
     let frame;
     do {
       frame = await receive();
-      assert.ok(["activity", "requestFailed"].includes(frame.type));
-    } while (frame.type !== "requestFailed");
-    assert.equal(frame.reason, "no_response");
-    assert.equal(frame.sdkTurnOrder?.length, 1);
+      if (frame.type === "continuationReady") {
+        assert.ok(finishSettledTools);
+        send({
+          type: "continueSettledTurn",
+          turnId,
+          selection: { model, github },
+        });
+      } else {
+        assert.ok(["activity", "requestFailed", "complete"].includes(frame.type), frame.type);
+      }
+    } while (frame.type !== "requestFailed" && frame.type !== "complete");
+    if (finishSettledTools) {
+      assert.equal(frame.type, "complete", JSON.stringify(frame));
+      assert.equal(frame.text, finalReply.data.content);
+      assert.equal(frame.continuationReplyEventId, finalReply.id);
+      assert.equal(frame.sdkTurnOrder?.[1].events.at(-1).kind, "final");
+      assert.equal(sendAndWait.mock.callCount(), 1);
+      assert.deepEqual(
+        sendMessages.mock.calls.map(({ arguments: args }) => args),
+        [[{ messages: [], clientTurnId, wait: true, maxToolTurns: 1 }]],
+      );
+      assert.deepEqual(setTools.mock.calls.at(-1).arguments, [[]]);
+    } else {
+      assert.equal(frame.reason, "no_response");
+      assert.equal(frame.sdkTurnOrder?.length, 1);
+      assert.equal(sendMessages.mock.callCount(), 0);
+    }
     const [order] = frame.sdkTurnOrder;
     assert.equal(order.truncated, false);
     assert.deepEqual(
@@ -3234,7 +3299,7 @@ test("native failure preserves narration then settled tools without assistant te
     disconnect();
     await worker.catch(() => {});
   }
-});
+}
 
 async function checkNativeToolCatalog(t, provider) {
   t.mock.method(CopilotClient.prototype, "start", async () => {});

@@ -1782,15 +1782,16 @@ export async function runNativeCopilotSocket(
                   failureTiming = await readTurnTiming();
                 },
               }),
-            ...(sparkyTurn &&
-              sparky &&
+            ...(((sparkyTurn && sparky) ||
+              (frame.model === "gpt-6-luna" &&
+                frame.tools.some(({ name }) => name === "automation_state"))) &&
               retainedState?.journal &&
               frame.clientTurnId && {
                 async onRecoverSettledTurn(signal) {
                   if (accepted.calls.size || accepted.slotWaiters.size) {
                     return;
                   }
-                  await sparky.waitForEnd(accepted.id);
+                  await sparky?.waitForEnd(accepted.id);
                   await seatsEndpoint?.waitForEnd(accepted.id);
                   signal.throwIfAborted();
                   const { promise, resolve, reject } = Promise.withResolvers();

@@ -4830,7 +4830,7 @@ export function createProtectedHttp(options: {
                           hasCappedDelegatedModel: () =>
                             hasDelegatedLimits(serverAccount?.limits) ||
                             hasDelegatedLimits(fallbackServerAccount?.limits),
-                          checkDelegatedModel: (grantId, estimatedInput) => {
+                          checkDelegatedModel: (grantId, estimatedNewInput, observedTotalInput) => {
                             const account =
                               grantId === serverAccount?.grant?.id
                                 ? serverAccount
@@ -4839,7 +4839,10 @@ export function createProtectedHttp(options: {
                               delegatedLimits.assertAvailable(
                                 { ...account.grant, profileId: signInProfileId },
                                 account.limits,
-                                estimatedInput + journalContextTokens,
+                                Math.max(
+                                  estimatedNewInput + journalContextTokens,
+                                  observedTotalInput ?? 0,
+                                ),
                               );
                             }
                           },

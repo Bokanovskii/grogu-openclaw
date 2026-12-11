@@ -1274,6 +1274,9 @@ export async function runNativeProtectedTurn(options: {
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
     const input: Send = {
       turn: request,
+      ...(turn.automationContextAccess && !sparky && model === "gpt-6-luna"
+        ? { finishSettledTools: true }
+        : {}),
       images,
       authority: attemptAuthority,
       async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
@@ -1555,11 +1558,12 @@ export async function runNativeProtectedTurn(options: {
         const offset = activityOrder.get(id);
         return offset === undefined ? [] : [{ activityId: id, reasoningOffset: offset }];
       });
-      const fallbackReason = continuation
-        ? "no_response"
-        : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
-          ? reason
-          : undefined;
+      const fallbackReason =
+        continuation && answering !== selected
+          ? "no_response"
+          : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
+            ? reason
+            : undefined;
       const contextTokens = latestContextTokens;
       turn.markStep("journalPublishStarted");
       const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
@@ -1695,7 +1699,8 @@ export async function runNativeProtectedTurn(options: {
     };
     result = await primary.session.send(
       primary.input,
-      !cachedFallback && (fallback || turn.prepareNativeFallback)
+      !cachedFallback &&
+        (fallback || turn.prepareNativeFallback || primary.input.finishSettledTools)
         ? {
             interceptSparkyOutage: turn.prepareNativeFallback !== undefined,
             async prepare(failure) {
@@ -1709,8 +1714,9 @@ export async function runNativeProtectedTurn(options: {
               return open(target, target.assertCurrent, firstMessageGeneration);
             },
             async prepareContinuation() {
+              const sameModel = primary.input.finishSettledTools === true;
               if (
-                selection.provider !== "sparky" ||
+                (!sameModel && selection.provider !== "sparky") ||
                 [...currentScriptRows].some((id) => {
                   const script = journalActivity.get(id)?.script;
                   return script?.kind === "status" && !script.executionSettled;
@@ -1718,7 +1724,12 @@ export async function runNativeProtectedTurn(options: {
               ) {
                 return;
               }
-              const target = await resolveFallback({ reason: "no_response", status: null });
+              const failure = { reason: "no_response", status: null } as const;
+              const fallbackTarget = sameModel ? undefined : await resolveFallback(failure);
+              if (sameModel) {
+                recordFailure(failure);
+              }
+              const target = sameModel ? selection : fallbackTarget;
               if (target?.provider !== "github-copilot" || target.model !== "gpt-6-luna") {
                 return;
               }
@@ -1729,10 +1740,8 @@ export async function runNativeProtectedTurn(options: {
               if (target.accountGrantId) {
                 turn.checkDelegatedModel?.(
                   target.accountGrantId,
-                  Math.max(
-                    estimateNativeInputTokens(primary.input.turn),
-                    latestContextTokens ?? usage.input,
-                  ),
+                  estimateNativeInputTokens(primary.input.turn),
+                  latestContextTokens ?? usage.input,
                 );
               }
               const reasoningEffort = target.copilotModel
@@ -1745,7 +1754,9 @@ export async function runNativeProtectedTurn(options: {
                     target.thinking ?? "off",
                   ).effort
                 : undefined;
-              acceptFallback(target);
+              if (fallbackTarget) {
+                acceptFallback(fallbackTarget);
+              }
               finishingSettledTurn = true;
               return {
                 selection: {
@@ -1753,26 +1764,31 @@ export async function runNativeProtectedTurn(options: {
                   github,
                   reasoningEffort,
                 },
-                authority: {
-                  signal: authority.signal,
-                  assertCurrent() {
-                    authority.assertCurrent();
-                    target.assertCurrent?.();
-                  },
-                  async revalidate() {
-                    await authority.revalidate();
-                    await target.revalidate?.();
-                    target.assertCurrent?.();
-                  },
-                },
+                authority: fallbackTarget
+                  ? {
+                      signal: authority.signal,
+                      assertCurrent() {
+                        authority.assertCurrent();
+                        fallbackTarget.assertCurrent?.();
+                      },
+                      async revalidate() {
+                        await authority.revalidate();
+                        await fallbackTarget.revalidate?.();
+                        fallbackTarget.assertCurrent?.();
+                      },
+                    }
+                  : primary.input.authority,
               };
             },
             onAttempt(event) {
-              if (!fallback) {
+              const sameModel = finishingSettledTurn && primary.input.finishSettledTools;
+              if (!sameModel && !fallback) {
                 throw new Error("Native fallback started without an admitted model.");
               }
-              selection = fallback;
-              reason = modelFallback ? undefined : event.reason;
+              if (!sameModel && fallback) {
+                selection = fallback;
+                reason = modelFallback ? undefined : event.reason;
+              }
               recorded = false;
               metered = false;
               inputReported = true;
@@ -1793,7 +1809,7 @@ export async function runNativeProtectedTurn(options: {
               usage = makeZeroUsageSnapshot();
               latestContextTokens = undefined;
               started = performance.now();
-              turn.modelSelected?.(fallback.provider, fallback.model);
+              turn.modelSelected?.(selection.provider, selection.model);
             },
           }
         : undefined,

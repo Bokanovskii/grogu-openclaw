@@ -24,7 +24,8 @@ run_guard() {
   local pattern=$1 file=$2 result selector
   local -a selectors
   shift 2
-  if ! result=$(node --test-reporter=tap "$@" --test --test-timeout=20000 \
+  # Match the send-path test budget so cold host imports do not cancel the assertions.
+  if ! result=$(node --test-reporter=tap "$@" --test --test-timeout=90000 \
     --test-name-pattern="$pattern" "$file" </dev/null); then
     printf '%s\n' "$result" >&2
     echo "Backend preflight guard failed for $candidate." >&2

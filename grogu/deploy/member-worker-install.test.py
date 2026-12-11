@@ -299,27 +299,19 @@ class WorkerCustodyTest(unittest.TestCase):
         lifecycle.assert_not_called()
 
     def test_production_media_transition_is_forward_only(self):
-        predecessor = {
-            "worker": "1" * 64,
-            "seed.iso": "2" * 64,
-            "control.iso": "3" * 64,
-        }
-        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS",
-                          {**worker.PRODUCTION_PINS, **predecessor}):
-            previous, target, changed = worker.media_replacement_contract()
-            with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-                with self.assertRaisesRegex(worker.Refused, "forward-only"):
-                    worker.main(["rollback-guest-media"])
-        self.assertEqual(changed, set(predecessor))
-        self.assertEqual({name: previous[name] for name in changed}, predecessor)
+        previous, target, changed = worker.media_replacement_contract()
+        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            with self.assertRaisesRegex(worker.Refused, "forward-only"):
+                worker.main(["rollback-guest-media"])
+        self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
         stage = self.path / "stage"
         stage.mkdir()
         dest = os.open("stage", os.O_RDONLY | os.O_DIRECTORY, dir_fd=self.fd)
         self.addCleanup(os.close, dest)
-        for name in predecessor:
+        for name in changed:
             with self.subTest(name=name):
                 self.file(name)
-                with patch.object(worker, "digest", return_value=predecessor[name]):
+                with patch.object(worker, "digest", return_value=previous[name]):
                     with self.assertRaisesRegex(worker.Refused, "source pin"):
                         worker.copy_payload(self.fd, dest, name, target[name], 0o440)
                 with patch.object(worker, "digest", return_value=target[name]):

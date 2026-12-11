@@ -868,8 +868,9 @@ daemon definition, and socket ownership stay unchanged.
 
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
-replacement. The 48 MP attachment transition requires paired host activation
-and refuses the standalone command. Before the forward swap, check the
+replacement. The guest failure diagnostics and Sparky request-cap transition
+replaces the native worker and guest media together with the host. It refuses
+the standalone command. Before the forward swap, check the
 installed `worker`, `seed.iso`, and `control.iso` against
 `MEDIA_REPLACEMENT_FROM_PINS`. Keep the predecessor
 media and installer as release evidence. The installer discards the displaced

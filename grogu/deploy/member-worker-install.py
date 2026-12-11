@@ -46,21 +46,21 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "0c6b22f667cc2768f05842ec2d95e602351ed6e9c90943e0024e4a91c261355f",
+    "worker": "607ad8b100182fd880d29e467043e4bc592b1a597a84f876342ea6748d69eb87",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "f4f77b11c13e4435687eea2c040107c98be92879b9b45dc6a603aa6a0c675110",
-    "control.iso": "2de3fbf9dc41cb631614ea60a390b1d0ef83fdf6f1adf5971b460f9c48cefcdd",
+    "seed.iso": "b329a38fe392ae27253253f3f10088028416852e46e7423c0d6e7ecee2b64342",
+    "control.iso": "ced7ae3938aa5dacf44fe7eeac7bf11991e24ea78e6f7544230075591102d807",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-# The 48 MP attachment release replaces guest media without changing the boot inputs.
+# Guest relay diagnostics and the Sparky bridge require the matched host release.
 MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
 MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "0c6b22f667cc2768f05842ec2d95e602351ed6e9c90943e0024e4a91c261355f",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "e1743ed28dd2eda34dee20738605634a4e59058805e8d20ba85efccd14920a0b",
-    "control.iso": "13b7973390bc6f9cffea157b885a83ed74ec8be15ffe2fc3fe9b47cad6ccc276",
+    "seed.iso": "f4f77b11c13e4435687eea2c040107c98be92879b9b45dc6a603aa6a0c675110",
+    "control.iso": "2de3fbf9dc41cb631614ea60a390b1d0ef83fdf6f1adf5971b460f9c48cefcdd",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

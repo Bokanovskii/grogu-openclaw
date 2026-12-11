@@ -1,9 +1,11 @@
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
 
+export type ProtectedWorkerOutageReason = "filesystem-unavailable" | "runtime-unavailable";
+
 export function startProtectedWorkerHealth(
   probe: (signal: AbortSignal) => Promise<void>,
-  reportOutage: (error: unknown) => void,
+  reportOutage: (reason: ProtectedWorkerOutageReason) => void,
   now = () => performance.now(),
 ) {
   const lifetime = new AbortController();
@@ -38,11 +40,11 @@ export function startProtectedWorkerHealth(
         alerted = true;
         if (!filesystemAlerted) {
           filesystemAlerted = true;
-          reportOutage(result.error);
+          reportOutage("filesystem-unavailable");
         }
-      } else if (!alerted && sampledAt - unavailableSince >= 30_000) {
+      } else if (!alerted && sampledAt - unavailableSince >= 180_000) {
         alerted = true;
-        reportOutage(result.error);
+        reportOutage("runtime-unavailable");
       }
     }
     next = setTimeout(() => void sample(), 10_000).unref();

@@ -265,18 +265,17 @@ void test("members manage their own push devices and only the owner receives req
   );
   sendNotification.mock.resetCalls();
 
-  const {
-    notifyProtectedHostStorage,
-    notifyProtectedWorkerFilesystem,
-    notifyProtectedWorkerStorage,
-  } = await import("./push.js");
+  const { notifyProtectedHostStorage, notifyProtectedWorkerOutage, notifyProtectedWorkerStorage } =
+    await import("./push.js");
   const hostAlert = { stateDir, issuer, ownerSubject, thresholdGiB: 30 } as const;
   assert.equal(await notifyProtectedHostStorage(hostAlert), true);
   assert.equal(
     await notifyProtectedWorkerStorage({ stateDir, issuer, ownerSubject, pressure: "critical" }),
     true,
   );
-  await notifyProtectedWorkerFilesystem({ stateDir, issuer, ownerSubject, assertCurrent() {} });
+  const workerAlert = { stateDir, issuer, ownerSubject, assertCurrent() {} };
+  await notifyProtectedWorkerOutage({ ...workerAlert, reason: "runtime-unavailable" });
+  await notifyProtectedWorkerOutage({ ...workerAlert, reason: "filesystem-unavailable" });
   assert.deepEqual(
     sendNotification.mock.calls.map(({ arguments: [device, payload] }) => [
       device.endpoint,
@@ -285,6 +284,15 @@ void test("members manage their own push devices and only the owner receives req
     [
       [subscription.endpoint, { tag: "host-storage-low:30" }],
       [subscription.endpoint, { tag: "worker-storage-low:critical" }],
+      [
+        subscription.endpoint,
+        {
+          title: "Alcove chat is unavailable",
+          body: "The chat worker has not answered for at least three minutes. Check the worker service on Grogubot.",
+          tag: "worker-runtime-unavailable",
+          url: "/",
+        },
+      ],
       [
         subscription.endpoint,
         {

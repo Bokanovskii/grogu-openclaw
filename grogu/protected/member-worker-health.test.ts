@@ -8,7 +8,7 @@ void test("worker health samples independently of reads and alerts once per sust
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let clock = 0;
   let guestReady = true;
-  let guestError = new Error("Synthetic worker unavailable.");
+  let guestError: Error = new Error("Synthetic worker unavailable.");
   let samples = 0;
   const alerts: unknown[] = [];
   const health = startProtectedWorkerHealth(
@@ -36,29 +36,31 @@ void test("worker health samples independently of reads and alerts once per sust
   guestReady = false;
   await tick();
   assert.equal(health.ready(), false);
-  await tick();
-  await tick();
+  for (let i = 0; i < 17; i++) {
+    await tick();
+  }
   assert.equal(alerts.length, 0);
   await tick();
   await tick();
-  assert.deepEqual(alerts, [guestError]);
+  assert.deepEqual(alerts, ["runtime-unavailable"]);
 
   guestReady = true;
   await tick();
   assert.equal(health.ready(), true);
   guestReady = false;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 19; i++) {
     await tick();
   }
-  assert.deepEqual(alerts, [guestError, guestError]);
+  assert.deepEqual(alerts, ["runtime-unavailable", "runtime-unavailable"]);
   const filesystem = new MemberWorkerFailure("filesystem-unavailable", "readiness");
   guestError = filesystem;
   await tick();
   await tick();
-  assert.equal(alerts[2], filesystem);
+  assert.equal(alerts[2], "filesystem-unavailable");
   assert.equal(alerts.length, 3);
+  const samplesBeforeStop = samples;
   health.stop();
   await tick();
-  assert.equal(samples, 13);
+  assert.equal(samples, samplesBeforeStop);
   assert.equal(health.ready(), false);
 });

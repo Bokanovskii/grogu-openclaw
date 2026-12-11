@@ -224,6 +224,10 @@ next control request can start a new boot through the existing launchd socket;
 interrupted requests are not replayed. A report from a previous boot, a job
 exit, or a relay connection close does not retire the worker.
 
+The protected service notifies the owner once when worker readiness fails for
+three minutes. A successful readiness check resets the alert. A failed
+filesystem check still notifies the owner immediately.
+
 A terminal pre-mount filesystem check stops the VM and fences that disk inode
 before the worker exits. Launchd can still start the authenticated control
 listener, but it does not boot a VM from the fenced disk. Members get a clear

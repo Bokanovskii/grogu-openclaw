@@ -15490,30 +15490,25 @@ export function createProtectedHttp(options: {
         }
         automationSchedulerStarted = true;
         if (options.probeGuestReadiness && listenerReady() && !releaseMaintenance.active) {
-          workerHealth ??= startProtectedWorkerHealth(options.probeGuestReadiness, (error) => {
-            if (error instanceof MemberWorkerFailure && error.reason === "filesystem-unavailable") {
-              process.stderr.write(
-                '{"event":"protected-worker-outage","reason":"filesystem-unavailable"}\n',
-              );
-              void import("./push.js")
-                .then(({ notifyProtectedWorkerFilesystem }) =>
-                  notifyProtectedWorkerFilesystem({
-                    stateDir: options.stateDir,
-                    issuer: options.accessIssuer,
-                    ownerSubject: options.ownerSubject,
-                    assertCurrent: assertHostCurrent,
-                  }),
-                )
-                .catch(() => {
-                  process.stderr.write(
-                    "Could not notify the owner about the worker filesystem outage.\n",
-                  );
-                });
-              return;
-            }
+          workerHealth ??= startProtectedWorkerHealth(options.probeGuestReadiness, (reason) => {
             process.stderr.write(
-              "Protected guest worker has been unavailable for at least 30 seconds.\n",
+              `${JSON.stringify({ event: "protected-worker-outage", reason })}\n`,
             );
+            void import("./push.js")
+              .then(({ notifyProtectedWorkerOutage }) =>
+                notifyProtectedWorkerOutage({
+                  stateDir: options.stateDir,
+                  issuer: options.accessIssuer,
+                  ownerSubject: options.ownerSubject,
+                  assertCurrent: assertHostCurrent,
+                  reason,
+                }),
+              )
+              .catch(() => {
+                process.stderr.write(
+                  `${JSON.stringify({ event: "protected-worker-outage-push-failed", reason })}\n`,
+                );
+              });
           });
         }
         await beforeMemberStartup?.();

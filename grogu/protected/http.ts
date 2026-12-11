@@ -8265,7 +8265,8 @@ export function createProtectedHttp(options: {
         identity.issuer === options.accessIssuer &&
         options.ownerSubject !== undefined &&
         identity.subject === options.ownerSubject;
-      const ownerPushTest = isOwner && identity.kind === "human" && !identity.ownerTestLane;
+      const isHumanOwner = isOwner && identity.kind === "human";
+      const ownerPushTest = isHumanOwner && !identity.ownerTestLane;
       const profile = await timing.admissionStep("profile", () =>
         resolveProtectedProfile(identity, { env: chats.env, assertCurrent: rawCurrent }),
       );
@@ -9997,9 +9998,8 @@ export function createProtectedHttp(options: {
         }
       }
       if (pathname === "/model-fallback" && (method === "GET" || method === "PUT")) {
-        const canManage = isOwner && identity.kind === "human" && !identity.ownerTestLane;
         if (method === "GET" && new URL(request.url).searchParams.get("catalog") === "1") {
-          if (!canManage) {
+          if (!isHumanOwner) {
             throw new ProtectedError(
               403,
               "owner_required",
@@ -10018,7 +10018,7 @@ export function createProtectedHttp(options: {
           });
         }
         if (method === "PUT") {
-          if (!canManage) {
+          if (!isHumanOwner || identity.ownerTestLane) {
             throw new ProtectedError(
               403,
               "owner_required",

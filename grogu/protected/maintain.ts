@@ -24,7 +24,6 @@ import {
   isNativeSdkTiming,
   isNativeSdkTurnOrder,
   isNativeSparkyRequestTools,
-  isNativeToolNames,
   nativeSdkTurnOrderLimit,
 } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
@@ -670,9 +669,6 @@ async function main() {
           if (isRecord(first)) {
             if (isNativePromptProfile(first.promptProfile)) {
               printed.promptProfile = first.promptProfile;
-            }
-            if (isNativeToolNames(first.activatedTools)) {
-              printed.activatedTools = first.activatedTools;
             }
           }
         }

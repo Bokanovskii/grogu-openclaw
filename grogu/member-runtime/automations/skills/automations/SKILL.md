@@ -46,6 +46,5 @@ check the member already described.
 
 To revise an unsaved draft, use the latest card in this chat. To edit a saved
 automation, read it first, then call `automations_propose` with only `edit` and
-its ID, version, and changes. If the tool is not visible, look up its exact
-name with tool search. Keep the reply short; do not say an automation was saved,
+its ID, version, and changes. Keep the reply short; do not say an automation was saved,
 activated, or run unless the app confirms that action.

@@ -250,7 +250,6 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     { name: "automations_list", deferLoading: true },
     { name: "github-web_search", deferLoading: null },
   ];
-  const activatedTools = ["automations_list"];
   const sparkyRequestTools = {
     requests: [["web_fetch"], ["web_fetch", "automations_list"]],
     truncated: false,
@@ -311,7 +310,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             sdkTurnOrder,
             sdkToolExposure: [
               { phase: "dispatch", tools: registeredTools },
-              { phase: "first-response", promptProfile, activatedTools },
+              { phase: "first-response", promptProfile },
             ],
             sparkyRequestTools,
             replyRepeatEvidence: {
@@ -388,7 +387,6 @@ void test("maintenance returns only recent timing fields and allowlisted script 
               },
               {
                 phase: "first-response",
-                activatedTools: ["unknown tool with free text"],
                 promptProfile: {
                   ...promptProfile,
                   tools: [{ ...promptProfile.tools[0], description: "do-not-export" }],
@@ -490,7 +488,6 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     nativeSdk,
     registeredTools,
     promptProfile,
-    activatedTools,
     sparkyRequestTools,
     replyRepeatEvidence: {
       provider: { repeatSeam: true, repeatedWords: 4 },
@@ -520,7 +517,6 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "nativeSdk",
     "registeredTools",
     "promptProfile",
-    "activatedTools",
     "sparkyRequestTools",
     "replyRepeatEvidence",
     "sparkyRequestOutcomes",

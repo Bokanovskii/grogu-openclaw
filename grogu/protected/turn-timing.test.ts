@@ -68,17 +68,15 @@ test("native tool exposure records a stable hash and distinguishes unavailable m
       { phase: "dispatch", tools: null },
       { phase: "first-response", tools: [gmail, browse], promptProfile },
       { phase: "playwright", tools: [browse, gmail] },
-      { phase: "tool-search", tools: [{ ...browse, deferLoading: false }, gmail] },
     ]);
   });
   assert.ok(Array.isArray(record.sdkToolExposure));
-  const [dispatch, first, playwright, activated] = record.sdkToolExposure;
+  const [dispatch, first, playwright] = record.sdkToolExposure;
   assert.deepEqual(dispatch, { phase: "dispatch", tools: null });
   assert.deepEqual(first.tools, [browse, gmail]);
   assert.deepEqual(first.promptProfile, promptProfile);
   assert.match(first.sha256, /^[a-f0-9]{64}$/u);
   assert.equal(playwright.sha256, first.sha256);
-  assert.notEqual(activated.sha256, first.sha256);
 });
 
 void test("model totals add up a turn's requests and omit what none of them measured", (t) => {

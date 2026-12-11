@@ -373,11 +373,9 @@ const nativeToolExposure = Type.Array(
       phase: Type.Union([
         Type.Literal("dispatch"),
         Type.Literal("first-response"),
-        Type.Literal("tool-search"),
         Type.Literal("playwright"),
       ]),
       tools: nativeRegisteredTools,
-      activatedTools: Type.Optional(nativeToolNames),
       promptProfile: Type.Optional(nativePromptProfile),
     },
     { additionalProperties: false },

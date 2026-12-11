@@ -79,16 +79,18 @@ const nativeAssistantToolFilter = [
     "stop_bash",
     "list_bash",
     "view",
+    "glob",
+    // The SDK picks each model family's file tools from these.
     "create",
     "edit",
     "grep",
-    "glob",
+    "rg",
+    "apply_patch",
     "skill",
-    "tool_search_tool",
     "web_fetch",
   ].map((name) => `builtin:${name}`),
   "custom:*",
-  // The SDK's built-in GitHub MCP web_search. The SDK loads it up front, outside tool search.
+  // The SDK's built-in GitHub MCP web_search.
   "web_search",
   ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
 ];
@@ -181,7 +183,6 @@ function nativeBrowserServerConfig(directory) {
   const sharedWorkspace = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1";
   return {
     type: "stdio",
-    deferTools: "never",
     command: "/usr/bin/xvfb-run",
     args: [
       "--auto-servernum",
@@ -220,7 +221,6 @@ const alcoveIdentity = [
 const alcoveInstructions = [
   "## Tools and research",
   [
-    "- Use tool search for tools not already in context.",
     `- Available plugin skills: ${pluginCatalog}. Load the matching skill before answering or searching the web. Match the member's goal and preceding turns, not whether they named a plugin or connector. Do not claim current availability without a live result.`,
     "- When available, `web_search` finds current public pages and `web_fetch` reads one. Use the Playwright browser for navigation and interaction, or to search public pages when web search is unavailable. If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first. Use the matching Playwright tool for a browser action. A fetched page does not confirm a click; report what actually completed.",
     "- A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
@@ -981,7 +981,8 @@ export async function createNativeCopilotSession({
           tools: {
             availableTools,
             excludedTools: ["semantic_code_search"],
-            search: { enabled: true, deferThreshold: 1 },
+            // Every model family gets the same eager host tools; plugins load through load_plugin.
+            search: { enabled: false },
             ...(allowCopilotInference && { imageGeneration: { enabled: true, saveToDisk: false } }),
           },
           hooks: {
@@ -1161,7 +1162,6 @@ export async function createNativeCopilotSession({
   const openBrowser = {
     name: "open_alcove_browser",
     description: "Load Playwright tools when a browser action is needed. Does not visit a page.",
-    defer: "never",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     async handler(_args, { signal }) {
       browserStarting ??= (async () => {
@@ -1527,12 +1527,10 @@ export async function createNativeCopilotSession({
         signal.throwIfAborted();
         const loads = new Map();
         const boundTools = [];
-        const activatedHostTools = new Set();
         const activeCapabilities = new Map();
         const loadPlugin = {
           name: "load_plugin",
           description: `Load the skill matching the current request and preceding turns, even if the member did not name a connector. Call again for a loaded skill's guidance. ${pluginCatalog}`,
-          defer: "never",
           parameters: {
             type: "object",
             properties: {
@@ -1567,22 +1565,9 @@ export async function createNativeCopilotSession({
                       return `${asset}:\n\`\`\`${asset.endsWith(".html") ? "html" : ""}\n${body}\n\`\`\``;
                     });
                     if (plugin.hostTools) {
-                      let count = 0;
-                      const activated = boundTools.map((tool) => {
-                        if (plugin.hostTools.has(tool.name)) {
-                          count++;
-                          activatedHostTools.add(tool.name);
-                        }
-                        return activatedHostTools.has(tool.name)
-                          ? { ...tool, defer: "never" }
-                          : tool;
-                      });
-                      if (count > 0) {
-                        toolSignal.throwIfAborted();
-                        await session.setTools(activated);
-                        toolSignal.throwIfAborted();
-                        timing.toolCount = count;
-                      }
+                      timing.toolCount = boundTools.filter((tool) =>
+                        plugin.hostTools.has(tool.name),
+                      ).length;
                     }
                     timing.status = "loaded";
                     let connection;
@@ -1715,8 +1700,6 @@ export async function createNativeCopilotSession({
               if (event.type === "assistant.turn_start" && !observedDispatch) {
                 observedDispatch = true;
                 void snapshot("dispatch");
-              } else if (event.type === "tool_search.activated") {
-                exposureChanges.add("tool-search");
               } else if (event.type === "assistant.usage") {
                 firstResponseSnapshot ??= snapshot("first-response");
                 // The SDK publishes refreshed metadata after rebuilding tools for inference.

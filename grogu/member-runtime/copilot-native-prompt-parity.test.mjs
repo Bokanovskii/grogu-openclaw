@@ -13,7 +13,7 @@ const families = ["qwen3.8-flash-next", "gpt-6-luna", "claude-haiku-5.5"];
 const sdkTemplateMarkers =
   /<(?:tips_and_tricks|environment_limitations|git_commit_trailer|task_completion|session_context|system_notifications|tool_use_guidelines|autonomy_and_persistence|exploration_and_reading_files|user_progress_updates)>|coding agent|GitHub Copilot|Co-authored-by/iu;
 
-async function captureFirstRequest(t, model) {
+async function captureRequests(t, model) {
   const directory = await mkdtemp(join(tmpdir(), "native-prompt-parity-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const server = createServer().listen(0, "127.0.0.1");
@@ -44,7 +44,6 @@ async function captureFirstRequest(t, model) {
     received = received.subarray(end);
     return frame;
   };
-  const turnId = randomUUID();
   send({
     type: "open",
     sessionId: randomUUID(),
@@ -55,58 +54,105 @@ async function captureFirstRequest(t, model) {
   const opened = await receive();
   // A missing optional @microsoft/copilot-sdk-<platform> runtime package surfaces here as journalOpenFailed.
   assert.equal(opened.type, "ready", JSON.stringify(opened));
-  send({
-    type: "turn",
-    turnId,
-    clientTurnId: randomUUID(),
-    model: `sparky/${model}`,
-    prompt: "Synthetic parity question.",
-    promptContext: "## Current agent: Synthetic (synthetic)\n\nSynthetic per-turn context.",
-    tools: [],
-  });
-  const chunks = [];
-  let requestId;
-  for (;;) {
-    const frame = await receive();
-    if (frame.type === "activity" || frame.type === "usage") {
-      continue;
+  const sse = (chunks) =>
+    Buffer.from(
+      `${chunks
+        .map(
+          ([delta, finish_reason]) =>
+            `data: ${JSON.stringify({ id: "parity", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+        )
+        .join("")}data: [DONE]\n\n`,
+    ).toString("base64");
+  const requests = [];
+  for (const [index, replies] of turns.entries()) {
+    const turnId = randomUUID();
+    send({
+      type: "turn",
+      turnId,
+      clientTurnId: randomUUID(),
+      model: `sparky/${model}`,
+      prompt: `Synthetic parity question ${index + 1}.`,
+      promptContext: "## Current agent: Synthetic (synthetic)\n\nSynthetic per-turn context.",
+      tools: hostTools,
+    });
+    const chunks = [];
+    for (let reply = 0; ;) {
+      const frame = await receive();
+      if (frame.type === "complete") {
+        break;
+      }
+      assert.ok(!["requestFailed", "error"].includes(frame.type), JSON.stringify(frame));
+      if (frame.type !== "sparkyRequest") {
+        continue;
+      }
+      chunks.push(Buffer.from(frame.data, "base64"));
+      if (!frame.last) {
+        continue;
+      }
+      requests.push({ turn: index, body: JSON.parse(Buffer.concat(chunks.splice(0))) });
+      const response = { type: "sparkyResponse", turnId, requestId: frame.requestId };
+      send({ ...response, phase: "status", status: 200, contentType: "text/event-stream" });
+      send({ ...response, phase: "data", data: sse(replies[reply++]) });
+      send({ ...response, phase: "end" });
     }
-    assert.equal(frame.type, "sparkyRequest", JSON.stringify(frame.diagnostic));
-    requestId ??= frame.requestId;
-    chunks.push(Buffer.from(frame.data, "base64"));
-    if (frame.last) {
-      break;
-    }
-  }
-  const response = { type: "sparkyResponse", turnId, requestId };
-  send({ ...response, phase: "status", status: 200, contentType: "text/event-stream" });
-  const stream = [
-    [{ role: "assistant", content: "Synthetic answer." }, null],
-    [{}, "stop"],
-  ]
-    .map(
-      ([delta, finish_reason]) =>
-        `data: ${JSON.stringify({ id: "parity", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
-    )
-    .join("");
-  send({
-    ...response,
-    phase: "data",
-    data: Buffer.from(`${stream}data: [DONE]\n\n`).toString("base64"),
-  });
-  send({ ...response, phase: "end" });
-  for (let frame = await receive(); frame.type !== "complete"; frame = await receive()) {
-    assert.notEqual(frame.type, "error", JSON.stringify(frame));
   }
   send({ type: "close" });
   await worker;
-  return JSON.parse(Buffer.concat(chunks));
+  return requests;
 }
 
-test("every model family receives one identical Alcove system prompt", async (t) => {
+const answer = (text) => [
+  [{ role: "assistant", content: text }, null],
+  [{}, "stop"],
+];
+// The first turn loads a plugin, so the second turn proves loading does not change the tool set.
+const turns = [
+  [
+    [
+      [
+        {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "call_parity",
+              type: "function",
+              function: { name: "load_plugin", arguments: '{"name":"automations"}' },
+            },
+          ],
+        },
+        null,
+      ],
+      [{}, "tool_calls"],
+    ],
+    answer("Loaded."),
+  ],
+  [answer("Second answer.")],
+];
+const hostTools = [
+  "file",
+  "script_execute",
+  "research_topics",
+  "memory_search",
+  "sessions_list",
+  "attachment_read",
+  "gmail_search_threads",
+  "automations_propose",
+].map((name) => ({
+  name,
+  description: `Synthetic ${name}.`,
+  parameters: { type: "object", properties: { query: { type: "string" } } },
+}));
+const guestTools = ["load_plugin", "open_alcove_browser"];
+const toolName = (tool) => (tool.function ?? tool.custom).name;
+
+test("every model family receives one identical Alcove system prompt and host tool set", async (t) => {
   const prompts = [];
+  const hostCatalogs = [];
   for (const model of families) {
-    const body = await captureFirstRequest(t, model);
+    const requests = await captureRequests(t, model);
+    assert.equal(requests.length, 3);
+    const [{ body }] = requests;
     const system = body.messages.filter(({ role }) => role === "system");
     assert.equal(system.length, 1, `${model} received ${system.length} system messages.`);
     const [{ content }] = system;
@@ -119,9 +165,26 @@ test("every model family receives one identical Alcove system prompt", async (t)
     assert.equal(content.match(/\bYou are\b/gu), null, "Agent identity belongs to the agent role.");
     const trailing = JSON.stringify(body.messages.slice(1));
     assert.equal(trailing.split("Synthetic per-turn context.").length, 2);
+    const names = new Set(body.tools.map(toolName));
+    for (const request of requests.slice(1)) {
+      assert.equal(request.body.messages[0].content, content, `${model} prompt drifted.`);
+      assert.deepEqual(request.body.tools, body.tools, `${model} tools drifted.`);
+    }
+    // The SDK may choose each family's builtins, but every family needs search and edit tools.
+    assert.ok(names.has("grep") || names.has("rg"), `${model} lacks a search tool.`);
+    assert.ok(names.has("edit") || names.has("apply_patch"), `${model} lacks an edit tool.`);
+    assert.ok(!names.has("tool_search_tool"), `${model} received tool search.`);
+    const host = new Set([...hostTools.map(({ name }) => name), ...guestTools]);
+    hostCatalogs.push(body.tools.filter((tool) => host.has(toolName(tool))));
+    assert.deepEqual(hostCatalogs.at(-1).map(toolName).toSorted(), [...host].toSorted());
     prompts.push(content);
   }
   for (const [index, content] of prompts.entries()) {
-    assert.equal(content, prompts[0], `${families[index]} differs from ${families[0]}.`);
+    assert.equal(content, prompts[0], `${families[index]} prompt differs from ${families[0]}.`);
+    assert.deepEqual(
+      hostCatalogs[index],
+      hostCatalogs[0],
+      `${families[index]} tools differ from ${families[0]}.`,
+    );
   }
 });

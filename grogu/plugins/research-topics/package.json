@@ -27,7 +27,7 @@
     }
   },
   "openclaw": {
-    "extensions": ["./dist/index.mjs"],
+    "extensions": ["./index.ts"],
     "compat": {
       "pluginApi": ">=2026.10.7"
     }

@@ -1,5 +1,4 @@
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   definePluginEntry,
   type AnyAgentTool,
@@ -200,17 +199,23 @@ export default definePluginEntry({
           if (policy === false) {
             return [];
           }
-          if (!isRecord(policy)) {
+          if (!policy || typeof policy !== "object" || !("kind" in policy)) {
             return undefined;
           }
-          if (policy.kind === "member" && typeof policy.canPostResult === "boolean") {
+          if (
+            policy.kind === "member" &&
+            "canPostResult" in policy &&
+            typeof policy.canPostResult === "boolean"
+          ) {
             return [
               declareResearchTopicsTool({ kind: "member", canPostResult: policy.canPostResult }),
             ];
           }
           if (
             policy.kind === "producer" &&
+            "canComplete" in policy &&
             typeof policy.canComplete === "boolean" &&
+            "canChangeFollow" in policy &&
             typeof policy.canChangeFollow === "boolean"
           ) {
             return [

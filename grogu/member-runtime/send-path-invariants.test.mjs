@@ -8,6 +8,7 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
@@ -545,12 +546,88 @@ for (const [reopened, sparky] of [
 }
 
 test("base tools stay present and undeferred in chats, Main, side chats and automations", async (t) => {
-  const [{ buildProtectedTurnToolNames }, { createProtectedAgentCatalog }, automations] =
-    await Promise.all([
-      import("../protected/turn-runner-context.ts"),
-      import("../protected/agents.ts"),
-      import("../protected/automations-chat/contract.ts"),
-    ]);
+  const [
+    { buildProtectedTurnToolNames },
+    { createProtectedAgentCatalog },
+    automations,
+    { protectedOpenClawConfig },
+    { discoverOpenClawPlugins },
+    { createTestPluginApi },
+    { projectNativeToolDefinitions },
+    { createPluginCache, retirePluginCache, withPluginCache },
+    { bindPluginInstanceModuleLoader },
+    { PluginInstance },
+    { captureEnv },
+  ] = await Promise.all([
+    import("../protected/turn-runner-context.ts"),
+    import("../protected/agents.ts"),
+    import("../protected/automations-chat/contract.ts"),
+    import("../protected/settings.ts"),
+    import("../../src/plugins/discovery.ts"),
+    import("../../src/plugin-sdk/plugin-test-api.ts"),
+    import("../protected/native-protected-turn.ts"),
+    import("../../src/plugins/plugin-cache.ts"),
+    import("../../src/plugins/plugin-instance-module-loader.ts"),
+    import("../../src/plugins/plugin-instance.ts"),
+    import("../../src/test-utils/env.ts"),
+  ]);
+  const stateDir = await mkdtemp(join(tmpdir(), "protected-tool-catalog-"));
+  const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  const cache = createPluginCache();
+  const pluginId = "research-topics";
+  const instance = new PluginInstance(pluginId, { cache });
+  t.after(async () => {
+    try {
+      await instance.dispose();
+      await retirePluginCache(cache);
+    } finally {
+      env.restore();
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+  const config = protectedOpenClawConfig(
+    stateDir,
+    fileURLToPath(new URL("../..", import.meta.url)),
+  );
+  const { candidates, diagnostics } = withPluginCache(cache, () =>
+    discoverOpenClawPlugins({
+      extraPaths: config.plugins.load.paths,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+    }),
+  );
+  const candidate = candidates.find(({ idHint }) => idHint === pluginId);
+  assert.ok(
+    candidate,
+    diagnostics.find(({ pluginId: id }) => id === pluginId)?.message ??
+      "Protected plugin discovery omitted Research Topics.",
+  );
+  const { default: research } = withPluginCache(cache, () => {
+    bindPluginInstanceModuleLoader({
+      instance,
+      origin: candidate.origin,
+      source: candidate.source,
+      rootDir: candidate.rootDir,
+    });
+    return instance.loadModule(candidate.source);
+  });
+  let factory;
+  research.register(
+    createTestPluginApi({
+      id: pluginId,
+      runtimeSource: candidate.source,
+      pluginConfig: config.plugins.entries[pluginId].config,
+      registerTool(tool) {
+        factory = tool;
+      },
+    }),
+  );
+  assert.equal(factory?.contextVersion, 2);
+  const researchTopics = {
+    ledger: { storageMode: "member", run: t.mock.fn(), close: t.mock.fn() },
+    assertCurrent() {},
+    withMutationAdmission: t.mock.fn(),
+  };
   const agent = createProtectedAgentCatalog().resolveStoredAgent().native;
   const connectors = ["gmail_search_threads", "recent_messages"];
   const automationTools = [
@@ -575,7 +652,7 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
         {
           id,
           automationContextAccess: automation ? "member" : undefined,
-          researchTopics: { assertCurrent() {} },
+          researchTopics,
           nativeConnectors: { names: connectors },
         },
         agent,
@@ -584,6 +661,12 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
       for (const name of ["web_search", "web_fetch", ...baseHostTools, ...(automation ?? [])]) {
         assert.ok(names.includes(name), `${kind} lacks host tool ${name}`);
       }
+      const researchTool = factory.create({
+        sessionKey: `agent:protected:${id}`,
+        sessionId: id,
+        toolRuntimeBindings: { [pluginId]: researchTopics },
+      });
+      assert.equal(researchTool?.name, "research_topics");
       let registered;
       const createSession = subtest.mock.method(
         CopilotClient.prototype,
@@ -617,11 +700,15 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
         prompt: "Answer briefly.",
         tools: names
           .filter((name) => !workerOwned.has(name))
-          .map((name) => ({
-            name,
-            description: `Synthetic ${name}.`,
-            parameters: { type: "object", additionalProperties: false },
-          })),
+          .map((name) =>
+            name === researchTool.name
+              ? projectNativeToolDefinitions([researchTool])[0]
+              : {
+                  name,
+                  description: `Synthetic ${name}.`,
+                  parameters: { type: "object", additionalProperties: false },
+                },
+          ),
       });
       let frame = await receive();
       while (frame.type !== "complete") {
@@ -636,6 +723,9 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
       for (const name of [...baseHostTools, ...(automation ?? [])]) {
         assert.equal(registeredByName.get(name), "never", `${kind}: ${name} must be eager`);
       }
+      assert.ok(
+        registered.find(({ name }) => name === "research_topics")?.parameters.properties.action,
+      );
       for (const name of connectors) {
         assert.ok(
           registeredByName.has(name) && registeredByName.get(name) !== "never",

@@ -1999,7 +1999,7 @@ test("native journal saves an image-only first message before inference and cont
   );
 });
 
-test("a native Sparky turn hands its settled tool result to Luna without replay", (t) =>
+test("the first length-limited Sparky reply hands its settled tool result to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true));
 
 test("a native Sparky turn with no answer hands the admitted prompt to Luna without replay", (t) =>
@@ -2254,7 +2254,11 @@ async function checkSparkyLunaContinuation(t, withTool) {
                 },
               ],
             }
-          : { role: "assistant", reasoning_content: "The tool finished.", content: "" };
+          : {
+              role: "assistant",
+              reasoning_content: "The tool finished.",
+              content: withTool ? "" : "\n\n",
+            };
       if (withTool && sparkyCalls === 2) {
         assert.match(JSON.stringify(body.messages), /The fixture contains 42/u);
       }
@@ -2262,7 +2266,7 @@ async function checkSparkyLunaContinuation(t, withTool) {
       const wire =
         [
           [delta, null],
-          [{}, withTool ? (sparkyCalls === 1 ? "tool_calls" : "stop") : "length"],
+          [{}, withTool && sparkyCalls === 1 ? "tool_calls" : "length"],
         ]
           .map(
             ([part, finish_reason]) =>
@@ -2302,7 +2306,7 @@ async function checkSparkyLunaContinuation(t, withTool) {
   send({ type: "close" });
   disconnect();
   await worker;
-  assert.equal(sparkyCalls, withTool ? 2 : 3);
+  assert.equal(sparkyCalls, withTool ? 2 : 1);
   assert.equal(toolCalls, withTool ? 1 : 0);
   assert.equal(lunaRequests.length, 1);
   const [luna] = lunaRequests;

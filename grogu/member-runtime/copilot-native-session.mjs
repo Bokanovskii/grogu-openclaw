@@ -985,6 +985,7 @@ export async function runNativeCopilotSocket(
         if (frame.sparky) {
           sparky = await openNativeSparkyEndpoint({
             getTurn: () => turn ?? compaction,
+            continueFromJournal: (requestTurn) => retainedState?.journal && turn === requestTurn,
             signal: lifetime.signal,
             async publish(value, signal) {
               writeFrame(socket, value);

@@ -328,7 +328,12 @@ void test("maintenance returns only recent timing fields and allowlisted script 
                   completionTokens: 2,
                   reply: "do-not-export",
                 },
-                { finishReason: "length", promptTokens: 80, completionTokens: 0 },
+                {
+                  finishReason: "length",
+                  promptTokens: 80,
+                  completionTokens: 8,
+                  reasoningTokens: 8,
+                },
                 { finishReason: "private text", promptTokens: -1 },
               ],
               truncated: false,
@@ -499,7 +504,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     sparkyRequestOutcomes: {
       requests: [
         { finishReason: "tool_calls", promptTokens: 10, completionTokens: 2 },
-        { finishReason: "length", promptTokens: 80, completionTokens: 0 },
+        { finishReason: "length", promptTokens: 80, completionTokens: 8, reasoningTokens: 8 },
         {},
       ],
       truncated: false,

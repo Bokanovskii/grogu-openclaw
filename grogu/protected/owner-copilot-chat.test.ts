@@ -143,12 +143,12 @@ async function prepareNativeTurns(
   );
   const { call, ok } = fixture;
   const accounts = createProtectedModelAccounts(stateDir, () => {});
-  const setPlatformFallback = (enabled: boolean) =>
+  const setPlatformFallback = (enabled: boolean, replacement = copilotModel) =>
     call("admin", "/model-fallback", {
       method: "PUT",
       body: {
         enabled,
-        replacementModel: enabled ? { provider: "github-copilot", id: copilotModel } : null,
+        replacementModel: enabled ? { provider: "github-copilot", id: replacement } : null,
       },
     }).then(ok);
   await setPlatformFallback(false);
@@ -334,9 +334,15 @@ async function prepareNativeTurns(
       const text = String(init?.body);
       if (text.includes(emptySparkyPrompt)) {
         return Promise.resolve(
-          new Response("data: [DONE]\n\n", {
-            headers: { "content-type": "text/event-stream" },
-          }),
+          new Response(
+            [
+              'data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}',
+              'data: {"choices":[],"usage":{"prompt_tokens":128,"completion_tokens":8192,"completion_tokens_details":{"reasoning_tokens":8192}}}',
+              "data: [DONE]",
+              "",
+            ].join("\n\n"),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
         );
       }
       assert.ok(text.includes(fallbackPrompt) || text.includes(partialFailurePrompt));
@@ -651,11 +657,32 @@ async function prepareNativeTurns(
                 };
               }
               if (frame?.type === "continueSettledTurn") {
-                assert.equal(job.input?.frame.prompt, settledSparkyPrompt);
+                const afterTools = job.input?.frame.prompt === settledSparkyPrompt;
+                if (!afterTools) {
+                  assert.equal(job.input?.frame.prompt, emptySparkyPrompt);
+                  if (!frame.selection) {
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "requestFailed",
+                        turnId: frame.turnId,
+                        reason: "no_response",
+                        status: null,
+                        replaySafe: true,
+                      },
+                    };
+                  }
+                }
                 assert.equal(frame.selection?.model, copilotModel);
-                assert.equal(settledToolResults, failSettledContinuation ? 2 : 1);
-                assert.match(job.files["events.jsonl"].toString("utf8"), /Synthetic message body/u);
-                if (failSettledContinuation) {
+                if (afterTools) {
+                  assert.equal(settledToolResults, failSettledContinuation ? 2 : 1);
+                  assert.match(
+                    job.files["events.jsonl"].toString("utf8"),
+                    /Synthetic message body/u,
+                  );
+                }
+                if (afterTools && failSettledContinuation) {
                   return {
                     ...base,
                     admitted: true,
@@ -697,16 +724,14 @@ async function prepareNativeTurns(
                   return { ...base, admitted: true, frame: null };
                 }
                 emptySparkyJobs.delete(request.jobId);
+                job.files["events.jsonl"] = Buffer.concat([
+                  job.files["events.jsonl"],
+                  journalEvent("assistant.turn_end", { turnId: frame.turnId }),
+                ]);
                 return {
                   ...base,
                   admitted: true,
-                  frame: {
-                    type: "requestFailed",
-                    turnId: frame.turnId,
-                    reason: "no_response",
-                    status: null,
-                    replaySafe: true,
-                  },
+                  frame: { type: "continuationReady", turnId: frame.turnId },
                 };
               }
               if (frame?.type === "open") {
@@ -2384,13 +2409,14 @@ async function prepareNativeTurns(
       await call("recipient", "/chats", { method: "POST", body: {} }),
     );
     const fallbackPath = `/chats/${fallbackChat.id}`;
+    const emptySparkyRequestId = randomUUID();
     const emptySparkyTurn = await call("recipient", "/first-turns", {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
         text: emptySparkyPrompt,
-        requestId: randomUUID(),
+        requestId: emptySparkyRequestId,
       },
     });
     const emptySparkyTrace = (await emptySparkyTurn.text())
@@ -2411,6 +2437,25 @@ async function prepareNativeTurns(
         ["github-copilot", copilotModel, undefined],
       ],
     );
+    assert.equal(
+      emptySparkyDetails.attempts[0]?.issue?.summary,
+      "Sparky reached its response limit without giving a final answer.",
+    );
+    assert.deepEqual(
+      timingRecords.find(({ requestId }) => requestId === emptySparkyRequestId)
+        ?.sparkyRequestOutcomes,
+      {
+        requests: [
+          {
+            finishReason: "length",
+            promptTokens: 128,
+            completionTokens: 8192,
+            reasoningTokens: 8192,
+          },
+        ],
+        truncated: false,
+      },
+    );
     const emptySparkyChatId = emptySparkyTrace.find(({ type }) => type === "start").chatId;
     const { chat: recoveredEmptySparky } = await ok(
       await call("recipient", `/chats/${emptySparkyChatId}`),
@@ -2419,6 +2464,34 @@ async function prepareNativeTurns(
       recoveredEmptySparky.messages.filter(({ role }: { role: string }) => role === "user").length,
       1,
     );
+    await setPlatformFallback(true, otherCopilotModel);
+    const unavailableContinuation = await call("recipient", "/first-turns", {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: emptySparkyPrompt,
+        requestId: randomUUID(),
+      },
+    });
+    const unavailableDetails = (await unavailableContinuation.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .at(-1);
+    assert.match(
+      String(failure),
+      /Sparky reached its response limit without giving a final answer/u,
+    );
+    failure = undefined;
+    assert.equal(unavailableDetails.type, "error");
+    assert.deepEqual(
+      unavailableDetails.diagnostics.attempts.map(
+        ({ model: attempted }: { model: string }) => attempted,
+      ),
+      [model.id],
+    );
+    await setPlatformFallback(true);
     const recoveredAfterTools = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
       body: {

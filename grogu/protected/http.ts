@@ -216,7 +216,7 @@ import {
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationInterruptedRunForOwner,
   settleProtectedAutomationInterruptedRunForOwner,
-  readProtectedAutomationRunChat,
+  readProtectedAutomationRunState,
   readProtectedAutomationCountsByProfile,
   readProtectedAutomationUsage,
   writeProtectedAutomationLifecycle,
@@ -4241,19 +4241,33 @@ export function createProtectedHttp(options: {
       if (requesterSessionKey !== parentSessionKey) {
         return undefined;
       }
-      if (
-        context.automationContextAccess === "isolated" &&
-        !(await canReadProtectedIsolatedAutomationRunChat(
-          options.stateDir,
-          { action, currentChatId: id, targetChatId: targetId },
-          { ...runAuthority, revalidate: checkRun },
-        ))
-      ) {
-        return undefined;
-      }
       let release: (() => void) | undefined;
       try {
         const entry = await chats.readEntry(runAuthority, targetId);
+        const targetAutomationId = entry.protectedAutomationRunId;
+        if (
+          targetId !== id &&
+          context.automationRunId &&
+          targetAutomationId === context.automationId
+        ) {
+          return undefined;
+        }
+        if (
+          context.automationContextAccess === "isolated" &&
+          (!targetAutomationId ||
+            !(await canReadProtectedIsolatedAutomationRunChat(
+              options.stateDir,
+              {
+                action,
+                automationId: targetAutomationId,
+                currentChatId: id,
+                targetChatId: targetId,
+              },
+              { ...runAuthority, revalidate: checkRun },
+            )))
+        ) {
+          return undefined;
+        }
         if (
           (action === "history" || action === "search") &&
           !entry.protectedSdkJournal &&
@@ -6380,8 +6394,7 @@ export function createProtectedHttp(options: {
           definition.model.id === PROTECTED_MODEL_ACCOUNT_TEST_MODEL
           ? ("scheduled-test-grant" as const)
           : undefined
-        : member.subject === options.ownerSubject &&
-            (options.ownerCopilotScheduled || options.ownerCopilotChat === chatId)
+        : member.subject === options.ownerSubject && options.ownerCopilotScheduled
           ? ("scheduled" as const)
           : undefined
       : undefined;
@@ -7482,6 +7495,7 @@ export function createProtectedHttp(options: {
         let deliveryFailure: string | undefined;
         let committedCheck: ProtectedAutomationCheckDecision | undefined;
         let chatCreation: StorageAdmission | undefined;
+        let finishCreation: (() => void) | undefined;
         const scheduledReadLifetime =
           scheduledPersonalRead && trigger === "scheduled" ? new AbortController() : undefined;
         const closeScheduledPersonalRead = scheduledReadLifetime
@@ -7501,9 +7515,9 @@ export function createProtectedHttp(options: {
             trigger,
             isolated: admission.contextAccess === "isolated",
           });
-          const binding = await racePromiseWithAbortSignal(
+          const runState = await racePromiseWithAbortSignal(
             () =>
-              readProtectedAutomationRunChat(
+              readProtectedAutomationRunState(
                 options.stateDir,
                 automation.id,
                 { ...memberAuthority.authority, revalidate: memberAuthority.revalidate },
@@ -7511,27 +7525,45 @@ export function createProtectedHttp(options: {
               ),
             startSignal,
           );
-          if (!binding) {
+          if (!runState) {
             throw new ProtectedError(404, "not_found", "Automation not found.");
           }
-          // A run chat bound before SDK journals cannot take another turn; the run moves to a
-          // fresh journal-backed chat and the legacy chat stays retained with this automation.
-          const boundChatId = binding.runChatId;
-          const legacyChatId = boundChatId
-            ? await chats.readEntry(runAuthority.authority, boundChatId).then(
-                (entry) =>
-                  !entry.protectedSdkJournal && !entry.protectedSdkJournalPending
-                    ? boundChatId
-                    : undefined,
-                (error: unknown) => {
-                  if (error instanceof ProtectedError && error.status === 404) {
-                    return undefined;
-                  }
-                  throw error;
-                },
-              )
-            : undefined;
-          const chatId = legacyChatId ? randomUUID() : (boundChatId ?? randomUUID());
+          if (!admitStorage) {
+            throw new ProtectedError(503, "unavailable", "Conversation storage is unavailable.");
+          }
+          for (;;) {
+            startSignal.throwIfAborted();
+            const current = creating.get(member.profileId);
+            if (!current) {
+              finishCreation = beginChatCreation(member.profileId);
+              break;
+            }
+            await racePromiseWithAbortSignal(() => current.promise, startSignal);
+          }
+          await runAuthority.revalidate();
+          const assertCreation = () => {
+            startSignal.throwIfAborted();
+            runAuthority.assertCurrent();
+          };
+          chatCreation = await admitStorage(
+            member.profileId,
+            assertCreation,
+            "create",
+            await runAuthority.storageLimit(assertCreation),
+          );
+          const chatId = randomUUID();
+          assertCreation();
+          const createdRunChat = await chats.create(
+            { ...runAuthority.authority, assertCurrent: assertCreation },
+            automation.definition.name,
+            protectedAutomationAgentId,
+            undefined,
+            { chatId, automationId: automation.id },
+          );
+          chatCreation.recordCreatedChat(
+            chatId,
+            chats.scope(runAuthority.authority, chatId).sessionKey,
+          );
           runChatId = chatId;
           const startedAtMs = Date.now();
           const start = await writeProtectedAutomationLifecycle(
@@ -7542,7 +7574,6 @@ export function createProtectedHttp(options: {
               automationId: automation.id,
               runId,
               chatId,
-              ...(legacyChatId ? { replacesChatId: legacyChatId } : {}),
               now: startedAtMs,
             },
             lifecycle,
@@ -7578,6 +7609,19 @@ export function createProtectedHttp(options: {
           );
           clearTimeout(startTimer);
           if (start.status !== "committed") {
+            // An unchanged start already owns this chat; only roll back a refused start.
+            if (start.status !== "unchanged") {
+              await chats.delete(
+                memberAuthority.authority,
+                chatId,
+                createdRunChat.version,
+                async () => {},
+                undefined,
+                undefined,
+                (id) => admitStorage.deletedChat(member.profileId, id),
+              );
+              runChatId = null;
+            }
             if (start.status === "disabled" || start.status === "definition-changed") {
               throw new ProtectedError(
                 409,
@@ -7588,61 +7632,8 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(409, "automation_unavailable", "This automation changed.");
           }
           started = true;
-          let entry;
-          try {
-            entry = await chats.readEntry(runAuthority.authority, chatId);
-          } catch (error) {
-            if (!(error instanceof ProtectedError && error.status === 404)) {
-              throw error;
-            }
-            if (!admitStorage || creating.has(member.profileId)) {
-              throw new ProtectedError(409, "busy", "Another chat is being created.");
-            }
-            const finishCreation = beginChatCreation(member.profileId);
-            try {
-              await runAuthority.revalidate();
-              chatCreation = await admitStorage(
-                member.profileId,
-                runAuthority.assertCurrent,
-                "create",
-                await runAuthority.storageLimit(runAuthority.assertCurrent),
-              );
-              await chats.create(
-                runAuthority.authority,
-                automation.definition.name,
-                protectedAutomationAgentId,
-                undefined,
-                { chatId, automationId: automation.id },
-              );
-              chatCreation.recordCreatedChat(
-                chatId,
-                chats.scope(runAuthority.authority, chatId).sessionKey,
-              );
-            } finally {
-              finishCreation();
-            }
-            entry = await chats.readEntry(runAuthority.authority, chatId);
-          }
-          if (entry.protectedAutomationRunId !== automation.id) {
-            throw new ProtectedError(
-              409,
-              "chat_conflict",
-              "This run chat belongs to another task.",
-            );
-          }
-          if (!entry.sessionId) {
-            throw new ProtectedError(409, "session_unavailable", "This run chat has no session.");
-          }
-          // Legacy definitions may name another agent; every automation run executes as Grogu.
-          if (entry.protectedAgentId !== protectedAutomationAgentId) {
-            await runAuthority.revalidate();
-            await chats.selectAgent(
-              runAuthority.authority,
-              chatId,
-              String(entry.updatedAt),
-              protectedAutomationAgentId,
-            );
-          }
+          finishCreation();
+          finishCreation = undefined;
           const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
           if (typeof runScheduledRead === "function") {
             if (isDeepStrictEqual(automationOperator, member)) {
@@ -7668,7 +7659,7 @@ export function createProtectedHttp(options: {
             runId,
             admission,
             chatCreation?.release,
-            binding.stateCiphertext,
+            runState.stateCiphertext,
             startedAtMs,
             () => (invokedTurn = true),
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
@@ -7708,7 +7699,7 @@ export function createProtectedHttp(options: {
               ...(turn.mainPostStaged ? { mainPostStaged: true as const } : {}),
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,
-                sessionId: entry.sessionId,
+                sessionId: chatId,
               },
             },
             resultAdmission,
@@ -7837,6 +7828,8 @@ export function createProtectedHttp(options: {
           precheck?.succeeded();
           return completed.check;
         } catch (error) {
+          finishCreation?.();
+          finishCreation = undefined;
           clearTimeout(startTimer);
           if (startDeadline.signal.aborted) {
             process.stderr.write(

@@ -21,7 +21,6 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
     protected_automation_run_chats: ProtectedAutomationCheckColumns & {
       automation_id: string;
       profile_id: string;
-      chat_id: string | null;
       last_scheduled_at_ms: number | null;
       reserved_run_bytes: number;
       charged_bytes: number;
@@ -38,6 +37,7 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       queued_at_ms: number;
       status: ProtectedAutomationRunStatus;
       started_at_ms: number | null;
+      run_chat_id: Generated<string | null>;
       finished_at_ms: number | null;
       error_code: ProtectedAutomationRunError | null;
       provider_failure_reason: Generated<ProtectedProviderFailure["reason"] | null>;
@@ -124,8 +124,6 @@ export type ProtectedAutomationLifecycleCommand = {
       kind: "start";
       runId: string;
       chatId: string;
-      /** A bound run chat without an SDK journal; the run rebinds to `chatId`. */
-      replacesChatId?: string;
       now: number;
     }
   | {

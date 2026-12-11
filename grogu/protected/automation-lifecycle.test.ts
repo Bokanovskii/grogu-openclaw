@@ -45,7 +45,7 @@ import {
   publishProtectedMainPost,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationLifecycleStorageUsage,
-  readProtectedAutomationRunChat,
+  readProtectedAutomationRunState,
   readProtectedAutomationCountsByProfile,
   readProtectedAutomationUsage,
   writeProtectedAutomationLifecycle,
@@ -627,7 +627,7 @@ void test("isolated automation edits wait until the active run settles", async (
   assert.equal((await patch()).status, "updated");
 });
 
-void test("a run moves off a legacy bound run chat only when it names that chat", async (t) => {
+void test("successive runs reject a reused chat and keep their own history links", async (t) => {
   const f = await fixture(t);
   const owner = authority(f.ownerId);
   const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
@@ -652,13 +652,13 @@ void test("a run moves off a legacy bound run chat only when it names that chat"
     );
     return runId;
   };
-  const legacyChatId = randomUUID();
+  const firstChatId = randomUUID();
   const freshChatId = randomUUID();
 
   assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
   const first = await run(10);
   assert.equal(
-    (await write({ kind: "start", runId: first, chatId: legacyChatId, now: 11 })).status,
+    (await write({ kind: "start", runId: first, chatId: firstChatId, now: 11 })).status,
     "committed",
   );
   assert.equal(
@@ -673,32 +673,23 @@ void test("a run moves off a legacy bound run chat only when it names that chat"
     "committed",
   );
   const second = await run(20);
-  assert.deepEqual(await write({ kind: "start", runId: second, chatId: freshChatId, now: 21 }), {
+  assert.deepEqual(await write({ kind: "start", runId: second, chatId: firstChatId, now: 21 }), {
     status: "conflict",
   });
-  assert.deepEqual(
-    await write({
-      kind: "start",
-      runId: second,
-      chatId: freshChatId,
-      replacesChatId: randomUUID(),
-      now: 21,
-    }),
-    { status: "conflict" },
+  assert.deepEqual(await write({ kind: "start", runId: second, chatId: freshChatId, now: 21 }), {
+    status: "committed",
+  });
+  const history = await listProtectedAutomationLifecycleRuns(
+    f.stateDir,
+    f.automationId,
+    owner.admission,
   );
   assert.deepEqual(
-    await write({
-      kind: "start",
-      runId: second,
-      chatId: freshChatId,
-      replacesChatId: legacyChatId,
-      now: 21,
-    }),
-    { status: "committed" },
-  );
-  assert.equal(
-    (await readProtectedAutomationRunChat(f.stateDir, f.automationId, owner.admission))?.runChatId,
-    freshChatId,
+    history?.map(({ id, runChatId }) => [id, runChatId]),
+    [
+      [second, freshChatId],
+      [first, firstChatId],
+    ],
   );
 });
 
@@ -1048,9 +1039,9 @@ void test("scheduled personal reads dispatch and release only for a live worker 
     });
   const finish = (runId: string, now: number) =>
     write({ kind: "finish", runId, now, outcome: { status: "failed", errorCode: "turn_failed" } });
-  const chatId = randomUUID();
   const startScheduled = async (version: string, at: number) => {
     const runId = randomUUID();
+    const chatId = randomUUID();
     assert.equal((await queue("scheduled", runId, version, at)).status, "committed");
     assert.equal((await write({ kind: "start", runId, chatId, now: at + 1 })).status, "committed");
     return runId;
@@ -1099,7 +1090,7 @@ void test("scheduled personal reads dispatch and release only for a live worker 
   const manual = randomUUID();
   assert.equal((await queue("manual", manual, pausedVersion, 10)).status, "committed");
   assert.equal(
-    (await write({ kind: "start", runId: manual, chatId, now: 11 })).status,
+    (await write({ kind: "start", runId: manual, chatId: randomUUID(), now: 11 })).status,
     "committed",
   );
   const tick = Date.now();
@@ -1122,6 +1113,7 @@ void test("scheduled personal reads dispatch and release only for a live worker 
   assert.deepEqual(calls, []);
 
   const run = randomUUID();
+  const chatId = randomUUID();
   assert.equal((await queue("scheduled", run, enabled.automation.version, 20)).status, "committed");
   assert.equal(scopes.length, 0, "queue is not a committed start");
   assert.equal(
@@ -1440,9 +1432,9 @@ void test("scheduled Calendar discloses a bounded result only at an exact fresh 
     );
   assert.equal((await write({ kind: "provision" })).status, "committed");
   let time = 10;
-  const chatId = randomUUID();
   const start = async (trigger: "scheduled" | "manual" = "scheduled") => {
     const runId = randomUUID();
+    const chatId = randomUUID();
     const scheduledAtMs = time++;
     const before = steps.length;
     assert.equal(
@@ -2154,7 +2146,6 @@ void test("failed automation history retains only the closed provider reason and
     { reason: "rate_limit", httpStatus: 429 },
     { reason: "unclassified", httpStatus: null },
   ] as const;
-  const chatId = randomUUID();
   const historicalId = randomUUID();
   assert.deepEqual(
     await write({
@@ -2168,9 +2159,10 @@ void test("failed automation history retains only the closed provider reason and
     }),
     queuedAdmission(f.revision, "isolated"),
   );
-  assert.deepEqual(await write({ kind: "start", runId: historicalId, chatId, now: 2 }), {
-    status: "committed",
-  });
+  assert.deepEqual(
+    await write({ kind: "start", runId: historicalId, chatId: randomUUID(), now: 2 }),
+    { status: "committed" },
+  );
   assert.deepEqual(
     await write({
       kind: "finish",
@@ -2192,6 +2184,7 @@ void test("failed automation history retains only the closed provider reason and
   await prepareProtectedSharedState(f.stateDir, () => {});
   for (const [index, providerFailure] of cases.entries()) {
     const runId = randomUUID();
+    const chatId = randomUUID();
     const now = 10 + index * 10;
     assert.deepEqual(
       await write({
@@ -3129,6 +3122,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
     "prunes the oldest run, result and inbox at 50, preserves the chat and scheduled cursor, and replaces quota at capacity",
     async () => {
       const active = randomUUID();
+      const activeChatId = randomUUID();
       assert.deepEqual(
         await write({
           kind: "queue",
@@ -3141,9 +3135,10 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
         }),
         queuedAdmission(f.revision, "member"),
       );
-      assert.deepEqual(await write({ kind: "start", runId: active, chatId, now: 1_006 }), {
-        status: "committed",
-      });
+      assert.deepEqual(
+        await write({ kind: "start", runId: active, chatId: activeChatId, now: 1_006 }),
+        { status: "committed" },
+      );
       for (let index = 0; index < 50; index++) {
         const id = randomUUID();
         const now = 2_000 + index;
@@ -3162,7 +3157,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       }
       assert.deepEqual(
         await readProtectedAutomationInterruptedRunForOwner(f.stateDir, f.automationId, control),
-        { runId: active, queuedAtMs: 1_005, startedAtMs: 1_006, chatId },
+        { runId: active, queuedAtMs: 1_005, startedAtMs: 1_006, chatId: activeChatId },
       );
       const privateRecovery = {
         kind: "recover-private-interrupted" as const,
@@ -3208,8 +3203,8 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       assert.deepEqual(await listProtectedAutomationOwnerInbox(f.stateDir, owner.admission), []);
       assert.deepEqual(await readProtectedAutomationResultStorageUsage(f.stateDir, () => {}), []);
       assert.deepEqual(
-        await readProtectedAutomationRunChat(f.stateDir, f.automationId, owner.admission),
-        { runChatId: chatId, stateCiphertext: "c3ludGhldGljLXNlYWxlZC1tYXJrZXJz" },
+        await readProtectedAutomationRunState(f.stateDir, f.automationId, owner.admission),
+        { stateCiphertext: "c3ludGhldGljLXNlYWxlZC1tYXJrZXJz" },
       );
       assert.deepEqual(
         await readProtectedAutomationLastScheduledAttempt(
@@ -3236,10 +3231,6 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           now: 3_000,
         }),
         queuedAdmission(f.revision, "member"),
-      );
-      assert.deepEqual(
-        await write({ kind: "start", runId: id, chatId: randomUUID(), now: 3_001 }),
-        { status: "conflict" },
       );
       owner.quota(0);
       assert.deepEqual(
@@ -3361,6 +3352,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
     async () => {
       owner.quota(Number.MAX_SAFE_INTEGER);
       const publication = randomUUID();
+      const publicationChatId = randomUUID();
       assert.deepEqual(
         await write({
           kind: "queue",
@@ -3373,9 +3365,10 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
         }),
         queuedAdmission(f.revision, "member"),
       );
-      assert.deepEqual(await write({ kind: "start", runId: publication, chatId, now: 5_001 }), {
-        status: "committed",
-      });
+      assert.deepEqual(
+        await write({ kind: "start", runId: publication, chatId: publicationChatId, now: 5_001 }),
+        { status: "committed" },
+      );
       const result = await commitProtectedAutomationFinishedResult(
         f.stateDir,
         {
@@ -3389,7 +3382,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           automationName: "Synthetic removal",
           privateFinalText: "Synthetic removal result.",
           notify: true,
-          transcript: { sessionKey: "synthetic-removal", sessionId: chatId },
+          transcript: { sessionKey: "synthetic-removal", sessionId: publicationChatId },
         },
         owner.resultAdmission,
       );
@@ -3670,7 +3663,6 @@ async function receiptFixture(
 ) {
   const f = await fixture(t, { contextAccess });
   const owner = authority(f.ownerId);
-  const chatId = randomUUID();
   let clock = 1_000;
   const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
     writeProtectedAutomationLifecycle(
@@ -3755,6 +3747,7 @@ async function receiptFixture(
     result: { notify?: boolean; text?: string; mainPostStaged?: true } = { notify: true },
   ) => {
     const runId = randomUUID();
+    const chatId = randomUUID();
     const now = (clock += 10);
     assert.deepEqual(
       await write({
@@ -3843,16 +3836,16 @@ async function receiptFixture(
 }
 
 void test("confirmed Main staging admits an inbox entry without changing empty run history", async (t) => {
-  const fixture = await receiptFixture(t, "isolated");
-  const unstaged = await fixture.run({ notify: true, text: "" });
-  const staged = await fixture.run({ notify: true, text: "", mainPostStaged: true });
-  await fixture.deliver(unstaged);
-  await fixture.deliver(staged);
-  assert.deepEqual(await fixture.inbox(fixture.f.ownerId), [staged.runId]);
+  const receipts = await receiptFixture(t, "isolated");
+  const unstaged = await receipts.run({ notify: true, text: "" });
+  const staged = await receipts.run({ notify: true, text: "", mainPostStaged: true });
+  await receipts.deliver(unstaged);
+  await receipts.deliver(staged);
+  assert.deepEqual(await receipts.inbox(receipts.f.ownerId), [staged.runId]);
   const { run } = await readProtectedAutomationRunRecord(
-    fixture.f.stateDir,
-    { automationId: fixture.f.automationId, id: staged.resultId },
-    { profileId: fixture.f.ownerId, revalidate: async () => {}, assertCurrent() {} },
+    receipts.f.stateDir,
+    { automationId: receipts.f.automationId, id: staged.resultId },
+    { profileId: receipts.f.ownerId, revalidate: async () => {}, assertCurrent() {} },
   );
   assert.equal(run.text, "");
 });

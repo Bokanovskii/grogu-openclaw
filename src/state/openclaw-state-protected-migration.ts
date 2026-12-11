@@ -36,6 +36,7 @@ import {
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
@@ -130,7 +131,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION
     | typeof PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION
     | typeof PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION
-    | typeof PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
+    | typeof PROTECTED_MODEL_GRANTS_SCHEMA_VERSION
+    | typeof PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -240,6 +242,7 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
   }
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",
+    "protected_automation_run_lifecycle",
     "protected_feedback_reports",
     "protected_feedback_runs",
   ]);

@@ -21,7 +21,7 @@ import {
   protectedAutomationResultHistoryFull,
   protectedAutomationResultLifecycleCurrent,
 } from "./protected-automation-lifecycle-retention.js";
-import { readPrivateScheduledTarget } from "./protected-automation-lifecycle.js";
+import { readPrivateScheduledTarget } from "./protected-automation-lifecycle-storage.js";
 import type { ProtectedAutomationLifecycleDatabase } from "./protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationResultWriteFacts } from "./protected-automation-results-admission.js";
 import {

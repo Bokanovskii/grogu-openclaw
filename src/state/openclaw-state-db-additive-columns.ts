@@ -35,6 +35,7 @@ const lazyColumns = [
   ["protected_automation_owner_inbox", "main_post_ciphertext", "TEXT", true],
   ["protected_automation_run_lifecycle", "provider_failure_reason", "TEXT", true],
   ["protected_automation_run_lifecycle", "provider_http_status", "INTEGER", true],
+  ["protected_automation_run_lifecycle", "run_chat_id", "TEXT", true],
   ["claw_installs", "bootstrap_content_digest", "TEXT"],
   ["claw_installs", "bootstrap_source_path", "TEXT"],
   ["worker_environments", "desktop_json", "TEXT"],

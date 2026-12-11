@@ -24,6 +24,7 @@ import {
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
@@ -39,6 +40,7 @@ const protectedScratchSchema = scratchSchema.replace(
   `length(CAST(content AS BLOB)) <= ${CRON_JOB_SCRATCH_PROTECTED_MAX_STORED_BYTES}`,
 );
 
+const runChatColumn = "  run_chat_id TEXT,\n";
 const predecessorSchema = `${OPENCLAW_STATE_SCHEMA_SQL.replace(
   scratchSchema,
   protectedScratchSchema,
@@ -158,14 +160,16 @@ const modelOnlyGrants = tokenBoundModelGrants
 if (modelOnlyGrants.includes("auth_profile_id")) {
   throw new Error("Protected model grant schema cannot detach the credential.");
 }
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = copilotTokenAlertsSchema.replace(
-  tokenBoundModelGrants,
-  modelOnlyGrants,
+const toolReceiptsSchema = copilotTokenAlertsSchema.replace(tokenBoundModelGrants, modelOnlyGrants);
+const toolReceiptsLifecycle = extractSqliteTableSchema(toolReceiptsSchema, lifecycleTable);
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = toolReceiptsSchema.replace(
+  toolReceiptsLifecycle,
+  toolReceiptsLifecycle.replace(
+    "  provider_http_status INTEGER,\n",
+    `  provider_http_status INTEGER,\n${runChatColumn}`,
+  ),
 );
-const modelGrantsSchema = PROTECTED_SHARED_STATE_SCHEMA_SQL.replace(
-  ",\n  tool_calls_json TEXT",
-  "",
-);
+const modelGrantsSchema = toolReceiptsSchema.replace(",\n  tool_calls_json TEXT", "");
 
 export function detachProtectedModelGrantCredentialsInTransaction(
   db: DatabaseSync,
@@ -251,6 +255,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
+  if (version === PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION) {
+    return toolReceiptsSchema;
+  }
   if (version === PROTECTED_MODEL_GRANTS_SCHEMA_VERSION) {
     return modelGrantsSchema;
   }
@@ -283,6 +290,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
     version === PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ||
     version === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION ||
     version === PROTECTED_MODEL_GRANTS_SCHEMA_VERSION ||
+    version === PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

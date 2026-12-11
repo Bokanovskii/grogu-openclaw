@@ -141,6 +141,27 @@ async function openSyntheticJournal({
   };
   return {
     append,
+    history() {
+      return files["events.jsonl"]
+        .toString("utf8")
+        .split("\n")
+        .filter(Boolean)
+        .flatMap((line) => {
+          const event: unknown = JSON.parse(line);
+          if (!isRecord(event) || !isRecord(event.data) || typeof event.data.content !== "string") {
+            return [];
+          }
+          if (event.type === "user.message" || event.type === "assistant.message") {
+            return [
+              {
+                role: event.type === "user.message" ? "user" : "assistant",
+                content: event.data.content,
+              },
+            ];
+          }
+          return [];
+        });
+    },
     truncate,
     fork(eventId?: string) {
       assert.ok(restore);
@@ -166,13 +187,14 @@ export function createSyntheticJournalWorker(
     request: SyntheticNativeSend["turn"],
     callTool: (tool: Omit<SyntheticNativeTool, "type" | "turnId">) => Promise<string>,
     signal: AbortSignal,
+    history: Array<{ role: string; content: string }>,
   ) => Promise<string>,
 ): NonNullable<ProtectedTurns["mainJournalWorker"]> {
   return {
     async openNativeCopilot(authority, opening, _sparky, _mark, _warm, _note, prepare) {
       assert.ok(prepare && (opening.historyOnly || respond));
       const worker = syntheticJournalWorker();
-      const { append, fork, manifest, read, truncate } = await openSyntheticJournal(
+      const { append, fork, history, manifest, read, truncate } = await openSyntheticJournal(
         await prepare(worker, () => worker),
       );
       const session: NativeSession = {
@@ -187,6 +209,7 @@ export function createSyntheticJournalWorker(
           assert.ok(clientTurnId && !resumeFirstMessage && !input.images?.length);
           const messageId = randomUUID();
           const turnId = randomUUID();
+          const previousMessages = history();
           append("user.message", { messageId, clientTurnId, content: displayPrompt ?? prompt });
           if (input.commitFirstMessage) {
             await input.commitFirstMessage(await seal(), messageId);
@@ -214,6 +237,7 @@ export function createSyntheticJournalWorker(
               return result.text;
             },
             input.authority.signal,
+            previousMessages,
           );
           append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
           append("assistant.turn_end", { turnId });
@@ -260,9 +284,10 @@ export function createSyntheticJournalWorker(
 export const syntheticHistoryWorker = createSyntheticJournalWorker();
 
 export function syntheticSparkyJournalWorker(baseUrl: string, key: string) {
-  return createSyntheticJournalWorker(async (turn, callTool, signal) => {
+  return createSyntheticJournalWorker(async (turn, callTool, signal, history) => {
     const messages: object[] = [
       { role: "system", content: turn.promptContext },
+      ...history,
       { role: "user", content: turn.prompt },
     ];
     const tools = turn.tools.map((tool) => ({ type: "function", function: tool }));

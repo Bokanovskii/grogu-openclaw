@@ -747,7 +747,7 @@ void describe("script-backed SDK journal HTTP", () => {
     },
   );
 
-  void test("an accepted manual automation fails if its run-chat lookup does not return in time", async (t) => {
+  void test("an accepted manual automation fails if its saved-state lookup does not return in time", async (t) => {
     const { app, call, requests, user } = await getScriptHttpFixture();
     const stateDir = process.env.OPENCLAW_STATE_DIR;
     assert.ok(stateDir);
@@ -788,7 +788,7 @@ void describe("script-backed SDK journal HTTP", () => {
             const operation: unknown = deserialize(request.input);
             if (
               isRecord(operation) &&
-              operation.type === "protectedAutomationLifecycle.runChat" &&
+              operation.type === "protectedAutomationLifecycle.runState" &&
               isRecord(operation.input) &&
               operation.input.automationId === automation.id
             ) {

@@ -597,7 +597,10 @@ async function main() {
         if (Value.Check(ProtectedTurnIssueSchema.properties.phase, record.failurePhase)) {
           printed.failurePhase = record.failurePhase;
         }
-        if (Value.Check(ProtectedTurnIssueSchema.properties.reason, record.failureReason)) {
+        if (
+          record.failureReason === "release" ||
+          Value.Check(ProtectedTurnIssueSchema.properties.reason, record.failureReason)
+        ) {
           printed.failureReason = record.failureReason;
         }
         if (

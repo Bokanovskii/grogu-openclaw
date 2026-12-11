@@ -979,6 +979,110 @@ void test("unwritable turn diagnostics emit safe host facts and send no push", a
   });
 });
 
+void test("a release drain saves the interruption and waits for admitted automation writes", async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const nativeWrite = Promise.withResolvers<void>();
+  t.after(() => nativeWrite.resolve());
+  const { app, call, ok, restart, databasePath } = await createSharingFixture(t, async (turn) => {
+    assert.ok(turn.automationContextAccess);
+    assert.ok(turn.sessionAccess.transcriptWriteSettlement);
+    turn.sessionAccess.transcriptWriteSettlement.observe(nativeWrite.promise);
+    entered.resolve();
+    await new Promise<void>((_, reject) => {
+      turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
+    });
+  });
+  const { automation } = await ok(
+    await call("admin", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic interrupted automation",
+        instructions: "Report synthetic data.",
+        whenToNotify: "Never",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        contextAccess: "member",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    }),
+    201,
+  );
+  const item = `/automations/${automation.id}`;
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}`) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.startAutomations(() => {});
+  await ok(
+    await call("admin", item, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.ok(scheduled && "atMs" in scheduled);
+  const execution = scheduled.run();
+  await entered.promise;
+  let drained = false;
+  const draining = app.drainUserRequests(undefined, "release").then((result) => {
+    drained = true;
+    return result;
+  });
+  let runId: string;
+  try {
+    await execution;
+    const history: unknown = await ok(await call("admin", `${item}/run-history`));
+    assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+    const [run] = history.runs;
+    assert.equal(run?.status, "failed");
+    runId = run.id;
+    assert.equal(drained, false, "The release still owns an admitted native write.");
+  } finally {
+    nativeWrite.resolve();
+  }
+  assert.deepEqual(await draining, {
+    drained: true,
+    remainingUserRequests: 0,
+  });
+  await restart();
+  const history: unknown = await ok(await call("admin", `${item}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  assert.partialDeepStrictEqual(
+    history.runs.find(({ id }) => id === runId),
+    {
+      status: "failed",
+      errorCode: "interrupted",
+      diagnostics: {
+        runId,
+        outcome: "failed",
+        issue: {
+          reason: "interrupted",
+          summary: "Stopped by an Alcove update before the automation could finish.",
+        },
+      },
+    },
+  );
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    assert.equal(
+      db.prepare("SELECT error_code FROM protected_feedback_runs WHERE id = ?").get(runId)
+        ?.error_code,
+      "release",
+    );
+  } finally {
+    db.close();
+  }
+});
+
 void test("a failed scheduled turn records its normal failure with a source write still pending", async (t) => {
   const ordinaryWrite = createDeferredCore<void>();
   let failOrdinaryTurn = true;

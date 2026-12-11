@@ -708,7 +708,7 @@ async function startProtectedRuntimeWithEntries({
         );
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
-        result = await app.drainUserRequests();
+        result = await app.drainUserRequests(undefined, "release");
       } else if (storageAlert) {
         const { notifyProtectedHostStorage, notifyProtectedWorkerStorage } =
           await import("./push.js");

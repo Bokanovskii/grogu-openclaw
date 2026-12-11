@@ -824,7 +824,9 @@ When the runtime stops, these requests also receive the maintenance response.
 The deployment owner stops scheduler admission immediately.
 It waits at most 120 seconds for accepted user requests and their saved replies.
 Automation execution does not join this wait, including manually started
-automation runs. Native shutdown interrupts remaining work and records existing
+automation runs. The release interrupts automation execution through its normal
+stop path and records the update as the reason while settling within the same
+drain window. Unexpected shutdown and orphan recovery keep their existing
 interruption outcomes. No command kills processes or writes member databases.
 The runtime has a private, mode 0600 deployment socket in its configuration
 directory. It exposes no drain operation on the public HTTP listener.

@@ -369,17 +369,18 @@ async function workerSocket(t, retainedState) {
   };
 }
 
-for (const [reopened, sparky] of [
-  [false, false],
-  [true, false],
-  [false, true],
-  [true, true],
-]) {
-  test(`a warm-claimed ${reopened ? "reopened" : "new"} chat Send does no SDK preparation (${sparky ? "Sparky BYOK" : "Copilot"})`, async (t) => {
+// The warm worker opens on one fixed model; each Send may select any family.
+const warmClaimSends = [
+  ["Luna", "gpt-6-luna"],
+  ["Haiku 5.5", "claude-haiku-5.5"],
+  ["Sparky BYOK", "sparky/fixture"],
+].flatMap(([label, selected]) => [false, true].map((reopened) => [reopened, label, selected]));
+for (const [reopened, label, selected] of warmClaimSends) {
+  test(`a warm-claimed ${reopened ? "reopened" : "new"} chat Send does no SDK preparation (${label})`, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "send-path-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const model = "gpt-6-luna";
-    const selected = sparky ? "sparky/fixture" : "claude-haiku-5.5";
+    const sparky = selected.startsWith("sparky/");
     const [sessionId, turnId, clientTurnId, messageId] = Array.from({ length: 4 }, randomUUID);
     let clock = 0;
     t.mock.method(performance, "now", () => clock);
@@ -526,6 +527,11 @@ for (const [reopened, sparky] of [
         onSend.filter((name) => !sendMethods.has(name)),
         [],
         "Warm Send did GitHub MCP auth, catalog loading or SDK session creation.",
+      );
+      assert.equal(
+        onSend.filter((name) => name === "session.tools.set").length,
+        1,
+        "Send binds the turn's host tools exactly once.",
       );
       assert.ok(dispatchedAt !== undefined, "Send never dispatched inference.");
       assert.ok(

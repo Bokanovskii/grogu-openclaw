@@ -265,12 +265,20 @@ void test("offline automation maintenance preserves member ownership, retries, r
   const runIds: string[] = [];
   try {
     const usersRoot = await root(path.join(stateDir, "users"));
+    const agents = createProtectedAgentCatalog();
     const chats = createProtectedChats({
       stateDir,
       usersRoot,
       maxChatsPerUser: 100,
       maxFileBytes: protectedMaxFileBytes,
-      agentCatalog: createProtectedAgentCatalog(),
+      agentCatalog: agents,
+      encryption,
+    });
+    const otherAuthority = { profileId: other.profileId, assertCurrent: runOwner.assertCurrent };
+    assert.ok("automation" in otherCreated && otherCreated.automation);
+    await chats.create(otherAuthority, "Legacy shared chat", agents.defaultAgentId, undefined, {
+      automationId: otherCreated.automation.id,
+      chatId: randomUUID(),
     });
     const storage = createStorageAdmission({
       ...protectedStorageMeasurement({
@@ -302,9 +310,30 @@ void test("offline automation maintenance preserves member ownership, retries, r
       retainUncertainCommit: recovery.retainUncertainCommit,
     };
     const reference = { profileId: member.profileId, automationId };
-    const chatId = randomUUID();
+    for (const now of [50, 1_000]) {
+      assert.equal(
+        (
+          await writeProtectedAutomationLifecycle(
+            stateDir,
+            {
+              ...reference,
+              kind: "refuse",
+              runId: randomUUID(),
+              definitionRevision: 2,
+              trigger: "manual",
+              scheduledAtMs: now,
+              now,
+              errorCode: "quota_exceeded",
+            },
+            lifecycle,
+          )
+        ).status,
+        "committed",
+      );
+    }
     for (let index = 1; index <= 6; index++) {
       const runId = randomUUID();
+      const chatId = randomUUID();
       runIds.push(runId);
       assert.equal(
         (
@@ -341,6 +370,12 @@ void test("offline automation maintenance preserves member ownership, retries, r
         ).status,
         "committed",
       );
+      if (index === 6) {
+        await chats.create(common, "Exact run chat", agents.defaultAgentId, undefined, {
+          automationId,
+          chatId,
+        });
+      }
       const result = await commitProtectedAutomationFinishedResult(
         stateDir,
         {
@@ -419,6 +454,23 @@ void test("offline automation maintenance preserves member ownership, retries, r
   assert.equal(snapshot.automations[0].runs[0].definitionRevision, 2);
   assert.equal(snapshot.automations[0].results[0].text, "Synthetic result 6");
   assert.ok(!result.stdout.includes(other.profileId));
+  const prune = {
+    operation: "prune-unlinked-runs",
+    email: "member@example.test",
+    automationId,
+    beforeMs: 1_000,
+  };
+  await assert.rejects(
+    command({ ...prune, email: "other@example.test", automationId: otherCreated.automation.id }),
+    /cannot be matched to an exact run/,
+  );
+  assert.deepEqual(await command(prune), { operation: prune.operation, pruned: 1 });
+  assert.deepEqual(await command(prune), { operation: prune.operation, pruned: 0 });
+  assert.deepEqual(await command({ ...prune, beforeMs: 1_001 }), {
+    operation: prune.operation,
+    pruned: 1,
+  });
+  assert.deepEqual(await inspect(prune.email, automationId), snapshot);
   assert.deepEqual(await inspect("other@example.test"), otherBefore);
   assert.deepEqual(await listProtectedAdmissions(stateDir), membersBefore);
   assert.deepEqual(await readUserProfileSnapshot(undefined, { env: environment }), profilesBefore);

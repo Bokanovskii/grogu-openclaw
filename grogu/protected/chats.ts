@@ -912,21 +912,27 @@ export function createProtectedChats(options: {
     }
     return summary(entry);
   };
-  const ownedEntries = async (authority: ProtectedChatAuthority) => {
+  const isOwnedEntry = (
+    authority: ProtectedChatAuthority,
+    sessionKey: string,
+    entry: SessionEntry,
+  ) =>
+    sessionKey === `${prefix(authority.profileId)}${entry.sessionId}` &&
+    validId(entry.sessionId) &&
+    entry.createdVia === "plugin" &&
+    entry.createdActor?.type === "human" &&
+    entry.createdActor.source === "profile" &&
+    entry.createdActor.id === authority.profileId;
+  const readEntries = async (authority: ProtectedChatAuthority) => {
     authority.assertCurrent();
     const entries = await readSessionEntrySummariesInWorker({ agentId, env, storePath });
     authority.assertCurrent();
-    return entries.flatMap(({ sessionKey, entry }) =>
-      sessionKey !== `${prefix(authority.profileId)}${entry.sessionId}` ||
-      !validId(entry.sessionId) ||
-      entry.createdVia !== "plugin" ||
-      entry.createdActor?.type !== "human" ||
-      entry.createdActor.source !== "profile" ||
-      entry.createdActor.id !== authority.profileId
-        ? []
-        : [entry],
-    );
+    return entries;
   };
+  const ownedEntries = async (authority: ProtectedChatAuthority) =>
+    (await readEntries(authority)).flatMap(({ sessionKey, entry }) =>
+      isOwnedEntry(authority, sessionKey, entry) ? [entry] : [],
+    );
   const list = async (authority: ProtectedChatAuthority) =>
     (await ownedEntries(authority)).map(summary);
   const countMainAlertJournal = async (
@@ -1371,11 +1377,19 @@ export function createProtectedChats(options: {
         )
         .map(summary);
     },
+    async readAutomationRunChatIds(authority: ProtectedChatAuthority, automationId: string) {
+      const entries = (await readEntries(authority)).filter(
+        ({ entry }) => entry.protectedAutomationRunId === automationId,
+      );
+      if (entries.some(({ sessionKey, entry }) => !isOwnedEntry(authority, sessionKey, entry))) {
+        return undefined;
+      }
+      return entries.map(({ entry }) => entry.sessionId);
+    },
     async hasAutomationRunHistory(authority: ProtectedChatAuthority, automationId: string) {
-      authority.assertCurrent();
-      const entries = await readSessionEntrySummariesInWorker({ agentId, env, storePath });
-      authority.assertCurrent();
-      return entries.some(({ entry }) => entry.protectedAutomationRunId === automationId);
+      return (await readEntries(authority)).some(
+        ({ entry }) => entry.protectedAutomationRunId === automationId,
+      );
     },
     async sideChatsOf(authority: ProtectedChatAuthority, parentId: string) {
       return (await list(authority)).filter((chat) => chat.side?.parentId === parentId);

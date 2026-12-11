@@ -1779,7 +1779,7 @@ sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-main
 
 ### Maintain one member's automations
 
-The trusted local operator can inspect, create, and patch automations with
+The trusted local operator can inspect and maintain automations with
 `run automations --json`. Stop the protected listener first. Every operation,
 including inspection, requires the exclusive state-owner lock. The command
 uses the installed service environment and storage key. It does not create
@@ -1803,6 +1803,15 @@ Each automation includes its definition, `id`, `version`, `enabled`, `state`,
 `visibility`, and the latest five lifecycle `runs` with their linked `results`.
 Run and result IDs remain available for reconciliation. Add `automationId` to
 inspect one owned job. Another member's ID is refused.
+
+To remove old, unlinked run rows for one owned automation, send
+`{"operation":"prune-unlinked-runs","email":"member@example.test","automationId":"11111111-1111-4111-8111-111111111111","beforeMs":1700000000000}`.
+`beforeMs` is an exclusive Unix time cutoff in milliseconds. The command
+returns the number of rows removed. It refuses to write if a run is queued or
+active, or if a legacy chat cannot be matched to an exact run. It preserves
+linked runs, results, inbox and Main posts, feedback references, the schedule
+cursor, the automation definition, and member files. Run it only in an
+approved maintenance window; removed rows cannot be recovered.
 
 Create one paused automation with an explicitly chosen lowercase UUID v4:
 

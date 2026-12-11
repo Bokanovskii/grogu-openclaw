@@ -56,6 +56,15 @@ const inputSchema = Type.Union([
   ),
   Type.Object(
     {
+      operation: Type.Literal("prune-unlinked-runs"),
+      email: emailSchema,
+      automationId: ProtectedAutomationIdSchema,
+      beforeMs: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       operation: Type.Literal("patch"),
       email: emailSchema,
       automationId: ProtectedAutomationIdSchema,
@@ -100,7 +109,10 @@ export async function maintainProtectedAutomations(
     !Value.Check(inputSchema, input) ||
     (input.operation === "patch" && Object.keys(input.patch).length === 0)
   ) {
-    refuse("invalid_input", "Supply one inspect, create, or versioned patch JSON object.");
+    refuse(
+      "invalid_input",
+      "Supply one inspect, create, patch, or prune-unlinked-runs JSON object.",
+    );
   }
   const email = maintenanceEmail(input.email);
   const { stateDir } = settings;
@@ -110,6 +122,52 @@ export async function maintainProtectedAutomations(
     "automation maintenance",
     async ({ profileId, authority, assertCurrent, revalidate, recovery, openStorage }) => {
       const agents = createProtectedAgentCatalog();
+      if (input.operation === "prune-unlinked-runs") {
+        const { automationId, beforeMs } = input;
+        if (beforeMs > Date.now()) {
+          refuse("invalid_input", "The prune cutoff cannot be in the future.");
+        }
+        if (!(await readOwnedProtectedAutomationStorageRecord(stateDir, automationId, authority))) {
+          refuse("not_found", "No owned automation matches this ID.");
+        }
+        const { chats, storage } = await openStorage(agents);
+        // The offline state owner excludes chat writers until the lifecycle transaction settles.
+        const liveRunChatIds = await chats.readAutomationRunChatIds(authority, automationId);
+        if (!liveRunChatIds) {
+          refuse("conflict", "Some automation chats cannot be attributed to this member.");
+        }
+        const unexpectedAllocation = async () =>
+          refuse("unexpected_write", "Pruning cannot allocate stored data.");
+        const result = await writeProtectedAutomationLifecycle(
+          stateDir,
+          { kind: "prune-unlinked-runs", profileId, automationId, beforeMs, liveRunChatIds },
+          {
+            ...authority,
+            enrollPublication: recovery.enrollPublication,
+            retainUncertainCommit: recovery.retainUncertainCommit,
+            reserveStorage: unexpectedAllocation,
+            reserveReplacement: unexpectedAllocation,
+            reserveBatchReplacement: unexpectedAllocation,
+            reserveRecipient: unexpectedAllocation,
+            retireStorage: (entries) =>
+              storage.retiredStoredData(entries.map((removed) => ({ removed }))),
+          },
+        );
+        if (result.status === "unchanged") {
+          return { operation: input.operation, pruned: 0 };
+        }
+        if (result.status !== "committed" || result.pruned === undefined) {
+          refuse(
+            result.status,
+            result.status === "conflict"
+              ? "A legacy automation chat cannot be matched to an exact run."
+              : result.status === "busy"
+                ? "This automation has queued or active work. Settle it before pruning."
+                : "This automation could not be pruned. Inspect its current state before retrying.",
+          );
+        }
+        return { operation: input.operation, pruned: result.pruned };
+      }
       // Inspection stays offline; writes admit the member's own personal models like HTTP does.
       const personalModels =
         input.operation === "inspect"

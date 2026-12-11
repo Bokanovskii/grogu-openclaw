@@ -129,6 +129,9 @@ export function applyProtectedAutomationLifecycleWrite(
         .where("id", "in", write.pruneRunIds),
     );
   }
+  if (command.kind === "prune-unlinked-runs") {
+    return;
+  }
   if (command.kind === "delete" || command.kind === "remove") {
     executeSqliteQuerySync(
       db,

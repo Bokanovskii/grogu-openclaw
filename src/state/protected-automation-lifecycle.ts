@@ -27,6 +27,7 @@ import {
 import {
   prepareProtectedAutomationInboxReceipts,
   prepareProtectedAutomationLifecycleRetirements,
+  prepareUnlinkedAutomationRunRetirements,
 } from "./protected-automation-lifecycle-retention.js";
 import {
   applyProtectedAutomationLifecycleWrite,
@@ -121,7 +122,13 @@ export function prepareProtectedAutomationLifecycle(
   if (!Number.isSafeInteger(entryOverheadBytes) || entryOverheadBytes < 0) {
     throw new Error("Protected automation entry overhead is invalid.");
   }
-  if (command.kind !== "delete" && command.kind !== "remove" && command.kind !== "provision") {
+  if (command.kind === "prune-unlinked-runs") {
+    timestamp(command.beforeMs);
+  } else if (
+    command.kind !== "delete" &&
+    command.kind !== "remove" &&
+    command.kind !== "provision"
+  ) {
     boundedId(command.runId);
     timestamp(command.now);
   }
@@ -219,6 +226,10 @@ export function prepareProtectedAutomationLifecycle(
     pruneResultIds: [],
     pruneInbox: [],
   };
+  if (command.kind === "prune-unlinked-runs") {
+    const status = prepareUnlinkedAutomationRunRetirements(database, write, command, rows, chat);
+    return status === "prepared" ? { status, write } : { status };
+  }
   const entry = (id: string, bytes: number): ProtectedAutomationResultStorageEntry => ({
     id,
     profileId: command.profileId,
@@ -643,6 +654,9 @@ export function commitProtectedAutomationLifecycle(
         status: "committed" as const,
         ...(write.admission ? { admission: write.admission } : {}),
         ...(write.check ? { check: write.check } : {}),
+        ...(write.command.kind === "prune-unlinked-runs"
+          ? { pruned: write.pruneRunIds.length }
+          : {}),
       };
     },
     { path: database.path },

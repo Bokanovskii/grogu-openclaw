@@ -6,6 +6,7 @@ import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
 import type {
+  ProtectedAutomationLifecycleCommand,
   ProtectedAutomationLifecycleDatabase,
   ProtectedAutomationLifecycleWrite,
 } from "./protected-automation-lifecycle.types.js";
@@ -14,8 +15,94 @@ import {
   readProtectedAutomation,
   type ProtectedAutomationDatabase,
 } from "./protected-automations.js";
+import type { FeedbackDatabase } from "./protected-feedback.js";
 
 export const PROTECTED_AUTOMATION_RESULT_RETENTION_LIMIT = 50;
+
+export function prepareUnlinkedAutomationRunRetirements(
+  { db }: OpenClawStateDatabase,
+  write: ProtectedAutomationLifecycleWrite,
+  command: Extract<ProtectedAutomationLifecycleCommand, { kind: "prune-unlinked-runs" }>,
+  rows: Selectable<ProtectedAutomationLifecycleDatabase["protected_automation_run_lifecycle"]>[],
+  marker:
+    | Selectable<ProtectedAutomationLifecycleDatabase["protected_automation_run_chats"]>
+    | undefined,
+) {
+  if (rows.some((row) => row.status === "queued" || row.status === "running")) {
+    return "busy";
+  }
+  const exactChatIds = new Set(rows.map((row) => row.run_chat_id));
+  // The retired shared-chat binding provides no per-run provenance.
+  if (
+    (marker?.chat_id != null && !exactChatIds.has(marker.chat_id)) ||
+    command.liveRunChatIds.some((id) => !exactChatIds.has(id))
+  ) {
+    return "conflict";
+  }
+  // Keep the entire marker-time tie so deletion cannot expose another scheduled attempt.
+  const candidates = rows.filter(
+    (row) =>
+      row.finished_at_ms !== null &&
+      row.finished_at_ms < command.beforeMs &&
+      row.run_chat_id === null &&
+      row.result_id === null &&
+      row.delivered_at_ms === null &&
+      row.disclosure_class === "normal" &&
+      row.private_target_json === null &&
+      !(
+        row.trigger === "scheduled" &&
+        row.queued_at_ms >= (marker?.last_scheduled_at_ms ?? Infinity)
+      ),
+  );
+  if (!candidates.length) {
+    return "unchanged";
+  }
+  const tables = getAdmittedSqliteSchemaFacts(db)?.tables;
+  if (!tables) {
+    throw new Error("Protected automation pruning requires admitted schema facts.");
+  }
+  const k = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase & FeedbackDatabase>(db);
+  const candidateIds = candidates.map(({ id }) => id);
+  const result = k
+    .selectFrom("protected_automation_runs")
+    .select("native_run_id as id")
+    .where("native_run_id", "in", candidateIds);
+  const inbox = k
+    .selectFrom("protected_automation_owner_inbox")
+    .select("run_id as id")
+    .where("run_id", "in", candidateIds);
+  let referenced = result.unionAll(inbox);
+  if (tables.has("protected_feedback_runs")) {
+    referenced = referenced.unionAll(
+      k.selectFrom("protected_feedback_runs").select("id").where("id", "in", candidateIds),
+    );
+  }
+  if (tables.has("protected_feedback_reports")) {
+    referenced = referenced.unionAll(
+      k
+        .selectFrom("protected_feedback_reports")
+        .select("automation_run_id as id")
+        .where("automation_run_id", "in", candidateIds)
+        .$narrowType<{ id: string }>(),
+    );
+  }
+  const references = executeSqliteQuerySync(db, referenced).rows;
+  const retained = new Set(references.map(({ id }) => id));
+  for (const row of candidates) {
+    if (retained.has(row.id)) {
+      continue;
+    }
+    write.pruneRunIds.push(row.id);
+    if (row.charged_bytes > 0) {
+      write.retired.push({
+        id: `protected-automation-lifecycle:${row.id}`,
+        profileId: row.profile_id,
+        bytes: row.charged_bytes,
+      });
+    }
+  }
+  return write.pruneRunIds.length ? "prepared" : "unchanged";
+}
 
 export function automationHasActiveRun(db: DatabaseSync, automationId: string): boolean {
   const tables = getAdmittedSqliteSchemaFacts(db)?.tables;

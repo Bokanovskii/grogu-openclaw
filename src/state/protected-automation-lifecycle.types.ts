@@ -21,6 +21,7 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
     protected_automation_run_chats: ProtectedAutomationCheckColumns & {
       automation_id: string;
       profile_id: string;
+      chat_id: Generated<string | null>;
       last_scheduled_at_ms: number | null;
       reserved_run_bytes: number;
       charged_bytes: number;
@@ -102,6 +103,7 @@ export type ProtectedAutomationLifecycleCommand = {
   automationId: string;
 } & (
   | { kind: "provision" }
+  | { kind: "prune-unlinked-runs"; beforeMs: number; liveRunChatIds: string[] }
   | {
       kind: "queue";
       runId: string;

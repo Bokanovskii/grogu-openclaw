@@ -322,6 +322,7 @@ async function prepareNativeTurns(
   const finishedByLuna = "Luna answered from the saved thread result.";
   const settledToolPending = new Set<string>();
   let settledToolResults = 0;
+  let failSettledContinuation = false;
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
   const sdkTimeoutDetail = "Invalid tool arguments: synthetic private argument";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
@@ -652,8 +653,21 @@ async function prepareNativeTurns(
               if (frame?.type === "continueSettledTurn") {
                 assert.equal(job.input?.frame.prompt, settledSparkyPrompt);
                 assert.equal(frame.selection?.model, copilotModel);
-                assert.equal(settledToolResults, 1);
+                assert.equal(settledToolResults, failSettledContinuation ? 2 : 1);
                 assert.match(job.files["events.jsonl"].toString("utf8"), /Synthetic message body/u);
+                if (failSettledContinuation) {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "requestFailed",
+                      turnId: frame.turnId,
+                      reason: "sdk_error",
+                      status: null,
+                      replaySafe: false,
+                    },
+                  };
+                }
                 const continuationReplyEventId = randomUUID();
                 job.files["events.jsonl"] = Buffer.concat([
                   job.files["events.jsonl"],
@@ -2447,6 +2461,30 @@ async function prepareNativeTurns(
       },
     );
     assert.equal(settledToolResults, 1);
+    failSettledContinuation = true;
+    const failedContinuation = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: settledSparkyPrompt,
+        requestId: randomUUID(),
+      },
+    });
+    const failedTrace = (await failedContinuation.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(failedTrace.at(-1).type, "error");
+    const failedDetails: ProtectedTurnDiagnostics = failedTrace.at(-1).diagnostics;
+    assert.equal(failedDetails.issue?.reason, "sdk_error");
+    assert.match(failedDetails.issue?.summary ?? "", /attempt to recover the answer failed/u);
+    assert.deepEqual(
+      failedDetails.attempts.map(({ issue }) => issue?.reason),
+      ["no_response", "sdk_error"],
+    );
+    assert.equal(settledToolResults, 2, "the failed continuation did not replay the tool");
+    failure = undefined;
     const fallbackTurn = await call("recipient", `${fallbackPath}/turns`, {
       method: "POST",
       body: {

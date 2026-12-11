@@ -39,24 +39,24 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "f69d9109574ee486566c02a68ad3a43ab9fb990f0eb23213a25556611bafeadb"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "09765776d704269e1e4a05c816e460b64b01288b9442d3a9fa7fdef14bb14183"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "09765776d704269e1e4a05c816e460b64b01288b9442d3a9fa7fdef14bb14183",
+    "worker": "4c80b328bce9a822862d01ff15828105c62419b798353c8655adffb305786b24",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "90b73e40b86cd730883dde4d195e9cae8baf7ba8b7b76409d853a54120b6e07f",
-    "control.iso": "9339674e102ed86aa2f606bd01475337f7779ef567630e5a617a867b046969a8",
+    "seed.iso": "ec7328467dac2a4f75af34dca7b3dabffb2d6e3652d98616dc0b9e26e3f9d77e",
+    "control.iso": "0d35479ff7b73cdd9ff68dc216a6051e3b7a8b9aba2208b745c4417b9340c3f1",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-# Worker recovery and owner outage alerts ship in the same host release.
+# Match the native reply protocol and photo-only sends with the protected host.
 MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
 MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "f69d9109574ee486566c02a68ad3a43ab9fb990f0eb23213a25556611bafeadb",
+    "worker": "09765776d704269e1e4a05c816e460b64b01288b9442d3a9fa7fdef14bb14183",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "seed.iso": "90b73e40b86cd730883dde4d195e9cae8baf7ba8b7b76409d853a54120b6e07f",

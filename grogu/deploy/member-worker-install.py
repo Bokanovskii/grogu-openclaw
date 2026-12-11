@@ -39,28 +39,28 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "607ad8b100182fd880d29e467043e4bc592b1a597a84f876342ea6748d69eb87"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "f69d9109574ee486566c02a68ad3a43ab9fb990f0eb23213a25556611bafeadb"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "f69d9109574ee486566c02a68ad3a43ab9fb990f0eb23213a25556611bafeadb",
+    "worker": "09765776d704269e1e4a05c816e460b64b01288b9442d3a9fa7fdef14bb14183",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "seed.iso": "90b73e40b86cd730883dde4d195e9cae8baf7ba8b7b76409d853a54120b6e07f",
     "control.iso": "9339674e102ed86aa2f606bd01475337f7779ef567630e5a617a867b046969a8",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-# Worker and guest shutdown diagnostics require the matched host release.
+# Worker recovery and owner outage alerts ship in the same host release.
 MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
 MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "607ad8b100182fd880d29e467043e4bc592b1a597a84f876342ea6748d69eb87",
+    "worker": "f69d9109574ee486566c02a68ad3a43ab9fb990f0eb23213a25556611bafeadb",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "b329a38fe392ae27253253f3f10088028416852e46e7423c0d6e7ecee2b64342",
-    "control.iso": "ced7ae3938aa5dacf44fe7eeac7bf11991e24ea78e6f7544230075591102d807",
+    "seed.iso": "90b73e40b86cd730883dde4d195e9cae8baf7ba8b7b76409d853a54120b6e07f",
+    "control.iso": "9339674e102ed86aa2f606bd01475337f7779ef567630e5a617a867b046969a8",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
@@ -116,14 +116,14 @@ def media_replacement_contract(reverse=False):
     allowed = {"worker", "seed.iso", "control.iso"}
     if (previous["initrd"], pins["initrd"]) == ROOT_CHECK_INITRD_TRANSITION:
         allowed.add("initrd")
-    require(changed & {"seed.iso", "control.iso"}
-            and changed <= allowed,
+    paired_native_only = MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST and changed == {"worker"}
+    require(paired_native_only or (changed & {"seed.iso", "control.iso"} and changed <= allowed),
             "Guest-media replacement can change only the seed, control, native worker, "
             "and the exact admitted root-check initrd transition.")
     if reverse:
         require(changed <= {"worker", "seed.iso", "control.iso"},
                 "Guest-media rollback cannot change the initrd.")
-        require(MEDIA_ROLLBACK_INSTALLER_SHA256 is not None,
+        require(not paired_native_only and MEDIA_ROLLBACK_INSTALLER_SHA256 is not None,
                 "This guest-media transition is forward-only.")
         return pins, previous, changed
     return previous, pins, changed
@@ -1210,6 +1210,9 @@ def main(arguments):
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
     if recovering_disk or arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
         production_pins()
+        if arguments[0] == "replace-worker":
+            require(not MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST,
+                    "This worker transition requires paired host activation.")
     elif arguments[0] in ("activate-paired-release", "resume-paired-release-media",
                           "replace-guest-media", "rollback-guest-media"):
         previous, _, _ = media_replacement_contract(arguments[0] == "rollback-guest-media")

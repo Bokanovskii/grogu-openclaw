@@ -879,9 +879,8 @@ daemon definition, and socket ownership stay unchanged.
 
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
-replacement. The shutdown diagnostics transition replaces the native worker
-and guest media together with the host. It refuses the standalone command.
-The previous installation uses the pins from `0c1feca19fb015d30fa34a409e43d219f382a9ea`.
+replacement. The earlier shutdown diagnostics transition replaced the native
+worker and guest media together with the host.
 Before the forward swap, check the
 installed `worker`, `seed.iso`, and `control.iso` against
 `MEDIA_REPLACEMENT_FROM_PINS`. Keep the predecessor
@@ -897,6 +896,13 @@ candidate checkout. Pass the operator's entire paired activation command after
 bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" -- \
   bash "$PAIRED_ACTIVATION_SCRIPT"
 ```
+
+The worker recovery and owner alert release changes only the native worker
+and host code. It keeps the guest OCI, seed, and control media unchanged.
+Its predecessor uses the pins from `fbaf6b9b21c841aaa813df5811a599935283e949`.
+Stage only the signed `worker` for this paired transition. The retained-disk
+proof uses the exact installer pins for both boots. The installer refuses
+standalone replacement for this release.
 
 The paired activation command prepares the host generation and puts Alcove
 in maintenance. It stops the protected runtime and keeps the release lock. Use

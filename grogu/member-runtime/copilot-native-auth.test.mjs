@@ -4723,7 +4723,7 @@ test("native image chunks reach the SDK as original attachments on only their bo
     sparky: null,
   });
   assert.equal((await receive()).type, "ready");
-  const images = [Buffer.alloc(2_500_000, 13), Buffer.alloc(6_000_000, 29)];
+  const images = [Buffer.alloc(2_500_000, 13), Buffer.alloc(12_739_817, 29)];
   const turn = { type: "turn", model, prompt: "What is in the image?", tools: [] };
   for (const image of images) {
     for (let offset = 0; offset < image.length; offset += 48 * 1024) {

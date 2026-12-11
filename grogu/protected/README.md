@@ -3433,6 +3433,8 @@ native turn. It contains a fixed `reason` and the recorded `httpStatus`, or
 `null` if the provider supplied no status. It contains no SDK error text.
 Protected startup adds two nullable columns to the existing run lifecycle
 table. Existing runs have no provider failure detail.
+If the model returns no final answer and recovery fails, the run history
+explains that sequence and keeps the reason for each attempt.
 
 A host may inject an optional source precheck (`readAutomationSourceCursor`); none is
 installed by default. Before a scheduled run, it reads a content-free connector

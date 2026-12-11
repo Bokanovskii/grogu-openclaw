@@ -187,11 +187,10 @@ export class ProtectedTurnAdmissionError extends ProtectedError {
   }
 }
 
-export function providerTurnIssue({
-  reason,
-  status,
-  timeoutMs,
-}: NativeWorkerRequestFailure["failure"]): Issue {
+export function providerTurnIssue(
+  { reason, status, timeoutMs }: NativeWorkerRequestFailure["failure"],
+  recoveringFinalAnswer = false,
+): Issue {
   const provider = "provider_request";
   const http = status === null ? {} : { httpStatus: status };
   switch (reason) {
@@ -245,7 +244,9 @@ export function providerTurnIssue({
       return {
         phase: "sdk_session",
         reason: "sdk_error",
-        summary: "The model session failed.",
+        summary: recoveringFinalAnswer
+          ? "The model did not give a final answer. The attempt to recover the answer failed."
+          : "The model session failed.",
         ...http,
       };
   }

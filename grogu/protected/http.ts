@@ -6289,6 +6289,7 @@ export function createProtectedHttp(options: {
           ? "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main."
           : "For Run now, follow the member's notification intent, including explicit requests for a report every run or when verification fails. If the intent leaves this result unspecified, notify only for a useful update. Call notification_decision with notify:true to deliver the report or notify:false to keep it in run history.",
       "Record a positive decision before calling sessions_send mode=post to Main.",
+      "After the last tool call, write a nonempty final report for run history, even if you chose not to notify. A notification decision or a Main post does not replace the final report.",
       `When notifying, enclose only the member-facing report in your final answer between ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. Use the same markers around the message argument of any Main post. Include one nonempty marked report, never a second pair. Text outside the pair is not delivered. Keep run summaries, completion status, scheduling, source budgets, and notification or delivery decisions out of that report.`,
       ...(!managed && trigger === "manual"
         ? [

@@ -521,6 +521,7 @@ export async function runNativeProtectedTurn(options: {
   let lastNativeTool: string | undefined;
   const reasoning: string[] = [];
   let selection: Selection = turn.input;
+  let recoveringFinalAnswer = false;
   let reason: string | undefined;
   let modelFallback: ProtectedMessage["modelFallback"];
   const selectChatFallback = (fallback: Selection) => {
@@ -579,7 +580,7 @@ export async function runNativeProtectedTurn(options: {
   };
   const recordFailure = (failure: NativeWorkerRequestFailure["failure"]) => {
     const { reason: failureReason, status } = failure;
-    const issue = providerTurnIssue(failure);
+    const issue = providerTurnIssue(failure, recoveringFinalAnswer);
     if (!turn.signal.aborted) {
       turn.nativeErrorDiagnostic?.(
         nativeSdkErrorDiagnostic(
@@ -609,6 +610,7 @@ export async function runNativeProtectedTurn(options: {
       return script?.kind === "status" && !script.executionSettled;
     });
   const beginNextAttempt = (continuing: boolean) => {
+    recoveringFinalAnswer = continuing;
     recorded = false;
     metered = false;
     inputReported = true;

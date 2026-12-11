@@ -1521,7 +1521,7 @@ export async function runNativeCopilotSocket(
         (pendingImages &&
           (pendingImages.turnId !== frame.turnId || pendingImages.chunks.length > 0)) ||
         typeof frame.prompt !== "string" ||
-        !frame.prompt.trim()
+        (!frame.prompt.trim() && !pendingImages?.blobs.length && !frame.resumeFirstMessage)
       ) {
         throw new Error("Invalid native session turn.");
       }

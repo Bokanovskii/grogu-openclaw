@@ -104,8 +104,14 @@ type SealedSdkJournal = {
   manifest: SdkJournalSnapshotManifest;
   source: ReturnType<typeof bindSdkJournalWorkerTransfer>;
 };
+type SettledContinuation = {
+  selection: NativeSettledTurnSelection;
+  authority: Authority;
+  onStart(): void;
+};
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
+  prepareContinuation?(authority: Authority): SettledContinuation | undefined;
   images?: NativeImages;
   authority: Authority;
   onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall, callId: string): void;
@@ -146,9 +152,7 @@ type Fallback = {
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
-  prepareContinuation?(): Promise<
-    { selection: NativeSettledTurnSelection; authority: Authority } | undefined
-  >;
+  prepareContinuation?(): Promise<SettledContinuation | undefined>;
   onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
 };
 export type NativeSession = {
@@ -994,7 +998,7 @@ export async function openMemberWorkerNativeSession(options: {
       let replaySafe = true;
       let timingReceived = false;
       let continuationOffered = false;
-      let continuing: Awaited<ReturnType<NonNullable<Fallback["prepareContinuation"]>>>;
+      let continuing: SettledContinuation | undefined;
       let firstMessagePending = input.commitFirstMessage !== undefined;
       const { reasoningSummary, streamReasoning: requestedReasoning, ...turn } = input.turn;
       // Workers that only advertise summaries accept this setting for Luna alone.
@@ -1213,7 +1217,7 @@ export async function openMemberWorkerNativeSession(options: {
               return { type: "complete", text: event.text } as const;
             case "continuationReady":
               if (
-                !opening.sparky ||
+                (!opening.sparky && !input.prepareContinuation) ||
                 !journal ||
                 !input.turn.clientTurnId ||
                 firstMessagePending ||
@@ -1226,17 +1230,14 @@ export async function openMemberWorkerNativeSession(options: {
                 throw unexpected();
               }
               continuationOffered = true;
-              continuing = await fallback?.prepareContinuation?.();
+              continuing = input.prepareContinuation
+                ? input.prepareContinuation(current)
+                : await fallback?.prepareContinuation?.();
               if (continuing) {
                 await continuing.authority.revalidate();
                 signal.throwIfAborted();
                 continuing.authority.assertCurrent();
-                fallback?.onAttempt({
-                  reason: "no_response",
-                  status: null,
-                  primaryModel: input.turn.model,
-                  fallbackModel: continuing.selection.model,
-                });
+                continuing.onStart();
               }
               outbound = {
                 type: "continueSettledTurn",

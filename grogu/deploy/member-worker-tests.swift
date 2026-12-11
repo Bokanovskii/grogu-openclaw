@@ -609,6 +609,10 @@ let finishSelection: [String: Any] = [
 let finish = try nativeExchange([
   "type": "continueSettledTurn", "turnId": jobID, "selection": finishSelection,
 ])
+_ = try nativeExchange([
+  "type": "continueSettledTurn", "turnId": jobID,
+  "selection": finishSelection.merging(["model": "claude-haiku-5.5"]) { _, new in new },
+])
 _ = try nativeExchange(["type": "continueSettledTurn", "turnId": jobID, "selection": NSNull()])
 expectRefusal {
   _ = try nativeExchange(["type": "continueSettledTurn", "turnId": jobID, "selection": [

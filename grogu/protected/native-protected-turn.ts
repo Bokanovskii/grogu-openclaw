@@ -602,6 +602,35 @@ export async function runNativeProtectedTurn(options: {
     );
     return issue;
   };
+  const noResponse = { reason: "no_response", status: null } as const;
+  const hasUnsettledScript = () =>
+    [...currentScriptRows].some((id) => {
+      const script = journalActivity.get(id)?.script;
+      return script?.kind === "status" && !script.executionSettled;
+    });
+  const beginNextAttempt = (continuing: boolean) => {
+    recorded = false;
+    metered = false;
+    inputReported = true;
+    outputReported = true;
+    cacheReadReported = false;
+    if (continuing) {
+      if (emittedAnswer) {
+        turn.resetAnswer?.();
+      }
+      emittedAnswer = false;
+    } else {
+      automationGuidanceLoaded = Boolean(turn.preloadSkill);
+      automationProposalCalled = false;
+    }
+    firstModelOutputMs = null;
+    lastNativeEvent = undefined;
+    lastNativeTool = undefined;
+    usage = makeZeroUsageSnapshot();
+    latestContextTokens = undefined;
+    started = performance.now();
+    turn.modelSelected?.(selection.provider, selection.model);
+  };
   const hostFailureReasons = new Map<string, ProtectedToolFailureEvidence["reason"]>();
   const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
@@ -1384,6 +1413,26 @@ export async function runNativeProtectedTurn(options: {
       },
       onTool: dispatch,
     };
+    if (!sparky) {
+      input.prepareContinuation = (current) => {
+        if (hasUnsettledScript()) {
+          return;
+        }
+        recordFailure(noResponse);
+        if (selected.accountGrantId) {
+          turn.checkDelegatedModel?.(
+            selected.accountGrantId,
+            estimateNativeInputTokens(input.turn),
+            latestContextTokens ?? usage.input,
+          );
+        }
+        return {
+          selection: { model, github },
+          authority: current,
+          onStart: () => beginNextAttempt(true),
+        };
+      };
+    }
     if (selected.accountGrantId) {
       // Use the prompt that fit the worker, not the model's maximum context window.
       turn.checkDelegatedModel?.(selected.accountGrantId, estimateNativeInputTokens(input.turn));
@@ -1555,11 +1604,12 @@ export async function runNativeProtectedTurn(options: {
         const offset = activityOrder.get(id);
         return offset === undefined ? [] : [{ activityId: id, reasoningOffset: offset }];
       });
-      const fallbackReason = continuation
-        ? "no_response"
-        : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
-          ? reason
-          : undefined;
+      const fallbackReason =
+        continuation && answering !== selected
+          ? "no_response"
+          : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
+            ? reason
+            : undefined;
       const contextTokens = latestContextTokens;
       turn.markStep("journalPublishStarted");
       const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
@@ -1682,7 +1732,6 @@ export async function runNativeProtectedTurn(options: {
     started = performance.now();
     turn.markTiming("providerRequestStartMs");
     let fallback = turn.input.fallback;
-    let finishingSettledTurn = false;
     const resolveFallback = async (failure: NativeWorkerRequestFailure["failure"]) => {
       recordFailure(failure);
       return fallback ?? (await turn.prepareNativeFallback?.(turn.signal, failure));
@@ -1709,16 +1758,10 @@ export async function runNativeProtectedTurn(options: {
               return open(target, target.assertCurrent, firstMessageGeneration);
             },
             async prepareContinuation() {
-              if (
-                selection.provider !== "sparky" ||
-                [...currentScriptRows].some((id) => {
-                  const script = journalActivity.get(id)?.script;
-                  return script?.kind === "status" && !script.executionSettled;
-                })
-              ) {
+              if (selection.provider !== "sparky" || hasUnsettledScript()) {
                 return;
               }
-              const target = await resolveFallback({ reason: "no_response", status: null });
+              const target = await resolveFallback(noResponse);
               if (target?.provider !== "github-copilot" || target.model !== "gpt-6-luna") {
                 return;
               }
@@ -1729,10 +1772,8 @@ export async function runNativeProtectedTurn(options: {
               if (target.accountGrantId) {
                 turn.checkDelegatedModel?.(
                   target.accountGrantId,
-                  Math.max(
-                    estimateNativeInputTokens(primary.input.turn),
-                    latestContextTokens ?? usage.input,
-                  ),
+                  estimateNativeInputTokens(primary.input.turn),
+                  latestContextTokens ?? usage.input,
                 );
               }
               const reasoningEffort = target.copilotModel
@@ -1745,8 +1786,6 @@ export async function runNativeProtectedTurn(options: {
                     target.thinking ?? "off",
                   ).effort
                 : undefined;
-              acceptFallback(target);
-              finishingSettledTurn = true;
               return {
                 selection: {
                   model: "gpt-6-luna" as const,
@@ -1765,6 +1804,12 @@ export async function runNativeProtectedTurn(options: {
                     target.assertCurrent?.();
                   },
                 },
+                onStart() {
+                  acceptFallback(target);
+                  selection = target;
+                  reason = modelFallback ? undefined : noResponse.reason;
+                  beginNextAttempt(true);
+                },
               };
             },
             onAttempt(event) {
@@ -1773,27 +1818,7 @@ export async function runNativeProtectedTurn(options: {
               }
               selection = fallback;
               reason = modelFallback ? undefined : event.reason;
-              recorded = false;
-              metered = false;
-              inputReported = true;
-              outputReported = true;
-              cacheReadReported = false;
-              if (!finishingSettledTurn) {
-                automationGuidanceLoaded = Boolean(turn.preloadSkill);
-                automationProposalCalled = false;
-              } else {
-                if (emittedAnswer) {
-                  turn.resetAnswer?.();
-                }
-                emittedAnswer = false;
-              }
-              firstModelOutputMs = null;
-              lastNativeEvent = undefined;
-              lastNativeTool = undefined;
-              usage = makeZeroUsageSnapshot();
-              latestContextTokens = undefined;
-              started = performance.now();
-              turn.modelSelected?.(fallback.provider, fallback.model);
+              beginNextAttempt(false);
             },
           }
         : undefined,

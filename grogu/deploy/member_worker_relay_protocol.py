@@ -243,7 +243,8 @@ def validate_request(value):
                 if selection is not None:
                     if (not isinstance(selection, dict) or not {"model", "github"} <= set(selection)
                             or not set(selection) <= {"model", "github", "reasoningEffort"}
-                            or selection["model"] != "gpt-6-luna"):
+                            or not isinstance(selection["model"], str)
+                            or not re.fullmatch(r"[A-Za-z0-9_./-]{1,128}", selection["model"])):
                         raise Refused("invalid-request")
                     if "reasoningEffort" in selection and (
                             not isinstance(selection["reasoningEffort"], str)

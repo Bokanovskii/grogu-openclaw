@@ -71,6 +71,11 @@ fallback account still has permission. The saved reply identifies Luna as the
 answering model, Sparky as the requested model, and `no_response` as the fallback
 reason.
 
+If a native Copilot turn returns no final answer after all tools finish, it
+gets one chance to finish the saved turn. This covers chats, Main, side chats,
+and automations. It uses the same model and account, with tools disabled.
+The original work does not run again.
+
 If Sparky already streamed provisional text, `answer-reset` precedes the first
 Luna delta. This event clears only the answer text. It leaves reasoning, tool
 activity, and widgets in place.

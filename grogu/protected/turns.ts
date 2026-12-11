@@ -201,7 +201,11 @@ export type ProtectedTurn = {
     failureReason?: import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedToolFailureEvidence["reason"],
   ) => void;
   hasCappedDelegatedModel?: () => boolean;
-  checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
+  checkDelegatedModel?: (
+    grantId: string,
+    estimatedNewInput: number,
+    observedTotalInput?: number,
+  ) => void;
   reasoningLength: (length: number) => void;
   delta: (text: string) => Promise<void>;
   resetAnswer?: () => void;

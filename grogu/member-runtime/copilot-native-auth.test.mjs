@@ -184,6 +184,37 @@ test("a promoted SDK report separates buffered warm-up from Send without exporti
   await timing.dispose();
 });
 
+test("a completed turn window keeps the outbound request span the SDK exports at settle", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const origin = Date.now();
+  t.mock.method(Date, "now", () => origin);
+  const timing = await createNativeSdkTiming(scratch);
+  const line = (name, start) =>
+    JSON.stringify({
+      type: "span",
+      name,
+      startTime: [Math.floor((origin + start) / 1000), ((origin + start) % 1000) * 1e6],
+      endTime: [Math.floor((origin + start + 5) / 1000), ((origin + start + 5) % 1000) * 1e6],
+    }) + "\n";
+  const httpPhase = "session.timing.model_http_to_response_headers";
+  await writeFile(timing.telemetry.filePath, line("session.timing.turn_preparation", 32));
+  const window = { sdkSendMs: 31, sdkSendStartMs: 31, turnWindow: true };
+  const early = await timing.report(30, false, window);
+  assert.deepEqual(
+    early.spans.map(({ phase }) => phase),
+    ["session.timing.turn_preparation"],
+  );
+  const settled = timing.report(30, false, { ...window, awaitRequestSpans: true });
+  await delay(25);
+  await appendFile(timing.telemetry.filePath, line(httpPhase, 40));
+  assert.deepEqual((await settled).spans, [
+    { phase: "session.timing.turn_preparation", startMs: 2, durationMs: 5 },
+    { phase: httpPhase, startMs: 10, durationMs: 5 },
+  ]);
+  await timing.dispose();
+});
+
 test("native Claude bootstraps through GitHub sign-in without a custom provider", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-copilot-auth-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

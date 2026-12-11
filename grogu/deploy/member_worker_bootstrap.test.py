@@ -42,6 +42,8 @@ class BootstrapTransportTest(unittest.TestCase):
 
         return SimpleNamespace(reply=MagicMock(side_effect=reply), reply_sent=MagicMock(),
                                relay=relay, live=MagicMock(return_value=True),
+                               maintenance_tick=MagicMock(), record_connection_failure=MagicMock(),
+                               boot_refusal_reason=MagicMock(return_value=None),
                                shutdown=MagicMock(return_value=True))
 
     def exchange(self, adapter, *packets, peer=2, on_sent=None):
@@ -56,10 +58,10 @@ class BootstrapTransportTest(unittest.TestCase):
         service.slots.acquire()
         with patch.object(service_module.socket, "VMADDR_CID_HOST", 2, create=True):
             service.connection(server, (peer, 0))
-        for _ in range(4):
+        for _ in range(5):
             self.assertTrue(service.slots.acquire(blocking=False))
         self.assertFalse(service.slots.acquire(blocking=False))
-        for _ in range(4):
+        for _ in range(5):
             service.slots.release()
         return client
 

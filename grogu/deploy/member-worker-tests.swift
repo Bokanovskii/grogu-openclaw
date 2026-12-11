@@ -22,17 +22,32 @@ precondition(
     == ["kernel-panic"])
 precondition(guestDeath.consume(Data("GROGU_WORKER_CLOSE:private request\n".utf8)).isEmpty)
 precondition(
-  guestDeath.consume(Data("GROGU_WORKER_CLOSE:eof\nGROGU_FSCK_INODE:88540\nGROGU_FSCK_EXIT:1\n".utf8))
-    == ["GROGU_WORKER_CLOSE:eof", "GROGU_FSCK_INODE:88540", "GROGU_FSCK_EXIT:1"])
+  guestDeath.consume(
+    Data("GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused\nGROGU_FSCK_INODE:88540\nGROGU_FSCK_EXIT:1\n".utf8))
+    == ["GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused", "GROGU_FSCK_INODE:88540", "GROGU_FSCK_EXIT:1"])
 let relayConsole = GuestDeathConsole()
-let burst = String(repeating: "GROGU_WORKER_CLOSE:eof\n", count: 70)
+let closeDiagnostic = "GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused"
+let burst = String(repeating: "\(closeDiagnostic)\n", count: 70)
 precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])
-precondition(relayConsole.consume(Data("GROGU_WORKER_CLOSE:eof\n".utf8), uptime: 59).isEmpty)
-precondition(relayConsole.consume(Data("GROGU_WORKER_CLOSE:eof\n".utf8), uptime: 60) == ["GROGU_WORKER_CLOSE:eof"])
+precondition(relayConsole.consume(Data("\(closeDiagnostic)\n".utf8), uptime: 59).isEmpty)
+precondition(relayConsole.consume(Data("\(closeDiagnostic)\n".utf8), uptime: 60) == [closeDiagnostic])
+let reasonConsole = GuestDeathConsole()
+let failureDiagnostic = "ready:engine-daemon-exited:refused"
+let privateDiagnostic = "ready:private-detail:refused"
 precondition(
-  relayConsole.consume(Data("GROGU_WORKER_CLOSE:bad-framing\nGROGU_WORKER_CLOSE:bad-json\nGROGU_WORKER_CLOSE:value-error\n".utf8), uptime: 60)
-    == ["GROGU_WORKER_CLOSE:bad-framing", "GROGU_WORKER_CLOSE:bad-json", "GROGU_WORKER_CLOSE:value-error"])
+  reasonConsole.consume(Data("""
+    GROGU_WORKER_CLOSE:\(privateDiagnostic)
+    GROGU_WORKER_EXIT:signal:9:reply:\(privateDiagnostic)
+    GROGU_WORKER_DEATH:unclean:0:reply:-:\(privateDiagnostic)
+    GROGU_WORKER_CLOSE:value-error
+    GROGU_WORKER_CLOSE:\(failureDiagnostic)
+    GROGU_WORKER_EXIT:signal:9:reply:\(failureDiagnostic)
+    GROGU_WORKER_DEATH:unclean:0:reply:-:\(failureDiagnostic)
+
+    """.utf8))
+    == ["GROGU_WORKER_CLOSE:value-error", "GROGU_WORKER_CLOSE:\(failureDiagnostic)",
+        "GROGU_WORKER_EXIT:signal:9:reply:\(failureDiagnostic)", "unclean:0:reply:-:\(failureDiagnostic)"])
 precondition(
   relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))
     == ["GROGU_WORKER_EXIT:clean-exit:0:ready", "GROGU_WORKER_EXIT:signal:9:reply"])
@@ -1190,7 +1205,7 @@ if CommandLine.arguments.count == 3 {
       let reader = try! coldWorker.makeConsoleReader()
       try! console.fileHandleForWriting.write(contentsOf: Data("""
         GROGU_WORKER_DEATH:oom-kill:9:ready:-
-        GROGU_WORKER_CLOSE:eof
+        GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused
 
         """.utf8))
       reader.finish()

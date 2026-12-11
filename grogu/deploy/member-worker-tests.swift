@@ -46,8 +46,8 @@ precondition(
     GROGU_WORKER_DEATH:unclean:0:reply:-:\(failureDiagnostic)
 
     """.utf8))
-    == ["GROGU_WORKER_CLOSE:value-error", "GROGU_WORKER_CLOSE:\(failureDiagnostic)",
-        "GROGU_WORKER_EXIT:signal:9:reply:\(failureDiagnostic)", "unclean:0:reply:-:\(failureDiagnostic)"])
+    == ["GROGU_WORKER_CLOSE:\(failureDiagnostic)", "GROGU_WORKER_EXIT:signal:9:reply:\(failureDiagnostic)",
+        "unclean:0:reply:-:\(failureDiagnostic)"])
 precondition(
   relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))
     == ["GROGU_WORKER_EXIT:clean-exit:0:ready", "GROGU_WORKER_EXIT:signal:9:reply"])

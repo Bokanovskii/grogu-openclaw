@@ -1151,8 +1151,9 @@ sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
 For every backend release, run the backend preflight from a clean checkout of
 the exact archive commit. It runs the prepared chat Send guards and a hermetic
 automation orchestration smoke: GitHub MCP `web_search` in the catalog, base
-tools never deferred, and a scheduled run that searches, fetches, updates a
-topic and saves its result. Use the pinned Node version and install
+tools never deferred (including the configured Research plugin's actual schema),
+and a scheduled run that searches, fetches, updates a topic and saves its result.
+Use the pinned Node version and install
 the checkout's frozen dependencies. Also install the guest test dependencies
 with `npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional`.
 Run the backend publish or paired activation command through the same guard:
@@ -6597,8 +6598,6 @@ in a private, launcher-owned directory. Direct and unsupported invocations fail
 before the fixture runs. The launcher checks the built protocol's required
 runtime exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
-If you select `sharing-http.test.ts` or run the full suite, build Research Topics
-first with `npm run build --prefix grogu/plugins/research-topics`.
 
 `/me` does not create Main or Research. Open Main through `/conversations/main`
 and use its returned chat ID. Use known chat IDs, not list order.
@@ -6664,14 +6663,11 @@ topics. The old isolated topic store is left in place; Research no longer
 schedules a separate pass over it.
 It creates a private HOME and configuration and
 closes the native runtime and skill watchers before deleting its state.
-Build Research Topics before this fixture or the `automation setup uses common
-chat tools and keeps its draft tools scoped` case in `http.test.ts`. The native
-loader uses the package's `dist/index.mjs` entry, not the source imported by
-ledger-only tests.
+The configured Research plugin can load its checked-out `index.ts` without a
+standalone package build.
 Run these commands from the repository root with the supported Node:
 
 ```sh
-npm run build --prefix grogu/plugins/research-topics
 env -i PATH="$PATH" HOME="$PWD/.artifacts" \
   OPENCLAW_CONFIG_PATH="$PWD/.artifacts/empty-proof-config.json" \
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs \

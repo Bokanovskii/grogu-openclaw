@@ -393,9 +393,9 @@ Member tool instructions follow the host's delivery policy. For inbox-only
 hosts, they do not direct the agent to send texts or conversation updates.
 The host must provide delivery and native receipts before finalization.
 
-For a development load path, first run `npm run build` in this directory. Keep
-the entire `dist/` directory. Remove the superseded development path when switching
-to the managed package. Do not run schema-1 and schema-2 workers together.
+Trusted development load paths can load `index.ts` directly. The managed package
+still ships and loads the compiled `dist/` entry. Remove the development load
+path when switching to the managed package. Do not run schema-1 and schema-2 workers together.
 
 ### Replace an installed package
 

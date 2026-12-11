@@ -66,18 +66,6 @@ if [[ ${#selected[@]} -gt 0 ]]; then
   done
 fi
 
-for file in "${run_files[@]}"; do
-  if [[ "$file" = grogu/protected/sharing-http.test.ts || "$file" = grogu/protected/owner-copilot-chat.test.ts ]]; then
-    for artifact in grogu/plugins/research-topics/dist/{index,store.worker}.mjs; do
-      if [[ ! -f "$artifact" ]]; then
-        echo "Missing protected HTTP test build artifact: $artifact" >&2
-        echo "Run npm run build --prefix grogu/plugins/research-topics before this fixture." >&2
-        exit 1
-      fi
-    done
-  fi
-done
-
 if [[ "$(uname -s)" != Darwin || ! -x /usr/bin/sandbox-exec ]]; then
   echo "This fixture requires the macOS sandbox-exec isolation launcher." >&2
   exit 1

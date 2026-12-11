@@ -240,6 +240,32 @@ after(async () => {
   }
 });
 
+void test("the owner test grant can read the shared model catalog but not change fallback", async (t) => {
+  const { call, errorCode, id, ok } = await createSharingFixture(t, undefined, undefined, {
+    ownerCopilotDelegation: { kind: "delegated-copilot", token: "github_pat_syntheticCatalog" },
+  });
+  const catalog = "/model-fallback?catalog=1";
+  assert.deepEqual(await ok(await call("admin", catalog)), { models: [] });
+  const deniedMember = await call("recipient", catalog);
+  assert.equal(deniedMember.status, 403);
+  assert.equal(await errorCode(deniedMember), "owner_required");
+
+  for (const storage of ["isolated", "owner"]) {
+    const headers: Record<string, string> =
+      storage === "isolated"
+        ? { "x-test-login": "owner-test", "x-grogu-profile": id("development") }
+        : { "x-test-login": "owner-test", "x-grogu-owner-storage": "owner" };
+    assert.deepEqual(await ok(await call("admin", catalog, { headers })), { models: [] });
+    const deniedWrite = await call("admin", "/model-fallback", {
+      method: "PUT",
+      body: { enabled: false, replacementModel: null },
+      headers,
+    });
+    assert.equal(deniedWrite.status, 403);
+    assert.equal(await errorCode(deniedWrite), "owner_required");
+  }
+});
+
 void test("Main opens empty without reading legacy history", async (t) => {
   const { call, ok, chats, id, useCanonicalTurns } = await createSharingFixture(t);
   const { chatId } = await ok(await call("admin", "/conversations/main", {}));

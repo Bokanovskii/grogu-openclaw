@@ -38,8 +38,8 @@ replacement is a `{provider: "github-copilot", id}` from the restricted shared
 Copilot inference account, not the owner's personal account. When the owner
 has not set a preference, fallback is enabled with GPT-6 Luna. An explicit
 owner setting, including turning fallback off, takes precedence.
-The owner can fetch supported replacements with `GET /model-fallback?catalog=1`,
-which returns `{models: [{provider, id, label}]}`.
+The owner and the owner-test grant can fetch supported replacements with
+`GET /model-fallback?catalog=1`, which returns `{models: [{provider, id, label}]}`.
 
 The owner can also send `{defaultModel: {provider: "github-copilot", id}}` to
 `PUT /model-fallback` to set the chat default for members with no saved choice.

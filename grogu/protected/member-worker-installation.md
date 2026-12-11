@@ -230,9 +230,10 @@ filesystem check still notifies the owner immediately.
 
 After the native worker admits a guest, it requests a clean stop if it sees a
 guest generation mismatch followed by the guest cold-start deadline. The next
-control request can start a new boot through launchd. If clean shutdown fails,
-the worker keeps the VM and disk in its custody. A confirmed kernel panic can
-still trigger the separate panic recovery path.
+control request can start a new boot through launchd. If the stop request fails,
+the worker keeps custody until Virtualization confirms that the VM stopped.
+An unacknowledged or failed stop does not count as a clean release shutdown.
+A confirmed kernel panic can still trigger the separate panic recovery path.
 
 A terminal pre-mount filesystem check stops the VM and fences that disk inode
 before the worker exits. Launchd can still start the authenticated control

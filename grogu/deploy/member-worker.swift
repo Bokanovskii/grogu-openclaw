@@ -359,9 +359,9 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   }
 
   func guestDidStop(_ virtualMachine: VZVirtualMachine) {
-    if awaitingGuestStop {
+    if awaitingGuestStop || preserveVMOnStopFailure {
+      guestShutdownCompleted = awaitingGuestStop
       awaitingGuestStop = false
-      guestShutdownCompleted = true
       settle()
       return
     }
@@ -369,7 +369,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   }
 
   func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
-    if awaitingGuestStop {
+    if awaitingGuestStop || preserveVMOnStopFailure {
       awaitingGuestStop = false
       workerLog.error("VM failed during guest shutdown.")
       settle()

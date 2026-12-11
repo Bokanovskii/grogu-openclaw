@@ -1643,9 +1643,11 @@ parts carry the original bytes, filename, and media type. Text-only turns
 still send JSON.
 
 `requestId` is a canonical UUID v4 and is required for attachments. An empty
-`text` is valid only with attachments. Ordinary and side
-chats use the same turn route. Shared chats and automation run records remain
-read-only, and automation authoring and scheduled turns cannot attach files.
+`text` is valid only with attachments. When an image is sent without text,
+the model is asked to describe it; the saved chat message still has no text.
+Ordinary and side chats use the same turn route. Shared chats and automation run
+records remain read-only, and automation authoring and scheduled turns cannot
+attach files.
 A busy chat returns `409 busy`; queue the batch in the tab for the next turn,
 never convert it to steering.
 

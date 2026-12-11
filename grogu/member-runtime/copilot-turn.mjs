@@ -426,13 +426,21 @@ async function sendTurn(
   },
 ) {
   signal.throwIfAborted();
+  const imageOnly =
+    typeof prompt === "string" &&
+    !(displayPrompt ?? prompt).trim() &&
+    attachments?.some(({ type, mimeType }) => type === "blob" && mimeType?.startsWith("image/"));
+  const modelPrompt = imageOnly
+    ? `${prompt.trim() ? `${prompt}\n\n` : ""}Describe the attached image or images and highlight useful visible details.`
+    : prompt;
+  const visiblePrompt = imageOnly ? (displayPrompt ?? prompt) : displayPrompt;
   if (commitFirstMessage) {
     if (!clientTurnId) {
       throw new Error("Native first-message admission requires a client turn ID.");
     }
     onSdkSend?.();
     const { messageIds } = await session.rpc.sendMessages({
-      messages: [{ prompt, displayPrompt, attachments }],
+      messages: [{ prompt: modelPrompt, displayPrompt: visiblePrompt, attachments }],
       clientTurnId,
       maxToolTurns: 0,
       wait: true,
@@ -688,8 +696,8 @@ async function sendTurn(
         })
     : session.sendAndWait(
         {
-          prompt,
-          ...(displayPrompt !== undefined && { displayPrompt }),
+          prompt: modelPrompt,
+          ...(visiblePrompt !== undefined && { displayPrompt: visiblePrompt }),
           ...(clientTurnId !== undefined && { clientTurnId }),
           ...(attachments && { attachments }),
         },

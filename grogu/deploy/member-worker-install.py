@@ -39,28 +39,28 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "4c80b328bce9a822862d01ff15828105c62419b798353c8655adffb305786b24"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "6c8ff5a6f943f24c29c3842fe55cb0031d06ff721c26061319f08f20ee09654c"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "worker": "5cb47298431490252cc3d6d6d9a54a281239177259443a24d9c53d78ca9ba6cf",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
+    "seed.iso": "deb3801f405dee1f4d42842cd2ad6263d78afa8c5c94bee654398cd3dff8138c",
+    "control.iso": "3c75c7a044e72c7f7224d120d0e1d6fc7fcdf42bbb9e217877f776ef0a27e107",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+# Match the native Sparky fallback protocol with the protected host.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
+MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "6c8ff5a6f943f24c29c3842fe55cb0031d06ff721c26061319f08f20ee09654c",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "seed.iso": "ce429f2348785a54a74c3171e85ae8bad93125270f12e628159ac6123e3f1f40",
     "control.iso": "25e72940239fd8ee466d7b52baf3c010c42479e17755dd83ce54b1bf134f38d3",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-}
-# Match the native reply protocol and photo-only sends with the protected host.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "4c80b328bce9a822862d01ff15828105c62419b798353c8655adffb305786b24",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "ec7328467dac2a4f75af34dca7b3dabffb2d6e3652d98616dc0b9e26e3f9d77e",
-    "control.iso": "0d35479ff7b73cdd9ff68dc216a6051e3b7a8b9aba2208b745c4417b9340c3f1",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

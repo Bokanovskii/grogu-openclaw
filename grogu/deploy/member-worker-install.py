@@ -39,7 +39,7 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = None
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "0c6b22f667cc2768f05842ec2d95e602351ed6e9c90943e0024e4a91c261355f"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
@@ -49,12 +49,20 @@ PRODUCTION_PINS = {
     "worker": "0c6b22f667cc2768f05842ec2d95e602351ed6e9c90943e0024e4a91c261355f",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
+    "seed.iso": "f4f77b11c13e4435687eea2c040107c98be92879b9b45dc6a603aa6a0c675110",
+    "control.iso": "2de3fbf9dc41cb631614ea60a390b1d0ef83fdf6f1adf5971b460f9c48cefcdd",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+# The 48 MP attachment release replaces guest media without changing the boot inputs.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
+MEDIA_REPLACEMENT_FROM_PINS = {
+    "worker": "0c6b22f667cc2768f05842ec2d95e602351ed6e9c90943e0024e4a91c261355f",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "seed.iso": "e1743ed28dd2eda34dee20738605634a4e59058805e8d20ba85efccd14920a0b",
     "control.iso": "13b7973390bc6f9cffea157b885a83ed74ec8be15ffe2fc3fe9b47cad6ccc276",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-# These pins authorize a native-only replacement, not a guest media transition.
-MEDIA_REPLACEMENT_FROM_PINS = None
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
 MEDIA_ROLLBACK_INSTALLER_SHA256 = None
 MEDIA_STAGE = ".payload-media-next"
@@ -1208,6 +1216,9 @@ def main(arguments):
         if arguments[0] != "rollback-guest-media":
             require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
                     "No reviewed clean-shutdown predecessor is pinned for this transition.")
+        if arguments[0] == "replace-guest-media":
+            require(not MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST,
+                    "This guest-media transition requires paired host activation.")
     require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
             "This fixed owner requires a native administrator grant on arm64 macOS.")
     os.umask(0o077)

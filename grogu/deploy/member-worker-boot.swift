@@ -81,6 +81,8 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var shutdownDiagnostics = Set<String>()
   private var relayWindowStart: TimeInterval?
   private var relayDiagnostics = 0
+  private var sawGenerationMismatch = false
+  private var reportedExpiredGeneration = false
   private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
   private static let shutdownDiagnostic =
     #"^GROGU_WORKER_SHUTDOWN:(admission|commands|initializer|maintenance|relay|engine|daemons|settled)$"#
@@ -108,7 +110,8 @@ final class GuestDeathConsole: @unchecked Sendable {
 
   func consume(
     _ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
-    onPanic: (GuestPanicReason) -> Void = { _ in }
+    onPanic: (GuestPanicReason) -> Void = { _ in },
+    onExpiredGeneration: () -> Void = {}
   ) -> [String] {
     lock.lock()
     defer { lock.unlock() }
@@ -146,6 +149,18 @@ final class GuestDeathConsole: @unchecked Sendable {
         } else if !overflow && text.hasPrefix("GROGU_WORKER_CLOSE:"),
           text.range(of: Self.relayDiagnostic, options: .regularExpression) != nil
         {
+          switch text {
+          case "GROGU_WORKER_CLOSE:ready:generation-mismatch:refused",
+               "GROGU_WORKER_CLOSE:clock:generation-mismatch:refused":
+            sawGenerationMismatch = true
+          case "GROGU_WORKER_CLOSE:ready:cold-start-deadline:refused",
+               "GROGU_WORKER_CLOSE:clock:cold-start-deadline:refused":
+            if sawGenerationMismatch && !reportedExpiredGeneration {
+              reportedExpiredGeneration = true
+              onExpiredGeneration()
+            }
+          default: break
+          }
           if relayWindowStart.map({ uptime - $0 >= 60 }) ?? true {
             relayWindowStart = uptime
             relayDiagnostics = 0

@@ -1492,6 +1492,7 @@ final class WorkerService: VMOwner {
   private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
+  private var recoveringExpiredGeneration = false
   private let recordedDiskBoot: Bool
   var clockTransportAvailable: Bool { !hostSleeping && !guestResuming && vm.state == .running }
   override var starting: Bool { super.starting || !clockTransportAvailable || !startup.admitted }
@@ -1547,7 +1548,18 @@ final class WorkerService: VMOwner {
     let receiptDisk = recordedDiskBoot ? disk : nil
     let bootId = startup.bootId
     let recover: @MainActor @Sendable () -> Void = { [weak self] in
-      self?.finish(code: 69, message: "Guest kernel panic. Worker will restart on demand.")
+      guard let self else { return }
+      self.finish(
+        code: 69, message: "Guest kernel panic. Worker will restart on demand.",
+        kernelPanicSupersedesStop: self.recoveringExpiredGeneration)
+    }
+    let recoverExpiredGeneration: @MainActor @Sendable () -> Void = { [weak self] in
+      guard let self, self.startup.hasAdmitted, !self.finishing else { return }
+      self.recoveringExpiredGeneration = true
+      self.finish(
+        code: 69,
+        message: "Guest service generation missed its cold-start deadline. Worker will restart on demand after a clean stop.",
+        graceful: true, preserveVMOnStopFailure: true)
     }
     let stopForFilesystem: @MainActor @Sendable (RootCheckConsole.Result) -> Void = { [weak self] result in
       self?.finish(code: 69, message: "Guest root check failed (\(result.rawValue)). Disk recovery is required.")
@@ -1577,6 +1589,8 @@ final class WorkerService: VMOwner {
           }
         }
         DispatchQueue.main.async(execute: recover)
+      }, onExpiredGeneration: {
+        DispatchQueue.main.async(execute: recoverExpiredGeneration)
       }) {
         if report.hasPrefix("GROGU_") {
           workerLog.notice("Guest diagnostic: \(report, privacy: .public)")

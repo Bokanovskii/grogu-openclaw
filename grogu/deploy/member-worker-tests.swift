@@ -1582,3 +1582,44 @@ expectRefusal { try admitDiskReservation(size: diskBytes, allocated: 2 * gib, av
 expectRefusal { try admitDiskReservation(size: diskBytes - 1, allocated: diskBytes, available: 100 * gib) }
 expectRefusal { try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib - 1) }
 print("Bounded guest clock drift and host-backed disk reservation proofs passed.")
+
+let generationMismatch = "GROGU_WORKER_CLOSE:ready:generation-mismatch:refused\n"
+let generationExpired = "GROGU_WORKER_CLOSE:ready:cold-start-deadline:refused\n"
+let coldGenerationWorker = WorkerService(
+  configuration: production, listener: coldPair[0], disk: rootFD,
+  peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+coldWorker.vmStartPending = true
+DispatchQueue.main.async {
+  let reader = try! coldGenerationWorker.makeConsoleReader()
+  try! console.fileHandleForWriting.write(contentsOf: Data((generationMismatch + generationExpired).utf8))
+  reader.finish()
+  DispatchQueue.main.async {
+    precondition(!coldGenerationWorker.finishing, "Initial startup must keep its own deadline.")
+    let admittedReader = try! coldWorker.makeConsoleReader()
+    try! console.fileHandleForWriting.write(contentsOf: Data(
+      ("GROGU_WORKER_DEATH:exit:1:reply:-\n" + generationExpired + generationMismatch).utf8))
+    admittedReader.finish()
+    DispatchQueue.main.async {
+      precondition(!coldWorker.finishing, "A deadline without an earlier generation mismatch must not retire the VM.")
+      let expiredReader = try! coldWorker.makeConsoleReader()
+      try! console.fileHandleForWriting.write(contentsOf: Data(
+        (String(repeating: generationMismatch, count: 16) + generationExpired).utf8))
+      expiredReader.finish()
+      DispatchQueue.main.async {
+        precondition(coldWorker.finishing && coldWorker.message.contains("Guest service generation"),
+          "A replaced guest that missed its deadline must retire even when diagnostic logging is rate-limited.")
+        let panicReader = try! coldWorker.makeConsoleReader()
+        try! console.fileHandleForWriting.write(contentsOf: Data(
+          "[   23.263] Kernel panic - not syncing: private detail\n".utf8))
+        panicReader.finish()
+        DispatchQueue.main.async {
+          precondition(coldWorker.message.contains("Guest kernel panic"),
+            "A confirmed panic must supersede the automatic generation shutdown.")
+          print("Expired replacement generation retires the admitted worker; a panic supersedes recovery.")
+          exit(0)
+        }
+      }
+    }
+  }
+}
+dispatchMain()

@@ -8336,7 +8336,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
   }
 });
 
-void test("Main reports bind the alert provenance rather than an unrelated chat prompt", async (t) => {
+void test("Main reports use the saved post and run telemetry after the run chat is deleted", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const { call, ok, stateDir, id, chats, seedJournal, appendJournalPost, databasePath } =
@@ -8405,7 +8405,11 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
     lifecycle,
   );
   assert.equal(queued.status, "committed");
-  const recordRun = (telemetryRunId: string, origin: "automation" | "chat") =>
+  const runChat = await chats.create(lifecycle, "Synthetic run", undefined, undefined, {
+    chatId: randomUUID(),
+    automationId,
+  });
+  const recordRun = (telemetryRunId: string, origin: "automation" | "chat", chatId: string) =>
     recordProtectedUsage(stateDir, {
       profileId,
       runId: telemetryRunId,
@@ -8422,7 +8426,7 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
         origin,
         agentId: "grogu",
         status: "complete",
-        chatId: randomUUID(),
+        chatId,
         responseId: randomUUID(),
         errorCode: null,
         reasoningSummaryChars: null,
@@ -8437,21 +8441,58 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
       },
     });
   const chatRunId = randomUUID();
-  await recordRun(runId, "automation");
-  await recordRun(chatRunId, "chat");
+  await recordRun(runId, "automation", runChat.id);
+  await recordRun(chatRunId, "chat", randomUUID());
   const reportAlert = async (alertRunId: string) => {
     const source = { automationId, runId: alertRunId };
-    const receipt = await appendJournalPost(
-      "admin",
-      main.chatId,
-      `synthetic-main-report:${alertRunId}`,
-      {
-        text: "[[GROGU_NOTIFICATION]]\nA synthetic Research finding.\n[[/GROGU_NOTIFICATION]]",
-        alert: { ...source, resultId: randomUUID(), audience: "owner" },
-      },
-    );
+    const alert = {
+      ...source,
+      resultId: randomUUID(),
+      audience: "owner" as const,
+      automationName: "Synthetic report automation",
+    };
+    const text = "[[GROGU_NOTIFICATION]]\nA synthetic Research finding.\n[[/GROGU_NOTIFICATION]]";
+    let postId: string;
+    if (alertRunId === runId) {
+      const { lifecycleRevision } = await chats.readEntry(lifecycle, main.chatId);
+      assert.ok(lifecycleRevision);
+      postId = randomUUID();
+      const posted = await publishProtectedMainPost(stateDir, lifecycle, {
+        chatId: main.chatId,
+        lifecycleRevision,
+        now,
+        message: {
+          id: postId,
+          text,
+          role: "assistant",
+          status: "complete",
+          automationAlert: alert,
+        },
+      });
+      assert.equal(posted.status, "published");
+      const { chat } = await ok(await call("admin", `/chats/${main.chatId}`, {}));
+      assert.ok(chat.messages.some((message: ProtectedMessage) => message.id === postId));
+      await ok(
+        await call("admin", `/chats/${runChat.id}`, {
+          method: "DELETE",
+          headers: { "If-Match": runChat.version },
+        }),
+      );
+      assert.equal((await call("admin", `/chats/${runChat.id}`, {})).status, 404);
+    } else {
+      const receipt = await appendJournalPost(
+        "admin",
+        main.chatId,
+        `synthetic-main-report:${alertRunId}`,
+        {
+          text,
+          alert,
+        },
+      );
+      postId = receipt.messageId;
+    }
     const response = await ok(
-      await call("admin", `/chats/${main.chatId}/responses/${receipt.messageId}/reports`, {
+      await call("admin", `/chats/${main.chatId}/responses/${postId}/reports`, {
         method: "POST",
         body: {
           submissionId: randomUUID(),
@@ -8477,11 +8518,15 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
   assert.equal(detail.report.metrics.id, runId);
   assert.equal(detail.report.evidence.prompt, "");
   assert.equal(detail.report.evidence.response, "A synthetic Research finding.");
+  assert.equal(detail.report.evidence.automationName, "Synthetic report automation");
   assert.deepEqual((await ok(await call("admin", `${route}/chat`, {}))).chat, {
     state: "unavailable",
     reason: "not_included",
   });
   assert.deepEqual(ownerDetail.report.automation, { automationId, runId });
+  assert.equal(ownerDetail.mainPost.automationAlert.runId, runId);
+  assert.equal(ownerDetail.mainPost.automationAlert.automationName, "Synthetic report automation");
+  assert.match(ownerDetail.mainPost.text, /A synthetic Research finding\./u);
   assert.equal(ownerDetail.automationRun.run.id, runId);
   assert.equal(ownerDetail.automationRun.run.status, "queued");
   assert.deepEqual(

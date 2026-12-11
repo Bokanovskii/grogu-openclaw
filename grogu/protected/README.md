@@ -1893,6 +1893,8 @@ to read one record with the same grant. These modes require the Health API.
 
 Pass a report ID to read its description and retained evidence. The owner gets
 the full saved transcript and linked automation result for their own reports.
+For a saved automation post in Main, the owner reader returns the exact
+`mainPost` from Main's delivery ledger. It does not need the run chat.
 For other members, the response includes the transcript only if the member
 attached the chat. It stops at the saved attachment boundary, before later messages.
 Member automation results, tool arguments, and tool results are not part of telemetry.
@@ -2024,8 +2026,9 @@ reports it can read, including reports on the owner's Main and other chats
 with a legacy owner-private marker. That marker no longer blocks submitting
 a report from an owned chat. The owner admin route still excludes marked
 chats; use the report reader for those reports.
-The listener records `protected_report_submission` with the phase, reason,
-and HTTP status. It does not log the report text, chat ID, or member identity.
+The listener records `protected_report_submission` with the time, phase,
+reason, and HTTP status. Failed submissions include the internal member,
+chat, and reply or post IDs where available. It does not log report text.
 On an HTTP error, the command prints the method, API path, and status.
 
 The grant cannot change report content or open an arbitrary member chat. It can read

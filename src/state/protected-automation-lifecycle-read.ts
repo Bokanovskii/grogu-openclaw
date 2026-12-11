@@ -14,12 +14,12 @@ import {
 } from "./protected-admission-current.js";
 import { readProtectedAutomationLifecycleForOwner } from "./protected-automation-lifecycle-access.js";
 import {
-  admit,
   typed,
   runRows,
   chatRow,
   readPrivateScheduledTarget,
-} from "./protected-automation-lifecycle.js";
+} from "./protected-automation-lifecycle-storage.js";
+import { admit } from "./protected-automation-lifecycle.js";
 import type {
   ProtectedAutomationLifecycleAccess,
   ProtectedAutomationLifecycleRun,

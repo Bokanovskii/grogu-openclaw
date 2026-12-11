@@ -236,10 +236,16 @@ settlement instead of allowing an automatic retry in the current host boot.
 
 If the guest connection closes before the worker sends a member request, the
 worker returns `not-ready` without stopping the guest. Look for
-`GROGU_WORKER_CLOSE` in the host unified log. The relay reports a fixed reason
-without request data. If a member request starts to cross the connection, the
-worker still treats an uncertain result as unsettled work. The guest events
-require release media that pins both the new check hook and the new relay.
+`GROGU_WORKER_CLOSE:<phase>:<reason>:<error>` in the host unified log. The
+phase locates the failed step. The reason names the check or operation that
+failed. The error is a fixed category or an OS error number. For example,
+`ready:engine-daemon-exited:refused` means that readiness found a guest engine
+process that had already exited. The guest death receipt retains the last
+observed relay failure separately from the exit status. It does not prove that
+the relay failure caused the exit. Neither record includes request data or
+exception text. If a member request starts to cross the connection, the worker
+still treats an uncertain result as unsettled work. These diagnostics require
+matching native worker and guest relay release media.
 
 For replacement media, the production seed derives its NoCloud instance ID
 from the guest configuration and network seed. The production launcher adds

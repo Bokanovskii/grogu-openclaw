@@ -57,7 +57,7 @@ DEATH_STAGES = "boot|ready|workspace-open|dispatch|reply"
 DEATH_SAMPLE = r"[0-9]{1,12}(?:,[0-9]{1,12}){3}"
 DEATH_RECORD = re.compile(
     rf"(running|clean-exit|clean-signal|exit|signal|oom-kill|unclean):([0-9]{{1,3}}):({DEATH_STAGES}):"
-    rf"(-|{DEATH_SAMPLE}(?:;{DEATH_SAMPLE}){{0,3}})"
+    rf"(-|{DEATH_SAMPLE}(?:;{DEATH_SAMPLE}){{0,3}})(?::([a-z0-9-]{{1,24}}:[a-z0-9-]{{1,32}}:[a-z0-9-]{{1,16}}))?"
 )
 
 
@@ -81,21 +81,25 @@ class DeathReceipt:
         self.path = directory / "last"
         self.stage = "boot"
         self.samples = []
+        self.failure = None
+        self.lock = threading.Lock()
 
     def read(self):
         try:
             with self.path.open("rb") as stream:
-                raw = stream.read(256)
+                raw = stream.read(384)
         except FileNotFoundError:
             return None
         match = DEATH_RECORD.fullmatch(raw.decode("ascii", errors="replace"))
         return match.groups() if match else None
 
-    def write(self, reason, code, stage, samples, *, path=None):
+    def write(self, reason, code, stage, samples, *, path=None, failure=None):
         path = self.path if path is None else path
         temporary = path.with_suffix(".next")
         with temporary.open("w", encoding="ascii") as stream:
             stream.write(f"{reason}:{code}:{stage}:{samples}")
+            if failure is not None:
+                stream.write(f":{failure}")
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
@@ -109,12 +113,13 @@ class DeathReceipt:
         previous = self.read()
         if previous is None or previous[0].startswith("clean-") or previous[:2] == ("exit", "0"):
             return
-        reason, code, stage, samples = previous
+        reason, code, stage, samples, failure = previous
         if reason == "running":
             reason = "unclean"
         try:
             with open("/dev/console", "w", encoding="ascii") as output:
-                print(f"GROGU_WORKER_DEATH:{reason}:{code}:{stage}:{samples}", file=output)
+                suffix = f":{failure}" if failure is not None else ""
+                print(f"GROGU_WORKER_DEATH:{reason}:{code}:{stage}:{samples}{suffix}", file=output)
         except OSError:
             print("Guest death receipt could not reach the native console.", file=sys.stderr)
 
@@ -126,12 +131,22 @@ class DeathReceipt:
                             Path("/proc/pressure/memory").read_text())[1].replace(".", "")
             events = dict(line.split() for line in (CGROUP / "memory.events").read_text().splitlines())
             snapshot = ",".join((available, psi, events["oom"], events["oom_kill"]))
+        except (OSError, TypeError, KeyError, ValueError):
+            snapshot = ""  # The cgroup may not exist yet; still record the protocol stage.
+        with self.lock:
             if re.fullmatch(DEATH_SAMPLE, snapshot):
                 self.samples = [*self.samples[-3:], snapshot]
-        except (OSError, TypeError, KeyError, ValueError):
-            pass  # The cgroup may not exist yet; still record the protocol stage.
+            self.write_running()
+
+    def record_failure(self, failure):
+        with self.lock:
+            if self.failure != failure:
+                self.failure = failure
+                self.write_running()
+
+    def write_running(self):
         try:
-            self.write("running", 0, self.stage, ";".join(self.samples) or "-")
+            self.write("running", 0, self.stage, ";".join(self.samples) or "-", failure=self.failure)
         except OSError:
             print("Guest death receipt could not be saved.", file=sys.stderr)
 
@@ -149,7 +164,9 @@ class DeathReceipt:
             previous = receipt.read()
         except (OSError, ValueError):
             pass  # A failed start can leave no state directory or sample.
-        stage, samples = previous[2:] if previous and previous[0] == "running" else ("boot", "-")
+        stage, samples, failure = (
+            previous[2:] if previous and previous[0] == "running" else ("boot", "-", None)
+        )
         result = environment.get("SERVICE_RESULT")
         status = environment.get("EXIT_STATUS", "")
         exit_code = environment.get("EXIT_CODE")
@@ -174,7 +191,8 @@ class DeathReceipt:
             reason = "unclean"
         if result == "success" and reason in ("exit", "signal"):
             reason = f"clean-{reason}"
-        line = f"GROGU_WORKER_EXIT:{reason}:{code}:{stage}"
+        suffix = f":{failure}" if failure is not None else ""
+        line = f"GROGU_WORKER_EXIT:{reason}:{code}:{stage}{suffix}"
         print(line, flush=True)
         try:
             with open("/dev/console", "w", encoding="ascii") as output:
@@ -184,8 +202,9 @@ class DeathReceipt:
         # The running sample overwrites last on startup, not the last completed exit.
         if receipt is not None:
             try:
-                receipt.write(reason, code, stage, samples, path=receipt.path.with_name("last-exit"))
-                receipt.write(reason, code, stage, samples)
+                receipt.write(reason, code, stage, samples,
+                              path=receipt.path.with_name("last-exit"), failure=failure)
+                receipt.write(reason, code, stage, samples, failure=failure)
                 return
             except OSError:
                 pass
@@ -1155,6 +1174,12 @@ def prove_relay(image, connection):
             engine.release()
 
 
+class BootRefused(ValueError):
+    def __init__(self, reason, message):
+        self.reason = reason
+        super().__init__(message)
+
+
 class GuestBoot:
     """The sole guest clock, initialization, and admitted-engine lifecycle."""
 
@@ -1211,57 +1236,85 @@ class GuestBoot:
 
     def live(self, boot_id, guest_id):
         with self.lock:
-            return (self.phase == "ready" and self.boot_id == boot_id
-                    and self.guest_id == guest_id and self.relay is not None
-                    and not self.relay.stopping and self.relay.engine.available
-                    and all(process.poll() is None for process in DAEMONS))
+            return self.live_failure(boot_id, guest_id) is None
+
+    def live_failure(self, boot_id, guest_id):
+        if self.boot_id != boot_id or self.guest_id != guest_id:
+            return "generation-mismatch"
+        if self.phase != "ready" or self.relay is None:
+            return "relay-unavailable"
+        if self.relay.stopping:
+            return "relay-stopping"
+        if not self.relay.engine.available:
+            return "engine-unavailable"
+        if any(process.poll() is not None for process in DAEMONS):
+            return "engine-daemon-exited"
+
+    @staticmethod
+    def require_boot(condition, reason, message):
+        if not condition:
+            raise BootRefused(reason, message)
+
+    @staticmethod
+    def boot_refusal_reason(error):
+        return error.reason if isinstance(error, BootRefused) else None
+
+    def record_connection_failure(self, diagnostic):
+        if self.death is not None:
+            self.death.record_failure(diagnostic)
 
     def reply(self, request):
         with self.lock:
-            require(os.geteuid() == 0 and self.phase != "stopping",
-                    "Guest boot custody is unavailable.")
-            require(self.phase == "ready" or time.monotonic() < self.deadline,
-                    "Guest initialization exceeded its cold-start deadline.")
+            self.require_boot(os.geteuid() == 0, "guest-not-root", "Guest boot custody is unavailable.")
+            self.require_boot(self.phase != "stopping", "guest-stopping", "Guest boot custody is unavailable.")
+            self.require_boot(self.phase == "ready" or time.monotonic() < self.deadline,
+                              "cold-start-deadline", "Guest initialization exceeded its cold-start deadline.")
             op = request["op"]
             if op == "hello":
-                require(self.phase == "hello" and self.boot_id is None, "Guest hello was already consumed.")
+                self.require_boot(self.phase == "hello" and self.boot_id is None,
+                                  "hello-consumed", "Guest hello was already consumed.")
                 self.boot_id = request["bootId"]
                 return {**request, "guestBootId": self.guest_id}
-            require(request["bootId"] == self.boot_id and request["guestBootId"] == self.guest_id,
-                    "Guest boot generation changed.")
+            self.require_boot(request["bootId"] == self.boot_id and request["guestBootId"] == self.guest_id,
+                              "generation-mismatch", "Guest boot generation changed.")
             if self.phase == "failed":
-                require(op == "ready" and request["control"] is False and self.failure is not None,
-                        "Guest boot custody is unavailable.")
+                self.require_boot(op == "ready" and request["control"] is False and self.failure is not None,
+                                  "bootstrap-failed", "Guest boot custody is unavailable.")
                 return {**request, "ready": False, "failure": self.failure,
                         "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": time.time_ns()}
             if op == "clock":
                 initial = self.phase == "hello"
-                require(initial or (self.phase in ("initializing", "ready")
-                                   and request["sampledUnixTimeNs"] > self.sample),
-                        "Guest clock was already consumed or the sample is stale.")
+                self.require_boot(initial or self.phase in ("initializing", "ready"),
+                                  "clock-consumed", "Guest clock was already consumed.")
+                self.require_boot(initial or request["sampledUnixTimeNs"] > self.sample,
+                                  "clock-stale", "Guest clock sample is stale.")
                 if not initial and self.phase == "ready":
-                    require(self.live(self.boot_id, self.guest_id), "Guest engine custody is unavailable.")
+                    reason = self.live_failure(self.boot_id, self.guest_id)
+                    if reason is not None:
+                        raise BootRefused(reason, "Guest engine custody is unavailable.")
                 if initial:
                     self.phase = "clock-consumed"
                 self.sample = request["sampledUnixTimeNs"]
                 try:
                     time.clock_settime_ns(time.CLOCK_REALTIME, self.sample)
                     readback = time.time_ns()
-                    require(type(readback) is int and 0 < readback <= 2**63 - 1,
-                            "Guest clock readback is unavailable.")
+                    self.require_boot(type(readback) is int and 0 < readback <= 2**63 - 1,
+                                      "clock-readback", "Guest clock readback is unavailable.")
                 except (OSError, OverflowError, ValueError):
                     self.phase = "failed"
                     raise
                 if initial:
                     self.phase = "clock-ack"
                 return {**request, "readbackUnixTimeNs": readback}
-            require(op == "ready" and self.phase in ("initializing", "ready"),
-                    "Guest clock acknowledgement is incomplete.")
+            self.require_boot(op == "ready" and self.phase in ("initializing", "ready"),
+                              "clock-not-acknowledged", "Guest clock acknowledgement is incomplete.")
             if self.phase == "ready":
-                require(self.live(self.boot_id, self.guest_id), "Guest engine custody is unavailable.")
+                reason = self.live_failure(self.boot_id, self.guest_id)
+                if reason is not None:
+                    raise BootRefused(reason, "Guest engine custody is unavailable.")
             readback = time.time_ns()
-            require(type(readback) is int and 0 < readback <= 2**63 - 1,
-                    "Guest clock readback is unavailable.")
+            self.require_boot(type(readback) is int and 0 < readback <= 2**63 - 1,
+                              "clock-readback", "Guest clock readback is unavailable.")
             result = {**request, "ready": self.phase == "ready",
                       "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": readback}
             if result["ready"] and not request["control"]:
@@ -1293,11 +1346,12 @@ class GuestBoot:
         with self.lock:
             if self.phase in ("initializing", "ready"):
                 return
-            require(self.phase == "clock-ack" and request["bootId"] == self.boot_id
-                    and request["guestBootId"] == self.guest_id
-                    and request["sampledUnixTimeNs"] == self.sample
-                    and time.monotonic() < self.deadline,
-                    "Guest clock acknowledgement changed.")
+            self.require_boot(self.phase == "clock-ack" and request["bootId"] == self.boot_id
+                              and request["guestBootId"] == self.guest_id
+                              and request["sampledUnixTimeNs"] == self.sample,
+                              "clock-ack-changed", "Guest clock acknowledgement changed.")
+            self.require_boot(time.monotonic() < self.deadline,
+                              "cold-start-deadline", "Guest clock acknowledgement expired.")
             self.phase = "initializing"
             self.thread = threading.Thread(target=self.initialize, daemon=True)
             try:
@@ -1305,7 +1359,7 @@ class GuestBoot:
             except RuntimeError as error:
                 self.thread = None
                 self.phase = "failed"
-                raise ValueError("Guest initialization could not start.") from error
+                raise BootRefused("initializer-start", "Guest initialization could not start.") from error
 
     def initialize(self):
         global END

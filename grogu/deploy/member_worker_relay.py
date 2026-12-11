@@ -34,6 +34,12 @@ PRODUCTION_PINS = {
 LOG = logging.getLogger("member-relay")
 FOREGROUND_RECLAIM_SECONDS = 0.5
 WARM_CLOSE_WAIT_SECONDS = 0.25
+FRAME_REFUSALS = {
+    "invalid_bytes", "invalid_digest", "invalid_fields", "invalid_frame", "invalid_handle",
+    "invalid_json", "invalid_language", "invalid_path", "invalid_range", "invalid_request",
+    "invalid_version", "invalid-request", "unknown_operation", "transport_timeout",
+    "truncated_frame", "custody-changed", "relay-replaced",
+}
 
 
 @dataclass
@@ -710,69 +716,80 @@ class Service:
         self.stop = threading.Event()
 
     def connection(self, connection, peer):
+        phase = "peer"
         try:
             with connection:
                 if peer[0] != socket.VMADDR_CID_HOST:
-                    self.report_close("invalid-peer")
+                    self.report_close(phase, "invalid-peer", "refused")
                     return
                 if self.bootstrap is None:
+                    phase = "member"
                     send(connection, self.relay.dispatch(receive(connection)))
-                else:
-                    self.bootstrap_connection(connection)
+                    return
+                phase = "boot-read"
+                deadline = time.monotonic() + FRAME_SECONDS
+                request = receive(connection, deadline=deadline, limit=BOOT_FRAME_BYTES,
+                                  validator=validate_boot_request)
+                if time.monotonic() >= deadline:
+                    raise Refused("transport_timeout")
+                phase = request["op"]
+                result = validate_boot_response(request, self.bootstrap.reply(request))
+                relay = None
+                if phase == "ready" and result["ready"]:
+                    relay = self.bootstrap.relay
+                    if (relay is None
+                            or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
+                        raise Refused("custody-changed")
+                phase = "boot-write"
+                send(connection, result, deadline=deadline, limit=BOOT_FRAME_BYTES)
+                if time.monotonic() >= deadline:
+                    raise Refused("transport_timeout")
+                phase = "boot-ack"
+                self.bootstrap.reply_sent(request)
+                if request["op"] != "ready" or not request["control"] or not result["ready"]:
+                    return
+                phase = "member-read"
+                member_request = receive(connection, deadline=deadline)
+                if time.monotonic() >= deadline:
+                    raise Refused("transport_timeout")
+                phase = "member-dispatch"
+                self.require_live_relay(request, relay)
+                member_result = relay.dispatch(member_request)
+                phase = "member-write"
+                self.require_live_relay(request, relay)
+                send(connection, member_result, deadline=deadline)
         except Refused as error:
-            self.report_close({
-                "truncated_frame": "eof",
-                "transport_timeout": "timeout",
-                "invalid_frame": "bad-framing",
-                "invalid_json": "bad-json",
-                "not-ready": "not-ready",
-            }.get(error.code, "refused"))
+            reason = error.code.replace("_", "-") if error.code in FRAME_REFUSALS else "protocol-refused"
+            self.report_close(phase, reason, "refused")
         except TimeoutError:
-            self.report_close("timeout")
-        except OSError:
-            self.report_close("io")
-        except ValueError:
-            self.report_close("value-error")
+            self.report_close(phase, "deadline", "timeout")
+        except OSError as error:
+            code = f"errno-{error.errno}" if type(error.errno) is int and 0 < error.errno < 256 else "io"
+            self.report_close(phase, "os-error", code)
+        except ValueError as error:
+            reason = self.bootstrap.boot_refusal_reason(error) if self.bootstrap is not None else None
+            self.report_close(phase, reason or "unexpected-value", "refused" if reason else "value-error")
+        except OverflowError:
+            self.report_close(phase, "unexpected-overflow", "overflow")
         finally:
             self.slots.release()
 
-    @staticmethod
-    def report_close(reason):
-        LOG.warning("Private control connection closed: %s", reason)
+    def report_close(self, phase, reason, error):
+        diagnostic = f"{phase}:{reason}:{error}"
+        LOG.warning("Private control connection closed: phase=%s reason=%s error=%s", phase, reason, error)
         try:
             with open("/dev/console", "w", encoding="ascii") as console:
-                print(f"GROGU_WORKER_CLOSE:{reason}", file=console)
+                print(f"GROGU_WORKER_CLOSE:{diagnostic}", file=console)
         except OSError:
             LOG.warning("Private control close report did not reach the host console")
+        if self.bootstrap is not None and phase != "peer":
+            self.bootstrap.record_connection_failure(diagnostic)
 
-    def bootstrap_connection(self, connection):
-        deadline = time.monotonic() + FRAME_SECONDS
-        request = receive(connection, deadline=deadline, limit=BOOT_FRAME_BYTES,
-                          validator=validate_boot_request)
-        if time.monotonic() >= deadline:
-            raise Refused("transport_timeout")
-        result = validate_boot_response(request, self.bootstrap.reply(request))
-        relay = None
-        if request["op"] == "ready" and result["ready"]:
-            relay = self.bootstrap.relay
-            if (relay is None
-                    or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
-                raise Refused("not-ready")
-        send(connection, result, deadline=deadline, limit=BOOT_FRAME_BYTES)
-        if time.monotonic() >= deadline:
-            raise Refused("transport_timeout")
-        self.bootstrap.reply_sent(request)
-        if request["op"] != "ready" or not request["control"] or not result["ready"]:
-            return
-        member_request = receive(connection, deadline=deadline)
-        if (time.monotonic() >= deadline or self.bootstrap.relay is not relay
-                or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
-            raise Refused("not-ready")
-        member_result = relay.dispatch(member_request)
-        if (self.bootstrap.relay is not relay
-                or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
-            raise Refused("not-ready")
-        send(connection, member_result, deadline=deadline)
+    def require_live_relay(self, request, relay):
+        if self.bootstrap.relay is not relay:
+            raise Refused("relay-replaced")
+        if self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True:
+            raise Refused("custody-changed")
 
     def run(self):
         try:

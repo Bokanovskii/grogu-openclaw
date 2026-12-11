@@ -42,6 +42,57 @@ native_measurement = load("member_worker_native_measurement")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_guest_readiness_refusal_reaches_console_and_both_death_receipts(self):
+        from member_worker_relay import Service
+        from member_worker_relay_protocol import BOOT_VERSION, send
+
+        for reason in ("generation-mismatch", "clock-not-acknowledged", "relay-stopping",
+                       "engine-unavailable", "engine-daemon-exited", "clock-readback"):
+            with (self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory,
+                  patch.object(control, "require_root_path"),
+                  patch.object(control.os, "geteuid", return_value=0),
+                  patch.object(socket, "VMADDR_CID_HOST", 2, create=True),
+                  patch.object(control.time, "time_ns", return_value=0)):
+                path = Path(directory)
+                receipt = control.DeathReceipt(path)
+                boot = control.GuestBoot({}, receipt)
+                boot_id = "11111111-1111-4111-8111-111111111111"
+                hello = {"version": BOOT_VERSION, "op": "hello", "bootId": boot_id}
+                ack = boot.reply(hello)
+                request = {**ack, "op": "ready", "control": True}
+                if reason == "generation-mismatch":
+                    request["guestBootId"] = "22222222-2222-4222-8222-222222222222"
+                if reason not in ("generation-mismatch", "clock-not-acknowledged"):
+                    boot.phase = "ready"
+                    boot.relay = SimpleNamespace(stopping=reason == "relay-stopping",
+                                                 engine=SimpleNamespace(available=reason != "engine-unavailable"))
+                daemons = [SimpleNamespace(poll=lambda: 1)] if reason == "engine-daemon-exited" else []
+                service = Service(None, bootstrap=boot)
+                client, connection = socket.socketpair()
+                console = mock_open()
+                with (client, connection,
+                      patch.object(control, "DAEMONS", daemons),
+                      patch("member_worker_relay.open", console, create=True)):
+                    send(client, request)
+                    service.slots.acquire()
+                    service.connection(connection, (2, 0))
+                    self.assertEqual(client.recv(1), b"")
+                diagnostic = f"ready:{reason}:refused"
+                self.assertEqual("".join(call.args[0] for call in console().write.call_args_list),
+                                 f"GROGU_WORKER_CLOSE:{diagnostic}\n")
+                self.assertEqual((path / "last").read_text(), f"running:0:boot:-:{diagnostic}")
+                with (redirect_stdout(io.StringIO()) as output,
+                      patch.object(control, "open", mock_open(), create=True)):
+                    control.DeathReceipt.terminate(
+                        path, {"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"})
+                self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:signal:9:boot:{diagnostic}\n")
+                self.assertEqual((path / "last-exit").read_text(), f"signal:9:boot:-:{diagnostic}")
+                console = mock_open()
+                with patch.object(control, "open", console, create=True):
+                    control.DeathReceipt(path).report_previous()
+                self.assertEqual("".join(call.args[0] for call in console().write.call_args_list),
+                                 f"GROGU_WORKER_DEATH:signal:9:boot:-:{diagnostic}\n")
+
     def test_root_check_reports_both_streams_and_exact_repair_exit_without_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -81,8 +81,30 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var relayWindowStart: TimeInterval?
   private var relayDiagnostics = 0
   private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
-  private static let relayDiagnostic = #"^GROGU_WORKER_CLOSE:(invalid-peer|eof|timeout|invalid-frame|bad-framing|bad-json|value-error|not-ready|refused|io)$"#
-  private static let exitDiagnostic = #"^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)$"#
+  private static let relayFailure =
+    "\(relayPhase):\(relayReason):\(relayError)"
+  private static let relayPhase =
+    "(peer|member|boot-read|hello|clock|ready|boot-write|boot-ack|member-read|member-dispatch|member-write)"
+  private static let relayReason = "(" + [
+    "invalid-peer", "invalid-bytes", "invalid-digest", "invalid-fields", "invalid-frame",
+    "invalid-handle", "invalid-json", "invalid-language", "invalid-path", "invalid-range",
+    "invalid-request", "invalid-version", "unknown-operation", "transport-timeout", "truncated-frame",
+    "custody-changed", "relay-replaced", "protocol-refused", "deadline", "os-error",
+    "unexpected-value", "unexpected-overflow", "guest-not-root", "guest-stopping",
+    "cold-start-deadline", "hello-consumed", "generation-mismatch", "bootstrap-failed",
+    "clock-consumed", "clock-stale", "clock-readback", "clock-not-acknowledged", "clock-ack-changed",
+    "initializer-start", "relay-unavailable", "relay-stopping", "engine-unavailable", "engine-daemon-exited",
+  ].joined(separator: "|") + ")"
+  private static let relayError = "(refused|timeout|io|errno-[1-9][0-9]{0,2}|value-error|overflow)"
+  // Keep the installed relay's fixed labels until its media pin is retired.
+  private static let installedRelayReason =
+    "(invalid-peer|eof|timeout|invalid-frame|bad-framing|bad-json|value-error|not-ready|refused|io)"
+  private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:(\(relayFailure)|\(installedRelayReason))$"
+  private static let exitDiagnostic =
+    "^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)(:\(relayFailure))?$"
+  private static let deathDiagnostic =
+    #"^GROGU_WORKER_DEATH:(exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply):(-|[0-9]{1,12}(,[0-9]{1,12}){3}(;[0-9]{1,12}(,[0-9]{1,12}){3}){0,3})"# +
+    "(:\(relayFailure))?$"
 
   func consume(
     _ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
@@ -103,9 +125,7 @@ final class GuestDeathConsole: @unchecked Sendable {
           reportedPanic = true
           onPanic(GuestPanicReason(text[prefix.upperBound...]))
         } else if !overflow && !reportedReceipt && text.hasPrefix("GROGU_WORKER_DEATH:"),
-          text.range(
-            of: #"^GROGU_WORKER_DEATH:(exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply):(-|[0-9]{1,12}(,[0-9]{1,12}){3}(;[0-9]{1,12}(,[0-9]{1,12}){3}){0,3})$"#,
-            options: .regularExpression) != nil
+          text.range(of: Self.deathDiagnostic, options: .regularExpression) != nil
         {
           reports.append(String(text.dropFirst("GROGU_WORKER_DEATH:".count)))
           reportedReceipt = true
@@ -132,7 +152,7 @@ final class GuestDeathConsole: @unchecked Sendable {
         }
         line.removeAll(keepingCapacity: true)
         overflow = false
-      } else if line.count < 288 {
+      } else if line.count < 384 {
         line.append(byte)
       } else {
         overflow = true

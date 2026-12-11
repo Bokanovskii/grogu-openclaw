@@ -4,6 +4,10 @@ import { constants } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import {
+  nativeAttachmentImageBatchBytes,
+  nativeAttachmentImageBytes,
+} from "./attachment-image-limits.mjs";
 import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 
@@ -13,8 +17,6 @@ const maxToolDefinitions = 64;
 const maxPendingToolCalls = 32;
 const maxAbandonedToolCalls = 2 * maxPendingToolCalls;
 const maxActivity = 128;
-const maxImageBytes = 6 * 1024 * 1024;
-const maxImageBatchBytes = 4 * maxImageBytes;
 const maxImageChunkBytes = 48 * 1024;
 const maxHistoryRecordBytes = 8 * 1024 * 1024;
 const maxWorkspaceFileBytes = 8 * 1024 * 1024;
@@ -1227,8 +1229,8 @@ export async function runNativeCopilotSocket(
           (batch.mimeType !== undefined && batch.mimeType !== frame.mimeType) ||
           bytes.length === 0 ||
           bytes.toString("base64") !== frame.data ||
-          batch.imageBytes + bytes.length > maxImageBytes ||
-          batch.bytes + bytes.length > maxImageBatchBytes
+          batch.imageBytes + bytes.length > nativeAttachmentImageBytes ||
+          batch.bytes + bytes.length > nativeAttachmentImageBatchBytes
         ) {
           throw new Error("Invalid native image transfer.");
         }

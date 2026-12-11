@@ -4,16 +4,14 @@ import type {
   ProtectedAttachmentPolicy,
   ProtectedModelAttachments,
 } from "@openclaw/gateway-protocol/protected";
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import { isRastermillError } from "rastermill";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import { createImageProcessorWithPixelLimits } from "../../src/media/image-processor.js";
 import {
-  getImageMetadata,
-  convertHeicToJpeg,
-  MAX_IMAGE_INPUT_PIXELS,
-  resizeToJpeg,
-} from "../../src/media/image-ops.js";
+  nativeAttachmentImageBatchBytes,
+  nativeAttachmentImageBytes,
+} from "../member-runtime/attachment-image-limits.mjs";
 import type { AttachmentBindings } from "./attachment-tools/contract.js";
 import { chatArtifactsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import { ProtectedError } from "./errors.js";
@@ -26,7 +24,7 @@ export const nativeAttachmentImageMimeTypes = [
   "image/webp",
   "image/gif",
 ];
-export const nativeAttachmentImageBatchBytes = 4 * MAX_IMAGE_BYTES;
+const maxAttachmentImagePixels = 50_000_000;
 const heifMimeTypes = ["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
 export type PreparedAttachment = {
   metadata: ProtectedAttachment;
@@ -74,7 +72,7 @@ export function protectedAttachmentPolicy(maxFileBytes: number | null): Protecte
     maxAttachments: 10,
     maxTotalBytes: maxBytes,
     maxFileBytes: maxBytes,
-    maxImageBytes: Math.min(maxBytes, MAX_IMAGE_BYTES),
+    maxImageBytes: Math.min(maxBytes, nativeAttachmentImageBytes),
     maxRequestBytes: maxBytes + 128 * 1024,
     imageMimeTypes: [...nativeAttachmentImageMimeTypes, ...heifMimeTypes],
     documentMimeTypes: [...Object.keys(documentExtensions), binaryMimeType],
@@ -163,15 +161,26 @@ export async function prepareProtectedAttachments(
       }
       imageMimeType = actualType;
       try {
-        const metadata = await getImageMetadata(bytes);
-        if (!metadata || metadata.width * metadata.height > MAX_IMAGE_INPUT_PIXELS) {
+        const processor = createImageProcessorWithPixelLimits({
+          inputPixels: maxAttachmentImagePixels,
+          outputPixels: heif ? maxAttachmentImagePixels : 1,
+        });
+        const metadata = await processor.probe(bytes);
+        if (!metadata || metadata.width * metadata.height > maxAttachmentImagePixels) {
           rejected("The image is invalid or has too many pixels.");
         }
         if (heif) {
-          modelImage = { mimeType: "image/jpeg", bytes: await convertHeicToJpeg(bytes) };
+          modelImage = {
+            mimeType: "image/jpeg",
+            bytes: (await processor.encode(bytes, { format: "jpeg" })).data,
+          };
         } else {
           // Check that the pixels decode without changing the model input.
-          await resizeToJpeg({ buffer: bytes, maxSide: 1, quality: 35, withoutEnlargement: true });
+          await processor.encode(bytes, {
+            format: "jpeg",
+            resize: { maxSide: 1, enlarge: false },
+            quality: 35,
+          });
           modelImage = { mimeType: type, bytes };
         }
       } catch (error) {
@@ -180,8 +189,8 @@ export async function prepareProtectedAttachments(
         }
         throw error;
       }
-      if (modelImage.bytes.length > MAX_IMAGE_BYTES) {
-        attachmentTooLarge(MAX_IMAGE_BYTES, "Each image sent to the model");
+      if (modelImage.bytes.length > nativeAttachmentImageBytes) {
+        attachmentTooLarge(nativeAttachmentImageBytes, "Each image sent to the model");
       }
       modelImageBytes += modelImage.bytes.length;
       if (modelImageBytes > nativeAttachmentImageBatchBytes) {

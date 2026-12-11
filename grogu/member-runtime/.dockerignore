@@ -6,6 +6,7 @@
 !ubuntu.sources
 !apt-releases.sha256
 !artifacts.sha256
+!attachment-image-limits.mjs
 !smoke.py
 !smoke.mjs
 !browser-process.mjs

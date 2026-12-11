@@ -1613,7 +1613,8 @@ The protected default is ten files, up to 95 MB per file and per message.
 `maxRequestBytes` includes 128 KiB for the multipart envelope and turn
 metadata. Smaller configured file budgets reduce these limits. Uploads count
 against storage quotas and the disk floor, not the turn's generated-write
-budget. Model images have a separate 6 MiB per-image and 24 MiB batch limit.
+budget. Model images have a separate 16 MiB per-image and 24 MiB batch limit.
+Each image must decode to at most 50 million pixels.
 
 The fixed and account-discovered model lists include
 `attachments: {inputs, maxImages}`. Input support comes from the configured

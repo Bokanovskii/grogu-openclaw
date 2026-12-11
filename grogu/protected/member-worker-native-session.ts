@@ -4,9 +4,9 @@ import { Type } from "typebox";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import {
   nativeAttachmentImageBatchBytes,
-  nativeAttachmentImageMimeTypes,
-  protectedAttachmentPolicy,
-} from "./attachments.js";
+  nativeAttachmentImageBytes,
+} from "../member-runtime/attachment-image-limits.mjs";
+import { nativeAttachmentImageMimeTypes, protectedAttachmentPolicy } from "./attachments.js";
 import { ProtectedError } from "./errors.js";
 import {
   decodeMemberWorkerChunk,
@@ -345,7 +345,7 @@ export async function openMemberWorkerNativeSession(options: {
         return (
           !nativeAttachmentImageMimeTypes.includes(mimeType) ||
           bytes.byteLength === 0 ||
-          bytes.byteLength > policy.maxImageBytes ||
+          bytes.byteLength > nativeAttachmentImageBytes ||
           imageBytes > nativeAttachmentImageBatchBytes
         );
       })

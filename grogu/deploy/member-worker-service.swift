@@ -663,7 +663,8 @@ struct ControlRequest {
           if !(frame["selection"] is NSNull) {
             guard let selection = frame["selection"] as? [String: Any],
               Set(selection.keys).isSubset(of: ["model", "github", "reasoningEffort"]),
-              selection["model"] as? String == "gpt-6-luna",
+              let model = selection["model"] as? String,
+              model.range(of: "\\A[A-Za-z0-9_./-]{1,128}\\z", options: .regularExpression) != nil,
               selection["reasoningEffort"] == nil || nativeCallID(selection["reasoningEffort"]),
               let github = selection["github"] as? [String: Any],
               Set(github.keys) == ["kind", "token"],

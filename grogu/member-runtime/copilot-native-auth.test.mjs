@@ -3167,15 +3167,21 @@ test("native provider exceptions reach the bound turn without exposing credentia
 });
 
 test("native failure preserves narration then settled tools without assistant text", (t) =>
-  checkNativeSettledToolsWithoutReply(t, false));
+  checkNativeSettledToolsWithoutReply(t, { model: "claude-haiku-5.5", retained: false }));
 
 test("a native Luna automation finishes after settled tool work without replay", (t) =>
-  checkNativeSettledToolsWithoutReply(t, true));
+  checkNativeSettledToolsWithoutReply(t, {
+    model: "gpt-6-luna",
+    retained: true,
+    automation: true,
+  }));
 
-async function checkNativeSettledToolsWithoutReply(t, finishSettledTools) {
-  const model = "gpt-6-luna";
+test("a native Haiku chat finishes after settled tool work without replay", (t) =>
+  checkNativeSettledToolsWithoutReply(t, { model: "claude-haiku-5.5", retained: true }));
+
+async function checkNativeSettledToolsWithoutReply(t, { model, retained, automation = false }) {
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_fixture_token" };
-  const clientTurnId = randomUUID();
+  const clientTurnId = retained ? randomUUID() : undefined;
   const directory = await mkdtemp(join(tmpdir(), "native-luna-finish-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const finalReply = {
@@ -3218,9 +3224,10 @@ async function checkNativeSettledToolsWithoutReply(t, finishSettledTools) {
       sendMessages,
     },
   }));
-  const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
-    retainedState: { directory, resume: false, journal: true },
-  });
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(
+    t,
+    retained ? { retainedState: { directory, resume: false, journal: true } } : undefined,
+  );
   try {
     send({
       type: "open",
@@ -3236,7 +3243,7 @@ async function checkNativeSettledToolsWithoutReply(t, finishSettledTools) {
       model,
       turnId,
       prompt: "Hello.",
-      tools: finishSettledTools
+      tools: automation
         ? [
             {
               name: "automation_state",
@@ -3251,7 +3258,7 @@ async function checkNativeSettledToolsWithoutReply(t, finishSettledTools) {
     do {
       frame = await receive();
       if (frame.type === "continuationReady") {
-        assert.ok(finishSettledTools);
+        assert.ok(retained);
         send({
           type: "continueSettledTurn",
           turnId,
@@ -3261,7 +3268,7 @@ async function checkNativeSettledToolsWithoutReply(t, finishSettledTools) {
         assert.ok(["activity", "requestFailed", "complete"].includes(frame.type), frame.type);
       }
     } while (frame.type !== "requestFailed" && frame.type !== "complete");
-    if (finishSettledTools) {
+    if (retained) {
       assert.equal(frame.type, "complete", JSON.stringify(frame));
       assert.equal(frame.text, finalReply.data.content);
       assert.equal(frame.continuationReplyEventId, finalReply.id);

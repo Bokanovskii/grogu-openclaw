@@ -97,7 +97,7 @@ export type NativeSessionCredential =
   | { kind: "delegated-copilot"; token: string };
 
 export type NativeSettledTurnSelection = {
-  model: "gpt-6-luna";
+  model: string;
   github: NativeSessionCredential;
   reasoningEffort?: string;
 };

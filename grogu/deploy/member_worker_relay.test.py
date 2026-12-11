@@ -991,7 +991,7 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request(exchange(frame))
 
-    def test_native_reply_continuation_accepts_only_a_turn_bound_luna_selection(self):
+    def test_native_reply_continuation_requires_a_turn_bound_model_selection(self):
         selection = {
             "model": "gpt-6-luna",
             "github": {"kind": "delegated-copilot", "token": "github_pat_synthetic"},
@@ -1002,11 +1002,12 @@ class FramingTest(unittest.TestCase):
             return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                            frame=frame)
 
-        for valid in (frame, {**frame, "selection": None}):
+        for valid in (frame, {**frame, "selection": {**selection, "model": "claude-haiku-5.5"}},
+                      {**frame, "selection": None}):
             self.assertEqual(protocol.validate_request(exchange(valid)), exchange(valid))
         for invalid in (
             {**frame, "turnId": "unbound"},
-            {**frame, "selection": {**selection, "model": "other"}},
+            {**frame, "selection": {**selection, "model": "invalid model"}},
             {**frame, "selection": {**selection, "github": None}},
             {**frame, "prompt": "unexpected replay"},
         ):

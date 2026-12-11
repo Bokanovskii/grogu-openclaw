@@ -1182,7 +1182,7 @@ export async function runNativeCopilotSocket(
           !turn?.finishReply ||
           frame.turnId !== turn.id ||
           (frame.selection !== null &&
-            (frame.selection?.model !== "gpt-6-luna" ||
+            (frame.selection?.model !== turn.finishReply.model ||
               (frame.selection.reasoningEffort !== undefined &&
                 !isId(frame.selection.reasoningEffort))))
         ) {
@@ -1782,9 +1782,7 @@ export async function runNativeCopilotSocket(
                   failureTiming = await readTurnTiming();
                 },
               }),
-            ...(((sparkyTurn && sparky) ||
-              (frame.model === "gpt-6-luna" &&
-                frame.tools.some(({ name }) => name === "automation_state"))) &&
+            ...((!sparkyTurn || sparky) &&
               retainedState?.journal &&
               frame.clientTurnId && {
                 async onRecoverSettledTurn(signal) {
@@ -1797,7 +1795,10 @@ export async function runNativeCopilotSocket(
                   const { promise, resolve, reject } = Promise.withResolvers();
                   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
                   const canceled = addAbortListener(deadline, () => reject(deadline.reason));
-                  accepted.finishReply = { resolve };
+                  accepted.finishReply = {
+                    resolve,
+                    model: sparkyTurn ? "gpt-6-luna" : frame.model,
+                  };
                   try {
                     writeFrame(socket, { type: "continuationReady", turnId: accepted.id });
                     const selection = await promise;

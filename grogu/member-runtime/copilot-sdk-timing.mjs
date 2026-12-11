@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { mkdtemp, open, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const sdkTimingPhases = Object.freeze(
   /** @type {const} */ ([
@@ -69,6 +70,17 @@ const knownPhases = new Set(sdkTimingPhases);
 export const maxSdkTimingSpans = 96;
 export const maxSdkTimingMs = 120_000;
 const maxTraceBytes = 4 * 1024 * 1024;
+// The runtime exports a turn's request spans together just after the turn settles.
+const requestSpanPolls = 25;
+const requestSpanPollMs = 10;
+
+function isRequestSpan(phase) {
+  return (
+    phase.startsWith("session.timing.attempt_") ||
+    phase.startsWith("session.timing.model_http_") ||
+    phase.startsWith("session.timing.model_websocket_")
+  );
+}
 
 function timestamp(value) {
   if (
@@ -151,6 +163,7 @@ export async function createNativeSdkTiming(scratch) {
         firstPublicDeltaMs,
         firstPublicTextMs,
         turnWindow = false,
+        awaitRequestSpans = false,
       } = {},
     ) {
       const windowStart = turnWindow ? sendMs : 0;
@@ -185,10 +198,7 @@ export async function createNativeSdkTiming(scratch) {
         }
       }
       const noSpans = turnWindow ? { status: "boundaries", ...boundary, spans: [] } : unavailable;
-      try {
-        if (!(sendMs >= 0 && sendOffset <= maxSdkTimingMs)) {
-          return unavailable;
-        }
+      const read = async () => {
         const file = await open(
           filePath,
           constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -197,7 +207,7 @@ export async function createNativeSdkTiming(scratch) {
         try {
           const info = await file.stat();
           if (!info.isFile() || info.size === 0 || info.size > maxTraceBytes) {
-            return noSpans;
+            return [];
           }
           const stream = file.createReadStream({
             end: info.size - 1,
@@ -210,7 +220,26 @@ export async function createNativeSdkTiming(scratch) {
         } finally {
           await file.close();
         }
-        const spans = project(input, origin + windowStart, turnWindow);
+        return project(input, origin + windowStart, turnWindow);
+      };
+      try {
+        if (!(sendMs >= 0 && sendOffset <= maxSdkTimingMs)) {
+          return unavailable;
+        }
+        let spans = await read();
+        if (awaitRequestSpans && boundary.sdkSendStartMs !== undefined) {
+          for (
+            let poll = 0;
+            poll < requestSpanPolls &&
+            !spans.some(
+              ({ phase, startMs }) => isRequestSpan(phase) && startMs >= boundary.sdkSendStartMs,
+            );
+            poll++
+          ) {
+            await delay(requestSpanPollMs);
+            spans = await read();
+          }
+        }
         if (!spans.length) {
           return noSpans;
         }

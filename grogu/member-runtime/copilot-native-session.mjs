@@ -1655,10 +1655,14 @@ export async function runNativeCopilotSocket(
         firstPublicDeltaMs,
         firstPublicTextMs,
       });
-      const readTurnTiming = () =>
+      const readTurnTiming = (awaitRequestSpans = false) =>
         lifetime.signal.aborted
           ? undefined
-          : sdkTiming?.report(sendMs, false, { ...publicationTiming(), turnWindow: true });
+          : sdkTiming?.report(sendMs, false, {
+              ...publicationTiming(),
+              turnWindow: true,
+              awaitRequestSpans,
+            });
       const publishTiming = (report) => {
         lifetime.signal.throwIfAborted();
         writeFrame(socket, { type: "sdkTiming", turnId: accepted.id, report });
@@ -1868,7 +1872,7 @@ export async function runNativeCopilotSocket(
             if (traceSdk) {
               await finishOwnerTiming();
             } else if (sdkTiming) {
-              const report = await readTurnTiming();
+              const report = await readTurnTiming(true);
               if (report) {
                 publishTiming(report);
               }

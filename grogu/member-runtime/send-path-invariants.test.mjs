@@ -638,27 +638,35 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
   // Names the worker serves itself: SDK builtins and the GitHub MCP web_search.
   const workerOwned = new Set(["exec", "bash", "web_search", "web_fetch"]);
   const workerBuiltins = ["web_search", "builtin:web_fetch", "builtin:bash", "builtin:view"];
-  const baseHostTools = ["file", "script_execute", "temporary_file_write", "research_topics"];
+  const baseHostTools = ["file", "script_execute", "temporary_file_write"];
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  for (const [kind, id, automation] of [
+  for (const [kind, id, automationContextAccess] of [
     ["chat", "chat", undefined],
     ["Main", "main", undefined],
     ["side chat", "side", undefined],
-    ["automation", "member-automation", automationTools],
+    ["member automation", "member-automation", "member"],
+    ["isolated automation", "isolated-automation", "isolated"],
   ]) {
     await t.test(kind, async (subtest) => {
+      const isolated = automationContextAccess === "isolated";
+      const automation = automationContextAccess ? automationTools : undefined;
+      const eagerHostTools = [
+        ...baseHostTools,
+        ...(!isolated ? ["research_topics"] : []),
+        ...(automation ?? []),
+      ];
       const names = buildProtectedTurnToolNames(
         {
           id,
-          automationContextAccess: automation ? "member" : undefined,
+          automationContextAccess,
           researchTopics,
           nativeConnectors: { names: connectors },
         },
         agent,
         { automation, memory: true, scripts: true },
       );
-      for (const name of ["web_search", "web_fetch", ...baseHostTools, ...(automation ?? [])]) {
+      for (const name of ["web_search", "web_fetch", ...eagerHostTools]) {
         assert.ok(names.includes(name), `${kind} lacks host tool ${name}`);
       }
       const researchTool = factory.create({
@@ -720,17 +728,25 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
         !registered.some(({ name }) => name === "web_fetch"),
         `${kind}: a custom tool shadows the SDK's built-in web_fetch`,
       );
-      for (const name of [...baseHostTools, ...(automation ?? [])]) {
+      for (const name of eagerHostTools) {
         assert.equal(registeredByName.get(name), "never", `${kind}: ${name} must be eager`);
       }
-      assert.ok(
-        registered.find(({ name }) => name === "research_topics")?.parameters.properties.action,
-      );
-      for (const name of connectors) {
+      if (isolated) {
+        assert.ok(!registeredByName.has("research_topics"), `${kind} must not expose the ledger`);
+      } else {
         assert.ok(
-          registeredByName.has(name) && registeredByName.get(name) !== "never",
-          `${kind}: connector ${name} should wait for tool search`,
+          registered.find(({ name }) => name === "research_topics")?.parameters.properties.action,
         );
+      }
+      for (const name of connectors) {
+        if (isolated) {
+          assert.ok(!registeredByName.has(name), `${kind} must not expose connector ${name}`);
+        } else {
+          assert.ok(
+            registeredByName.has(name) && registeredByName.get(name) !== "never",
+            `${kind}: connector ${name} should wait for tool search`,
+          );
+        }
       }
       send({ type: "close" });
       await worker;

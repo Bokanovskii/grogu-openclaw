@@ -284,31 +284,31 @@ export function protectedAutomationResultLifecycleCurrent(
     database.db,
     k
       .selectFrom("protected_automation_run_chats")
-      .select(["reserved_run_bytes", "chat_id"])
+      .select("reserved_run_bytes")
       .where("automation_id", "=", input.automationId),
   ).rows[0];
   if (!pool?.reserved_run_bytes) {
     return !input.isolated;
   }
-  if (input.isolated && pool.chat_id !== input.transcriptSessionId) {
-    return false;
-  }
+  const occurrence = k
+    .selectFrom("protected_automation_run_lifecycle as run")
+    .innerJoin("protected_automations as automation", "automation.id", "run.automation_id")
+    .select("run.id")
+    .where("run.id", "=", input.runId)
+    .where("run.automation_id", "=", input.automationId)
+    .where("run.profile_id", "=", input.centralOwnerProfileId)
+    .where("run.status", "=", "running")
+    .where("run.definition_revision", "=", input.definitionRevision)
+    .where("run.scheduled_at_ms", "=", input.runAtMs)
+    // Pausing refuses queue and start; a started scheduled run still saves its result.
+    .whereRef("automation.definition_revision", "=", "run.definition_revision")
+    .limit(1);
   return Boolean(
     executeSqliteQuerySync(
       database.db,
-      k
-        .selectFrom("protected_automation_run_lifecycle as run")
-        .innerJoin("protected_automations as automation", "automation.id", "run.automation_id")
-        .select("run.id")
-        .where("run.id", "=", input.runId)
-        .where("run.automation_id", "=", input.automationId)
-        .where("run.profile_id", "=", input.centralOwnerProfileId)
-        .where("run.status", "=", "running")
-        .where("run.definition_revision", "=", input.definitionRevision)
-        .where("run.scheduled_at_ms", "=", input.runAtMs)
-        // Pausing refuses queue and start; a started scheduled run still saves its result.
-        .whereRef("automation.definition_revision", "=", "run.definition_revision")
-        .limit(1),
+      input.isolated
+        ? occurrence.where("run.run_chat_id", "=", input.transcriptSessionId)
+        : occurrence,
     ).rows[0],
   );
 }

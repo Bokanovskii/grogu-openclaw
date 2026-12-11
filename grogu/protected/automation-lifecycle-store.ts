@@ -762,7 +762,7 @@ export async function readProtectedAutomationLastScheduledAttempt(
   return result;
 }
 
-export async function readProtectedAutomationRunChat(
+export async function readProtectedAutomationRunState(
   stateDir: string,
   automationId: string,
   authority: ReadAuthority,
@@ -775,7 +775,7 @@ export async function readProtectedAutomationRunChat(
     context,
     (scope) =>
       scope.execute({
-        type: "protectedAutomationLifecycle.runChat",
+        type: "protectedAutomationLifecycle.runState",
         input: { profileId, automationId },
       }),
     {
@@ -795,6 +795,7 @@ export async function canReadProtectedIsolatedAutomationRunChat(
   stateDir: string,
   input: {
     action: "list" | "history" | "send" | "status" | "search";
+    automationId: string;
     currentChatId: string;
     targetChatId: string;
   },
@@ -807,7 +808,11 @@ export async function canReadProtectedIsolatedAutomationRunChat(
     return false;
   }
   const context = captureProtectedStateWorkerContext(stateDir);
-  const originInput = { profileId: authority.profileId, chatId: input.targetChatId };
+  const originInput = {
+    profileId: authority.profileId,
+    automationId: input.automationId,
+    chatId: input.targetChatId,
+  };
   await authority.revalidate();
   const result = await runOpenClawStateWorkerOperation(
     context,

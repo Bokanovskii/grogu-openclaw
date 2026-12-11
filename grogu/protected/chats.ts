@@ -386,7 +386,7 @@ export function tracksProtectedChatAdmission(entry: SessionEntry, profileId: str
 }
 
 function chargesChatBudget(entry: SessionEntry) {
-  return !isProtectedMainChat(entry);
+  return !isProtectedMainChat(entry) && !entry.protectedAutomationRunId;
 }
 
 type AdmittedJournalImageInput = { mimeType: string; sha256: string };
@@ -2752,7 +2752,15 @@ export function createProtectedChats(options: {
         identities: [chatId, target.sessionKey],
         signal,
         async run() {
-          const entry = await prepareNewEntry(authority, chatId, "Private automation run", "grogu");
+          const entry = await prepareNewEntry(
+            authority,
+            chatId,
+            "Private automation run",
+            "grogu",
+            {
+              budgetExempt: true,
+            },
+          );
           if (!entry.lifecycleRevision) {
             throw new Error("Private scheduled target has no native lifecycle revision.");
           }
@@ -2884,7 +2892,7 @@ export function createProtectedChats(options: {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }
       const entry = await prepareNewEntry(authority, id, title, selectedAgentId, {
-        budgetExempt: conversation?.kind === "main",
+        budgetExempt: automationRun !== undefined || conversation?.kind === "main",
         needsFirstTitle: title === undefined && !authoring && !automationRun && !conversation,
       });
       let header: ReturnType<typeof createSessionTranscriptHeader> | undefined;

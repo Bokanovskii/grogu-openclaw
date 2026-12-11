@@ -844,6 +844,7 @@ void test("isolated run chat access follows recorded owner origin, not definitio
 
   const check = (input: {
     action: "list" | "history" | "send" | "status" | "search";
+    automationId?: string;
     currentChatId?: string;
     targetChatId: string;
   }) =>
@@ -851,6 +852,7 @@ void test("isolated run chat access follows recorded owner origin, not definitio
       fixture.stateDir,
       {
         action: input.action,
+        automationId: input.automationId ?? fixture.automationId,
         currentChatId: input.currentChatId ?? randomUUID(),
         targetChatId: input.targetChatId,
       },
@@ -874,11 +876,33 @@ void test("isolated run chat access follows recorded owner origin, not definitio
     "isolated",
     false,
   );
-  assert.equal(await check({ action: "history", targetChatId: activeRunChatId }), true);
+  assert.equal(
+    await check({
+      action: "history",
+      automationId: activeAutomationId,
+      targetChatId: activeRunChatId,
+    }),
+    true,
+  );
+  assert.equal(await check({ action: "history", targetChatId: activeRunChatId }), false);
 
   assert.equal(await check({ action: "history", targetChatId: randomUUID() }), false);
-  assert.equal(await check({ action: "history", targetChatId: foreignRunChatId }), false);
-  assert.equal(await check({ action: "list", targetChatId: memberRunChatId }), false);
+  assert.equal(
+    await check({
+      action: "history",
+      automationId: foreignAutomationId,
+      targetChatId: foreignRunChatId,
+    }),
+    false,
+  );
+  assert.equal(
+    await check({
+      action: "list",
+      automationId: memberAutomationId,
+      targetChatId: memberRunChatId,
+    }),
+    false,
+  );
   assert.equal(await check({ action: "search", targetChatId: isolatedRunChatId }), false);
   assert.equal(
     await check({

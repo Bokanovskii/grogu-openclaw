@@ -1318,7 +1318,7 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `ownerSubject`          | Optional verified Access subject permitted to administer access. Admin is unavailable without it.                                                                                                                                                                                     |
 | `testClientId`          | Optional Access service-token client ID for the hidden test user.                                                                                                                                                                                                                     |
 | `memberScripts`         | Optional boolean. Only `true` enables the native member script broker for this instance at startup.                                                                                                                                                                                   |
-| `ownerCopilotChat`      | Optional existing chat UUID for the single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                            |
+| `ownerCopilotChat`      | Optional existing chat UUID for the interactive single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                |
 | `ownerCopilotAllChats`  | Optional boolean, off by default. `true` replaces the single-chat pilot with SDK routing for eligible foreground turns from the human owner. Requires `ownerSubject` and qualified worker media. Marked private chats, delegated accounts, and scheduled runs do not use this switch. |
 | `ownerCopilotScheduled` | Optional boolean, off by default. `true` routes eligible scheduled owner automations to the SDK without a run-chat allowlist. Requires `ownerSubject` and qualified worker media.                                                                                                     |
 | `sparkySecret`          | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
@@ -1342,9 +1342,9 @@ first input. Output, tool execution, or unconfirmed worker retirement prevents
 this retry.
 
 Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
-With the switch off, the `ownerCopilotChat` pilot can still name one existing
-isolated owner automation run chat. Only a scheduled occurrence using the
-owner's own Copilot account and matching worker media is eligible. Manual runs,
+`ownerCopilotChat` applies only to interactive chats; scheduled runs always get
+a new chat ID. Only a scheduled occurrence using the owner's own Copilot account
+and matching worker media is eligible for owner SDK routing. Manual runs,
 connector-marked runs, delegated accounts, and configured fallbacks are outside
 owner SDK routing.
 
@@ -3298,10 +3298,9 @@ A post without a topic can reach only Main. Recovery uses the exact saved
 run-to-response association, never the latest reply. Source and destination
 replacement fence pending operations. Delivery starts no model turn.
 
-Managed passes use fresh normal Grogu turns without Research child agents.
-Each pass uses the existing detached, in-memory transcript. Native source owners
-save its input and actual final assistant report in the stable run chat.
-Later passes do not replay retained reports into the model.
+Every automation run starts a new Grogu chat and SDK journal. The journal
+retains that run's input and reply. Later runs do not replay it. Saved
+automation markers and the Research topic ledger carry progress between runs.
 `complete` records pending completion. The legacy `post_update` and `notify_main`
 adapters remain internal automation compatibility paths, not duplicate advertised
 send choices. Model-supplied completion receipt and finalization actions are refused.
@@ -3468,7 +3467,7 @@ The catalog also reports
 `GET /api/protected/v1/automations/:id/delete-preview` returns
 `{ version, runChatCount }` for the signed-in owner. The count includes distinct,
 existing owned chats whose `protectedAutomationRunId` matches the automation.
-It does not use the bounded run history. A reused run chat counts once.
+It does not use the bounded run history.
 Authoring drafts, ordinary chats, and other members' chats are excluded.
 
 To also delete those run chats, send
@@ -3492,8 +3491,15 @@ Run chats are records of automation runs. Member turns, steering, and stop reque
 return `409 run_chat_read_only`. Automation runs can still write to their
 run chat. Run-chat list and detail responses include
 `automationRun: { automationId }`.
-Deleting a run chat does not delete the automation. Its next run recreates the
-chat with the same ID.
+Run chats count toward storage quotas, not the member's chat count limit.
+Deleting a run chat does not delete the automation. The next run uses a
+different chat.
+
+Protected schema 34 records the run chat when its run starts. Queued and
+skipped runs have no chat. Existing history has no exact link, so Alcove does
+not infer it from another run. The upgrade keeps automation definitions,
+schedules, saved state markers, and the Research topic ledger unchanged.
+After schema 34 publishes, repair forward. A schema 33 binary cannot read it.
 
 Member removal with automation history requires the storage-aware authority
 adapter in `admission-store.ts`. Fence and stop the target profile's writers,

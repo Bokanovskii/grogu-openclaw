@@ -7,7 +7,7 @@ import {
   readProtectedAutomationOwnerInbox,
   readProtectedMainPosts,
   readProtectedAutomationLastScheduledAttempt,
-  readProtectedAutomationRunChat,
+  readProtectedAutomationRunState,
   readProtectedAutomationUsage,
   readProtectedIsolatedAutomationRunChat,
   readProtectedAutomationInterruptedRun,
@@ -66,10 +66,10 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedAutomationLastScheduledAttempt>[1],
     { open },
   ) => readProtectedAutomationLastScheduledAttempt(open(), input),
-  "protectedAutomationLifecycle.runChat": (
-    input: Parameters<typeof readProtectedAutomationRunChat>[1],
+  "protectedAutomationLifecycle.runState": (
+    input: Parameters<typeof readProtectedAutomationRunState>[1],
     { open },
-  ) => readProtectedAutomationRunChat(open(), input),
+  ) => readProtectedAutomationRunState(open(), input),
   "protectedAutomationLifecycle.isolatedRunChat": (
     input: Parameters<typeof readProtectedIsolatedAutomationRunChat>[1],
     { open },

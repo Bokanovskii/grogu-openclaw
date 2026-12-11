@@ -466,8 +466,8 @@ export function prepareProtectedAutomationLifecycle(
         !automation.enabled ||
         (command.kind === "confirm-private-running" &&
           (!automation.definition || automation.definition.contextAccess === "isolated")) ||
-        !chat?.chat_id ||
-        chat.chat_id === command.target.chatId ||
+        !row.run_chat_id ||
+        row.run_chat_id === command.target.chatId ||
         !isProtectedChatOwnerPrivate(database.db, {
           ownerProfileId: row.profile_id,
           chatId: command.target.chatId,
@@ -510,7 +510,7 @@ export function prepareProtectedAutomationLifecycle(
       if (row.status === "running") {
         return {
           status:
-            chat?.chat_id === command.chatId && row.started_at_ms === command.now
+            row.run_chat_id === command.chatId && row.started_at_ms === command.now
               ? "unchanged"
               : "conflict",
         };
@@ -524,15 +524,7 @@ export function prepareProtectedAutomationLifecycle(
       if (automation.definitionRevision !== row.definition_revision) {
         return { status: "definition-changed" };
       }
-      if (command.replacesChatId !== undefined) {
-        boundedId(command.replacesChatId);
-      }
-      if (
-        !chat ||
-        (chat.chat_id !== null &&
-          chat.chat_id !== command.chatId &&
-          chat.chat_id !== command.replacesChatId)
-      ) {
+      if (!chat || rows.some((other) => other.run_chat_id === command.chatId)) {
         return { status: "conflict" };
       }
       if (row.trigger === "scheduled") {
@@ -801,7 +793,6 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
         k.insertInto("protected_automation_run_chats").values({
           automation_id: command.automationId,
           profile_id: command.profileId,
-          chat_id: null,
           charged_bytes: poolEntry.bytes,
           reserved_run_bytes: capacity,
           last_scheduled_at_ms: null,
@@ -860,15 +851,8 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
     executeSqliteQuerySync(
       db,
       k
-        .updateTable("protected_automation_run_chats")
-        .set({ chat_id: command.chatId })
-        .where("automation_id", "=", command.automationId),
-    );
-    executeSqliteQuerySync(
-      db,
-      k
         .updateTable("protected_automation_run_lifecycle")
-        .set({ status: "running", started_at_ms: command.now })
+        .set({ status: "running", started_at_ms: command.now, run_chat_id: command.chatId })
         .where("id", "=", command.runId),
     );
   } else if (command.kind === "reserve-private" || command.kind === "confirm-private-running") {

@@ -204,10 +204,7 @@ export function readProtectedAutomationUsage(
   };
 }
 
-function dto(
-  row: ReturnType<typeof runRows>[number],
-  chatId: string | null,
-): ProtectedAutomationLifecycleRun {
+function dto(row: ReturnType<typeof runRows>[number]): ProtectedAutomationLifecycleRun {
   return {
     id: row.id,
     automationId: row.automation_id,
@@ -217,7 +214,7 @@ function dto(
     scheduledAtMs: row.scheduled_at_ms,
     queuedAtMs: row.queued_at_ms,
     status: row.status,
-    runChatId: chatId,
+    runChatId: row.run_chat_id,
     startedAtMs: row.started_at_ms,
     finishedAtMs: row.finished_at_ms,
     errorCode: row.error_code,
@@ -246,8 +243,6 @@ export function readProtectedAutomationLifecycle(
   if (!isOwner(database, input.profileId, input.automationId)) {
     return undefined;
   }
-  // A historical run must not be associated with a reused automation chat.
-  const chat = input.runId ? undefined : chatRow(database, input.automationId);
   const rows = runRows(database, input.automationId, input.runId)
     .slice(0, 50)
     .filter((row) => row.profile_id === input.profileId);
@@ -276,7 +271,7 @@ export function readProtectedAutomationLifecycle(
       : [],
   );
   return rows.map((row) => {
-    const result = dto(row, chat?.chat_id ?? null);
+    const result = dto(row);
     const detail = diagnostics.get(row.id);
     if (detail) {
       result.diagnostics = detail;
@@ -287,30 +282,25 @@ export function readProtectedAutomationLifecycle(
 
 export function readProtectedIsolatedAutomationRunChat(
   database: OpenClawStateDatabase,
-  input: { profileId: string; chatId: string },
+  input: { profileId: string; automationId: string; chatId: string },
 ): boolean {
   admit(database);
   const origin = executeSqliteQuerySync(
     database.db,
     typed(database.db)
-      .selectFrom("protected_automation_run_chats as chat")
-      .innerJoin(
-        "protected_automation_run_lifecycle as run",
-        "run.automation_id",
-        "chat.automation_id",
-      )
-      .select(["chat.automation_id as automationId"])
-      .where("chat.profile_id", "=", input.profileId)
-      .where("chat.chat_id", "=", input.chatId)
-      .whereRef("run.profile_id", "=", "chat.profile_id")
+      .selectFrom("protected_automation_run_lifecycle")
+      .select("id")
+      .where("automation_id", "=", input.automationId)
+      .where("profile_id", "=", input.profileId)
+      .where("run_chat_id", "=", input.chatId)
       .limit(1),
   ).rows[0];
-  if (!origin || !isOwner(database, input.profileId, origin.automationId)) {
+  if (!origin || !isOwner(database, input.profileId, input.automationId)) {
     return false;
   }
   const automation = readProtectedAutomation(database, {
     profileId: input.profileId,
-    automationId: origin.automationId,
+    automationId: input.automationId,
   });
   return (
     automation?.relation === "owner" &&
@@ -522,8 +512,7 @@ export function readProtectedAutomationLastScheduledAttempt(
   return {
     ...(check ? { check } : {}),
     scheduledAtMs: chat?.last_scheduled_at_ms ?? null,
-    run:
-      row && chat && row.queued_at_ms === chat.last_scheduled_at_ms ? dto(row, chat.chat_id) : null,
+    run: row && chat && row.queued_at_ms === chat.last_scheduled_at_ms ? dto(row) : null,
   };
 }
 
@@ -565,25 +554,21 @@ export function readProtectedAutomationInterruptedRun(
         runId: row.id,
         queuedAtMs: row.queued_at_ms,
         startedAtMs: row.started_at_ms,
-        chatId:
-          row.started_at_ms === null
-            ? null
-            : (chatRow(database, input.automationId)?.chat_id ?? null),
+        chatId: row.run_chat_id,
       }
     : null;
 }
 
-export function readProtectedAutomationRunChat(
+export function readProtectedAutomationRunState(
   database: OpenClawStateDatabase,
   input: { profileId: string; automationId: string },
-): { runChatId: string | null; stateCiphertext?: string } | undefined {
+): { stateCiphertext?: string } | undefined {
   admit(database);
   if (!isOwner(database, input.profileId, input.automationId)) {
     return undefined;
   }
   const row = chatRow(database, input.automationId);
   return {
-    runChatId: row?.chat_id ?? null,
     ...(row?.state_ciphertext !== null &&
       row?.state_ciphertext !== undefined && {
         stateCiphertext: row.state_ciphertext,

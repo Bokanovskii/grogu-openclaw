@@ -35,6 +35,7 @@ import {
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
+  PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
@@ -114,6 +115,7 @@ it.each([
         ALTER TABLE protected_feedback_runs DROP COLUMN tool_calls_json;
         ALTER TABLE protected_feedback_runs DROP COLUMN request_id;
         ALTER TABLE protected_feedback_runs DROP COLUMN run_details_json;
+        ALTER TABLE protected_automation_run_lifecycle DROP COLUMN run_chat_id;
       `);
       if (!driftedIndex) {
         previous.exec(`
@@ -472,6 +474,7 @@ const predecessors = [
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
+  PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -549,10 +552,14 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
-        DROP TABLE IF EXISTS user_model_account_grants;
-        ${extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "user_model_account_grants", {
-          endMarker: "ON user_model_account_grants(recipient_profile_id, id);\n",
-        })}
+        ${
+          previousVersion < PROTECTED_MODEL_GRANTS_SCHEMA_VERSION
+            ? `DROP TABLE IF EXISTS user_model_account_grants;
+               ${extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "user_model_account_grants", {
+                 endMarker: "ON user_model_account_grants(recipient_profile_id, id);\n",
+               })}`
+            : ""
+        }
         ${previousVersion < PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION ? "DROP TABLE protected_copilot_token_alerts;" : ""}
         ${previousVersion < PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ? "DROP TABLE protected_seats_aero_usage;" : ""}
         ${previousVersion < PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ? "DROP TABLE protected_chat_share_pins;" : ""}
@@ -598,6 +605,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         INSERT INTO protected_automation_owner_inbox
           (run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes)
           VALUES ('kept-run', 'automation', 'member', 'kept-result', 13, 1);
+        ALTER TABLE protected_automation_run_lifecycle DROP COLUMN run_chat_id;
         ${
           previousVersion < PROTECTED_RUN_FAILURE_SCHEMA_VERSION
             ? `DROP TABLE protected_automation_run_lifecycle;
@@ -812,7 +820,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       expect(
         reader
           .prepare(
-            "SELECT sequence, id, status, error_code, disclosure_class FROM protected_automation_run_lifecycle",
+            "SELECT sequence, id, status, error_code, disclosure_class, run_chat_id FROM protected_automation_run_lifecycle",
           )
           .all(),
       ).toEqual([
@@ -822,6 +830,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
           status: "failed",
           error_code: "provider_busy",
           disclosure_class: "normal",
+          run_chat_id: null,
         },
       ]);
       expect(

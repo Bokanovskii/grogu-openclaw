@@ -1081,7 +1081,7 @@ void test("a failed scheduled turn records its normal failure with a source writ
           if (
             failAdmission &&
             isRecord(operation) &&
-            operation.type === "protectedAutomationLifecycle.runChat" &&
+            operation.type === "protectedAutomationLifecycle.runState" &&
             isRecord(operation.input) &&
             operation.input.automationId === automation.id
           ) {
@@ -3509,6 +3509,7 @@ void test(
         "outsider",
         {
           assertStorageHostCurrent() {},
+          maxChatsPerUser: 1,
           maxFileBytes: 64_000,
           managedResearchOwnerFactory: (input) =>
             createManagedResearchOwner(input, researchCadence),
@@ -3863,6 +3864,15 @@ void test(
     assert.equal(modelTurns, completedPasses + 1);
     assert.deepEqual(canonical.errors, []);
     assert.equal(canonical.requests.length, 6);
+    const firstRequestOfSecondRun: unknown = JSON.parse(canonical.requests[3]!);
+    assert.ok(isRecord(firstRequestOfSecondRun) && Array.isArray(firstRequestOfSecondRun.messages));
+    assert.deepEqual(
+      firstRequestOfSecondRun.messages
+        .filter((message) => isRecord(message) && message.role !== "system")
+        .map((message) => message.role),
+      ["user"],
+      "The second run's first provider request contains only its new user message.",
+    );
     assert.deepEqual(canonical.topicTitles.toSorted(), [
       "A synthetic ready question",
       "A synthetic ready question",
@@ -3871,6 +3881,9 @@ void test(
       await invoke(`/automations/${research.automationId}/run-history`),
     );
     assert.equal(repeatedRuns.runs.length, 2);
+    assert.ok(repeatedRuns.runs[0].runChatId);
+    assert.equal(repeatedRuns.runs[1].runChatId, readyRuns.runs[0].runChatId);
+    assert.notEqual(repeatedRuns.runs[0].runChatId, repeatedRuns.runs[1].runChatId);
     assert.equal(
       repeatedRuns.runs.every((run: { status: string }) => run.status === "succeeded"),
       true,
@@ -3942,7 +3955,7 @@ void test(
     } finally {
       await pending.close();
     }
-    const runChat = await ok(await invoke(`/chats/${repeatedRuns.runs[0].runChatId}`));
+    const runChat = await ok(await invoke(`/chats/${repeatedRuns.runs[1].runChatId}`));
     assert.ok(
       runChat.chat.messages.some((message: { text: string }) =>
         message.text.includes(priorResearchMarker),

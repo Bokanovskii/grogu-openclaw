@@ -4112,7 +4112,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.match(first.observedAgents[0]?.instructions ?? "", /everyday Alcove agent/);
   assert.match(
     first.observedAgents[0]?.systemPrompt ?? "",
-    /^# Alcove\n[\s\S]*\n## Current agent: Grogu \(grogu\)\n\nYou are Grogu/u,
+    /^## Current agent: Grogu \(grogu\)\n\nYou are Grogu[\s\S]*\n## Context access\n/u,
   );
   assert.equal(
     (

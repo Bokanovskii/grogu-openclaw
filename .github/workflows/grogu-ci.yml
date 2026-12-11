@@ -38,7 +38,8 @@ jobs:
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
-          npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional
+          # Optional dependencies carry the native Copilot SDK runtime the prompt-parity guard runs.
+          npm ci --prefix grogu/member-runtime --ignore-scripts
       - name: Send-path invariants and hermetic tool guards
         run: |
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
@@ -127,7 +128,8 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ inputs.target_sha || github.sha }}
         run: |
-          npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional
+          # Optional dependencies carry the native Copilot SDK runtime the prompt-parity guard runs.
+          npm ci --prefix grogu/member-runtime --ignore-scripts
           bash grogu/deploy/protected-backend-preflight.sh "$CANDIDATE_SHA"
       - name: Prove the downstream boundaries without providers or live services
         run: >-

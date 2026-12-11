@@ -54,6 +54,8 @@ require_candidate
   # Automation orchestration: GitHub MCP web_search, eager base tools and a scheduled run.
   run_guard 'register the host catalog with GitHub MCP web_search|base tools are never deferred behind tool search|a scheduled run searches, fetches, updates a topic and saves its result' \
     grogu/member-runtime/copilot-native-auth.test.mjs
+  run_guard 'every model family receives one identical Alcove system prompt' \
+    grogu/member-runtime/copilot-native-prompt-parity.test.mjs
   run_guard 'fresh and reopened Sends claim separate workers|new focus hint prepares a lease|interactive spare claims reuse' \
     grogu/protected/member-scripts.test.ts \
     --experimental-test-module-mocks --import ./scripts/tsx.mjs

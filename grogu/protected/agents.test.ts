@@ -41,15 +41,6 @@ void test("chat, Main, side, and automation sessions keep the same native base t
   }
 });
 
-void test("every agent reports only actions a tool result confirmed", () => {
-  const grogu = createProtectedAgentCatalog().get("grogu");
-  assert.ok(grogu);
-  for (const prompt of [grogu.systemPrompt, grogu.isolatedSystemPrompt]) {
-    assert.match(prompt, /only when a tool result in this turn shows it happened/u);
-    assert.match(prompt, /If no available tool can do what the member asked, say so plainly/u);
-  }
-});
-
 void test("capability guidance names only admitted personal reads and checks sign-in before claiming access", () => {
   const declared = [
     { name: "Fixture Archive", access: "read", tools: ["gmail_read_thread"] },

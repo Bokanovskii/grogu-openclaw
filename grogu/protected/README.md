@@ -6036,8 +6036,18 @@ with the prerequisites in [isolated verification](#isolated-verification).
 ## Protected chat agents
 
 `grogu/protected/agents.ts` owns the agent catalog. Agents share member-scoped
-access and a prompt header. Their available skill reader, intent instructions,
-packaged skills, example prompts, and presentation hints can differ.
+access rules. Their available skill reader, intent instructions, packaged
+skills, example prompts, and presentation hints can differ.
+
+The guest owns one stable Alcove system prompt in
+`grogu/member-runtime/copilot-turn.mjs`. It uses the SDK's `replace` system
+message mode, so every model family receives the same bytes and no SDK
+template text. It holds the shared tool, research, and artifact rules and never
+names an agent. Each turn then adds, after that stable prefix, the current
+agent's role and instructions, its skill directory, the context access granted
+for the turn, and per-turn guidance. The agent's instructions are the only
+identity statement. `copilot-native-prompt-parity.test.mjs` checks this with
+the real SDK for Sparky, GPT, and Claude model IDs.
 
 - **Grogu** (`grogu`) is the default for new chats. Grogu lists Travel and can use `skills_read` to load
   its planning guidance and HTML template. This does not route to another agent.

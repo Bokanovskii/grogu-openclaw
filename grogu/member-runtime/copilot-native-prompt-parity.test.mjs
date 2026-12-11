@@ -52,7 +52,9 @@ async function captureFirstRequest(t, model) {
     github: null,
     sparky: { model },
   });
-  assert.equal((await receive()).type, "ready");
+  const opened = await receive();
+  // A missing optional @microsoft/copilot-sdk-<platform> runtime package surfaces here as journalOpenFailed.
+  assert.equal(opened.type, "ready", JSON.stringify(opened));
   send({
     type: "turn",
     turnId,

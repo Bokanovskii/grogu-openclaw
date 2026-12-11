@@ -772,9 +772,11 @@ def stop_boot(child):
         exit_code = child.wait(timeout=35)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError("Native shutdown was not confirmed; retain the proof disk.") from error
-    require(child.stdout.readline(128) == b"Disposable VM stopped.\n",
+    marker = child.stdout.readline(128)
+    clean = marker == b"Disposable guest shut down cleanly.\n"
+    require(clean or marker == b"Disposable VM stopped.\n",
             "Native shutdown was not confirmed; retain the proof disk.")
-    return exit_code
+    return exit_code, clean
 
 
 def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_identity=None,
@@ -802,14 +804,15 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
                             "The disposable control listener did not start.")
                     result = probe(phase, child, native_mode, measurements, host_send)
                 except BaseException:
-                    exit_code = stop_boot(child)
+                    exit_code, _ = stop_boot(child)
                     if exit_code != 143:
                         print(f"The disposable VM stopped after a failure (exit {exit_code}).",
                               file=sys.stderr)
                     raise
-                exit_code = stop_boot(child)
+                exit_code, clean = stop_boot(child)
                 require(exit_code == 143,
                         f"The disposable VM stopped, but the native proof failed (exit {exit_code}).")
+                require(clean, "The disposable VM stopped without a clean guest shutdown.")
                 if measurements is not None:
                     measurements["shutdownExitCode"] = exit_code
                 return result

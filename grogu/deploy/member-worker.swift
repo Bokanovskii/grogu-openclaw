@@ -303,6 +303,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
         do {
           try vm.requestStop()
           awaitingGuestStop = true
+          workerLog.notice("Virtualization accepted the guest release shutdown request.")
           DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30)) {
             if self.awaitingGuestStop {
               workerLog.error("Release shutdown is still pending; leaving the VM owned.")

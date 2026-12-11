@@ -343,11 +343,13 @@ class BootstrapTests(unittest.TestCase):
     def test_retained_proof_requires_both_settled_shutdown_and_success(self):
         started = b"Disposable native control listener started.\n"
         stopped = b"Disposable VM stopped.\n"
+        clean = b"Disposable guest shut down cleanly.\n"
         failure = RuntimeError("synthetic boot-bound exchange failure")
         for exit_code, marker, probe_failure, expected in (
-            (143, stopped, None, None),
+            (143, clean, None, None),
+            (143, stopped, None, "without a clean guest shutdown"),
             (70, stopped, failure, "synthetic boot-bound exchange failure"),
-            (70, stopped, None, "native proof failed"),
+            (70, clean, None, "native proof failed"),
             (70, b"", failure, "Native shutdown was not confirmed"),
             (143, b"", None, "Native shutdown was not confirmed"),
         ):
@@ -867,6 +869,24 @@ else:
             with self.assertRaisesRegex(ValueError, "custody is unavailable"):
                 boot.reply(ready)
             self.assertIs(boot.shutdown(), True)
+
+    def test_guest_shutdown_reports_where_cleanup_stalls(self):
+        boot = control.GuestBoot({})
+        boot.cleanup_thread = SimpleNamespace(join=MagicMock(), is_alive=lambda: True)
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        try:
+            with (patch.object(control.os, "open", side_effect=lambda *args: os.dup(write_fd)),
+                  patch.object(control, "STOP_EXECUTION", threading.Event()),
+                  redirect_stderr(io.StringIO())):
+                self.assertIs(boot.shutdown(), False)
+        finally:
+            os.close(write_fd)
+        self.assertEqual(os.read(read_fd, 1024).splitlines(), [
+            b"GROGU_WORKER_SHUTDOWN:admission",
+            b"GROGU_WORKER_SHUTDOWN:commands",
+            b"GROGU_WORKER_SHUTDOWN:maintenance",
+        ])
 
     def test_guest_boot_admits_owner_only_when_seed_and_control_agree(self):
         image = "sha256:" + "a" * 64

@@ -78,9 +78,12 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var reportedReceipt = false
   private var reportedPanic = false
   private var filesystemDiagnostics = 0
+  private var shutdownDiagnostics = Set<String>()
   private var relayWindowStart: TimeInterval?
   private var relayDiagnostics = 0
   private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
+  private static let shutdownDiagnostic =
+    #"^GROGU_WORKER_SHUTDOWN:(admission|commands|initializer|maintenance|relay|engine|daemons|settled)$"#
   private static let relayFailure =
     "\(relayPhase):\(relayReason):\(relayError)"
   private static let relayPhase =
@@ -128,6 +131,11 @@ final class GuestDeathConsole: @unchecked Sendable {
           reportedReceipt = true
         } else if !overflow && text.hasPrefix("GROGU_WORKER_EXIT:"),
           text.range(of: Self.exitDiagnostic, options: .regularExpression) != nil
+        {
+          reports.append(text)
+        } else if !overflow && text.hasPrefix("GROGU_WORKER_SHUTDOWN:"),
+          text.range(of: Self.shutdownDiagnostic, options: .regularExpression) != nil,
+          shutdownDiagnostics.insert(text).inserted
         {
           reports.append(text)
         } else if !overflow && filesystemDiagnostics < 32 && text.hasPrefix("GROGU_FSCK_"),

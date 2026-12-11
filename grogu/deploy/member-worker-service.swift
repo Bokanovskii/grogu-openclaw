@@ -1464,7 +1464,7 @@ final class WorkerService: VMOwner {
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
   var proofClockReady: (() -> Bool)?
-  var proofStopped: (() -> Void)?
+  var proofStopped: ((Bool) -> Void)?
   #endif
   lazy var controls = WorkerControls(listener: listener, peer: peer)
   var guests: [Int32: VZVirtioSocketConnection] = [:]
@@ -1995,7 +1995,7 @@ final class WorkerService: VMOwner {
       }
     }
     #if MEMBER_WORKER_TEST
-    proofStopped?()
+    proofStopped?(guestShutdownCompleted)
     #endif
     FileHandle.standardError.write(
       Data(

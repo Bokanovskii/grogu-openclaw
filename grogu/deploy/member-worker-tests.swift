@@ -32,6 +32,15 @@ precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])
 precondition(relayConsole.consume(Data("\(closeDiagnostic)\n".utf8), uptime: 59).isEmpty)
 precondition(relayConsole.consume(Data("\(closeDiagnostic)\n".utf8), uptime: 60) == [closeDiagnostic])
+precondition(
+  relayConsole.consume(Data("""
+    GROGU_WORKER_SHUTDOWN:maintenance
+    GROGU_WORKER_SHUTDOWN:maintenance
+    GROGU_WORKER_SHUTDOWN:private detail
+    GROGU_WORKER_SHUTDOWN:relay
+
+    """.utf8))
+    == ["GROGU_WORKER_SHUTDOWN:maintenance", "GROGU_WORKER_SHUTDOWN:relay"])
 let reasonConsole = GuestDeathConsole()
 let failureDiagnostic = "ready:engine-daemon-exited:refused"
 let privateDiagnostic = "ready:private-detail:refused"

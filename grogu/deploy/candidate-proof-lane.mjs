@@ -85,7 +85,11 @@ function track(name, child) {
   const keep = (chunk) => tails.set(name, (tails.get(name) + chunk).slice(-8192));
   child.stdout?.setEncoding("utf8").on("data", keep);
   child.stderr?.setEncoding("utf8").on("data", keep);
-  children.push({ name, child, exited: once(child, "exit").then(([code]) => code) });
+  children.push({
+    name,
+    child,
+    exited: once(child, name === "worker" ? "close" : "exit").then(([code]) => code),
+  });
   return child;
 }
 
@@ -453,10 +457,15 @@ try {
     ?.split("\n")
     .find((line) => line.includes('"candidateServe"'));
   receipt.worker = serveReceipt ? JSON.parse(serveReceipt) : undefined;
-  const keepStage = worker !== undefined && (worker.code !== 0 || !receipt.worker?.diskRemoved);
+  const keepStage =
+    worker !== undefined &&
+    (worker.code !== 0 || receipt.worker?.diskRemoved !== true || !receipt.worker.candidateServe);
   if (stopped.some(({ code }) => code === "timeout")) {
     evidenceFailed = true;
     failure ??= "Candidate process shutdown was not confirmed.";
+  }
+  if (keepStage) {
+    failure ??= "Candidate worker did not report a settled clean shutdown.";
   }
   try {
     await evidence.beforeCleanup(

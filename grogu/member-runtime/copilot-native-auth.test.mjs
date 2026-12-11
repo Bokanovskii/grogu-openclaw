@@ -1787,7 +1787,7 @@ test("native Sparky keeps the provider exchange bound when the SDK fails before 
   await worker;
 });
 
-test("native journal saves the first message before inference and continues it after restore", async (t) => {
+test("native journal saves an image-only first message before inference and continues it after restore", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-first-journal-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const fallbackDirectory = join(directory, "fallback");
@@ -1797,7 +1797,7 @@ test("native journal saves the first message before inference and continues it a
     timingScratch: directory,
   });
   void worker.catch(() => {});
-  const prompt = "Synthetic durable first question.";
+  const prompt = "";
   const context = "Synthetic instructions for the first turn.";
   const image =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=";
@@ -1857,7 +1857,7 @@ test("native journal saves the first message before inference and continues it a
     }
   }
   const payload = Buffer.concat(chunks).toString("utf8");
-  assert.equal(payload.split(prompt).length, 2);
+  assert.equal(payload.split(image).length, 2);
   assert.equal(payload.split(context).length, 2);
   const { max_tokens, max_completion_tokens } = JSON.parse(payload);
   assert.equal(max_completion_tokens ?? max_tokens, 8192);
@@ -1942,7 +1942,6 @@ test("native journal saves the first message before inference and continues it a
     fallbackChunks.push(Buffer.from(request.data, "base64"));
   } while (!request.last);
   const fallbackPayload = Buffer.concat(fallbackChunks).toString("utf8");
-  assert.equal(fallbackPayload.split(prompt).length, 2);
   assert.equal(fallbackPayload.split(context).length, 2);
   assert.equal(fallbackPayload.split(image).length, 2);
   assert.equal(JSON.parse(fallbackPayload).model, "fallback");
@@ -4776,7 +4775,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   await worker;
 });
 
-test("native image chunks reach the SDK as original attachments on only their bound turn", async (t) => {
+test("native image-only turns reach the Haiku SDK with original attachments and no text", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -4786,6 +4785,7 @@ test("native image chunks reach the SDK as original attachments on only their bo
   }));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { send, receive, worker } = await nativeSocketFixture(t);
+  void worker.catch(() => {});
   const model = "claude-haiku-5.5";
   send({
     type: "open",
@@ -4796,7 +4796,7 @@ test("native image chunks reach the SDK as original attachments on only their bo
   });
   assert.equal((await receive()).type, "ready");
   const images = [Buffer.alloc(2_500_000, 13), Buffer.alloc(12_739_817, 29)];
-  const turn = { type: "turn", model, prompt: "What is in the image?", tools: [] };
+  const turn = { type: "turn", model, tools: [] };
   for (const image of images) {
     for (let offset = 0; offset < image.length; offset += 48 * 1024) {
       const end = Math.min(offset + 48 * 1024, image.length);
@@ -4809,19 +4809,21 @@ test("native image chunks reach the SDK as original attachments on only their bo
       });
     }
   }
-  send({ ...turn, turnId: "first", imageCount: images.length });
+  send({ ...turn, turnId: "first", prompt: "", imageCount: images.length });
   assert.equal((await receive()).type, "complete");
-  send({ ...turn, turnId: "second" });
+  send({ ...turn, turnId: "second", prompt: "Continue." });
   assert.equal((await receive()).type, "complete");
-  send({ type: "close" });
-  await worker;
-  const actual = sendAndWait.mock.calls[0].arguments[0].attachments;
+  send({ ...turn, turnId: "empty", prompt: "" });
+  await assert.rejects(worker, /Invalid native session turn/u);
+  const { prompt, attachments: actual } = sendAndWait.mock.calls[0].arguments[0];
+  assert.equal(prompt, "");
   assert.equal(actual.length, images.length);
   for (const [index, attachment] of actual.entries()) {
     assert.equal(attachment.type, "blob");
     assert.equal(attachment.mimeType, "image/png");
     assert.ok(Buffer.from(attachment.data, "base64").equals(images[index]));
   }
+  assert.equal(sendAndWait.mock.calls.length, 2);
   assert.equal(sendAndWait.mock.calls[1].arguments[0].attachments, undefined);
 });
 

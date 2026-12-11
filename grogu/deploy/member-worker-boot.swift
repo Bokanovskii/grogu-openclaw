@@ -96,10 +96,7 @@ final class GuestDeathConsole: @unchecked Sendable {
     "initializer-start", "relay-unavailable", "relay-stopping", "engine-unavailable", "engine-daemon-exited",
   ].joined(separator: "|") + ")"
   private static let relayError = "(refused|timeout|io|errno-[1-9][0-9]{0,2}|value-error|overflow)"
-  // Keep the installed relay's fixed labels until its media pin is retired.
-  private static let installedRelayReason =
-    "(invalid-peer|eof|timeout|invalid-frame|bad-framing|bad-json|value-error|not-ready|refused|io)"
-  private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:(\(relayFailure)|\(installedRelayReason))$"
+  private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:\(relayFailure)$"
   private static let exitDiagnostic =
     "^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)(:\(relayFailure))?$"
   private static let deathDiagnostic =

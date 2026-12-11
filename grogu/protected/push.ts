@@ -16,6 +16,7 @@ import {
 } from "../../src/infra/push-web.js";
 import { isProtectedAdmissionCurrent, listProtectedAdmissions } from "./admission-store.js";
 import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.js";
+import type { ProtectedWorkerOutageReason } from "./member-worker-health.js";
 
 // High urgency asks push services not to defer delivery to idle devices.
 const ownerDeliveryOptions = { TTL: 86_400, urgency: "high", timeout: 10_000 } as const;
@@ -514,18 +515,25 @@ export function notifyProtectedIssueReport(params: {
   });
 }
 
-export function notifyProtectedWorkerFilesystem(params: {
+export function notifyProtectedWorkerOutage({
+  reason,
+  ...owner
+}: {
   stateDir: string;
   issuer: string;
   ownerSubject?: string;
   assertCurrent: () => void;
+  reason: ProtectedWorkerOutageReason;
 }) {
   return notifyProtectedOwner({
-    ...params,
+    ...owner,
     payload: {
       title: "Alcove chat is unavailable",
-      body: "The chat worker disk failed its startup check and has been left stopped. Recover it through the worker installer.",
-      tag: "worker-filesystem-unavailable",
+      body:
+        reason === "filesystem-unavailable"
+          ? "The chat worker disk failed its startup check and has been left stopped. Recover it through the worker installer."
+          : "The chat worker has not answered for at least three minutes. Check the worker service on Grogubot.",
+      tag: `worker-${reason}`,
       url: "/",
     },
   });

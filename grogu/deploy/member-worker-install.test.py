@@ -156,12 +156,19 @@ class WorkerCustodyTest(unittest.TestCase):
 
     def test_guest_media_requires_a_reviewed_transition_before_the_host_lock(self):
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-            with self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
+            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", None), \
+                    self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
                 worker.main(["replace-guest-media"])
             previous = {**worker.PRODUCTION_PINS, "control.iso": "0" * 64}
             with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
+                    patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", None), \
                     self.assertRaisesRegex(worker.Refused, "No reviewed clean-shutdown predecessor"):
                 worker.main(["activate-paired-release"])
+            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
+                    patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
+                    patch.object(worker, "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST", True), \
+                    self.assertRaisesRegex(worker.Refused, "requires paired host activation"):
+                worker.main(["replace-guest-media"])
             previous["root.img"] = "1" * 64
             with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous):
                 with self.assertRaisesRegex(worker.Refused, "change only"):

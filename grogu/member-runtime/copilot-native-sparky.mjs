@@ -3,8 +3,9 @@ import { addAbortListener, once } from "node:events";
 import { createServer } from "node:http";
 
 export const sparkyMaxOutputTokens = 8192;
+// Bound the SDK's full JSON body, including base64 image data and the prompt.
+export const sparkyMaxRequestBytes = 14 * 1024 * 1024;
 
-const maxRequestBytes = 4 * 1024 * 1024;
 const chunkBytes = 48 * 1024;
 const maxWaiting = 8;
 
@@ -75,7 +76,7 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
         const chunks = [];
         for await (const chunk of request) {
           bytes += chunk.byteLength;
-          if (bytes > maxRequestBytes) {
+          if (bytes > sparkyMaxRequestBytes) {
             response.writeHead(413).end();
             return;
           }

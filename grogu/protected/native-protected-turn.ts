@@ -1018,10 +1018,10 @@ export async function runNativeProtectedTurn(options: {
     );
     return result;
   };
-  const onEvent: Send["onEvent"] = async (event) => {
+  const onEvent = async (event: Parameters<Send["onEvent"]>[0], selected: Selection) => {
     turn.assertCurrent();
     if (event.type === "sdkTiming") {
-      turn.noteNativeSdkTiming?.(event.report);
+      turn.noteNativeSdkTiming?.(event.report, selected.provider, selected.model);
     } else if (event.type === "sources") {
       for (const { url } of projectNativeWebSources(event.missingPages ?? [])) {
         missingPages.add(url);
@@ -1388,7 +1388,7 @@ export async function runNativeProtectedTurn(options: {
       }),
       async onEvent(event) {
         if (event.type !== "sdkTiming" || !turn.traceNativeSdk) {
-          await onEvent(event);
+          await onEvent(event, selected);
         }
       },
       onToolExposure(snapshots) {

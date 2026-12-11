@@ -13193,12 +13193,13 @@ export function createProtectedHttp(options: {
               { env: chats.env, requireExactProfile: true },
             );
             const selected = preferences?.entries[chatModelDefaultPreference];
+            const hasPersonalModel = isProtectedChatModelDefault(selected);
             if (!canPrime()) {
               return;
             }
             assertGrant();
             if (
-              isProtectedChatModelDefault(selected) &&
+              hasPersonalModel &&
               !selected.accountGrantId &&
               ((selected.provider === "github-copilot" && modelAccounts.available()) ||
                 (selected.provider === "sparky" &&
@@ -13208,6 +13209,17 @@ export function createProtectedHttp(options: {
                 { provider: selected.provider },
                 id,
                 selected.id,
+                generation,
+                prime,
+              );
+            } else if (!hasPersonalModel && sharedChatModel) {
+              await prepareChatWarm(
+                {
+                  provider: sharedChatModel.provider,
+                  accountGrantId: PROTECTED_SHARED_CHAT_ACCOUNT_ID,
+                },
+                id,
+                sharedChatModel.id,
                 generation,
                 prime,
               );

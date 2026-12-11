@@ -45,7 +45,7 @@ import {
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
-import { retainedSdkFailureSchema } from "./turn-diagnostics.js";
+import { retainedSdkFailureSchema, retainedSdkModelSchema } from "./turn-diagnostics.js";
 import { protectedAdmissionSteps, protectedTurnExtras, protectedTurnMarks } from "./turn-timing.js";
 
 class MaintenanceRefused extends Error {}
@@ -644,6 +644,9 @@ async function main() {
         }
         if (isNativeSdkTiming(record.nativeSdk)) {
           printed.nativeSdk = record.nativeSdk;
+          if (Value.Check(retainedSdkModelSchema, record.nativeSdkModel)) {
+            printed.nativeSdkModel = record.nativeSdkModel;
+          }
         }
         if (
           arg !== undefined &&

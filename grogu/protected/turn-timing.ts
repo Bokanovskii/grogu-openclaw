@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import { Value } from "typebox/value";
 import type {
   ProtectedTurnIssue,
   ProtectedWorkerStartFailure,
@@ -26,7 +27,7 @@ import {
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
-import type { RetainedSdkFailure } from "./turn-diagnostics.js";
+import { retainedSdkModelSchema, type RetainedSdkFailure } from "./turn-diagnostics.js";
 type Phase =
   | "admissionMs"
   | "providerRequestStartMs"
@@ -236,6 +237,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let toolCalls = 0;
   let toolMs = 0;
   let nativeSdk: NativeSdkTiming | undefined;
+  let nativeSdkModel: Pick<RetainedSdkFailure, "provider" | "model"> | undefined;
   const sdkTurnOrder: NativeSdkTurnOrder[] = [];
   let remainingTurnOrderEvents = nativeSdkTurnOrderLimit;
   let warmWorkerFailure: ProtectedWorkerStartFailure | undefined;
@@ -388,8 +390,10 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     warmWorkerFailure(failure: ProtectedWorkerStartFailure) {
       warmWorkerFailure = failure;
     },
-    nativeSdk(report: NativeSdkTiming) {
+    nativeSdk(report: NativeSdkTiming, provider: string, model: string) {
       nativeSdk = report;
+      const selection = { provider, model };
+      nativeSdkModel = Value.Check(retainedSdkModelSchema, selection) ? selection : undefined;
     },
     nativeToolExposure(snapshots: NativeToolExposure) {
       sdkToolExposure = snapshots.map(({ tools, ...sample }) => {
@@ -513,6 +517,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           admissionSteps: admission,
           ...(scriptReport ? { scripts: scriptReport } : {}),
           ...(nativeSdk ? { nativeSdk } : {}),
+          ...(nativeSdkModel ? { nativeSdkModel } : {}),
           ...(sdkTurnOrder.length > 0 ? { sdkTurnOrder } : {}),
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),

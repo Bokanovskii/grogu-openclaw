@@ -151,10 +151,16 @@ export function boundedNativeReplyFailure(
   return reason === "no_response" ? noNativeReply : undefined;
 }
 
-export const retainedSdkFailureSchema = Type.Object(
+export const retainedSdkModelSchema = Type.Object(
   {
     provider: Type.String({ pattern: "^[a-z][a-z0-9-]{0,63}$" }),
     model: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}$" }),
+  },
+  { additionalProperties: false },
+);
+export const retainedSdkFailureSchema = Type.Object(
+  {
+    ...retainedSdkModelSchema.properties,
     code: Type.Enum(sdkFailureCodes),
     errorClass: Type.Enum(sdkFailureClasses),
     httpStatus: Type.Optional(Type.Integer({ minimum: 400, maximum: 599 })),

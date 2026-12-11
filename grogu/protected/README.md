@@ -3907,6 +3907,8 @@ request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
 For a native SDK turn, `providerRequestStartMs` marks the host's call to the
 worker, not the outbound network request.
+`nativeSdkModel` names the provider and initial model for the retained SDK timing
+window. It is not the final answering model when that window includes a fallback.
 If the client supplied a UUID request ID, `requestId` links the record to that request.
 On a native SDK failure, the timing record keeps the selected provider/model,
 recognized error code and class, and known host frames when available. It keeps

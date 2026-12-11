@@ -234,6 +234,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     firstPublicTextMs: 78,
     spans: [{ phase: "session.timing.model_websocket_connect", startMs: 40, durationMs: 8 }],
   };
+  const nativeSdkModel = { provider: "github-copilot", model: "gpt-6-luna" };
   const promptProfile = {
     inputBytes: { identity: 196, toolInstructions: 890, pluginCatalog: 54 },
     totalTokens: 2720,
@@ -307,6 +308,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
             nativeSdk,
+            nativeSdkModel,
             sdkTurnOrder,
             sdkToolExposure: [
               { phase: "dispatch", tools: registeredTools },
@@ -486,6 +488,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       workerOutcome: "exited",
     },
     nativeSdk,
+    nativeSdkModel,
     registeredTools,
     promptProfile,
     sparkyRequestTools,
@@ -515,6 +518,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "marks",
     "scripts",
     "nativeSdk",
+    "nativeSdkModel",
     "registeredTools",
     "promptProfile",
     "sparkyRequestTools",

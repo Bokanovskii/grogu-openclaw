@@ -73,7 +73,7 @@ async function prepareNativeTurns(
   const copilotModel = "gpt-6-luna";
   const otherCopilotModel = "claude-haiku-4.5";
   const delegationPat = "github_pat_syntheticDedicated";
-  const sharedDefaultJobs = new Set<string>();
+  let expectSharedWarm = false;
   let catalogLookups = 0;
   let expectPreparedProposalModels = false;
   const timingRecords: Record<string, unknown>[] = [];
@@ -106,6 +106,7 @@ async function prepareNativeTurns(
         };
       },
       async fetchCopilotModelCatalog() {
+        catalogLookups++;
         return [copilotModel, otherCopilotModel].map((id) => ({
           id,
           name: id,
@@ -367,6 +368,8 @@ async function prepareNativeTurns(
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
   const firstPreparedOpen = Promise.withResolvers<void>();
   const firstPreparedRestore = Promise.withResolvers<void>();
+  const sharedPreparedOpen = Promise.withResolvers<void>();
+  const sharedPreparedRestore = Promise.withResolvers<void>();
   const journalJobs = new Map<
     string,
     {
@@ -708,8 +711,8 @@ async function prepareNativeTurns(
                 }
                 if (frame.github?.token === delegationPat) {
                   delegatedGithubToolJobs.add(request.jobId);
-                  if (frame.model === copilotModel) {
-                    sharedDefaultJobs.add(request.jobId);
+                  if (frame.model === copilotModel && frame.prepareSdk && expectSharedWarm) {
+                    (job.journal.restore ? sharedPreparedRestore : sharedPreparedOpen).resolve();
                   }
                 }
                 if (frame.model === copilotModel) {
@@ -2882,15 +2885,52 @@ async function prepareNativeTurns(
       text: "Synthetic quota question.",
       requestId: randomUUID(),
     });
-    const sharedJobsBefore = sharedDefaultJobs.size;
+    expectSharedWarm = true;
+    await ok(await call("second", "/me", {}));
+    await sharedPreparedOpen.promise;
+    const firstShared = sharedInput();
+    const lookupsBeforeSharedSend = catalogLookups;
     const sharedTurn = await call("second", "/first-turns", {
       method: "POST",
-      body: sharedInput(),
+      body: firstShared,
     });
     assert.equal(sharedTurn.status, 200);
-    assert.match(await sharedTurn.text(), /Synthetic Copilot reply/u);
+    const sharedStream = await sharedTurn.text();
+    assert.match(sharedStream, /Synthetic Copilot reply/u);
     assert.ifError(failure);
-    assert.equal(sharedDefaultJobs.size, sharedJobsBefore + 1);
+    assert.ok(
+      claimedRequests.has(firstShared.requestId),
+      "Fresh Send must claim the shared spare.",
+    );
+    assert.equal(
+      catalogLookups,
+      lookupsBeforeSharedSend,
+      "Fresh Send must not resolve the catalog.",
+    );
+    const sharedChatId = sharedStream
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .find(({ type }) => type === "start")?.chatId;
+    assert.ok(sharedChatId);
+    await sharedPreparedRestore.promise;
+    const nextShared = sharedInput();
+    const lookupsBeforeReopenedSend = catalogLookups;
+    const reopenedShared = await call("second", `/chats/${sharedChatId}/turns`, {
+      method: "POST",
+      body: nextShared,
+    });
+    assert.match(await reopenedShared.text(), /Synthetic Copilot reply/u);
+    assert.ifError(failure);
+    assert.ok(
+      claimedRequests.has(nextShared.requestId),
+      "The next Send must claim the shared worker prepared after settlement.",
+    );
+    assert.equal(
+      catalogLookups,
+      lookupsBeforeReopenedSend,
+      "Reopened Send must not resolve the catalog.",
+    );
     const grantsBeforeSharedTurn = await ok(await call("admin", groupedPath, {}));
     const recipientSharedTurn = await call("recipient", "/first-turns", {
       method: "POST",

@@ -1813,7 +1813,8 @@ export function createProtectedScriptBroker(options: {
           const shutdownSignal = invocation.shutdownSignal;
           if (
             (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
-            (lifetime.signal.aborted && error === lifetime.signal.reason)
+            (lifetime.signal.aborted && error === lifetime.signal.reason) ||
+            isRevokedNativeWarmAuthority(error)
           ) {
             lease.retire();
             return;

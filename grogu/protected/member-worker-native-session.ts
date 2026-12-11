@@ -91,7 +91,9 @@ type Authority = {
 export function isRevokedNativeWarmAuthority(error: unknown): boolean {
   return (
     error instanceof ProtectedError &&
-    (error.code === "unauthorized" || error.code === "model_account_reconnect_required")
+    (error.code === "unauthorized" ||
+      error.code === "model_account_reconnect_required" ||
+      error.code === "model_account_grant_unavailable")
   );
 }
 type RequestFailure = Pick<

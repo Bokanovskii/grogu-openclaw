@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -19,6 +20,7 @@ import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { chromium } from "playwright";
 import { createNativeSdkTiming, maxSdkTimingSpans } from "./copilot-sdk-timing.mjs";
@@ -4838,7 +4840,43 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   }
   const executable = browserOverride ?? localChromium;
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
-  t.after(() => rm(browserDir, { recursive: true, force: true, maxRetries: 3 }));
+  const checkout = process.cwd();
+  const checkoutEntries = await readdir(checkout);
+  // The worker keeps its SDK state in cwd, as the guest's private directory does.
+  process.chdir(browserDir);
+  // Closing the session stops the MCP server before Playwright closes Chromium, so the
+  // browser outlives the server; reap it by its profile, which lives under browserDir.
+  t.after(async () => {
+    process.chdir(checkout);
+    const browsers = () =>
+      execFileSync("ps", ["-axo", "pid=,args="], { encoding: "utf8" })
+        .split("\n")
+        .filter((line) => line.includes(browserDir))
+        .map((line) => Number.parseInt(line, 10))
+        .filter((pid) => pid !== process.pid);
+    try {
+      for (const pid of browsers()) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch (error) {
+          if (error.code !== "ESRCH") {
+            throw error;
+          }
+        }
+      }
+      for (let attempt = 0; browsers().length > 0 && attempt < 100; attempt++) {
+        await delay(20);
+      }
+      assert.deepEqual(browsers(), [], "The browser fixture left Chromium running.");
+      assert.deepEqual(
+        await readdir(checkout),
+        checkoutEntries,
+        "The browser fixture wrote into the checkout.",
+      );
+    } finally {
+      await rm(browserDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
   const workspace = join(browserDir, "workspace");
   await mkdir(join(workspace, ".github", "instructions"), { recursive: true });
   await mkdir(join(workspace, "nested"));

@@ -3888,6 +3888,14 @@ not in Sparky's cache can need several minutes before the first streamed event,
 so Sparky requests wait up to 300 seconds for each event instead of the default
 120 seconds.
 
+If a journaled Sparky request reaches its response limit with only reasoning
+and no answer, Alcove stops retrying Sparky. When Luna fallback is authorized,
+it finishes the answer in the same session without repeating tools. Activity
+records why Sparky did not finish.
+Private request timings retain the finish reason and the provider's reported
+completion and reasoning token counts when available. Grogu requests Sparky's
+8,192-token budget; the provider rejects higher values.
+
 After admission, a turn continues if the browser disconnects or the phone sleeps.
 The runtime saves the reply without an attached reader. Request credentials stay
 in memory for that turn, never in the saved chat. Redaction protects request

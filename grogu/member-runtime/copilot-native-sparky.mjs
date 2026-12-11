@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { addAbortListener, once } from "node:events";
 import { createServer } from "node:http";
+import { StringDecoder } from "node:string_decoder";
 
 export const sparkyMaxOutputTokens = 8192;
 // Bound the SDK's full JSON body, including base64 image data and the prompt.
@@ -8,8 +9,72 @@ export const sparkyMaxRequestBytes = 14 * 1024 * 1024;
 
 const chunkBytes = 48 * 1024;
 const maxWaiting = 8;
+const maxSseLine = 64 * 1024;
 
-export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
+function endEmptyLengthResponse() {
+  const decoder = new StringDecoder("utf8");
+  let pending = "";
+  let reasoningOnly = true;
+  return function rewrite(chunk) {
+    pending += chunk ? decoder.write(chunk) : decoder.end();
+    const end = chunk ? pending.lastIndexOf("\n") + 1 : pending.length;
+    const lines = pending.slice(0, end);
+    pending = pending.slice(end);
+    if (pending.length > maxSseLine) {
+      reasoningOnly = false;
+      const remainder = pending;
+      pending = "";
+      return lines + remainder;
+    }
+    return lines.replace(/^data:([^\r\n]*)/gmu, (line, payload) => {
+      if (!reasoningOnly || payload.trim() === "[DONE]") {
+        return line;
+      }
+      let value;
+      try {
+        value = JSON.parse(payload);
+      } catch {
+        reasoningOnly = false;
+        return line;
+      }
+      if (Array.isArray(value?.choices) && !value.choices.length && value.usage) {
+        return line;
+      }
+      const [choice, other] = Array.isArray(value?.choices) ? value.choices : [];
+      if (
+        !choice ||
+        other ||
+        choice.index !== 0 ||
+        !choice.delta ||
+        Array.isArray(choice.delta) ||
+        typeof choice.delta !== "object" ||
+        Object.entries(choice.delta).some(
+          ([key, part]) =>
+            part != null &&
+            part !== "" &&
+            !(key === "content" && typeof part === "string" && !part.trim()) &&
+            !["role", "reasoning", "reasoning_content"].includes(key),
+        )
+      ) {
+        reasoningOnly = false;
+        return line;
+      }
+      if (choice.finish_reason === "length") {
+        // The SDK retries a length stop before returning control. End only an empty
+        // reply so the journal's existing no-answer continuation can take over.
+        reasoningOnly = false;
+        choice.finish_reason = "stop";
+        return `data: ${JSON.stringify(value)}`;
+      }
+      if (choice.finish_reason) {
+        reasoningOnly = false;
+      }
+      return line;
+    });
+  };
+}
+
+export async function openNativeSparkyEndpoint({ publish, getTurn, signal, continueFromJournal }) {
   const key = randomUUID();
   let active;
   let waiting = 0;
@@ -66,6 +131,7 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
         turnId: turn.id,
         response,
         lifetime,
+        continueFromJournal: continueFromJournal?.(turn),
         published: false,
         finished: Promise.withResolvers(),
       };
@@ -139,13 +205,8 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
         throw new Error("Unbound native Sparky response.");
       }
       const { response, lifetime, finished } = active;
-      if (frame.phase === "status" && !response.headersSent) {
-        response.writeHead(frame.status, {
-          "content-type": frame.contentType,
-          ...(frame.retryAfter !== undefined && { "retry-after": frame.retryAfter }),
-        });
-      } else if (frame.phase === "data" && response.headersSent) {
-        if (!response.destroyed && !response.write(Buffer.from(frame.data, "base64"))) {
+      const write = async (data) => {
+        if (data.length && !response.destroyed && !response.write(data)) {
           try {
             await once(response, "drain", { signal: lifetime });
           } catch (error) {
@@ -154,7 +215,26 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal }) {
             }
           }
         }
+      };
+      if (frame.phase === "status" && !response.headersSent) {
+        if (
+          active.continueFromJournal &&
+          frame.status === 200 &&
+          frame.contentType === "text/event-stream"
+        ) {
+          active.rewrite = endEmptyLengthResponse();
+        }
+        response.writeHead(frame.status, {
+          "content-type": frame.contentType,
+          ...(frame.retryAfter !== undefined && { "retry-after": frame.retryAfter }),
+        });
+      } else if (frame.phase === "data" && response.headersSent) {
+        const chunk = Buffer.from(frame.data, "base64");
+        await write(active.rewrite ? active.rewrite(chunk) : chunk);
       } else if (frame.phase === "end" && response.headersSent) {
+        if (active.rewrite) {
+          await write(active.rewrite());
+        }
         active = undefined;
         if (!response.destroyed) {
           response.end();

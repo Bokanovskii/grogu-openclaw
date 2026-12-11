@@ -522,6 +522,7 @@ export async function runNativeProtectedTurn(options: {
   const reasoning: string[] = [];
   let selection: Selection = turn.input;
   let recoveringFinalAnswer = false;
+  let sparkyReachedOutputLimit = false;
   let reason: string | undefined;
   let modelFallback: ProtectedMessage["modelFallback"];
   const selectChatFallback = (fallback: Selection) => {
@@ -581,6 +582,13 @@ export async function runNativeProtectedTurn(options: {
   const recordFailure = (failure: NativeWorkerRequestFailure["failure"]) => {
     const { reason: failureReason, status } = failure;
     const issue = providerTurnIssue(failure, recoveringFinalAnswer);
+    if (
+      selection.provider === "sparky" &&
+      failureReason === "no_response" &&
+      sparkyReachedOutputLimit
+    ) {
+      issue.summary = "Sparky reached its response limit without giving a final answer.";
+    }
     if (!turn.signal.aborted) {
       turn.nativeErrorDiagnostic?.(
         nativeSdkErrorDiagnostic(
@@ -1402,7 +1410,10 @@ export async function runNativeProtectedTurn(options: {
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
       onSdkTurnOrder: turn.noteNativeSdkTurnOrder,
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
-      onSparkyRequestOutcome: turn.noteSparkyRequestOutcome,
+      onSparkyRequestOutcome(outcome) {
+        sparkyReachedOutputLimit = outcome.finishReason === "length";
+        turn.noteSparkyRequestOutcome?.(outcome);
+      },
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
       onFrame(type, tool) {
         if (type === "firstMessageSaved") {
@@ -1750,6 +1761,13 @@ export async function runNativeProtectedTurn(options: {
         ? {
             interceptSparkyOutage: turn.prepareNativeFallback !== undefined,
             async prepare(failure) {
+              if (
+                selection.provider === "sparky" &&
+                failure.reason === "no_response" &&
+                sparkyReachedOutputLimit
+              ) {
+                return; // A truncated turn may only continue from its existing journal.
+              }
               const target = await resolveFallback(failure);
               if (!target) {
                 return;

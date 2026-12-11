@@ -32,6 +32,7 @@ test("overlapping SDK requests queue behind the active Sparky exchange and hold 
       }
     },
   });
+
   t.after(async () => {
     lifetime.abort();
     await endpoint.close();
@@ -96,4 +97,62 @@ test("overlapping SDK requests queue behind the active Sparky exchange and hold 
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "second");
   await turnEnd;
+});
+
+test("journal transport changes only the length stop of a reasoning-only stream", async (t) => {
+  const lifetime = new AbortController();
+  const turn = { id: "turn" };
+  let published;
+  const endpoint = await openNativeSparkyEndpoint({
+    getTurn: () => turn,
+    continueFromJournal: () => true,
+    signal: lifetime.signal,
+    publish(frame) {
+      if (frame.last) {
+        published.resolve(frame);
+      }
+    },
+  });
+  t.after(() => endpoint.close());
+
+  const event = (delta, finish_reason) =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\r\n\r\n`;
+  const length = event({}, "length");
+  for (const [prefix, stops] of [
+    [event({ reasoning_content: "Still thinking." }, null), true],
+    [event({ content: "A partial answer" }, null), false],
+    [event({ tool_calls: [{ index: 0, id: "call" }] }, null), false],
+  ]) {
+    published = Promise.withResolvers();
+    const response = fetch(`${endpoint.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${endpoint.key}` },
+      body: "{}",
+    });
+    const { turnId, requestId } = await published.promise;
+    const frame = { turnId, requestId };
+    await endpoint.accept({
+      ...frame,
+      phase: "status",
+      status: 200,
+      contentType: "text/event-stream",
+    });
+    const split = length.indexOf("length") + 2;
+    for (const bytes of [
+      prefix + length.slice(0, split),
+      length.slice(split),
+      "data: [DONE]\r\n\r\n",
+    ]) {
+      await endpoint.accept({
+        ...frame,
+        phase: "data",
+        data: Buffer.from(bytes).toString("base64"),
+      });
+    }
+    await endpoint.accept({ ...frame, phase: "end" });
+    assert.equal(
+      await (await response).text(),
+      `${prefix}${stops ? event({}, "stop") : length}data: [DONE]\r\n\r\n`,
+    );
+  }
 });

@@ -608,7 +608,7 @@ async function sendTurn(
       if (event.type === "assistant.message_delta") {
         const { messageId, deltaContent } = event.data;
         const text = assistantStream ? assistantStream.push(messageId, deltaContent) : deltaContent;
-        if (native && !sawText && text) {
+        if (native && !sawText && text.trim()) {
           sawText = true;
           const elapsed = Math.round(performance.now() - startedAt);
           onDelta?.(text, elapsed <= 120_000 ? elapsed : undefined);
@@ -749,7 +749,7 @@ async function sendTurn(
       startedTools.size === 0 &&
       requestedTools.size === 0 &&
       !sawText &&
-      !tail &&
+      !tail?.trim() &&
       !lastReplyText &&
       !untrackedWork;
     throw new NativeCopilotRequestFailure(

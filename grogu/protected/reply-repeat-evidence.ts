@@ -48,6 +48,7 @@ export type SparkyRequestOutcome = {
   finishReason?: (typeof sparkyFinishReasons)[number];
   promptTokens?: number;
   completionTokens?: number;
+  reasoningTokens?: number;
 };
 export type SparkyRequestOutcomes = { requests: SparkyRequestOutcome[]; truncated: boolean };
 
@@ -85,6 +86,7 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
       finishReason,
       promptTokens: tokenCount(request.promptTokens),
       completionTokens: tokenCount(request.completionTokens),
+      reasoningTokens: tokenCount(request.reasoningTokens),
     });
   }
   return { requests, truncated: value.truncated };
@@ -165,6 +167,11 @@ export function observeSparkyReply(streaming: boolean) {
       outcome.promptTokens = tokenCount(parsed.usage.prompt_tokens) ?? outcome.promptTokens;
       outcome.completionTokens =
         tokenCount(parsed.usage.completion_tokens) ?? outcome.completionTokens;
+      if (isRecord(parsed.usage.completion_tokens_details)) {
+        outcome.reasoningTokens =
+          tokenCount(parsed.usage.completion_tokens_details.reasoning_tokens) ??
+          outcome.reasoningTokens;
+      }
     }
     const choice = (Array.isArray(parsed.choices) ? parsed.choices : []).find(
       (candidate: unknown) =>

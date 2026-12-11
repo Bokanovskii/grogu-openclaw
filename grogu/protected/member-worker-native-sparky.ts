@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ProtectedChatModelFallbackStatus } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readResponseWithLimit } from "../../src/infra/http-body.js";
+import { sparkyMaxRequestBytes } from "../member-runtime/copilot-native-sparky.mjs";
 import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
@@ -18,7 +19,6 @@ import {
   type SparkyRequestOutcome,
 } from "./reply-repeat-evidence.js";
 
-const maxRequestBytes = 4 * 1024 * 1024;
 const maxResponseBytes = 4 * 1024 * 1024;
 type ProviderFrame = Extract<NativeSessionFrame, { type: "sparkyResponse" }>;
 type ObserveTools = (names: string[] | null) => void;
@@ -503,7 +503,7 @@ export function appendNativeSparkyRequest(
   data: string,
 ) {
   const chunk = decodeMemberWorkerChunk(data, MEMBER_WORKER_CHUNK_BYTES);
-  if (!chunk.length || batch.bytes + chunk.length > maxRequestBytes) {
+  if (!chunk.length || batch.bytes + chunk.length > sparkyMaxRequestBytes) {
     throw new MemberWorkerFailure("invalid-request");
   }
   batch.bytes += chunk.length;

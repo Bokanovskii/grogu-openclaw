@@ -59,6 +59,10 @@ original attempt has settled and before any output or tool work. Rate limits
 and server failures mark health down. Auth errors make health unknown and do
 not trigger fallback.
 
+The native Sparky bridge accepts up to 14 MiB of SDK request JSON, including
+the prompt and base64-encoded images. This is separate from the chat upload
+limit and the bridge's 4 MiB non-streaming response limit.
+
 If Sparky returns no final answer after all tools finish, the configured GPT-6
 Luna fallback can finish the reply in the same SDK session. Luna receives the
 tool results already in the session. It cannot call tools, and the service does

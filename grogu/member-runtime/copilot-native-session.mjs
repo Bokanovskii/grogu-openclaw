@@ -31,22 +31,6 @@ const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
 const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
 const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true });
-// Base tools keep full schemas up front; only optional plugin and connector tools wait behind
-// tool search. SDK builtins and the GitHub MCP web_search are never deferred.
-const eagerHostTools = new Set([
-  "file",
-  "script_execute",
-  "temporary_file_read",
-  "temporary_file_write",
-  "publish_workspace_file",
-  "research_topics",
-  "notification_decision",
-  "sessions_send",
-  "automation_complete",
-  "automation_state",
-  "next_check",
-  "skills_read",
-]);
 
 const isId = (value) => typeof value === "string" && idPattern.test(value);
 const isModel = (value) => typeof value === "string" && modelPattern.test(value);
@@ -318,12 +302,10 @@ function bindTools(definitions, turn, socket) {
       throw new Error("Invalid native session tool definition.");
     }
     names.add(name);
-    // Keep base tools eager; see "base tools stay present and undeferred".
     return {
       name,
       description,
       parameters,
-      ...(eagerHostTools.has(name) && { defer: "never" }),
       async handler(args, invocation) {
         const callId = invocation.toolCallId;
         if (!isId(callId) || turn.calls.has(callId) || turn.slotWaiters.has(callId)) {
@@ -1534,7 +1516,6 @@ export async function runNativeCopilotSocket(
         seatsAero: frame.seatsAero,
       };
       const exposure = [];
-      const activatedToolNames = new Set();
       let toolEvidenceTruncated = false;
       let orderStarted = performance.now();
       const orderEvents = [];
@@ -1622,14 +1603,6 @@ export async function runNativeCopilotSocket(
           }
         }
         const retained = exposure.slice();
-        const first = retained.findIndex(({ phase }) => phase === "first-response");
-        if (first >= 0 || activatedToolNames.size) {
-          const sample = retained[first] ?? { phase: "first-response", tools: null };
-          retained[first < 0 ? retained.length : first] = {
-            ...sample,
-            activatedTools: [...activatedToolNames],
-          };
-        }
         while (retained.length > 0) {
           const extended = { ...terminal, sdkToolExposure: retained.slice() };
           if (fitsExposureFrame(socket, extended)) {
@@ -1875,16 +1848,6 @@ export async function runNativeCopilotSocket(
             onOrderEvent: recordOrder,
             onOrderContinuation: startContinuationOrder,
             onEvent(event) {
-              if (!event.checkpoint && !event.agentId && event.type === "tool_search.activated") {
-                for (const name of event.data.toolNames) {
-                  if (activatedToolNames.size >= 96) {
-                    break;
-                  }
-                  if (typeof name === "string" && /^[A-Za-z0-9_./:-]{1,128}$/u.test(name)) {
-                    activatedToolNames.add(name);
-                  }
-                }
-              }
               if (
                 event.type === "tool.execution_start" ||
                 event.type === "assistant.server_tool_progress" ||

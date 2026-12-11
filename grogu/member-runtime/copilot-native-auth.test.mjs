@@ -2211,7 +2211,7 @@ async function checkSparkyLunaContinuation(t, withTool) {
   );
 }
 
-test("native Copilot preloads frequent tools and registers inbox and automation tools for discovery", async (t) => {
+test("native Copilot registers every host tool eagerly without tool search", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const registered = [];
   const session = new CopilotSession("fixture", {
@@ -2230,6 +2230,8 @@ test("native Copilot preloads frequent tools and registers inbox and automation 
         config.tools.availableTools.includes(name),
       ),
     );
+    assert.deepEqual(config.tools.search, { enabled: false });
+    assert.ok(!config.tools.availableTools.includes("builtin:tool_search_tool"));
     return session;
   });
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
@@ -2262,18 +2264,10 @@ test("native Copilot preloads frequent tools and registers inbox and automation 
   });
   assert.equal((await receive()).type, "complete");
   assert.deepEqual(
-    registered.filter(({ name }) => names.includes(name)).map(({ name, defer }) => [name, defer]),
-    [
-      ["skills_read", "never"],
-      ["research_topics", "never"],
-      ["file", "never"],
-      ["script_execute", "never"],
-      ["temporary_file_read", "never"],
-      ["temporary_file_write", "never"],
-      ["gmail_search_threads", undefined],
-      ["automations_list", undefined],
-    ],
+    registered.filter(({ name }) => names.includes(name)).map(({ name }) => name),
+    names,
   );
+  assert.ok(registered.every(({ defer }) => defer === undefined));
   disconnect();
   await worker;
 });
@@ -3412,18 +3406,7 @@ async function checkNativeToolCatalog(t, provider) {
         .map(({ name }) => name),
       tools.map(({ name }) => name),
     );
-    assert.deepEqual(
-      registered.filter(({ defer }) => defer === "never").map(({ name }) => name),
-      [
-        "open_alcove_browser",
-        "load_plugin",
-        "notification_decision",
-        "sessions_send",
-        "automation_complete",
-        "next_check",
-        "automation_state",
-      ],
-    );
+    assert.ok(registered.every(({ defer }) => defer === undefined));
     send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
     assert.deepEqual(withoutSdkTurnOrder(await receiveWhileRunning()), {
       type: "complete",
@@ -3452,82 +3435,6 @@ for (const provider of ["github-copilot", "sparky"]) {
   test(`native ${provider} turns register the host catalog with GitHub MCP web_search`, (t) =>
     checkNativeToolCatalog(t, provider));
 }
-
-test("base tools are never deferred behind tool search in any session kind", async (t) => {
-  t.mock.method(CopilotClient.prototype, "start", async () => {});
-  t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  const baseHostTools = ["file", "script_execute", "temporary_file_write", "research_topics"];
-  const optionalTools = ["gmail_search_threads", "sessions_list"];
-  const kinds = {
-    chat: [...baseHostTools, "publish_workspace_file", ...optionalTools],
-    main: [...baseHostTools, "notification_decision", "sessions_send", ...optionalTools],
-    "side chat": [...baseHostTools, "publish_workspace_file", ...optionalTools],
-    automation: [
-      ...baseHostTools,
-      "automation_complete",
-      "automation_state",
-      "next_check",
-      ...optionalTools,
-    ],
-  };
-  for (const [kind, names] of Object.entries(kinds)) {
-    await t.test(kind, async (subtest) => {
-      let registered;
-      const createSession = subtest.mock.method(
-        CopilotClient.prototype,
-        "createSession",
-        async () => ({
-          setTools: async (definitions) => {
-            registered = definitions;
-          },
-          on: () => () => {},
-          sendAndWait: async () => ({ data: { content: "Done." } }),
-        }),
-      );
-      const { send, receive, worker } = await nativeSocketFixture(subtest);
-      send({
-        type: "open",
-        sessionId: randomUUID(),
-        model: "claude-haiku-5.5",
-        github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
-        sparky: null,
-      });
-      assert.equal((await receive()).type, "ready");
-      const { tools } = createSession.mock.calls[0].arguments[0];
-      for (const name of ["web_search", "builtin:web_fetch", "builtin:bash", "builtin:view"]) {
-        assert.ok(tools.availableTools.includes(name), `${kind} lacks ${name}`);
-      }
-      send({
-        type: "turn",
-        model: "claude-haiku-5.5",
-        turnId: "kind-turn",
-        prompt: "Answer briefly.",
-        tools: names.map((name) => ({
-          name,
-          description: `Synthetic ${name}.`,
-          parameters: { type: "object", additionalProperties: false },
-        })),
-      });
-      let frame = await receive();
-      while (frame.type !== "complete") {
-        assert.notEqual(frame.type, "requestFailed");
-        frame = await receive();
-      }
-      const deferred = new Set(
-        registered.filter(({ defer }) => defer !== "never").map(({ name }) => name),
-      );
-      for (const name of names) {
-        assert.equal(
-          deferred.has(name),
-          optionalTools.includes(name),
-          `${kind}: ${name} has the wrong tool-search deferral`,
-        );
-      }
-      send({ type: "close" });
-      await worker;
-    });
-  }
-});
 
 test("a scheduled run searches, fetches, updates a topic and saves its result", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
@@ -3642,7 +3549,10 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
   ]);
   assert.deepEqual(sources, ["https://example.test/search-result"]);
   for (const name of runTools) {
-    assert.equal(registered.find((tool) => tool.name === name).defer, "never", name);
+    assert.ok(
+      registered.some((tool) => tool.name === name && tool.defer === undefined),
+      name,
+    );
   }
   send({ type: "close" });
   await worker;
@@ -3784,7 +3694,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         assert.ok(next, "Loading the skill must expose the review-card tool directly.");
         args = { name: "Top award deals" };
       } else if (!result) {
-        assert.ok(!tools.some(({ name }) => name === "automations_propose"));
+        assert.ok(tools.some(({ name }) => name === "automations_propose"));
         next = loader;
         args = { name: "automations" };
       }
@@ -4199,7 +4109,6 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const largeReply = "\u6f22".repeat(16_330);
   const switchTo = t.mock.fn(async ({ modelId }) => ({ modelId }));
   const setTools = t.mock.fn(async () => {});
-  let searched = false;
   let browserStarted = false;
   let browserToolsReady = false;
   let browserStarts = 0;
@@ -4216,7 +4125,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
           return {
             tools: [
               { name: "gmail_search_threads", deferLoading: false, description: "Do not retain." },
-              { name: "custom_fixture", deferLoading: !searched, input_schema: { private: true } },
+              { name: "custom_fixture", deferLoading: false, input_schema: { private: true } },
               ...(browserStarted ? [{ name: "alcove_browser-browser_navigate" }] : []),
             ],
           };
@@ -4252,8 +4161,6 @@ test("native web and Playwright activity crosses the socket without host wrapper
       if (prompt === "Return a long reply.") {
         return { data: { content: largeReply } };
       }
-      searched = true;
-      emit({ type: "tool_search.activated", data: { toolNames: ["custom_fixture"] } });
       const browser = setTools.mock.calls[0].arguments[0][0];
       const opened = browser.handler({}, {});
       const attached = await Promise.race([
@@ -4742,13 +4649,8 @@ test("native web and Playwright activity crosses the socket without host wrapper
     turnId,
     text: "Public sources read.",
     sdkToolExposure: [
-      { phase: "dispatch", tools: [gmail, { ...custom, deferLoading: true }] },
-      {
-        phase: "first-response",
-        tools: [gmail, custom, navigate],
-        activatedTools: ["custom_fixture"],
-      },
-      { phase: "tool-search", tools: [gmail, custom, navigate] },
+      { phase: "dispatch", tools: [gmail, custom] },
+      { phase: "first-response", tools: [gmail, custom, navigate] },
       { phase: "playwright", tools: [gmail, custom, navigate] },
     ],
   });
@@ -5010,14 +4912,13 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     `The first native request exposed ${body.tools.length} tools.`,
   );
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
-  assert.ok(!body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));
+  assert.ok(body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));
   const codingTools =
     /^(?:run_dynamic_workflow|dynamic_workflows_manage|task|write_agent|read_agent|list_agents|sql)$/u;
   assert.ok(!body.tools.some(({ function: tool }) => codingTools.test(tool.name)));
   const bannedGithubProductTool = /^(?:github[-_]|semantic_code_search$)/u;
   assert.ok(!body.tools.some(({ function: tool }) => bannedGithubProductTool.test(tool.name)));
-  const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
-  assert.ok(search, "The first request must expose SDK tool discovery.");
+  assert.ok(!body.tools.some(({ function: tool }) => tool.name === "tool_search_tool"));
   const openBrowser = body.tools.find(({ function: tool }) => tool.name === "open_alcove_browser");
   assert.ok(openBrowser, "The first native request must expose the browser entry point.");
   assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_click")));
@@ -5028,7 +4929,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     ),
   );
   const view = body.tools.find(({ function: tool }) => tool.name === "view");
-  assert.ok(view, "SDK file reads must be available without tool search.");
+  assert.ok(view, "SDK file reads must be available in the first request.");
   callTool(requestId, "read-fixture", view.function.name, { path: ordinaryFile })();
   const afterFileRead = await readRequest();
   const sentAfterRead = JSON.stringify(afterFileRead.body.messages);
@@ -5036,17 +4937,12 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   for (const marker of externalInstructions.values()) {
     assert.ok(!sentAfterRead.includes(marker), "A file read injected workspace instructions.");
   }
-  callTool(afterFileRead.requestId, "host-search", search.function.name, {
-    query: "public_lookup",
-    limit: 1,
-  })();
-  const hostTool = await readRequest();
-  const publicLookup = hostTool.body.tools.find(
+  const publicLookup = afterFileRead.body.tools.find(
     ({ function: tool }) => tool.name === "public_lookup",
   );
-  assert.ok(publicLookup, "SDK tool search must load the turn-bound public lookup tool.");
+  assert.ok(publicLookup, "The turn-bound public lookup tool must be loaded up front.");
   const query = "synthetic public result";
-  callTool(hostTool.requestId, "public-search", publicLookup.function.name, { query })();
+  callTool(afterFileRead.requestId, "public-search", publicLookup.function.name, { query })();
   let searchCall = await receive();
   while (searchCall.type === "activity" || searchCall.type === "usage") {
     searchCall = await receive();
@@ -5207,31 +5103,22 @@ test("the native SDK dispatches an exposed browser click and reports failures th
         assert.ok(!snapshot.tools?.some(({ name }) => bannedGithubProductTool.test(name)));
       }
       assert.ok(dispatch?.some(({ name }) => name === "web_fetch"));
-      assert.ok(
-        dispatch.some(
-          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading === true,
-        ),
-      );
+      assert.ok(dispatch.some(({ name }) => name === "gmail_search_threads"));
       assert.ok(!dispatch.some(({ name }) => name.endsWith("browser_navigate")));
-      assert.ok(
-        observed("first-response")?.some(
-          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading === true,
-        ),
-        "The SDK must keep Gmail discoverable without preloading the schema.",
-      );
+      for (const snapshot of response.sdkToolExposure) {
+        assert.ok(
+          snapshot.tools?.every(({ deferLoading }) => deferLoading !== true),
+          "With Tool Search disabled the SDK must not defer any tool.",
+        );
+      }
       const firstResponse = response.sdkToolExposure.find(
         ({ phase }) => phase === "first-response",
       );
-      assert.deepEqual(firstResponse?.activatedTools, ["public_lookup"]);
       const profile = firstResponse?.promptProfile;
       assert.ok(profile?.systemTokens > 0);
       assert.equal(profile.customInstructionTokens, 0);
       const grep = profile.tools.find(({ name }) => name === "grep");
       assert.ok(grep?.schemaBytes > 0 && grep.tokens > 0);
-      assert.ok(
-        observed("tool-search")?.some(({ name }) => name === "public_lookup"),
-        "The SDK must report the tool-search catalog after activation.",
-      );
       assert.ok(
         observed("playwright")?.some(({ name }) => name.endsWith("browser_navigate")),
         "The SDK must report the late-bound Playwright tools.",

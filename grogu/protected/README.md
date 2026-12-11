@@ -1156,7 +1156,7 @@ sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
 For every backend release, run the backend preflight from a clean checkout of
 the exact archive commit. It runs the prepared chat Send guards and a hermetic
 automation orchestration smoke: GitHub MCP `web_search` in the catalog, base
-tools never deferred (including the configured Research plugin's actual schema),
+tools loaded eagerly and identically for every model family (including the configured Research plugin's actual schema),
 and a scheduled run that searches, fetches, updates a topic and saves its result.
 Use the pinned Node version and install
 the checkout's frozen dependencies. Also install the guest test dependencies
@@ -3957,8 +3957,8 @@ An operator can run `turn-timings REQUEST_ID` to read the restricted
 does not print this text in its bulk output. Treat this text as private.
 Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start
 event triggers an asynchronous catalog read; sending does not wait for it.
-The guest also takes a snapshot after the first model response. After tool-search
-activation or Playwright connection it waits for the next SDK usage event, after the SDK
+The guest also takes a snapshot after the first model response. After a
+Playwright connection it waits for the next SDK usage event, after the SDK
 refreshes its catalog. The trace keeps tool names, the SDK's deferral flags
 (`null` when not reported), and a SHA-256 hash of each sorted list. It excludes
 descriptions, schemas, arguments, and tool output. A null list means usable
@@ -3966,8 +3966,10 @@ metadata was not captured before the turn ended. The trace is bounded and can
 omit later snapshots; a guest that exits without a terminal frame cannot
 report them. These snapshots show the SDK catalog, not the exact tools sent to
 the provider. Native Copilot uses the same builtin allow-list across inference
-sessions, skips SDK instruction-file discovery, and keeps infrequent tool
-schemas behind SDK Tool Search.
+sessions and skips SDK instruction-file discovery. SDK Tool Search is disabled, so
+every model family loads the same host tools eagerly; the SDK still picks each
+family's own builtin file tools. Plugins load through `load_plugin` and the browser
+through `open_alcove_browser`.
 
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.
@@ -3987,9 +3989,7 @@ The private `turn-timings` reader exports the validated profile without tool
 descriptions, schemas, or transcript content. `registeredTools` lists the SDK
 dispatch catalog with deferral flags: `true` means deferred, `false` means eager,
 and `null` means the SDK did not report the flag. A null catalog means the
-dispatch snapshot did not complete. `activatedTools` lists names from the SDK's
-root Tool Search activation events, deduplicated and capped at 96 names per turn.
-An empty list means no activation was observed. These fields do not describe the
+dispatch snapshot did not complete. These fields do not describe the
 Copilot provider request. A request UUID lookup also includes `toolEvidence` when
 the feedback store still retains it. It lists observed calls with names,
 operations, outcomes, durations and sizes. The timing log does not copy this

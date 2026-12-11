@@ -323,9 +323,6 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                 "The disposable native SDK changed the proof model or prompt.")
 
         if scenario == "host-tool":
-            answer_tool(request_id, body, "tool_search_tool", "host-search",
-                        {"query": "host_fixture_tool", "limit": 1})
-            request_id, body = request_body()
             answer_tool(request_id, body, "host_fixture_tool", "host-proof-call", {})
             frame = next_event()
             while frame.get("type") in ("activity", "usage"):

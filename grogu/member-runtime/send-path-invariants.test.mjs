@@ -545,7 +545,7 @@ for (const [reopened, sparky] of [
   });
 }
 
-test("base tools stay present and undeferred in chats, Main, side chats and automations", async (t) => {
+test("base tools and connectors load eagerly in chats, Main, side chats and automations", async (t) => {
   const [
     { buildProtectedTurnToolNames },
     { createProtectedAgentCatalog },
@@ -698,6 +698,7 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
       assert.equal((await receive()).type, "ready");
       const { tools, github } = createSession.mock.calls[0].arguments[0];
       assert.deepEqual(github.mcp, { additionalToolsets: ["web_search"] });
+      assert.deepEqual(tools.search, { enabled: false });
       for (const name of workerBuiltins) {
         assert.ok(tools.availableTools.includes(name), `${kind} lacks ${name}`);
       }
@@ -723,30 +724,24 @@ test("base tools stay present and undeferred in chats, Main, side chats and auto
         assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
         frame = await receive();
       }
-      const registeredByName = new Map(registered.map(({ name, defer }) => [name, defer]));
+      const registeredNames = new Set(registered.map(({ name }) => name));
+      assert.ok(registered.every(({ defer }) => defer === undefined));
       assert.ok(
         !registered.some(({ name }) => name === "web_fetch"),
         `${kind}: a custom tool shadows the SDK's built-in web_fetch`,
       );
-      for (const name of eagerHostTools) {
-        assert.equal(registeredByName.get(name), "never", `${kind}: ${name} must be eager`);
+      for (const name of [...eagerHostTools, ...(isolated ? [] : connectors)]) {
+        assert.ok(registeredNames.has(name), `${kind}: ${name} must be registered`);
       }
       if (isolated) {
-        assert.ok(!registeredByName.has("research_topics"), `${kind} must not expose the ledger`);
+        assert.ok(!registeredNames.has("research_topics"), `${kind} must not expose the ledger`);
+        for (const name of connectors) {
+          assert.ok(!registeredNames.has(name), `${kind} must not expose connector ${name}`);
+        }
       } else {
         assert.ok(
           registered.find(({ name }) => name === "research_topics")?.parameters.properties.action,
         );
-      }
-      for (const name of connectors) {
-        if (isolated) {
-          assert.ok(!registeredByName.has(name), `${kind} must not expose connector ${name}`);
-        } else {
-          assert.ok(
-            registeredByName.has(name) && registeredByName.get(name) !== "never",
-            `${kind}: connector ${name} should wait for tool search`,
-          );
-        }
       }
       send({ type: "close" });
       await worker;

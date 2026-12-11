@@ -465,7 +465,10 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     finish(
       outcome: "complete" | "failed" | "interrupted",
-      issue?: Pick<ProtectedTurnIssue, "phase" | "reason">,
+      issue?: {
+        phase: ProtectedTurnIssue["phase"];
+        reason: ProtectedTurnIssue["reason"] | "release";
+      },
       workerFailure?: ProtectedWorkerStartFailure,
       requestId?: string,
       evidenceRunId?: string,

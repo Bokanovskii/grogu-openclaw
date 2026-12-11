@@ -404,6 +404,7 @@ import {
   protectedListenerReadyHeader,
   protectedMaintenanceResponse,
   protectedSeatsAeroCallbackPath,
+  protectedUserDrainMs,
 } from "./maintenance.js";
 import {
   createManagedAutomationOwner,
@@ -1854,6 +1855,13 @@ export function createProtectedHttp(options: {
         )
       : createSyntheticScheduledPersonalRead(options.stateDir, syntheticScheduledPersonalRead);
   const releaseMaintenance = createProtectedMaintenance();
+  const releaseAutomations = new AbortController();
+  const automationTurnSettlements = new Set<Promise<unknown>>();
+  const releaseInterruption = new ProtectedError(
+    409,
+    "release",
+    "Stopped by an Alcove update before the automation could finish.",
+  );
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
@@ -2561,9 +2569,13 @@ export function createProtectedHttp(options: {
     }
   };
 
-  const track = <T>(work: Promise<T>): Promise<T> => {
+  const track = <T>(work: Promise<T>, settlements?: Set<Promise<unknown>>): Promise<T> => {
     pending.add(work);
-    const settled = () => pending.delete(work);
+    settlements?.add(work);
+    const settled = () => {
+      pending.delete(work);
+      settlements?.delete(work);
+    };
     void work.then(settled, settled);
     return work;
   };
@@ -3866,7 +3878,11 @@ export function createProtectedHttp(options: {
     timing.mark("admissionMs");
     // The run does not follow request.signal. A phone that sleeps or loses the tunnel only
     // detaches from the stream, and the reply still finishes and saves.
-    const signal = AbortSignal.any([shutdown.signal, run.controller.signal]);
+    const signal = AbortSignal.any([
+      shutdown.signal,
+      run.controller.signal,
+      ...(context.automationRunId ? [releaseAutomations.signal] : []),
+    ]);
     let activeModelAccount = serverAccount;
     const assertRunLifetime = () => {
       assertGrant();
@@ -5402,16 +5418,17 @@ export function createProtectedHttp(options: {
             if (signal.aborted) {
               outcome = "interrupted";
               workerStartFailure = undefined;
-              errorCode = "interrupted";
+              const interruption =
+                signal.reason === releaseInterruption
+                  ? releaseInterruption
+                  : new ProtectedError(409, "interrupted", "The turn was interrupted.");
+              errorCode = interruption.code;
               diagnostics = turnDiagnostics(
                 run.id,
                 timing.elapsedMs(),
                 modelRequests,
                 attemptIssues,
-                turnErrorIssue(
-                  new ProtectedError(409, "interrupted", "The turn was interrupted."),
-                  phase,
-                ),
+                turnErrorIssue(interruption, phase),
               );
             }
             run.terminal = true;
@@ -5483,7 +5500,11 @@ export function createProtectedHttp(options: {
             timing.modelRequests(modelRequests);
             const timingMetrics = timing.finish(
               outcome,
-              outcome === "complete" ? undefined : diagnostics?.issue,
+              outcome === "complete" || !diagnostics
+                ? undefined
+                : errorCode === releaseInterruption.code
+                  ? { phase: diagnostics.issue.phase, reason: "release" }
+                  : diagnostics.issue,
               workerStartFailure,
               run.requestId && uuidPattern.test(run.requestId) ? run.requestId : undefined,
               uuidPattern.test(run.id) ? run.id : undefined,
@@ -5755,7 +5776,10 @@ export function createProtectedHttp(options: {
             )
             .finally(async () => {
               chatWrite?.release();
-              if (toolAccessReleases.size && pendingSourceWrites.size) {
+              if (
+                (context.automationRunId || toolAccessReleases.size) &&
+                pendingSourceWrites.size
+              ) {
                 // Native source writes can finish after the runner has unwound on stop.
                 await Promise.allSettled(pendingSourceWrites);
               }
@@ -5763,6 +5787,7 @@ export function createProtectedHttp(options: {
                 release();
               }
             }),
+          context.automationRunId ? automationTurnSettlements : undefined,
         );
         void settled.catch(() => {});
       },
@@ -6362,6 +6387,7 @@ export function createProtectedHttp(options: {
     }
     const request = new Request(`${options.origin}${base}/chats/${chatId}/turns`, {
       method: "POST",
+      signal: releaseAutomations.signal,
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         requestId: runId,
@@ -7507,7 +7533,11 @@ export function createProtectedHttp(options: {
           () => startDeadline.abort(),
           Math.max(0, queuedAtMs + automationStartTimeoutMs - Date.now()),
         );
-        const startSignal = AbortSignal.any([shutdown.signal, startDeadline.signal]);
+        const startSignal = AbortSignal.any([
+          shutdown.signal,
+          startDeadline.signal,
+          releaseAutomations.signal,
+        ]);
         try {
           const runAuthority = automationAuthority(member, {
             automationId: automation.id,
@@ -7667,6 +7697,9 @@ export function createProtectedHttp(options: {
             coverage,
           );
           if (turn.outcome !== "complete" || !turn.responseId) {
+            if (turn.errorCode === releaseInterruption.code) {
+              throw releaseInterruption;
+            }
             providerFailure = turn.providerFailure;
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
@@ -7881,7 +7914,12 @@ export function createProtectedHttp(options: {
             }
             throw new Error("Protected automation inbox delivery failed.", { cause: error });
           }
-          const issue = publicError(error);
+          const stoppedForRelease =
+            error === releaseInterruption ||
+            (error instanceof ProtectedTurnAdmissionError &&
+              error.original === releaseInterruption) ||
+            (!started && startSignal.reason === releaseInterruption);
+          const issue = stoppedForRelease ? releaseInterruption : publicError(error);
           const skipped =
             issue.code === "member_inactive" ||
             (!completedTurn &&
@@ -7905,7 +7943,7 @@ export function createProtectedHttp(options: {
               ? "provider_busy"
               : providerError.find((code) => code === issue.code);
           const errorCode: ProtectedAutomationRunError =
-            scheduledReadFailure?.code ??
+            (stoppedForRelease ? "interrupted" : scheduledReadFailure?.code) ??
             (skipped
               ? issue.code === "member_inactive"
                 ? "member_inactive"
@@ -7943,14 +7981,16 @@ export function createProtectedHttp(options: {
               runId,
               durationMs: Math.max(0, Date.now() - queuedAtMs),
               outcome: "failed",
-              issue: startDeadline.signal.aborted
-                ? {
-                    phase: "admission",
-                    reason: "timeout",
-                    summary: "The automation took too long to start.",
-                    timeoutMs: automationStartTimeoutMs,
-                  }
-                : turnErrorIssue(issue, "admission", error),
+              issue: stoppedForRelease
+                ? turnErrorIssue(issue, "admission")
+                : startDeadline.signal.aborted
+                  ? {
+                      phase: "admission",
+                      reason: "timeout",
+                      summary: "The automation took too long to start.",
+                      timeoutMs: automationStartTimeoutMs,
+                    }
+                  : turnErrorIssue(issue, "admission", error),
               attempts: [],
             };
             try {
@@ -15381,12 +15421,43 @@ export function createProtectedHttp(options: {
         throw error;
       }
     },
-    async drainUserRequests(signal?: AbortSignal) {
+    async drainUserRequests(
+      signal = AbortSignal.timeout(protectedUserDrainMs),
+      reason?: "release",
+    ) {
       releaseMaintenance.begin();
       workerHealth?.stop();
       ownerGmail?.disable();
       automationScheduler.beginClose();
-      return releaseMaintenance.drain(signal);
+      const users = releaseMaintenance.drain(signal);
+      if (reason === "release") {
+        releaseAutomations.abort(releaseInterruption);
+        const stopped = Promise.allSettled([automationScheduler.stop()]);
+        const settlement = (async () => {
+          await users;
+          const lifecycle = await Promise.allSettled(
+            Array.from(activeAutomations.values(), ({ completion }) => completion),
+          );
+          // A run can finish its lifecycle before the turn releases an admitted native write.
+          return [
+            ...(await stopped),
+            ...lifecycle,
+            ...(await Promise.allSettled(automationTurnSettlements)),
+          ];
+        })();
+        try {
+          const settled = await racePromiseWithAbortSignal(settlement, signal);
+          if (settled.some(({ status }) => status === "rejected")) {
+            process.stderr.write("Protected release could not settle an interrupted automation.\n");
+          }
+        } catch (error) {
+          if (!signal.aborted) {
+            throw error;
+          }
+          process.stderr.write("Protected release ended before automation settlement finished.\n");
+        }
+      }
+      return users;
     },
     async startAutomations(
       assertHostCurrent: () => void,

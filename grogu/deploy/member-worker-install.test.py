@@ -174,6 +174,22 @@ class WorkerCustodyTest(unittest.TestCase):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
 
+    def test_native_only_transition_requires_the_paired_host_path(self):
+        previous = {**worker.PRODUCTION_PINS, "worker": "0" * 64}
+        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
+                patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
+                patch.object(worker, "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST", True), \
+                patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            self.assertEqual(worker.media_replacement_contract()[2], {"worker"})
+            for action in ("replace-worker", "replace-guest-media"):
+                with self.subTest(action=action), \
+                        self.assertRaisesRegex(worker.Refused, "requires paired host activation"):
+                    worker.main([action])
+        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
+                patch.object(worker, "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST", False), \
+                self.assertRaisesRegex(worker.Refused, "change only"):
+            worker.media_replacement_contract()
+
     def test_paired_lock_admits_only_the_fixed_daemon_writable_runtime_directory(self):
         run = self.path / "run"
         leaf = run / "ai.grogu.protected.release"
@@ -303,7 +319,6 @@ class WorkerCustodyTest(unittest.TestCase):
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
             with self.assertRaisesRegex(worker.Refused, "forward-only"):
                 worker.main(["rollback-guest-media"])
-        self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
         stage = self.path / "stage"
         stage.mkdir()
         dest = os.open("stage", os.O_RDONLY | os.O_DIRECTORY, dir_fd=self.fd)

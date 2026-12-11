@@ -2005,14 +2005,7 @@ test("a native Sparky turn hands its settled tool result to Luna without replay"
 test("a native Sparky turn with no answer hands the admitted prompt to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, false));
 
-async function checkSparkyLunaContinuation(t, withTool) {
-  const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const sessionId = randomUUID();
-  const turnId = randomUUID();
-  const prompt = "Use the synthetic fixture.";
-  const resultText = "The fixture contains 42.";
-  const answer = "The answer is 42.";
+async function captureLunaResponses(t, answer) {
   const lunaRequests = [];
   const capi = createServer(async (req, res) => {
     if (req.method === "GET") {
@@ -2034,7 +2027,7 @@ async function checkSparkyLunaContinuation(t, withTool) {
                       type: "chat",
                       tokenizer: "o200k_base",
                       limits: { max_prompt_tokens: 60000, max_output_tokens: 4096 },
-                      supports: { streaming: true, tool_calls: true },
+                      supports: { streaming: true, tool_calls: true, vision: true },
                     },
                   },
                 ],
@@ -2087,22 +2080,119 @@ async function checkSparkyLunaContinuation(t, withTool) {
   await once(capi, "listening");
   t.after(() => capi.close());
   const url = `http://127.0.0.1:${capi.address().port}`;
-  const create = CopilotClient.prototype.createSession;
-  t.mock.method(CopilotClient.prototype, "createSession", async function (config) {
-    const session = await create.call(this, config);
+  const redirect = async (session, token) => {
     await session.rpc.options.update({ github: { copilotUrl: url } });
     const setCredentials = session.rpc.gitHubAuth.setCredentials.bind(session.rpc.gitHubAuth);
-    t.mock.method(session.rpc.gitHubAuth, "setCredentials", ({ credentials }) =>
+    const routeCredentials = (credentials) =>
       setCredentials({
         credentials: {
           ...credentials,
           host: url,
           copilotUser: { login: "synthetic", chat_enabled: true, endpoints: { api: url } },
         },
-      }),
+      });
+    t.mock.method(session.rpc.gitHubAuth, "setCredentials", ({ credentials }) =>
+      routeCredentials(credentials),
     );
+    if (token) {
+      const installed = await routeCredentials({ type: "token", token });
+      assert.equal(installed.success, true);
+    }
     return session;
+  };
+  const create = CopilotClient.prototype.createSession;
+  t.mock.method(CopilotClient.prototype, "createSession", async function (config) {
+    const { token, ...github } = config.github;
+    return redirect(await create.call(this, { ...config, github }), token);
   });
+  const resume = CopilotClient.prototype.resumeSession;
+  t.mock.method(CopilotClient.prototype, "resumeSession", async function (id, config) {
+    const { token, ...github } = config.github;
+    return redirect(await resume.call(this, id, { ...config, github }), token);
+  });
+  return lunaRequests;
+}
+
+test("native image-only turns ask the Copilot provider to describe the attached image", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-image-intent-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const requests = await captureLunaResponses(t, "Synthetic photo description.");
+  const sessionId = randomUUID();
+  const model = "gpt-6-luna";
+  const image =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=";
+  for (const resume of [false, true]) {
+    const { send, receive, worker } = await nativeSocketFixture(t, {
+      retainedState: { directory, resume, journal: true },
+    });
+    void worker.catch(() => {});
+    send({
+      type: "open",
+      sessionId,
+      model,
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
+      sparky: null,
+    });
+    const ready = await receive();
+    assert.equal(ready.type, "ready", JSON.stringify(ready));
+    const turnId = randomUUID();
+    send({ type: "imageChunk", turnId, mimeType: "image/png", last: true, data: image });
+    send({
+      type: "turn",
+      turnId,
+      clientTurnId: randomUUID(),
+      model,
+      prompt: "",
+      imageCount: 1,
+      ...(!resume && { commitFirstMessage: true }),
+      tools: [],
+    });
+    for (;;) {
+      const event = await receive();
+      if (event.type === "firstMessageSaved") {
+        assert.equal(requests.length, 0);
+        send({ type: "firstMessageCommitted", turnId, messageId: event.messageId });
+      }
+      assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      if (event.type === "complete") {
+        break;
+      }
+    }
+    send({ type: "close" });
+    await worker;
+  }
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    const user = request.input.findLast(
+      ({ role, content }) =>
+        role === "user" &&
+        Array.isArray(content) &&
+        content.some(({ type }) => type === "input_image"),
+    );
+    assert.ok(user, "Provider did not receive an image in a user message.");
+    assert.ok(
+      user.content.some(
+        ({ type, image_url }) =>
+          type === "input_image" && image_url === `data:image/png;base64,${image}`,
+      ),
+    );
+    assert.ok(
+      user.content.some(
+        ({ type, text }) => type === "input_text" && /describe.*attached image/iu.test(text),
+      ),
+    );
+  }
+});
+
+async function checkSparkyLunaContinuation(t, withTool) {
+  const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const prompt = "Use the synthetic fixture.";
+  const resultText = "The fixture contains 42.";
+  const answer = "The answer is 42.";
+  const lunaRequests = await captureLunaResponses(t, answer);
   const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
     retainedState: { directory, resume: false, journal: true },
   });
@@ -4710,7 +4800,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   await worker;
 });
 
-test("native image-only turns reach the Haiku SDK with original attachments and no text", async (t) => {
+test("native image-only turns keep the displayed Haiku prompt blank and preserve original attachments", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -4750,8 +4840,8 @@ test("native image-only turns reach the Haiku SDK with original attachments and 
   assert.equal((await receive()).type, "complete");
   send({ ...turn, turnId: "empty", prompt: "" });
   await assert.rejects(worker, /Invalid native session turn/u);
-  const { prompt, attachments: actual } = sendAndWait.mock.calls[0].arguments[0];
-  assert.equal(prompt, "");
+  const { displayPrompt, attachments: actual } = sendAndWait.mock.calls[0].arguments[0];
+  assert.equal(displayPrompt, "");
   assert.equal(actual.length, images.length);
   for (const [index, attachment] of actual.entries()) {
     assert.equal(attachment.type, "blob");

@@ -1583,6 +1583,26 @@ expectRefusal { try admitDiskReservation(size: diskBytes - 1, allocated: diskByt
 expectRefusal { try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib - 1) }
 print("Bounded guest clock drift and host-backed disk reservation proofs passed.")
 
+final class TerminalStopProbe: VMOwner {
+  var settled = false
+
+  override func settle() { settled = true }
+}
+
+for failed in [false, true] {
+  let owner = TerminalStopProbe(configuration: production)
+  owner.finish(code: 69, message: "Fixture recovery", graceful: true, preserveVMOnStopFailure: true)
+  precondition(!owner.settled, "The owner must keep custody before a terminal VM event.")
+  if failed {
+    owner.virtualMachine(owner.vm, didStopWithError: POSIXError(.EIO))
+  } else {
+    owner.guestDidStop(owner.vm)
+  }
+  precondition(owner.settled && !owner.guestShutdownCompleted,
+    "A terminal VM event without an acknowledged request must release custody without a clean receipt.")
+}
+print("Terminal VM events release custody without an unearned clean receipt.")
+
 let generationMismatch = "GROGU_WORKER_CLOSE:ready:generation-mismatch:refused\n"
 let generationExpired = "GROGU_WORKER_CLOSE:ready:cold-start-deadline:refused\n"
 let coldGenerationWorker = WorkerService(

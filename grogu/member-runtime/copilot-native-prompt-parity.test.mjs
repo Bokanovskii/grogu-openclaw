@@ -110,6 +110,8 @@ test("every model family receives one identical Alcove system prompt", async (t)
     const [{ content }] = system;
     assert.equal(typeof content, "string");
     assert.match(content, /^Alcove is a private chat app/u);
+    assert.match(content, /only when a tool result in this turn shows it happened/u);
+    assert.match(content, /If no available tool can do what the member asked, say so plainly/u);
     assert.doesNotMatch(content, sdkTemplateMarkers, `${model} received SDK template text.`);
     assert.doesNotMatch(content, /Synthetic per-turn context/u);
     assert.equal(content.match(/\bYou are\b/gu), null, "Agent identity belongs to the agent role.");

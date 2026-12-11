@@ -733,25 +733,28 @@ class BackendPreflightTest(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             node = bin_dir / "node"
+            # Each guard passes every selector it names; member-scripts exercises failures.
             node.write_text(
                 "#!/bin/bash\n"
-                'for file in "$@"; do :; done\n'
+                'for arg in "$@"; do\n'
+                '  case "$arg" in --test-name-pattern=*) pattern=${arg#*=} ;; esac\n'
+                '  file=$arg\n'
+                'done\n'
                 'case "$file" in\n'
-                '  *copilot-native-auth.test.mjs)\n'
-                '    echo "ok 1 - fresh and reopened warm workers"\n'
-                '    echo "ok 2 - cold, refused, and cancelled"\n'
-                '    ;;\n'
                 '  *member-scripts.test.ts)\n'
                 '    case "$GUARD_OUTCOME" in\n'
                 '      failure) exit 1 ;;\n'
                 '      empty) printf "ok 1 - %s\\n# pass 1\\n" "$file"; exit 0 ;;\n'
                 '    esac\n'
-                '    echo "ok 1 - native Main Send uses a restored spare"\n'
-                '    echo "ok 2 - new focus hint prepares a lease"\n'
-                '    echo "ok 3 - interactive spare claims reuse"\n'
                 '    ;;\n'
+                '  *copilot-native-auth.test.mjs|*send-path-invariants.test.mjs) ;;\n'
+                '  *copilot-native-prompt-parity.test.mjs) ;;\n'
                 '  *) exit 99 ;;\n'
                 'esac\n'
+                'IFS="|" read -r -a selectors <<< "$pattern"\n'
+                'for index in "${!selectors[@]}"; do\n'
+                '  echo "ok $((index + 1)) - ${selectors[$index]}"\n'
+                'done\n'
             )
             node.chmod(0o700)
             env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}

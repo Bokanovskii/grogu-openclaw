@@ -270,15 +270,17 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   func settle() { exit(exitCode) }
 
   func finish(code: Int32, message: String, graceful: Bool = false,
-              preserveVMOnStopFailure: Bool = false) {
-    guard !finishing else { return }
+              preserveVMOnStopFailure: Bool = false, kernelPanicSupersedesStop: Bool = false) {
+    let superseding = finishing && self.preserveVMOnStopFailure && kernelPanicSupersedesStop
+    guard !finishing || superseding else { return }
+    if superseding { awaitingGuestStop = false }
     finishing = true
     exitCode = code
     self.message = message
     self.preserveVMOnStopFailure = preserveVMOnStopFailure
     // launchd discards worker stderr; unified logging keeps the bounded failure reason.
     workerLog.error("Worker finishing with \(code, privacy: .public): \(message, privacy: .public)")
-    interruptIO()
+    if !superseding { interruptIO() }
     let stopDeadline = DispatchTime.now() + .seconds(graceful ? 25 : 0)
     gracefulStopDeadline = graceful ? stopDeadline : nil
     if !preserveVMOnStopFailure {

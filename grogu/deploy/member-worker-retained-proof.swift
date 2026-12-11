@@ -125,8 +125,9 @@ enum RetainedWorkerProof {
       let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)
       service.proofConsole = { capture.append($0) }
       if pinnedDisk { service.proofClockReady = { capture.clockReady() } }
-      service.proofStopped = {
-        FileHandle.standardOutput.write(Data("Disposable VM stopped.\n".utf8))
+      service.proofStopped = { clean in
+        let report = clean ? "Disposable guest shut down cleanly.\n" : "Disposable VM stopped.\n"
+        FileHandle.standardOutput.write(Data(report.utf8))
       }
       signal(SIGTERM, SIG_IGN)
       let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)

@@ -66,6 +66,19 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def report_shutdown(phase):
+    try:
+        fd = os.open("/dev/console", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            line = f"GROGU_WORKER_SHUTDOWN:{phase}\n".encode("ascii")
+            if os.write(fd, line) != len(line):
+                raise OSError("Short guest console write")
+        finally:
+            os.close(fd)
+    except OSError:
+        print(f"Guest shutdown phase did not reach the native console: {phase}", file=sys.stderr)
+
+
 def require_root_path(path, directory=False, mode=None):
     info = path.lstat()
     require(path.resolve() == path and info.st_uid == 0
@@ -1461,10 +1474,12 @@ class GuestBoot:
 
     def shutdown(self):
         global END
+        report_shutdown("admission")
         with self.lock:
             self.phase = "stopping"
             END = time.monotonic()
             STOP_EXECUTION.set()
+        report_shutdown("commands")
         with COMMAND_LOCK:
             for process in COMMANDS:
                 try:
@@ -1475,11 +1490,13 @@ class GuestBoot:
                     print(f"Private initialization command remains unsettled: {error}", file=sys.stderr)
                     return False
         if self.thread is not None:
+            report_shutdown("initializer")
             self.thread.join(timeout=15)
             if self.thread.is_alive():
                 print("Private guest initializer remains unsettled.", file=sys.stderr)
                 return False
         if self.cleanup_thread is not None:
+            report_shutdown("maintenance")
             self.cleanup_thread.join(timeout=10)
             if self.cleanup_thread.is_alive():
                 print("Private guest maintenance remains unsettled.", file=sys.stderr)
@@ -1487,6 +1504,7 @@ class GuestBoot:
         relay = self.relay
         if relay is not None:
             from member_worker_relay_protocol import Refused
+            report_shutdown("relay")
             try:
                 settled = relay.shutdown()
             except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError) as error:
@@ -1494,12 +1512,14 @@ class GuestBoot:
                 return False
             if settled is not True:
                 return False
+            report_shutdown("engine")
             try:
                 relay.engine.release()
             except OSError as error:
                 print(f"Private guest engine custody remains unsettled: {error}", file=sys.stderr)
                 return False
             self.relay = None
+        report_shutdown("daemons")
         try:
             stop_daemons()
         except (OSError, subprocess.SubprocessError) as error:
@@ -1508,6 +1528,7 @@ class GuestBoot:
         if self.native_boot_job_unsettled:
             print("Private native boot job remained unsettled.", file=sys.stderr)
             return False
+        report_shutdown("settled")
         return True
 
 

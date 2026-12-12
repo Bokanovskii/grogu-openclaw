@@ -6198,6 +6198,9 @@ Use the turn request ID to match a failed plugin load to its discovery records.
 `responseBytes` counts decoded upstream body bytes read by the relay, including
 bytes examined but withheld on a failed stream. For `get_flights` and `find_deals`,
 `inlineBytes` counts the body sent to the SDK, not the SDK's full result event.
+An HTTP 200 fare response can still contain an MCP error. For those responses,
+`upstreamError` records a fixed summary and the code if it is in the JSON-RPC
+reserved error range. It never includes the upstream error text.
 The relay sends each fare page once, capped at 18 KiB, retaining as many rows as
 fit in provider order. Bulky aircraft details are discarded as the response arrives.
 The inline result preserves each row's fare and seat count, and reports how many

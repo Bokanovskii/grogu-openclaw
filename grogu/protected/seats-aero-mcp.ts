@@ -40,6 +40,7 @@ export type SeatsAeroCall = {
   httpStatus: number | null;
   relayStatus?: number;
   reason?: SeatsAeroRelayFailure;
+  upstreamError?: { code?: number; summary: string };
   findDealsUsesSample?: boolean;
 };
 
@@ -119,6 +120,33 @@ function* seatsRpcMessages(body: Buffer, contentType: string | undefined) {
       yield message;
     }
   }
+}
+
+function summarizeFareError(messages: Record<string, unknown>[]) {
+  for (const message of messages) {
+    if (message.jsonrpc !== "2.0" || !("id" in message)) {
+      continue;
+    }
+    if (isRecord(message.error)) {
+      const { code } = message.error;
+      return {
+        ...(typeof code === "number" &&
+          Number.isInteger(code) &&
+          code >= -32768 &&
+          code <= -32000 && { code }),
+        summary:
+          code === -32602
+            ? "MCP invalid parameters"
+            : code === -32603
+              ? "MCP internal error"
+              : "MCP JSON-RPC error",
+      };
+    }
+    if (isRecord(message.result) && message.result.isError === true) {
+      return { summary: "MCP tool reported an error" };
+    }
+  }
+  return undefined;
 }
 
 function findDealsUsesSample(body: Buffer, contentType: string | undefined, list: boolean) {
@@ -228,11 +256,10 @@ function inlineFareResponse(
   body: Buffer<ArrayBuffer>,
   contentType: string | undefined,
   upstreamBytes: number,
+  messages: Record<string, unknown>[],
 ) {
   const fitsInline = upstreamBytes <= maxInlineFareBytes;
-  const message = [...seatsRpcMessages(body, contentType)].find(
-    (entry) => "id" in entry && isRecord(entry.result),
-  );
+  const message = messages.find((entry) => "id" in entry && isRecord(entry.result));
   if (!message || !isRecord(message.result)) {
     if (fitsInline) {
       return body;
@@ -367,6 +394,7 @@ export async function* relaySeatsAeroMcp(
   let responseHeadersMs: number | null = null;
   let responseBytes = 0;
   let inlineBytes: number | undefined;
+  let upstreamError: SeatsAeroCall["upstreamError"];
   let response: Response | undefined;
   let sentStatus: number | undefined;
   let reported = false;
@@ -382,6 +410,7 @@ export async function* relaySeatsAeroMcp(
       ...(sentStatus !== undefined &&
         response?.status !== sentStatus && { relayStatus: sentStatus }),
       ...(reason && { reason }),
+      ...(upstreamError && { upstreamError }),
       ...(usesSample !== undefined && { findDealsUsesSample: usesSample }),
     };
     if (operation?.phase === "call") {
@@ -523,11 +552,10 @@ export async function* relaySeatsAeroMcp(
       signal.throwIfAborted();
       if (fareEnvelope) {
         fareEnvelope.parts.push(fareEnvelope.discard(fareEnvelope.decoder.decode()));
-        tail = inlineFareResponse(
-          Buffer.from(fareEnvelope.parts.join("")),
-          contentType,
-          responseBytes,
-        );
+        const body = Buffer.from(fareEnvelope.parts.join(""));
+        const messages = [...seatsRpcMessages(body, contentType)];
+        upstreamError = summarizeFareError(messages);
+        tail = inlineFareResponse(body, contentType, responseBytes, messages);
         if (tail.includes(secret)) {
           throw new UnsafeSeatsAeroResponse();
         }

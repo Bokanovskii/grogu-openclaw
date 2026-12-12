@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
 import { describeInvalidRequest, memberToolSchema } from "../plugins/research-topics/schema.js";
+import { ProtectedError } from "./errors.js";
+import { MemberWorkerControlTimeout, MemberWorkerFailure } from "./member-worker-contract.js";
 import { invalidToolArgumentField, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
 
@@ -62,6 +64,24 @@ test("native Research diagnostics preserve the worker refusal without the topic 
     /Research ledger revision changed\. Reread and reconcile before editing\./u,
   );
   assert.doesNotMatch(diagnostic, /synthetic-private-topic|private detail/u);
+});
+
+test("native scratch diagnostics retain known worker failures without private file details", () => {
+  const missing = new MemberWorkerFailure("not-found", "workspace.write");
+  for (const tool of ["script_input", "temporary_file_write"]) {
+    assert.match(
+      nativeSendErrorDiagnostic(missing, "tool", tool),
+      /not-found \(workspace\.write\)/u,
+    );
+  }
+  assert.match(
+    nativeSendErrorDiagnostic(new MemberWorkerControlTimeout("reply"), "tool", "script_input"),
+    /script worker response timed out/u,
+  );
+  const denied = new ProtectedError(404, "script_input_unavailable", "/private/member-file");
+  const diagnostic = nativeSendErrorDiagnostic(denied, "tool", "script_input");
+  assert.match(diagnostic, /not an admitted current script input/u);
+  assert.doesNotMatch(diagnostic, /private\/member-file/u);
 });
 
 test("native session posting explains malformed Research context without recording its value", () => {

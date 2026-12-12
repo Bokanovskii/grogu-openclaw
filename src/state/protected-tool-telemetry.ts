@@ -69,7 +69,10 @@ export function isProtectedToolEvidence(input: unknown): input is ProtectedToolE
         if (
           hostFailureDetail !== undefined &&
           (toolFailure?.stage !== "host" ||
-            (tool !== "research_topics" && tool !== "sessions_send"))
+            (tool !== "research_topics" &&
+              tool !== "sessions_send" &&
+              tool !== "script_input" &&
+              tool !== "temporary_file_write"))
         ) {
           return false;
         }

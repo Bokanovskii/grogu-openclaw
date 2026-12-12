@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import type { ProtectedStoredDataRetirement } from "../../src/state/protected-feedback.js";
+import type { ProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
 import {
@@ -15,6 +16,7 @@ import {
   readProtectedFeedbackReport,
   readProtectedFeedbackStorageUsage,
   readProtectedTelemetryPage,
+  readProtectedTurnToolEvidence,
   removeProtectedChatFeedback,
   setProtectedFeedback,
   submitProtectedFeedbackReport,
@@ -61,6 +63,29 @@ void test("usage survives the report evidence deadline and still counts each run
   );
   const start = Date.UTC(2026, 0, 1);
   const runId = randomUUID();
+  const toolCalls = {
+    calls: [
+      {
+        tool: "sessions_history",
+        operation: "sessions_history",
+        status: "failed",
+        durationMs: 2,
+        failure: "tool_error",
+        hostFailureDetail: "textCursor requires messageId",
+        toolFailure: { stage: "host", errorClass: "ToolInputError", reason: "invalid_arguments" },
+      },
+      {
+        tool: "web_fetch",
+        operation: "web_fetch",
+        status: "failed",
+        durationMs: 2,
+        failure: "sdk_error",
+        nativeFetchFailureCode: "invalid_url",
+        toolFailure: { stage: "sdk", errorClass: "other", reason: "error_result" },
+      },
+    ],
+    truncated: false,
+  } satisfies ProtectedToolEvidence;
   const input = {
     runId,
     profileId,
@@ -86,6 +111,7 @@ void test("usage survives the report evidence deadline and still counts each run
       firstVisibleMs: 4,
       completionMs: 5,
       files: [],
+      toolCalls,
       requests: [
         {
           requestId: randomUUID(),
@@ -105,6 +131,7 @@ void test("usage survives the report evidence deadline and still counts each run
     },
   };
   await recordProtectedUsage(stateDir, input);
+  assert.deepEqual((await readProtectedTurnToolEvidence(stateDir, runId))?.toolEvidence, toolCalls);
   await recordProtectedUsage(stateDir, input);
   const telemetryAtCreation = await listProtectedTelemetry(stateDir, { now: start, days: 1 });
   assert.equal(telemetryAtCreation.totals.runs, 1, "duplicate run receipts do not double count");

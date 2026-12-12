@@ -1965,8 +1965,9 @@ observations, notes, fetch steps, or source content from the tool call.
 The native Research tool lists its input fields in the SDK catalog. The host
 still validates each action separately and names missing or invalid fields.
 Owner-only tool receipts include `hostFailureDetail` for Research input
-validation, recognized Research or `sessions_send` refusals, and scratch
-input or write exceptions. Scratch receipts retain known worker refusal codes,
+validation, recognized Research or `sessions_send` refusals, fixed
+`sessions_history` input errors, and scratch input or write exceptions.
+Scratch receipts retain known worker refusal codes,
 operation names, or timeout phases. The detail does not copy topic IDs,
 argument values, or arbitrary exception messages.
 Native SDK `web_fetch` failures retain a fixed cause code with a plain message

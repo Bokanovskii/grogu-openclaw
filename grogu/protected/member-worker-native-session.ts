@@ -109,6 +109,8 @@ type SettledContinuation = {
   selection: NativeSettledTurnSelection;
   authority: Authority;
   onStart(): void;
+  allowsTool?(event: Tool): boolean;
+  assertComplete?(): void;
 };
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
@@ -1199,6 +1201,7 @@ export async function openMemberWorkerNativeSession(options: {
               ) {
                 throw unexpected();
               }
+              continuing?.assertComplete?.();
               if (input.commitJournal && sealJournal) {
                 active = false;
                 const sealed = await sealJournal();
@@ -1382,7 +1385,7 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "tool": {
-              if (continuationOffered) {
+              if (continuationOffered && !continuing?.allowsTool?.(event)) {
                 throw unexpected();
               }
               replaySafe = false;
@@ -1405,12 +1408,22 @@ export async function openMemberWorkerNativeSession(options: {
               if (current !== admitted) {
                 await current.revalidate();
               }
-              signal.throwIfAborted();
+              const attempt = continuing?.authority ?? current;
+              if (attempt !== current) {
+                await attempt.revalidate();
+              }
+              const toolSignal =
+                attempt === current ? signal : AbortSignal.any([signal, attempt.signal]);
+              toolSignal.throwIfAborted();
               admitted.assertCurrent();
               current.assertCurrent();
+              attempt.assertCurrent();
+              if (continuing && !continuing.allowsTool?.(event)) {
+                throw unexpected();
+              }
               const result = await onTool(
                 event,
-                signal,
+                toolSignal,
                 Object.freeze({ jobId, workspaceId }),
                 event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL
                   ? readWorkspaceFile(event.callId)

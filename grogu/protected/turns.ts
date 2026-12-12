@@ -28,7 +28,10 @@ import type { StorageFiles } from "./capacity.js";
 import type { createProtectedChats } from "./chats.js";
 import type { AlcoveFileBindings } from "./files/contract.js";
 import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
-import type { NativeSessionCredential } from "./member-worker-contract.js";
+import type {
+  NativeSessionCredential,
+  NativeSettledTurnSelection,
+} from "./member-worker-contract.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import type { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type { OwnerRouteRule } from "./owner-route-counts.js";
@@ -143,6 +146,7 @@ export type ProtectedTurn = {
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;
+  pendingAutomationReply?: () => NativeSettledTurnSelection["automationReply"] | "post_unconfirmed";
   /** Server-bound to this run's automation; present only when its definition has `doneWhen`. */
   completeAutomation?: AutomationCompleteBindings["completeAutomation"];
   /**

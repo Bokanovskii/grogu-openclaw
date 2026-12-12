@@ -420,6 +420,7 @@ async function sendTurn(
     commitFirstMessage,
     resumeFirstMessage,
     finishWithCurrentHistory,
+    finishWithTools,
     onContinuationReply,
     native,
     replayEmptySparkyResponse,
@@ -704,7 +705,7 @@ async function sendTurn(
           messages: [],
           clientTurnId,
           wait: true,
-          ...(finishWithCurrentHistory && { maxToolTurns: 1 }),
+          ...(finishWithCurrentHistory && !finishWithTools && { maxToolTurns: 1 }),
         })
         .then(() => {
           if (continuationError) {
@@ -926,6 +927,7 @@ export async function createNativeCopilotSession({
   let promptContext;
   let publishGeneratedImages;
   let finishOnly = false;
+  const finishToolNames = new Set();
   let navigationCall;
   let browserStarting;
   let runtimeStartMs = 0;
@@ -1031,11 +1033,18 @@ export async function createNativeCopilotSession({
                 return promptContext ? { additionalContext: promptContext } : undefined;
               },
             }),
-            onPreToolUse({ toolName, toolCallId }) {
-              if (finishOnly) {
+            onPreToolUse({ toolName, toolCallId, toolArgs }) {
+              if (
+                finishOnly &&
+                (!finishToolNames.has(toolName) ||
+                  (toolName === "sessions_send" &&
+                    (toolArgs?.mode !== "post" ||
+                      toolArgs?.sessionKey !== "main" ||
+                      toolArgs?.contextId !== undefined)))
+              ) {
                 return {
                   permissionDecision: "deny",
-                  permissionDecisionReason: "Tools are disabled during reply recovery.",
+                  permissionDecisionReason: "This action is not available during reply recovery.",
                 };
               }
               if (toolName === nativeImageTool && !publishGeneratedImages) {
@@ -1410,6 +1419,7 @@ export async function createNativeCopilotSession({
       let firstResponseSnapshot;
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const exposureChanges = new Set();
+      const boundTools = [];
       const snapshot = async (phase) => {
         const firstResponse = phase === "first-response";
         if (
@@ -1566,7 +1576,6 @@ export async function createNativeCopilotSession({
         }
         signal.throwIfAborted();
         const loads = new Map();
-        const boundTools = [];
         const activeCapabilities = new Map();
         const loadPlugin = {
           name: "load_plugin",
@@ -1795,9 +1804,26 @@ export async function createNativeCopilotSession({
               }
               finishOnly = true;
               publishGeneratedImages = undefined;
-              await session.setTools([]);
+              if (fallback.automationReply) {
+                finishToolNames.add("sessions_send");
+                if (fallback.automationReply === "decide") {
+                  finishToolNames.add("notification_decision");
+                }
+              }
+              const finishTools = boundTools.filter(({ name }) => finishToolNames.has(name));
+              const mainPost = finishTools.find(({ name }) => name === "sessions_send");
+              if (mainPost) {
+                mainPost.description =
+                  'Stage the marked automation report once using mode "post" and sessionKey "main". Do not use any other destination or contextId. Post only after a positive notification decision.';
+              }
+              if (finishTools.length !== finishToolNames.size) {
+                throw new Error("The automation recovery tools were not admitted for this turn.", {
+                  cause: error,
+                });
+              }
+              await session.setTools(finishTools);
               await session.rpc.options.update({
-                tools: { availableTools: [] },
+                tools: { availableTools: finishTools.map(({ name }) => `custom:${name}`) },
                 ...(sparkyTurn && { inference: { defaultProvider: null } }),
               });
               if (sparkyTurn) {
@@ -1831,6 +1857,7 @@ export async function createNativeCopilotSession({
               const reply = await sendTurn(session, {
                 clientTurnId: turn.clientTurnId,
                 finishWithCurrentHistory: true,
+                finishWithTools: finishTools.length > 0,
                 onContinuationReply: fallback.onReply,
                 native: true,
                 signal,

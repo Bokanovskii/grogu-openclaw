@@ -1167,7 +1167,9 @@ export async function runNativeCopilotSocket(
           (frame.selection !== null &&
             (frame.selection?.model !== turn.finishReply.model ||
               (frame.selection.reasoningEffort !== undefined &&
-                !isId(frame.selection.reasoningEffort))))
+                !isId(frame.selection.reasoningEffort)) ||
+              (frame.selection.automationReply !== undefined &&
+                !["decide", "post"].includes(frame.selection.automationReply))))
         ) {
           throw new Error("Unbound native reply continuation.");
         }

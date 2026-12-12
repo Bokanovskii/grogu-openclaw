@@ -1755,6 +1755,19 @@ class IdleLifecycleTest(unittest.TestCase):
         self.relay.expire(700)
         self.assert_cleaned()
 
+    def test_run_renewals_keep_scratch_past_idle_and_close_still_settles(self):
+        renew = request("workspace.keepalive", workspaceId=WORKSPACE_ID)
+        for now in (400, 690, 980, 1270):
+            self.relay.expire(now)
+            with patch.object(relay_module.time, "monotonic", return_value=now):
+                self.assertTrue(self.relay.dispatch(renew).get("retained"))
+        self.assert_retained()
+        self.assertEqual(self.scratch.read_bytes(), b"synthetic turn files")
+        self.assertTrue(self.relay.dispatch(
+            request("workspace.close", workspaceId=WORKSPACE_ID))["closing"])
+        self.assert_cleaned()
+        self.assertEqual(self.relay.dispatch(renew)["error"], "workspace-missing")
+
     def test_warm_close_acknowledges_guest_retirement_without_a_second_request(self):
         self.relay.warm[WORKSPACE_ID] = relay_module.WarmWorkspace(REQUEST_ID, 100)
         finish = threading.Event()

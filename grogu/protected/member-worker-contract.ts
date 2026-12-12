@@ -817,7 +817,8 @@ export type WorkspaceRequest =
   | MemberWorkerJournalRestore
   | { op: "native.journal.manifest"; jobId: string; leaseId: string }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
-  | { op: "workspace.close" };
+  | { op: "workspace.close" }
+  | { op: "workspace.keepalive" };
 
 export type MemberWorkerRequest =
   | HostNetworkExchange
@@ -869,7 +870,13 @@ export class MemberWorkerFailure extends ProtectedError {
     readonly termination?: Static<typeof ProtectedWorkerTerminationSchema>,
     readonly admissionTermination?: Static<typeof ProtectedWorkerAdmissionTerminationSchema>,
   ) {
-    super(503, "script_worker_failed", `Script worker: ${reason}.`);
+    super(
+      503,
+      "script_worker_failed",
+      reason === "workspace-missing"
+        ? "This run's scratch workspace is gone. Start a new run to recreate its temporary files."
+        : `Script worker: ${reason}.`,
+    );
   }
 }
 

@@ -100,6 +100,8 @@ type Scope = {
   closed: boolean;
   closing?: Promise<void>;
   warmCleanup?: ReturnType<typeof setTimeout>;
+  scratchRenewal?: ReturnType<typeof setTimeout>;
+  scratchKeepalive?: true;
   busy: boolean;
   lifetime: AbortController;
   operations: Set<Promise<unknown>>;
@@ -515,6 +517,27 @@ export function createProtectedScriptBroker(options: {
     );
   }
 
+  function scheduleScratchRenewal(scope: Scope) {
+    scope.scratchRenewal = setTimeout(async () => {
+      try {
+        await check(scope);
+        await command(scope, { op: "workspace.keepalive" }, { retained: Type.Literal(true) });
+      } catch (error) {
+        if (scope.closed || scope.invocation.signal.aborted) {
+          return;
+        }
+        options.onCleanupError(error);
+        if (error instanceof MemberWorkerFailure && error.reason === "workspace-missing") {
+          return;
+        }
+      }
+      if (!scope.closed && !scope.invocation.signal.aborted) {
+        scheduleScratchRenewal(scope);
+      }
+    }, 60_000);
+    scope.scratchRenewal.unref();
+  }
+
   async function open(
     scope: Scope,
     timing?: { beforeExchange(): void; dispatched(): void },
@@ -561,7 +584,7 @@ export function createProtectedScriptBroker(options: {
           let dispatched = false;
           try {
             timing?.beforeExchange();
-            await command(
+            const receipt = await command(
               scope,
               {
                 op: "workspace.open",
@@ -570,6 +593,7 @@ export function createProtectedScriptBroker(options: {
               },
               {
                 opened: Type.Literal(true),
+                scratchKeepalive: Type.Optional(Type.Literal(true)),
               },
               false,
               () => {
@@ -579,6 +603,12 @@ export function createProtectedScriptBroker(options: {
               },
             );
             scope.opened = true;
+            if (scriptDeadline && receipt.scratchKeepalive) {
+              scope.scratchKeepalive = true;
+            }
+            if (scope.scratchKeepalive && !scope.closed) {
+              scheduleScratchRenewal(scope);
+            }
           } catch (error) {
             if (
               scope.warm &&
@@ -1183,6 +1213,7 @@ export function createProtectedScriptBroker(options: {
       return scope.closing;
     }
     clearTimeout(scope.warmCleanup);
+    clearTimeout(scope.scratchRenewal);
     scope.closed = true;
     scope.lifetime.abort(scope.warm ? scope.invocation.signal.reason : undefined);
     scope.job?.nativeSettlement?.reject(new NetworkFailure("grant_inactive"));
@@ -1222,7 +1253,13 @@ export function createProtectedScriptBroker(options: {
               true,
             );
           } catch (error) {
-            errors.push(error);
+            if (
+              !scope.scratchKeepalive ||
+              !(error instanceof MemberWorkerFailure) ||
+              error.reason !== "not-found"
+            ) {
+              errors.push(error);
+            }
           }
         }
         let settled = false;
@@ -1263,12 +1300,14 @@ export function createProtectedScriptBroker(options: {
               }
             }
             if (
-              scope.warmOpenNotReady &&
+              (scope.warmOpenNotReady || scope.scratchKeepalive) &&
               error instanceof MemberWorkerFailure &&
               error.operation === "workspace.close" &&
               error.reason === "not-found"
             ) {
+              // An acknowledged scratch open cannot still be racing this close.
               settled = true;
+              capacityReleased = Boolean(scope.scratchKeepalive);
               break;
             }
             // The guest acknowledges repeated closes for the same workspace.

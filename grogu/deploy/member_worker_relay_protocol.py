@@ -41,6 +41,7 @@ FIELDS = {
     "readiness.native": set(),
     "readiness.nativeJournal": set(),
     "workspace.open": {"workspaceId", "memberKey"},
+    "workspace.keepalive": {"workspaceId"},
     "workspace.write": {
         "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",
     },
@@ -64,7 +65,7 @@ FIELDS = {
 }
 ERROR_CODES = {
     "invalid-request", "capacity", "not-found", "conflict", "not-ready",
-    "execution-failed", "internal-error",
+    "execution-failed", "internal-error", "workspace-missing",
 }
 
 

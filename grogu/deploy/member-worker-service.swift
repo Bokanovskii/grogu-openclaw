@@ -383,7 +383,7 @@ struct ControlRequest {
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.native",
       "readiness.nativeJournal", "readiness.disk",
-      "workspace.close": break
+      "workspace.close", "workspace.keepalive": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -864,7 +864,7 @@ struct ControlRequest {
       try require(
         [
           "invalid-request", "capacity", "not-found", "conflict", "not-ready",
-          "execution-failed", "internal-error",
+          "execution-failed", "internal-error", "workspace-missing",
         ].contains(error), "Unknown guest error.")
       if let termination = result["admissionTermination"] as? [String: Any] {
         keys.insert("admissionTermination")
@@ -913,6 +913,13 @@ struct ControlRequest {
       case "workspace.open":
         keys.insert("opened")
         try require(try boolean(result["opened"]), "Workspace was not opened.")
+        if let capability = result["scratchKeepalive"] {
+          keys.insert("scratchKeepalive")
+          try require(try boolean(capability), "Invalid scratch renewal capability.")
+        }
+      case "workspace.keepalive":
+        keys.insert("retained")
+        try require(try boolean(result["retained"]), "Workspace ownership was not renewed.")
       case "workspace.write":
         keys.formUnion(["nextOffset", "complete"])
         let total = try boundedInteger(object["totalBytes"], maximum: workspaceLimit)

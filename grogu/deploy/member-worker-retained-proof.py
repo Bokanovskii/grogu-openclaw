@@ -218,7 +218,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
     expected_text = f"{FIXTURE_REPLY} {uuid.uuid4()}"
     started = time.monotonic_ns()
     require(exchange("workspace.open", **workspace, memberKey=member_key or str(uuid.uuid4()))
-            == {"opened": True},
+            .get("opened") is True,
             "The disposable native workspace was not admitted.")
     opened = time.monotonic_ns()
     deadline = time.monotonic() + 120
@@ -518,7 +518,7 @@ def native_measurement_fixture(evidence):
             for _ in range(4):
                 workspace = {"workspaceId": str(uuid.uuid4())}
                 response = exchange("workspace.open", **workspace, memberKey=primary)
-                if response == {"opened": True}:
+                if response.get("opened") is True:
                     close_workspace(workspace, deadline=time.monotonic() + 10)
                 require(response == {"error": "capacity"},
                         "The fixed-slot baseline did not refuse the extra offered workspace.")
@@ -737,7 +737,7 @@ def probe(phase, child, native_mode=None, measurements=None, host_send=None):
 
     workspace = {"workspaceId": str(uuid.uuid4())}
     job = {**workspace, "jobId": str(uuid.uuid4())}
-    require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4())) == {"opened": True},
+    require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4())).get("opened") is True,
             "The disposable workspace was not admitted.")
     sequence = 0
     try:

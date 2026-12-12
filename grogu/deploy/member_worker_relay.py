@@ -130,6 +130,9 @@ class Relay:
             identity = request["workspaceId"]
             if op == "native.claim":
                 return {"claimed": self.claim_native(identity, request["jobId"])}
+            absent = ("workspace-missing" if op in (
+                "workspace.keepalive", "workspace.read", "workspace.write", "workspace.edit",
+                "workspace.execute", "workspace.executeLocal") else "not-found")
             if identity in self.closed:
                 if op == "workspace.close":
                     return {"closing": True, "settled": True}
@@ -139,10 +142,10 @@ class Relay:
                         return old_status
                     if op == "workspace.cancel":
                         return {"cancelRequested": True, "settled": True}
-                raise Refused("not-found")
+                raise Refused(absent)
             workspace = self.workspaces.get(identity)
             if workspace is None:
-                raise Refused("not-found")
+                raise Refused(absent)
             warm = self.warm.get(identity)
             if warm is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
                 starting = op == "native.start" and request.get("sdkCache") in (None, "seed")
@@ -168,6 +171,11 @@ class Relay:
             if workspace.closing and op not in ("workspace.status", "workspace.cancel"):
                 raise Refused("conflict")
             job = workspace.job
+            if op == "workspace.keepalive":
+                if job is not None and job.request["op"] not in ("workspace.execute", "workspace.executeLocal"):
+                    raise Refused("invalid-request")
+                workspace.last_used = time.monotonic()
+                return {"retained": True}
             if not (op == "workspace.status" and warm is not None
                     or self.sdk_idle is not None and job is not None
                     and job.sdk_park_resident and job.sdk_parked):
@@ -541,7 +549,7 @@ class Relay:
                 if self.stopping:
                     self.begin_close(workspace)
                     raise Refused("not-ready")
-            return {"opened": True}
+            return {"opened": True, **({"scratchKeepalive": True} if not warm else {})}
         finally:
             with self.capacity_changed:
                 self.opening.remove(identity)

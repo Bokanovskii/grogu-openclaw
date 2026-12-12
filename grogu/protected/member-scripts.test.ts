@@ -4093,6 +4093,63 @@ test("script staging recovers from a confirmed workspace capacity refusal", asyn
   );
 });
 
+test("quiet script turns renew their scratch and report a lost workspace without replaying a write", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let lost = false;
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.open") {
+      return { opened: true, scratchKeepalive: true };
+    }
+    if (request.op === "workspace.keepalive") {
+      return { retained: true };
+    }
+    if (request.op === "workspace.write" && lost) {
+      return { error: "workspace-missing" };
+    }
+    if (request.op === "workspace.close" && lost) {
+      return { error: "not-found" };
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await session.bindings.write({ path: "script.js", text: "1" });
+
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  const open = f.calls.find((call) => call.op === "workspace.open");
+  const keepalive = f.calls.find((call) => call.op === "workspace.keepalive");
+  assert.ok(open && keepalive);
+  assert.equal(keepalive.workspaceId, open.workspaceId);
+
+  lost = true;
+  await assert.rejects(
+    session.bindings.write({ path: "script.js", text: "2" }),
+    /This run's scratch workspace is gone/u,
+  );
+  await session.close();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    [
+      "readiness",
+      "workspace.open",
+      "workspace.write",
+      "workspace.keepalive",
+      "workspace.write",
+      "workspace.close",
+    ],
+  );
+  lost = false;
+  const next = f.broker.openSession(invocation().scope);
+  assert.deepEqual(await next.bindings.write({ path: "script.js", text: "3" }), {
+    writtenBytes: 1,
+  });
+  await next.close();
+});
+
 test("a script tool stops waiting at the admission deadline without cleaning up an unallocated workspace", async (t) => {
   const deadline = new AbortController();
   const timeout = AbortSignal.timeout;

@@ -695,6 +695,10 @@ Activity details expose bounded output, actual status, or an error.
 The broker admits one active execution per member and two in total.
 An execution acknowledgment is not settlement.
 Normal execution settlement retains scratch until turn cleanup.
+An active turn renews its scratch independently of model or tool traffic.
+The idle timeout still reclaims scratch when its owner stops renewing it.
+If the worker has lost the workspace, the next tool call reports it without
+reopening the workspace or retrying a write.
 Cancellation requires both execution settlement and scratch removal.
 The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
 Unknown transport outcomes retain cleanup custody and disable further execution.

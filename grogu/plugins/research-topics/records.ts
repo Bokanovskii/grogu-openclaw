@@ -79,7 +79,7 @@ export class Records {
   }
 
   topic(id: string) {
-    return requireResearchTopic(this.findTopic(id), id);
+    return requireResearchTopic(this.findTopic(id));
   }
 
   source(id: string) {

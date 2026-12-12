@@ -314,9 +314,12 @@ describe("research_topics v2", () => {
         sources: [],
         nextCursor: null,
       });
-      await expect(two.execute("get-empty", { action: "get", id: "private" })).rejects.toThrow(
-        "Unknown research topic: private",
-      );
+      await expect(
+        two.execute("get-empty", { action: "get", id: "private" }),
+      ).rejects.toMatchObject({
+        code: "research-check:missingTopic",
+        message: "Unknown research topic. Use lookup to find its id.",
+      });
       expect(existsSync(path.join(stateDir, "second", "ledger.sqlite"))).toBe(false);
       const inboxTool = make(second, {
         conversation: firstSession,

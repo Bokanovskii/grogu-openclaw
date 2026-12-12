@@ -39,28 +39,28 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "5cb47298431490252cc3d6d6d9a54a281239177259443a24d9c53d78ca9ba6cf"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "c2b6ce06f77ebe7661bf70dee4e7422eaeabcf842227b67d422988706a3c8e13"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "worker": "340515b4988807e6fd160d7f4018ccbb14735bc4a1fa80244d7049fa37497f3f",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
+    "seed.iso": "f2854fcb3b41428af96fcc462102414d9fa44cc5175bb2483a3693ce1748702d",
+    "control.iso": "725385c5c1891987cfcc03c693a1abb445da8a44738e0dbe12ded548857147eb",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+# Match the automation notification frame with the protected host.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
+MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "c2b6ce06f77ebe7661bf70dee4e7422eaeabcf842227b67d422988706a3c8e13",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "seed.iso": "69205101968e06bf460774a520cfc55e54a657d235b4239d51759888cdd6e554",
     "control.iso": "596a90e59e69698a920c66c355f94d551728fb5591bf1a25e92d0e14069514dd",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-}
-# Match the native Sparky idle frame with the protected host.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "5cb47298431490252cc3d6d6d9a54a281239177259443a24d9c53d78ca9ba6cf",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "deb3801f405dee1f4d42842cd2ad6263d78afa8c5c94bee654398cd3dff8138c",
-    "control.iso": "3c75c7a044e72c7f7224d120d0e1d6fc7fcdf42bbb9e217877f776ef0a27e107",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

@@ -67,7 +67,7 @@ SERVICE_RELAY_SOURCE = (
 )
 COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
 OWNER_SERVICE_RELAY_SOURCE = (
-    "179149527a349b88ef5cda79fa47f337f1b9efce",
+    "858398bb0204c816fc4d8cb19c9ce66841a9e01a",
     {
         **SERVICE_RELAY_SOURCE[1],
         "member_worker_relay.py": "1e51704767b7f9ae1a1f3d6b2636bd1ed132472c67d3ad261d7cd828484a7246",
@@ -75,13 +75,13 @@ OWNER_SERVICE_RELAY_SOURCE = (
         "member_worker_relay_files.py": "f2c5bb1ed17526367dbc7c532fd5e2aeb8fed5c57b792c6ac453deaba9c7ee63",
         "member_worker_relay_ipc.py": "e5e1013a8efe18b341be01ad7e99307f76b059eccd92362ff324c3cfcb01c673",
         "member_worker_relay_proof.py": "f47b265648a52e7910e16f7f2d13c25f6a5b28c04269eae34e623414ba7f6d7b",
-        "member_worker_relay_protocol.py": "c9e7f0910387450cfd302b119b36617e3d7c1fbdb7775b8114243bea482644ab",
+        "member_worker_relay_protocol.py": "ff18c352b9fb881fcfea6f0e8ce5cec09cbc6df20250b4a5b3f0681ab3388486",
         "member_worker_resources.py": "c989f52d6e0f8ea65a1d04ce99cf857aa2d51f5e2e2cd269caf43b9c6bafa642",
     },
 )
 OWNER_SERVICE_OCI = (
-    "sha256:5f7aaba10984f24ac2e7e30f4156638e2e5e690583923fef7916f7df3017c832",
-    "e93b8e3dde45c639c19e73e8af16079a48c87d59d4393621c50cc59a19a6303f",
+    "sha256:2e5abffe7da0aa0b102b1029b3af5a1ebb373b6a6b482ad29110d5503a53b59b",
+    "19ba9e2fffbd3daf8a3692803ee28a43775c938fdcf092b04199c881063f0ee9",
 )
 
 

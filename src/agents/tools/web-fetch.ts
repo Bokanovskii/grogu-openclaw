@@ -531,7 +531,9 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
   throwIfFetchAborted(params.signal);
   const parsedUrl = URL.parse(params.url);
   if (!parsedUrl || !["http:", "https:"].includes(parsedUrl.protocol)) {
-    throw new Error("Invalid URL: must be http or https");
+    throw Object.assign(new Error("Invalid URL: must be http or https"), {
+      code: "WEB_FETCH_INVALID_URL",
+    });
   }
   // Routing headers partition the process-wide cache without retaining their secrets.
   const headersCacheKey = params.headers
@@ -836,7 +838,7 @@ export function createWebFetchTool(
       });
       const executionFetch = resolveFetchConfig(config);
       if (executionFetch?.enabled === false) {
-        throw new Error("web_fetch is disabled.");
+        throw Object.assign(new Error("web_fetch is disabled."), { code: "WEB_FETCH_DISABLED" });
       }
       if (providerSelectionId) {
         assertSecretOwnerAvailable(

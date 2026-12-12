@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
+import { createWebFetchConnectionError } from "../../src/agents/tools/web-fetch-errors.js";
+import { createWebFetchTool } from "../../src/agents/tools/web-fetch.js";
 import { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
 import { describeInvalidRequest, memberToolSchema } from "../plugins/research-topics/schema.js";
 import { ProtectedError } from "./errors.js";
@@ -52,6 +54,33 @@ test("native send diagnostics include only fixed trusted sessions_send input err
     ),
     /: Exception message withheld\.$/u,
   );
+});
+
+test("native web fetch diagnostics preserve failure categories without a URL or response body", async () => {
+  const tool = createWebFetchTool({ inlineOnly: true, allowProviderFallback: false });
+  assert.ok(tool);
+  await assert.rejects(
+    tool.execute("fetch", { url: "file:///private-marker" }),
+    (error: unknown) => {
+      const diagnostic = nativeSendErrorDiagnostic(error, "tool", "web_fetch");
+      assert.match(diagnostic, /valid HTTP or HTTPS URL/u);
+      assert.doesNotMatch(diagnostic, /private-marker/u);
+      return true;
+    },
+  );
+  const dns = createWebFetchConnectionError(
+    new TypeError("private-marker", {
+      cause: Object.assign(new Error("private-marker"), { code: "ENOTFOUND" }),
+    }),
+  );
+  assert.match(nativeSendErrorDiagnostic(dns, "tool", "web_fetch"), /DNS/u);
+  const http = Object.assign(new Error("private-marker"), {
+    code: "WEB_FETCH_HTTP_503",
+    status: 503,
+  });
+  const diagnostic = nativeSendErrorDiagnostic(http, "tool", "web_fetch");
+  assert.match(diagnostic, /server returned HTTP 503/u);
+  assert.doesNotMatch(diagnostic, /private-marker/u);
 });
 
 test("native Research diagnostics preserve the worker refusal without the topic id", () => {

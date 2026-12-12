@@ -14,6 +14,7 @@ import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/pro
 import type { ProtectedToolFailureEvidence } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
+import { describeWebFetchFailure } from "../../src/agents/tools/web-fetch-errors.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
@@ -143,6 +144,9 @@ function scriptWorkerFailureDetail(error: MemberWorkerFailure) {
 }
 
 function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
+  if (tool === "web_fetch") {
+    return describeWebFetchFailure(error);
+  }
   if (tool === "script_input" || tool === "temporary_file_write") {
     if (error instanceof MemberWorkerFailure) {
       return scriptWorkerFailureDetail(error);

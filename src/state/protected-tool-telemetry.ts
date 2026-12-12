@@ -71,6 +71,7 @@ export function isProtectedToolEvidence(input: unknown): input is ProtectedToolE
           (toolFailure?.stage !== "host" ||
             (tool !== "research_topics" &&
               tool !== "sessions_send" &&
+              tool !== "web_fetch" &&
               tool !== "script_input" &&
               tool !== "temporary_file_write"))
         ) {

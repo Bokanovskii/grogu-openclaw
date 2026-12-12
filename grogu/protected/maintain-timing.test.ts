@@ -257,7 +257,14 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   };
   const toolEvidence: ProtectedToolEvidence = {
     calls: [
-      { tool: "web_fetch", operation: "web_fetch", status: "done", durationMs: 2 },
+      {
+        tool: "web_fetch",
+        operation: "web_fetch",
+        status: "failed",
+        durationMs: 2,
+        toolFailure: { stage: "host", errorClass: "Error", reason: "exception" },
+        hostFailureDetail: "Web fetch could not resolve the hostname (DNS).",
+      },
       ...(["script_input", "temporary_file_write"] as const).map((tool) => ({
         tool,
         operation: tool,

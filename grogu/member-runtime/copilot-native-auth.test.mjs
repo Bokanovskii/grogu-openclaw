@@ -2011,7 +2011,13 @@ test("a stalled Sparky turn hands its settled tool result to Luna without replay
 test("an idle Sparky relay hands its settled tool result to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true, { stall: "relay" }));
 
-async function captureLunaResponses(t, answer) {
+test("Luna completes a managed notification decision and Main post after Sparky truncation", (t) =>
+  checkSparkyLunaContinuation(t, true, { notify: true }));
+
+test("Luna can decline a managed notification after Sparky truncation without posting", (t) =>
+  checkSparkyLunaContinuation(t, true, { notify: false }));
+
+async function captureLunaResponses(t, answer, calls = []) {
   const lunaRequests = [];
   const capi = createServer(async (req, res) => {
     if (req.method === "GET") {
@@ -2048,13 +2054,25 @@ async function captureLunaResponses(t, answer) {
       chunks.push(chunk);
     }
     lunaRequests.push(JSON.parse(Buffer.concat(chunks)));
-    const item = {
-      type: "message",
-      id: "msg_fixture",
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text: answer, annotations: [] }],
-    };
+    const request = lunaRequests.at(-1);
+    const call = calls[lunaRequests.length - 1];
+    const useTool = call && request.tools?.some(({ name }) => name === call.name);
+    const item = useTool
+      ? {
+          type: "function_call",
+          id: `fc_fixture_${lunaRequests.length}`,
+          call_id: `call_fixture_${lunaRequests.length}`,
+          name: call.name,
+          arguments: JSON.stringify(call.arguments),
+          status: "completed",
+        }
+      : {
+          type: "message",
+          id: "msg_fixture",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: answer, annotations: [] }],
+        };
     const response = {
       id: "resp_fixture",
       object: "response",
@@ -2067,14 +2085,25 @@ async function captureLunaResponses(t, answer) {
     res.writeHead(200, { "content-type": "text/event-stream" });
     for (const event of [
       { type: "response.created", response: { ...response, status: "in_progress", output: [] } },
-      { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
       {
-        type: "response.output_text.delta",
-        item_id: item.id,
+        type: "response.output_item.added",
         output_index: 0,
-        content_index: 0,
-        delta: answer,
+        item: useTool ? { ...item, arguments: "" } : { ...item, content: [] },
       },
+      useTool
+        ? {
+            type: "response.function_call_arguments.delta",
+            item_id: item.id,
+            output_index: 0,
+            delta: item.arguments,
+          }
+        : {
+            type: "response.output_text.delta",
+            item_id: item.id,
+            output_index: 0,
+            content_index: 0,
+            delta: answer,
+          },
       { type: "response.output_item.done", output_index: 0, item },
       { type: "response.completed", response },
     ]) {
@@ -2190,7 +2219,7 @@ test("native image-only turns ask the Copilot provider to describe the attached 
   }
 });
 
-async function checkSparkyLunaContinuation(t, withTool, { stall = false } = {}) {
+async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const sessionId = randomUUID();
@@ -2198,7 +2227,26 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false } = {}) 
   const prompt = "Use the synthetic fixture.";
   const resultText = "The fixture contains 42.";
   const answer = "The answer is 42.";
-  const lunaRequests = await captureLunaResponses(t, answer);
+  const calls =
+    notify === undefined
+      ? []
+      : [
+          { name: "notification_decision", arguments: { notify } },
+          ...(notify
+            ? [
+                {
+                  name: "sessions_send",
+                  arguments: {
+                    mode: "post",
+                    sessionKey: "main",
+                    message: "Synthetic verified finding.",
+                    operationId: "fixture-main-post",
+                  },
+                },
+              ]
+            : []),
+        ];
+  const lunaRequests = await captureLunaResponses(t, answer, calls);
   const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
     retainedState: { directory, resume: false, journal: true },
   });
@@ -2220,17 +2268,27 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false } = {}) 
     clientTurnId: randomUUID(),
     model: "sparky/fixture",
     prompt,
-    tools: withTool
-      ? [
-          {
-            name: "research_topics",
-            description: "Read the fixture.",
-            parameters: { type: "object", additionalProperties: false },
-          },
-        ]
-      : [],
+    tools: [
+      ...(withTool
+        ? [
+            {
+              name: "research_topics",
+              description: "Read the fixture.",
+              parameters: { type: "object", additionalProperties: false },
+            },
+          ]
+        : []),
+      ...(notify !== undefined
+        ? ["notification_decision", "sessions_send"].map((name) => ({
+            name,
+            description: `Settle the fixture's ${name} step.`,
+            parameters: { type: "object" },
+          }))
+        : []),
+    ],
   });
   let toolCalls = 0;
+  const finalizationCalls = [];
   let sparkyCalls = 0;
   const chunks = [];
   let final;
@@ -2299,9 +2357,13 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false } = {}) 
       send({ ...frame, phase: "data", data: Buffer.from(wire).toString("base64") });
       send({ ...frame, phase: "end" });
     } else if (event.type === "tool") {
-      assert.equal(event.name, "research_topics");
-      toolCalls++;
-      send({ type: "toolResult", turnId, callId: event.callId, text: resultText });
+      if (event.name === "research_topics") {
+        toolCalls++;
+        send({ type: "toolResult", turnId, callId: event.callId, text: resultText });
+      } else {
+        finalizationCalls.push({ name: event.name, arguments: event.arguments });
+        send({ type: "toolResult", turnId, callId: event.callId, text: '{"status":"recorded"}' });
+      }
     } else if (event.type === "continuationReady") {
       assert.equal(toolCalls, withTool ? 1 : 0);
       if (stall) {
@@ -2318,6 +2380,7 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false } = {}) 
         selection: {
           model: "gpt-6-luna",
           github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
+          ...(notify !== undefined && { automationReply: "decide" }),
         },
       });
     } else if (event.type === "complete") {
@@ -2332,10 +2395,14 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false } = {}) 
   await worker;
   assert.equal(sparkyCalls, withTool ? 2 : 1);
   assert.equal(toolCalls, withTool ? 1 : 0);
-  assert.equal(lunaRequests.length, 1);
+  assert.deepEqual(finalizationCalls, calls);
+  assert.equal(lunaRequests.length, 1 + calls.length);
   const [luna] = lunaRequests;
   assert.equal(luna.model, "gpt-6-luna");
-  assert.deepEqual(luna.tools ?? [], []);
+  assert.deepEqual(
+    (luna.tools ?? []).map(({ name }) => name).toSorted(),
+    notify === undefined ? [] : ["notification_decision", "sessions_send"],
+  );
   if (withTool) {
     assert.match(JSON.stringify(luna.input), /The fixture contains 42/u);
   }

@@ -3244,6 +3244,7 @@ export function createProtectedHttp(options: {
     changeResearchTopicFollow?: (id: string, follow: boolean) => boolean;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
+    pendingAutomationReply?: NonNullable<ProtectedTurn["pendingAutomationReply"]>;
     authorizeAutomationMainPost?: (text: string) => () => void;
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
@@ -4884,6 +4885,7 @@ export function createProtectedHttp(options: {
                       : {}),
                     automationContextAccess: context.automationContextAccess,
                     automationState: context.automationState,
+                    pendingAutomationReply: context.pendingAutomationReply,
                     ...(decideNotification
                       ? {
                           decideNotification: (notify: boolean) => {
@@ -6483,6 +6485,19 @@ export function createProtectedHttp(options: {
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
+      ...(managed &&
+        !notificationsDisabled && {
+          pendingAutomationReply: () => {
+            if (notify === undefined) {
+              return "decide";
+            }
+            if (notify && !mainPostStaged) {
+              // A lost staging receipt is not permission to submit a second post.
+              return mainPostAdmitted ? "post_unconfirmed" : "post";
+            }
+            return undefined;
+          },
+        }),
       decideNotification: (decision) => {
         if (!decision && mainPostAdmitted) {
           throw new ProtectedError(

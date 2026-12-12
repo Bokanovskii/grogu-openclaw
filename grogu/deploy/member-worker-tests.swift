@@ -611,9 +611,17 @@ let finish = try nativeExchange([
 ])
 _ = try nativeExchange([
   "type": "continueSettledTurn", "turnId": jobID,
-  "selection": finishSelection.merging(["model": "claude-haiku-5.5"]) { _, new in new },
+  "selection": finishSelection.merging([
+    "model": "claude-haiku-5.5", "automationReply": "post",
+  ]) { _, new in new },
 ])
 _ = try nativeExchange(["type": "continueSettledTurn", "turnId": jobID, "selection": NSNull()])
+expectRefusal {
+  _ = try nativeExchange([
+    "type": "continueSettledTurn", "turnId": jobID,
+    "selection": finishSelection.merging(["automationReply": "research"]) { _, new in new },
+  ])
+}
 expectRefusal {
   _ = try nativeExchange(["type": "continueSettledTurn", "turnId": jobID, "selection": [
     "model": "gpt-6-luna", "github": ["kind": "delegated-copilot", "token": "invalid"],

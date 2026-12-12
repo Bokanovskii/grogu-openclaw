@@ -31,6 +31,7 @@ import {
 } from "./automation-notification-text.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
+  NOTIFICATION_DECISION_TOOL_NAME,
   isAutomationsChatProposeParameters,
 } from "./automations-chat/contract.js";
 import { projectAutomationValidationFields } from "./automations.js";
@@ -474,6 +475,34 @@ export async function runNativeProtectedTurn(options: {
     : undefined;
   let firstOpenMark: ProtectedTurn["markStep"] | undefined = turn.markStep;
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
+  const pendingAutomationReply = turn.pendingAutomationReply;
+  const replyFinalization = () => {
+    const admittedReply = pendingAutomationReply?.();
+    return {
+      automationReply: admittedReply === "post_unconfirmed" ? undefined : admittedReply,
+      allowsTool(event: Parameters<Send["onTool"]>[0]) {
+        const remaining = pendingAutomationReply?.();
+        return (
+          (remaining === "decide" && event.name === NOTIFICATION_DECISION_TOOL_NAME) ||
+          (remaining === "post" &&
+            event.name === "sessions_send" &&
+            isRecord(event.arguments) &&
+            event.arguments.mode === "post" &&
+            event.arguments.sessionKey === "main" &&
+            event.arguments.contextId === undefined)
+        );
+      },
+      assertComplete() {
+        if (pendingAutomationReply?.()) {
+          throw new ProtectedError(
+            502,
+            "automation_notification_incomplete",
+            "The recovered run did not finish its notification decision or Main post.",
+          );
+        }
+      },
+    };
+  };
   const definitions = projectNativeToolDefinitions(tools.values());
   if (tools.has("file")) {
     definitions.push(workspacePublication);
@@ -1442,8 +1471,10 @@ export async function runNativeProtectedTurn(options: {
             latestContextTokens ?? usage.input,
           );
         }
+        const { automationReply, ...finalization } = replyFinalization();
         return {
-          selection: { model, github },
+          ...finalization,
+          selection: { model, github, ...(automationReply && { automationReply }) },
           authority: current,
           onStart: () => beginNextAttempt(true),
         };
@@ -1816,11 +1847,14 @@ export async function runNativeProtectedTurn(options: {
                     target.thinking ?? "off",
                   ).effort
                 : undefined;
+              const { automationReply, ...finalization } = replyFinalization();
               return {
+                ...finalization,
                 selection: {
                   model: "gpt-6-luna" as const,
                   github,
                   reasoningEffort,
+                  ...(automationReply && { automationReply }),
                 },
                 authority: {
                   signal: authority.signal,

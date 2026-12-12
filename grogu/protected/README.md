@@ -5282,8 +5282,9 @@ question, search Gmail for the relevant message even if the request does not
 mention email. `gmail_read_thread` takes a thread ID and returns plain text for
 up to five messages, with at most 4 KiB per body and 6 KiB
 across the thread. The result flags truncation and excludes HTML and attachments.
-These tools are available without tool search; the Gmail grant stays on the
-host and is rechecked before releasing each result.
+These tools are available without tool search. Each Gmail call starts its own
+bounded read rather than spending that time while the model is thinking. The
+grant stays on the host, which rechecks the grant and run before releasing each result.
 
 In an interactive owner chat, `alcove-reports --chat-id` can return a
 `gmail-proof:` turn diagnostic. It counts the sender, subject, and date fields

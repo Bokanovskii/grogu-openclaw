@@ -422,6 +422,9 @@ export async function* exchangeNativeSparkyResponse(
       ? observeSparkyReply(media === "text/event-stream")
       : undefined;
   let idleExpired = false;
+  let reachedEof = false;
+  let disconnected = false;
+  let bytes = 0;
   try {
     let first: ReadableStreamReadResult<Uint8Array> | undefined;
     let status = response.ok && !usable ? 502 : response.status;
@@ -455,6 +458,7 @@ export async function* exchangeNativeSparkyResponse(
           signal.throwIfAborted();
           idle.throwIfAborted();
           if (error instanceof TypeError) {
+            disconnected = true;
             throw new ProtectedError(
               502,
               "provider_stream_disconnected",
@@ -464,7 +468,6 @@ export async function* exchangeNativeSparkyResponse(
           throw error;
         }
       };
-      let bytes = 0;
       for (let next = first; !next.done; next = await readNext()) {
         const chunk = next.value;
         signal.throwIfAborted();
@@ -487,6 +490,7 @@ export async function* exchangeNativeSparkyResponse(
         }
       }
       idle.throwIfAborted();
+      reachedEof = status === 200 && !signal.aborted;
     }
   } catch (error) {
     signal.throwIfAborted();
@@ -501,7 +505,15 @@ export async function* exchangeNativeSparkyResponse(
       observeReply?.(facts.repeat);
     }
     if (openedAt !== undefined) {
-      observeOutcome?.(facts?.outcome ?? {}, openedAt);
+      const termination = disconnected
+        ? "upstream_stream_disconnected"
+        : reachedEof && contentType === "text/event-stream" && facts && !facts.finished
+          ? "upstream_stream_closed_without_finish"
+          : undefined;
+      observeOutcome?.(
+        { ...facts?.outcome, ...(termination && { termination, responseBytes: bytes }) },
+        openedAt,
+      );
     }
     if (reader) {
       // An errored read already released the upstream transport.

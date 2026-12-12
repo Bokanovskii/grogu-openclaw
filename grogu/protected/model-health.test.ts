@@ -17,6 +17,7 @@ import {
   prepareNativeSparkyHeartbeat,
   prepareNativeSparkyRelay,
 } from "./member-worker-native-sparky.js";
+import { readSparkyRequestOutcomes } from "./reply-repeat-evidence.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
@@ -100,46 +101,67 @@ void test("an aborted Sparky exchange before headers remains the last dispatched
   assert.deepEqual(receipts, [{}]);
 });
 
-void test("a partial Sparky response retains a safe transport failure", async (t) => {
-  let upstream!: ReadableStreamDefaultController<Uint8Array>;
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      upstream = controller;
-      controller.enqueue(new TextEncoder().encode('data: {"choices":[]}\n\n'));
-    },
-  });
-  t.mock.method(
-    globalThis,
-    "fetch",
-    async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
-  );
-  const frames = exchangeNativeSparkyResponse(
-    prepareNativeSparkyRelay({
-      baseUrl: "https://provider.test/v1",
-      model: "fixture",
-      resolveCredential: async () => "synthetic",
-    }),
-    JSON.stringify({ model: "fixture", stream: true, messages: [] }),
-    { assertCurrent() {}, async revalidate() {} },
-    new AbortController().signal,
-    "turn",
-    "request",
-  );
-  t.after(async () => void (await frames.return(undefined)));
-  assert.equal((await frames.next()).value?.phase, "status");
-  assert.equal((await frames.next()).value?.phase, "data");
-  upstream.error(new TypeError("synthetic-private-transport"));
-  await assert.rejects(frames.next(), (error: unknown) => {
-    assert.ok(error instanceof ProtectedError);
-    assert.equal(error.code, "provider_stream_disconnected");
-    assert.deepEqual(turnErrorIssue(error, "stream"), {
-      phase: "stream",
-      reason: "stream_error",
-      summary: "The connection to Sparky stopped before the response finished.",
+for (const disconnected of [false, true]) {
+  const termination = disconnected
+    ? "upstream_stream_disconnected"
+    : "upstream_stream_closed_without_finish";
+  void test(`a partial Sparky response retains ${termination}`, async (t) => {
+    const partial = new TextEncoder().encode('data: {"choices":[]}\n\n');
+    const receipts: unknown[] = [];
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        upstream = controller;
+        controller.enqueue(partial);
+      },
     });
-    return true;
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    );
+    const frames = exchangeNativeSparkyResponse(
+      prepareNativeSparkyRelay({
+        baseUrl: "https://provider.test/v1",
+        model: "fixture",
+        resolveCredential: async () => "synthetic",
+      }),
+      JSON.stringify({ model: "fixture", stream: true, messages: [] }),
+      { assertCurrent() {}, async revalidate() {} },
+      new AbortController().signal,
+      "turn",
+      "request",
+      undefined,
+      undefined,
+      (outcome) => receipts.push(outcome),
+    );
+    t.after(async () => void (await frames.return(undefined)));
+    assert.equal((await frames.next()).value?.phase, "status");
+    assert.equal((await frames.next()).value?.phase, "data");
+    if (disconnected) {
+      upstream.error(new TypeError("synthetic-private-transport"));
+      await assert.rejects(frames.next(), (error: unknown) => {
+        assert.ok(error instanceof ProtectedError);
+        assert.equal(error.code, "provider_stream_disconnected");
+        assert.deepEqual(turnErrorIssue(error, "stream"), {
+          phase: "stream",
+          reason: "stream_error",
+          summary: "The connection to Sparky stopped before the response finished.",
+        });
+        return true;
+      });
+    } else {
+      upstream.close();
+      assert.equal((await frames.next()).value?.phase, "end");
+    }
+    const retained = readSparkyRequestOutcomes({ requests: receipts, truncated: false });
+    assert.ok(retained);
+    assert.equal(retained.requests.length, 1);
+    const [request] = retained.requests;
+    assert.equal(request?.termination, termination);
+    assert.equal(request?.responseBytes, partial.byteLength);
   });
-});
+}
 
 void test("Sparky closes an idle relay before handing control back to the SDK", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -524,7 +524,11 @@ export async function projectSdkJournal(
         legacy?.native === true &&
         legacy.role === "assistant" &&
         legacy.continuationOfRequestId !== undefined &&
-        legacy.continuationOfRequestId === currentUserRequestId;
+        legacy.continuationOfRequestId === currentUserRequestId &&
+        data.originatingMessageId === undefined &&
+        activeTurn !== undefined &&
+        activeTurn.userId === currentUserId &&
+        activeTurn.turnId === turnId;
       const userId =
         typeof data.originatingMessageId === "string"
           ? data.originatingMessageId
@@ -550,13 +554,23 @@ export async function projectSdkJournal(
       }
       const prior = replyByUserId.get(userId);
       const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
-      if (prior) {
+      // A watchdog can record an empty abort/failure before the host-approved reply.
+      const superseded =
+        approvedContinuation &&
+        prior?.text === "" &&
+        (prior.status === "interrupted" || prior.status === "failed")
+          ? messages.indexOf(prior)
+          : -1;
+      if (prior && superseded === -1) {
         recordTail(prior.id);
         prior.text = joinCopilotAssistantText(prior.text, data.content);
         if (thought) {
           prior.reasoning = [prior.reasoning, thought].filter(Boolean).join("\n");
         }
       } else {
+        if (superseded !== -1) {
+          messages.splice(superseded, 1);
+        }
         const reply: ProtectedMessage = {
           ...(legacy?.native && publicImportedMessage(legacy, data.content)),
           id: event.id,

@@ -314,6 +314,58 @@ test("a model continuation binds only its approved SDK answer to the original re
   assert.deepEqual(wrongRequest.messages, pending.messages);
 });
 
+test("the approved continuation replaces a watchdog abort, but cannot hide a later abort", async () => {
+  const events = [
+    {
+      type: "user.message",
+      id: "prompt",
+      data: { messageId: "prompt-id", clientTurnId: "request-id", content: "Member text" },
+    },
+    { type: "assistant.turn_start", id: "sparky-start", data: { turnId: "1" } },
+    { type: "abort", id: "watchdog", data: { reason: "user_initiated" } },
+    { type: "assistant.turn_end", id: "sparky-end", data: { turnId: "1" } },
+    { type: "assistant.turn_start", id: "luna-start", data: { turnId: "0" } },
+    {
+      type: "assistant.message",
+      id: "answer",
+      data: { turnId: "0", content: "Luna answer" },
+    },
+  ].map((event) => ({ event }));
+  const identities = new Map([
+    [
+      "answer",
+      {
+        id: "answer",
+        role: "assistant",
+        native: true,
+        continuationOfRequestId: "request-id",
+      } as const,
+    ],
+  ]);
+  const projectWith = (type: "abort" | "assistant.turn_end", approved = true) =>
+    projectSdkJournal(
+      chatId,
+      [...events, { event: { type, id: "luna-end", data: { turnId: "0" } } }],
+      approved ? identities : undefined,
+    );
+  const succeeded = await projectWith("assistant.turn_end");
+  assert.deepEqual(succeeded.messages.at(-1), {
+    id: "answer",
+    role: "assistant",
+    text: "Luna answer",
+    status: "complete",
+  });
+  assert.equal(succeeded.replyEventByMessageId.get("answer"), "answer");
+  assert.deepEqual(sdkJournalTailBoundary(succeeded, "prompt-id", "answer"), {
+    eventId: "prompt",
+    startIndex: 0,
+  });
+  assert.equal((await projectWith("abort")).messages.at(-1)?.status, "interrupted");
+  const unapproved = await projectWith("assistant.turn_end", false);
+  assert.equal(unapproved.messages.at(-1)?.id, "watchdog");
+  assert.equal(unapproved.messages.at(-1)?.status, "interrupted");
+});
+
 test("messages carry the journal time they were written, and none when it is unreadable", async () => {
   const result = await project([
     {

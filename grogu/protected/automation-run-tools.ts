@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseDurationMs } from "../../src/cli/parse-duration.js";
 import { automationStateDefinition } from "./automations-chat/automation-state.js";
 import {
@@ -8,7 +9,63 @@ import {
   type NextCheckBindings,
   type NotificationDecisionBindings,
 } from "./automations-chat/contract.js";
+import { ProtectedError } from "./errors.js";
+import type { NativeSessionEvent } from "./member-worker-contract.js";
 import type { ProtectedTurn } from "./turns.js";
+
+export function automationReplyFinalization(pending: ProtectedTurn["pendingAutomationReply"]) {
+  const phase = pending?.();
+  const automationReply = phase === "post_unconfirmed" ? undefined : phase;
+  const skip = (reason: string) => ({
+    type: "reply" as const,
+    text: JSON.stringify({ status: "skipped", writeApplied: false, reason }),
+  });
+  return {
+    automationReply,
+    planTool(event: Extract<NativeSessionEvent, { type: "tool" }>) {
+      const remaining = pending?.();
+      // The SDK retains the tools selected at recovery admission even as each duty settles.
+      if (automationReply === "decide" && event.name === NOTIFICATION_DECISION_TOOL_NAME) {
+        return remaining === "decide"
+          ? ("execute" as const)
+          : skip(
+              remaining === "post"
+                ? "The notification decision was already recorded. Stage the report in Main next."
+                : "The notification decision was already recorded. Do not decide again.",
+            );
+      }
+      if (
+        !automationReply ||
+        event.name !== "sessions_send" ||
+        !isRecord(event.arguments) ||
+        event.arguments.mode !== "post" ||
+        event.arguments.sessionKey !== "main" ||
+        event.arguments.contextId !== undefined
+      ) {
+        return;
+      }
+      switch (remaining) {
+        case "post":
+          return "execute" as const;
+        case "decide":
+          return skip("Record the notification decision before posting to Main.");
+        case "post_unconfirmed":
+          return skip("The Main post is unconfirmed. Do not retry it.");
+        default:
+          return skip("No Main post remains due. Finish the report without posting again.");
+      }
+    },
+    assertComplete() {
+      if (pending?.()) {
+        throw new ProtectedError(
+          502,
+          "automation_notification_incomplete",
+          "The recovered run did not finish its notification decision or Main post.",
+        );
+      }
+    },
+  };
+}
 
 type AutomationControls = Pick<
   ProtectedTurn,

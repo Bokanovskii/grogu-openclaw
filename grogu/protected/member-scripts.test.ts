@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
+import { automationReplyFinalization } from "./automation-run-tools.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
@@ -3394,6 +3395,176 @@ test("native backpressure retries on an independently prepared fallback only bef
         );
       },
     );
+  }
+});
+
+test("native reply recovery settles stale notification calls without repeating writes", async (t) => {
+  for (const scenario of ["quiet", "post", "unconfirmed", "other-chat", "duplicate-id"] as const) {
+    await t.test(scenario, async (subtest) => {
+      const { scope } = invocation();
+      const sessionId = randomUUID();
+      const leaseId = randomUUID();
+      const bootGeneration = randomUUID();
+      const replyEventId = randomUUID();
+      const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+      const decision = (callId: string, notify: boolean) => ({
+        callId,
+        name: "notification_decision",
+        arguments: { notify },
+      });
+      const post = {
+        callId: "main-post",
+        name: "sessions_send",
+        arguments: { mode: "post", sessionKey: scenario === "other-chat" ? "side" : "main" },
+      };
+      const quiet = scenario === "quiet";
+      const calls = [
+        decision("decision", !quiet),
+        decision(scenario === "duplicate-id" ? "decision" : "repeat-decision", quiet),
+        post,
+        { ...post, callId: "repeat-post" },
+      ];
+      let step = 0;
+      let phase: "decide" | "post" | "post_unconfirmed" | undefined = "decide";
+      const effects: string[] = [];
+      const replies: string[] = [];
+      const committed: string[] = [];
+      let closing = false;
+      const { broker } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true, bootGeneration };
+          case "readiness.nativeJournal":
+            return { ready: true, bootGeneration, journalRouting: true };
+          case "native.start":
+            return { accepted: true };
+          case "workspace.status":
+            assert.ok(closing);
+            return {
+              state: "exited",
+              settled: true,
+              executionSettled: true,
+              workspaceClosed: false,
+              exitCode: 0,
+              textBytes: 0,
+              textTruncated: false,
+            };
+          case "native.journal.manifest":
+            return {
+              leaseId,
+              sdkSessionId: sessionId,
+              files: ["events.jsonl", "workspace.yaml"].map((name) => ({
+                name,
+                bytes: 1,
+                sha256: createHash("sha256").update("x").digest("hex"),
+              })),
+            };
+          case "native.exchange": {
+            const { frame } = request;
+            if (frame?.type === "close") {
+              closing = true;
+            }
+            if (frame?.type === "open") {
+              return { admitted: true, frame: { type: "ready", retainedState: true } };
+            }
+            if (frame?.type === "turn") {
+              return {
+                admitted: true,
+                frame: { type: "continuationReady", turnId: frame.turnId },
+              };
+            }
+            if (frame?.type === "continueSettledTurn" || frame?.type === "toolResult") {
+              if (frame.type === "continueSettledTurn") {
+                assert.equal(frame.selection?.automationReply, "decide");
+              } else {
+                replies.push(frame.text);
+              }
+              const call = calls[step++];
+              return {
+                admitted: true,
+                frame: call
+                  ? { type: "tool", turnId: frame.turnId, ...call }
+                  : {
+                      type: "complete",
+                      turnId: frame.turnId,
+                      text: "Recovered.",
+                      continuationReplyEventId: replyEventId,
+                    },
+              };
+            }
+            return { admitted: true, frame: null };
+          }
+          default:
+            return undefined;
+        }
+      });
+      subtest.after(() => broker.shutdown());
+      const session = await broker.openNativeCopilot(
+        scope,
+        { type: "open", sessionId, model: "fixture", github, sparky: null },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async () => ({ sdkSessionId: sessionId, leaseId }),
+      );
+      const result = session.send({
+        authority: scope,
+        turn: {
+          model: "fixture",
+          clientTurnId: randomUUID(),
+          prompt: "Check for a useful update.",
+          tools: ["notification_decision", "sessions_send"].map((name) => ({
+            name,
+            description: name,
+            parameters: { type: "object" },
+          })),
+        },
+        prepareContinuation(authority) {
+          const { automationReply, ...finalization } = automationReplyFinalization(() => phase);
+          return {
+            ...finalization,
+            selection: { model: "fixture", github, automationReply },
+            authority,
+            onStart() {},
+          };
+        },
+        onEvent() {},
+        async onTool(event) {
+          effects.push(event.callId);
+          if (event.name === "notification_decision") {
+            phase = quiet ? undefined : "post";
+          } else {
+            phase = scenario === "unconfirmed" ? "post_unconfirmed" : undefined;
+          }
+          return { type: "reply", text: "Recorded." };
+        },
+        async commitJournal(_sealed, _text, continuation) {
+          assert.ok(continuation);
+          committed.push(continuation.replyEventId);
+        },
+      });
+      if (scenario === "duplicate-id") {
+        await assert.rejects(result, { code: "native_tool_duplicate" });
+      } else if (scenario === "other-chat") {
+        await assert.rejects(result, { reason: "invalid-request" });
+      } else if (scenario === "unconfirmed") {
+        await assert.rejects(result, { code: "automation_notification_incomplete" });
+        assert.match(replies[3] ?? "", /unconfirmed/i);
+      } else {
+        assert.deepEqual(await result, { type: "complete", text: "Recovered." });
+      }
+      assert.deepEqual(
+        effects,
+        scenario === "post" || scenario === "unconfirmed"
+          ? ["decision", "main-post"]
+          : ["decision"],
+      );
+      if (scenario !== "duplicate-id") {
+        assert.match(replies[1] ?? "", /already recorded/i);
+      }
+      assert.deepEqual(committed, scenario === "post" || quiet ? [replyEventId] : []);
+    });
   }
 });
 

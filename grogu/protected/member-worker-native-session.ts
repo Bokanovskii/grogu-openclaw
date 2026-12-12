@@ -109,7 +109,7 @@ type SettledContinuation = {
   selection: NativeSettledTurnSelection;
   authority: Authority;
   onStart(): void;
-  allowsTool?(event: Tool): boolean;
+  planTool?(event: Tool): "execute" | { type: "reply"; text: string } | undefined;
   assertComplete?(): void;
 };
 type TurnInput = {
@@ -1385,9 +1385,6 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "tool": {
-              if (continuationOffered && !continuing?.allowsTool?.(event)) {
-                throw unexpected();
-              }
               replaySafe = false;
               if (!tools.has(event.name)) {
                 throw new ProtectedError(
@@ -1418,17 +1415,21 @@ export async function openMemberWorkerNativeSession(options: {
               admitted.assertCurrent();
               current.assertCurrent();
               attempt.assertCurrent();
-              if (continuing && !continuing.allowsTool?.(event)) {
+              const plan = continuationOffered ? continuing?.planTool?.(event) : "execute";
+              if (!plan) {
                 throw unexpected();
               }
-              const result = await onTool(
-                event,
-                toolSignal,
-                Object.freeze({ jobId, workspaceId }),
-                event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL
-                  ? readWorkspaceFile(event.callId)
-                  : undefined,
-              );
+              const result =
+                plan === "execute"
+                  ? await onTool(
+                      event,
+                      toolSignal,
+                      Object.freeze({ jobId, workspaceId }),
+                      event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL
+                        ? readWorkspaceFile(event.callId)
+                        : undefined,
+                    )
+                  : plan;
               if (result.type === "retire") {
                 // The callback remains pending in the SDK until the workspace owner settles it.
                 await close();

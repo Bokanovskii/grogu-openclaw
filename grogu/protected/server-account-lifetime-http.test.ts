@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
+import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
 import { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
 import { describeInvalidRequest, memberToolSchema } from "../plugins/research-topics/schema.js";
 import { ProtectedError } from "./errors.js";
@@ -51,6 +52,26 @@ test("native send diagnostics include only fixed trusted sessions_send input err
       "sessions_send",
     ),
     /: Exception message withheld\.$/u,
+  );
+});
+
+test("native history diagnostics explain a rejected cursor without retaining its value", async () => {
+  const history = createSessionsHistoryTool();
+  await assert.rejects(
+    history.execute("history", {
+      sessionKey: "synthetic-private-session",
+      textCursor: "synthetic-private-cursor",
+    }),
+    (error: unknown) => {
+      const diagnostic = nativeSendErrorDiagnostic(error, "tool", history.name);
+      assert.match(diagnostic, /ToolInputError: HTTP 400:.*textCursor requires messageId$/u);
+      assert.doesNotMatch(diagnostic, /synthetic-private-/u);
+      return true;
+    },
+  );
+  assert.match(
+    nativeSendErrorDiagnostic(new ToolInputError("synthetic-private-cursor"), "tool", history.name),
+    /Exception message withheld\.$/u,
   );
 });
 

@@ -229,6 +229,7 @@ import {
   automationNoticeOpen,
   mainAutomationPostLimit,
   mainAutomationPostRefusals,
+  resultPostRefusals,
   selectMainAutomationLedgerPosts,
   withoutAutomationNoticeMarkers,
 } from "./automation-notification-text.js";
@@ -4107,8 +4108,8 @@ export function createProtectedHttp(options: {
               ) {
                 throw new ProtectedError(
                   403,
-                  "forbidden",
-                  "This run has no publication source grant.",
+                  "post_source_unavailable",
+                  resultPostRefusals.post_source_unavailable,
                 );
               }
               const topicContext =
@@ -4116,7 +4117,11 @@ export function createProtectedHttp(options: {
                   ? undefined
                   : parseTopicDeliveryContext(post.contextId);
               if (topicContext && !researchTopics) {
-                throw new ProtectedError(403, "forbidden", "This turn has no topic context grant.");
+                throw new ProtectedError(
+                  403,
+                  "post_topic_context_unavailable",
+                  resultPostRefusals.post_topic_context_unavailable,
+                );
               }
               const ledger = researchOwner.ledger(postAuthority, researchLane);
               const topic = topicContext
@@ -4139,7 +4144,11 @@ export function createProtectedHttp(options: {
                 (topic.createdAtMs !== topicContext.createdAtMs ||
                   topic.completionId !== topicContext.completionId)
               ) {
-                throw new ProtectedError(409, "delivery_pending", "The topic context changed.");
+                throw new ProtectedError(
+                  409,
+                  "post_topic_context_changed",
+                  resultPostRefusals.post_topic_context_changed,
+                );
               }
               let mainSession: { sessionKey: string; sessionId: string } | undefined;
               let selected: { sessionKey: string; sessionId: string };
@@ -4158,12 +4167,16 @@ export function createProtectedHttp(options: {
                 if (!linked || matches?.length !== 1) {
                   throw new ProtectedError(
                     403,
-                    "forbidden",
-                    "Use main or an exact linked-chat reference from this topic.",
+                    "post_destination_unavailable",
+                    resultPostRefusals.post_destination_unavailable,
                   );
                 }
                 if (linked.sessionId === protectedConversationId(profile.id, "main")) {
-                  throw new ProtectedError(422, "invalid_request", "Use main for Main delivery.");
+                  throw new ProtectedError(
+                    422,
+                    "post_main_reference_required",
+                    resultPostRefusals.post_main_reference_required,
+                  );
                 }
                 selected = { sessionKey: linked.sessionKey, sessionId: linked.sessionId };
               }

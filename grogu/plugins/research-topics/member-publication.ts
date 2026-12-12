@@ -6,6 +6,7 @@ import { validateHostResultPost, type HostResultPost } from "./member-publicatio
 import type { Records } from "./records.js";
 import {
   parseLedgerRequest,
+  ResearchCheckRefusal,
   validatePublicationPage,
   type LedgerOperations,
   type ResearchPublication,
@@ -41,7 +42,7 @@ export function assertPublicationTopic(r: Records, publication: ResearchPublicat
     (publication.completionId !== null &&
       (topic.status !== "completion_pending" || topic.completionId !== publication.completionId))
   ) {
-    throw new Error("Research publication belongs to a retired topic or completion.");
+    throw new ResearchCheckRefusal("publicationTopicRetired");
   }
   return topic;
 }
@@ -62,13 +63,13 @@ export function stagePublication(
       topic.status === "expired" ||
       (topic.status === "active" && topic.expiresAtMs !== null && topic.expiresAtMs <= now)
     ) {
-      throw new Error("This Research topic expired. Do not send an update.");
+      throw new ResearchCheckRefusal("publicationTopicExpired");
     }
     if (topic.createdAtMs !== post.topic?.createdAtMs) {
-      throw new Error("Result staging belongs to a retired topic generation.");
+      throw new ResearchCheckRefusal("publicationTopicRetired");
     }
   } else if (destination.kind !== "main") {
-    throw new Error("A linked-chat result requires its recorded topic context.");
+    throw new ResearchCheckRefusal("publicationLinkedTopicRequired");
   }
   if (
     destination.kind === "main"
@@ -83,7 +84,7 @@ export function stagePublication(
               ref.sessionKey === destination.sessionKey && ref.sessionId === destination.sessionId,
           )
   ) {
-    throw new Error("Result staging requires its actual Main or a recorded conversation.");
+    throw new ResearchCheckRefusal("publicationTargetInvalid");
   }
   if (
     destination.kind === "session" &&
@@ -97,7 +98,7 @@ export function stagePublication(
           item.sessionId === destination.sessionId,
       )
   ) {
-    throw new Error("Use the Main reference for the recorded Main completion destination.");
+    throw new ResearchCheckRefusal("publicationMainReferenceRequired");
   }
   const sourceIdentity =
     source.kind === "automation"
@@ -136,14 +137,14 @@ export function stagePublication(
   if (existing) {
     assertPublicationTopic(r, existing);
     if (existing.requestFingerprint !== requestFingerprint) {
-      throw new Error("Result publication operation already describes a different request.");
+      throw new ResearchCheckRefusal("publicationOperationConflict");
     }
     return { status: "staged" as const, operationId, replayed: true };
   }
   if (topic && post.topic) {
     r.expectRevision(topic, post.topic.expectedRevision);
     if (topic.completionId !== post.topic.completionId) {
-      throw new Error("Result staging requires the current completion identity.");
+      throw new ResearchCheckRefusal("publicationCompletionChanged");
     }
   }
   executeSqliteQuerySync(

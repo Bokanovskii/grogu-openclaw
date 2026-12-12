@@ -340,6 +340,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
             | "returnedCount"
             | "toolFailure"
             | "hostFailureDetail"
+            | "postFailureCode"
           >
         >,
       ) {

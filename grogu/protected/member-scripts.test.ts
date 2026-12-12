@@ -3429,6 +3429,7 @@ test("native reply recovery settles stale notification calls without repeating w
       const effects: string[] = [];
       const replies: string[] = [];
       const committed: string[] = [];
+      const postRefusals: string[] = [];
       let closing = false;
       const { broker } = fixture(async (request) => {
         switch (request.op) {
@@ -3521,7 +3522,10 @@ test("native reply recovery settles stale notification calls without repeating w
           })),
         },
         prepareContinuation(authority) {
-          const { automationReply, ...finalization } = automationReplyFinalization(() => phase);
+          const { automationReply, ...finalization } = automationReplyFinalization(
+            () => phase,
+            (event, code) => postRefusals.push(`${event.callId}:${code}`),
+          );
           return {
             ...finalization,
             selection: { model: "fixture", github, automationReply },
@@ -3564,6 +3568,16 @@ test("native reply recovery settles stale notification calls without repeating w
         assert.match(replies[1] ?? "", /already recorded/i);
       }
       assert.deepEqual(committed, scenario === "post" || quiet ? [replyEventId] : []);
+      assert.deepEqual(
+        postRefusals,
+        quiet
+          ? ["main-post:post_not_due", "repeat-post:post_not_due"]
+          : scenario === "post"
+            ? ["repeat-post:post_not_due"]
+            : scenario === "unconfirmed"
+              ? ["repeat-post:post_outcome_unconfirmed"]
+              : [],
+      );
     });
   }
 });

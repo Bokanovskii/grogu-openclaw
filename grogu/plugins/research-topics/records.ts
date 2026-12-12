@@ -59,7 +59,7 @@ export class Records {
         this.query.selectFrom("topic_tombstones").select("id").where("id", "=", id),
       ).rows.length
     ) {
-      throw new Error("Research goal is closing or closed; its content cannot be changed.");
+      throw new ResearchCheckRefusal("publicationTopicClosed");
     }
   }
   readonly query;

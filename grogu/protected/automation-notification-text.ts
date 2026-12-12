@@ -10,6 +10,21 @@ export const mainAutomationPostRefusals = {
     "Use one marked, member-facing report. Keep internal or placeholder results in run history.",
 } as const;
 
+export const resultPostRefusals = {
+  ...mainAutomationPostRefusals,
+  post_source_unavailable: "This run has no publication source grant.",
+  post_topic_context_unavailable: "This turn has no topic context grant.",
+  post_topic_context_changed: "The topic context changed. Read the current delivery context.",
+  post_destination_unavailable: "Use main or an exact linked-chat reference from this topic.",
+  post_main_reference_required: "Use main for Main delivery.",
+  quota_exceeded: "There is not enough member storage to stage this post.",
+  storage_full: "Host storage is too full to stage this post.",
+  busy: "Another operation is using the publication state.",
+  not_found: "The publication source or destination is no longer available.",
+  forbidden: "The current run does not have access to the publication source or destination.",
+  member_inactive: "This member no longer has active access to publish.",
+} as const;
+
 export const mainAutomationPostLimit = 10;
 export type MainAutomationLedgerPost = { sequence: number; text: string };
 

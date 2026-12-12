@@ -13,7 +13,19 @@ import { ProtectedError } from "./errors.js";
 import type { NativeSessionEvent } from "./member-worker-contract.js";
 import type { ProtectedTurn } from "./turns.js";
 
-export function automationReplyFinalization(pending: ProtectedTurn["pendingAutomationReply"]) {
+type RecoveredPostRefusal =
+  | "notification_not_requested"
+  | "post_outcome_unconfirmed"
+  | "post_not_due";
+
+export function automationReplyFinalization(
+  pending: ProtectedTurn["pendingAutomationReply"],
+  notePostRefusal?: (
+    event: Extract<NativeSessionEvent, { type: "tool" }>,
+    code: RecoveredPostRefusal,
+    message: string,
+  ) => void,
+) {
   const phase = pending?.();
   const automationReply = phase === "post_unconfirmed" ? undefined : phase;
   const skip = (reason: string) => ({
@@ -44,15 +56,28 @@ export function automationReplyFinalization(pending: ProtectedTurn["pendingAutom
       ) {
         return;
       }
+      const refusePost = (code: RecoveredPostRefusal, message: string) => {
+        notePostRefusal?.(event, code, message);
+        return skip(message);
+      };
       switch (remaining) {
         case "post":
           return "execute" as const;
         case "decide":
-          return skip("Record the notification decision before posting to Main.");
+          return refusePost(
+            "notification_not_requested",
+            "Record the notification decision before posting to Main.",
+          );
         case "post_unconfirmed":
-          return skip("The Main post is unconfirmed. Do not retry it.");
+          return refusePost(
+            "post_outcome_unconfirmed",
+            "The Main post is unconfirmed. Do not retry it.",
+          );
         default:
-          return skip("No Main post remains due. Finish the report without posting again.");
+          return refusePost(
+            "post_not_due",
+            "No Main post remains due. Finish the report without posting again.",
+          );
       }
     },
     assertComplete() {

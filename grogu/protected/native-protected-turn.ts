@@ -23,12 +23,14 @@ import { isProtectedConnectorCountTool } from "../../src/state/protected-tool-te
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {
   describeInvalidRequest,
+  readResearchCheckRefusal,
   researchCheckRefusalMessage,
 } from "../plugins/research-topics/schema.js";
 import {
   mainAutomationPostRefusals,
   protectedUserModelText,
   renderMainAutomationPostContext,
+  resultPostRefusals,
 } from "./automation-notification-text.js";
 import { automationReplyFinalization } from "./automation-run-tools.js";
 import {
@@ -138,6 +140,34 @@ const safeSessionSendValidation = new Set([
   "mode=resume returns admission only; omit watch and timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
   "Task resume requires an admitted parent tool caller.",
 ]);
+
+const postOutcomeUnconfirmed = {
+  code: "post_outcome_unconfirmed",
+  message: "Alcove could not confirm the post. Do not repeat it until its outcome is known.",
+};
+
+function resultPostRefusal(error: unknown) {
+  const research = readResearchCheckRefusal(error);
+  if (research) {
+    return research;
+  }
+  if (error instanceof ProtectedError) {
+    const code = error.code;
+    const match = Object.entries(resultPostRefusals).find(([reason]) => reason === code);
+    if (match) {
+      return { code, message: match[1] };
+    }
+  }
+  if (error instanceof Error && isTrustedToolInputError(error)) {
+    return {
+      code: "post_invalid_arguments",
+      message: safeSessionSendValidation.has(error.message)
+        ? error.message
+        : "Check the required result-post arguments and limits.",
+    };
+  }
+  return undefined;
+}
 
 const safeSessionHistoryValidation = new Set([
   "sessionKey required",
@@ -715,15 +745,41 @@ export async function runNativeProtectedTurn(options: {
     turn.modelSelected?.(selection.provider, selection.model);
   };
   const hostFailureReasons = new Map<string, ProtectedToolFailureEvidence["reason"]>();
+  const noteRecoveredPostRefusal: NonNullable<Parameters<typeof automationReplyFinalization>[1]> = (
+    event,
+    postFailureCode,
+    hostFailureDetail,
+  ) => {
+    const evidenceId = `${event.turnId}:${event.callId}`;
+    turn.toolCalls?.start(evidenceId, event.name);
+    turn.toolCalls?.finish(evidenceId, {
+      operation: "post",
+      status: "failed",
+      failure: "tool_error",
+      toolFailure: { stage: "host", errorClass: "other", reason: "error_result" },
+      postFailureCode,
+      hostFailureDetail,
+    });
+    hostFailureReasons.set(event.callId, "error_result");
+  };
   const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
+    const resultPost =
+      event.name === "sessions_send" &&
+      isRecord(event.arguments) &&
+      typeof event.arguments.mode === "string" &&
+      event.arguments.mode.trim() === "post";
+    if (resultPost) {
+      toolEvidence?.start(evidenceId, event.name);
+    }
     let specificToolFailure = false;
     const noteFailure = (
       failureReason?: ProtectedToolFailureEvidence["reason"],
       errorClass: ProtectedToolFailureEvidence["errorClass"] = "Error",
       field?: ProtectedToolFailureEvidence["field"],
       detail?: string,
+      postFailureCode?: string,
     ) => {
       // The first specific reason wins; a generic error result never replaces it.
       const specific = failureReason !== undefined && failureReason !== "error_result";
@@ -732,6 +788,7 @@ export async function runNativeProtectedTurn(options: {
         toolEvidence?.note(evidenceId, {
           failure: "tool_error",
           ...(detail && { hostFailureDetail: truncateUtf8Prefix(detail, 512) }),
+          ...(postFailureCode && { operation: "post", postFailureCode }),
           toolFailure: {
             stage: "host",
             errorClass,
@@ -858,6 +915,7 @@ export async function runNativeProtectedTurn(options: {
           "ToolInputError",
           field,
           researchValidation,
+          resultPost ? (tool ? "post_invalid_arguments" : "post_unavailable") : undefined,
         );
         if (automation) {
           return automationOutcome(
@@ -930,13 +988,17 @@ export async function runNativeProtectedTurn(options: {
       }
       signal.throwIfAborted();
       turn.assertCurrent();
-      const refusal = safeNativeToolFailureDetail(event.name, error);
+      const postRefusal = resultPost
+        ? (resultPostRefusal(error) ?? postOutcomeUnconfirmed)
+        : undefined;
+      const refusal = postRefusal?.message ?? safeNativeToolFailureDetail(event.name, error);
       const invalidHistory = event.name === "sessions_history" && refusal !== undefined;
       noteFailure(
         invalidHistory ? "invalid_arguments" : "exception",
         describeNativeSendError(error).errorClass,
         undefined,
         refusal,
+        postRefusal?.code,
       );
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (
@@ -1049,9 +1111,21 @@ export async function runNativeProtectedTurn(options: {
     if (
       projectConnectorFailure(event.name, result.details) ||
       (isRecord(result.details) &&
-        (result.details.status === "error" || result.details.kind === "error"))
+        (result.details.status === "error" ||
+          result.details.kind === "error" ||
+          (resultPost && result.details.status === "forbidden")))
     ) {
-      noteFailure("error_result");
+      noteFailure(
+        "error_result",
+        undefined,
+        undefined,
+        undefined,
+        resultPost
+          ? isRecord(result.details) && result.details.status === "forbidden"
+            ? "post_unavailable"
+            : postOutcomeUnconfirmed.code
+          : undefined,
+      );
     } else if (
       event.name === "web_fetch" &&
       toolOutcome?.httpStatus !== undefined &&
@@ -1530,6 +1604,7 @@ export async function runNativeProtectedTurn(options: {
         }
         const { automationReply, ...finalization } = automationReplyFinalization(
           turn.pendingAutomationReply,
+          noteRecoveredPostRefusal,
         );
         return {
           ...finalization,
@@ -1908,6 +1983,7 @@ export async function runNativeProtectedTurn(options: {
                 : undefined;
               const { automationReply, ...finalization } = automationReplyFinalization(
                 turn.pendingAutomationReply,
+                noteRecoveredPostRefusal,
               );
               return {
                 ...finalization,

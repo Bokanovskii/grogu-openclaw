@@ -4323,6 +4323,11 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
 
 test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
+  const opaqueFetchFailures = [
+    ["fetch-unsupported", "file:///private-fetch-marker", "invalid_url"],
+    ["fetch-malformed", "not a URL private-fetch-marker", "invalid_url"],
+    ["fetch-opaque", "https://example.test/private-fetch-marker", "unclassified"],
+  ];
   let emit;
   const largeReply = "\u6f22".repeat(16_330);
   const switchTo = t.mock.fn(async ({ modelId }) => ({ modelId }));
@@ -4439,6 +4444,16 @@ test("native web and Playwright activity crosses the socket without host wrapper
           },
         },
       });
+      for (const [toolCallId, url] of opaqueFetchFailures) {
+        emit({
+          type: "tool.execution_start",
+          data: { toolCallId, toolName: "web_fetch", arguments: { url } },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: { toolCallId, success: false, error: { message: "Fetch failed." } },
+        });
+      }
       emit({
         type: "tool.execution_start",
         data: {
@@ -4734,6 +4749,20 @@ test("native web and Playwright activity crosses the socket without host wrapper
     toolFailure: { errorClass: "Error", reason: "exception" },
     nativeFetchFailureCode: "dns",
   });
+  for (const [callId, , nativeFetchFailureCode] of opaqueFetchFailures) {
+    const call = { ...fetch, callId };
+    assert.deepEqual((await receiveActivity("running")).event, {
+      ...call,
+      status: "running",
+      ...(callId === "fetch-opaque" && { target: "https://example.test" }),
+    });
+    assert.deepEqual((await receiveActivity("failed")).event, {
+      ...call,
+      status: "failed",
+      toolFailure: { errorClass: "other", reason: "exception" },
+      nativeFetchFailureCode,
+    });
+  }
   const verified = { ...fetch, callId: "fetch-verified" };
   const verifiedStart = await receiveActivity("running");
   assert.deepEqual(verifiedStart.event, {

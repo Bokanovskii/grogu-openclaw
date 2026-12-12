@@ -1,6 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
+  NativeFetchFailureCodeSchema,
   ProtectedBrowserFailureEvidenceSchema,
   ProtectedFetchOutcomeSchema,
   ProtectedToolFailureEvidenceSchema,
@@ -25,6 +26,7 @@ const call = Type.Object(
     httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
     browserFailure: Type.Optional(ProtectedBrowserFailureEvidenceSchema),
     fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),
+    nativeFetchFailureCode: Type.Optional(NativeFetchFailureCodeSchema),
     toolFailure: Type.Optional(ProtectedToolFailureEvidenceSchema),
     hostFailureDetail: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
     failure: Type.Optional(
@@ -65,7 +67,22 @@ export function isProtectedToolEvidence(input: unknown): input is ProtectedToolE
   return (
     Value.Check(evidence, input) &&
     input.calls.every(
-      ({ tool, operation, requestedLimit, returnedCount, toolFailure, hostFailureDetail }) => {
+      ({
+        tool,
+        operation,
+        status,
+        requestedLimit,
+        returnedCount,
+        toolFailure,
+        hostFailureDetail,
+        nativeFetchFailureCode,
+      }) => {
+        if (
+          nativeFetchFailureCode !== undefined &&
+          (tool !== "web_fetch" || status !== "failed" || toolFailure?.stage !== "sdk")
+        ) {
+          return false;
+        }
         if (
           hostFailureDetail !== undefined &&
           (toolFailure?.stage !== "host" ||

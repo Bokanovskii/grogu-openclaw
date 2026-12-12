@@ -113,7 +113,25 @@ export function buildHealthDetail({ runs, requests, lifecycle = [] }: Telemetry,
       errorDiagnostic: run.errorDiagnostic,
       workerFailure: run.workerFailure,
       sdkFailure: health.sdkFailure,
-      toolReceipts: run.toolCalls,
+      toolReceipts: run.toolCalls && {
+        ...run.toolCalls,
+        calls: run.toolCalls.calls.map((call) => {
+          const code = call.nativeFetchFailureCode;
+          if (!code) {
+            return call;
+          }
+          const message = {
+            http: "The server returned an HTTP error.",
+            invalid_url: "The fetch URL was invalid.",
+            dns: "The server name could not be resolved.",
+            timeout: "The fetch timed out.",
+            connection: "The fetch connection failed.",
+            interrupted: "The fetch was interrupted.",
+            unclassified: "The SDK reported a fetch failure without a recognized cause.",
+          }[code];
+          return Object.assign({}, call, { nativeFetchFailureMessage: message });
+        }),
+      },
     }),
   };
 }

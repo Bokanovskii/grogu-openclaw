@@ -522,6 +522,42 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
   return { errorClass: errorClass ?? "other", reason, ...(field && { field }) };
 }
 
+function nativeFetchFailureCode(data, httpStatus) {
+  if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
+    return "http";
+  }
+  const error = data.error;
+  const message = typeof error?.message === "string" ? error.message.slice(0, 1024) : "";
+  const code = error?.code;
+  if (code === "ERR_INVALID_URL" || /^(?:(?:TypeError|Error): )?invalid URL\b/iu.test(message)) {
+    return "invalid_url";
+  }
+  if (
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN" ||
+    /\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN)\b/u.test(message)
+  ) {
+    return "dns";
+  }
+  if (
+    code === "ETIMEDOUT" ||
+    /^(?:TimeoutError:|(?:Error: )?(?:Request|Fetch) timed out\b)/iu.test(message)
+  ) {
+    return "timeout";
+  }
+  if (
+    code === "ECONNRESET" ||
+    code === "ECONNREFUSED" ||
+    /\b(?:ECONNRESET|ECONNREFUSED)\b/u.test(message)
+  ) {
+    return "connection";
+  }
+  if (code === "ABORT_ERR" || message.startsWith("AbortError:")) {
+    return "interrupted";
+  }
+  return "unclassified";
+}
+
 function browserFailureCode(text) {
   if (text.includes("Navigation is already in progress on the selected tab.")) {
     return "navigation-in-progress";
@@ -840,6 +876,10 @@ function observeTools(
             ),
           }),
         ...(fetchOutcome && { fetchOutcome }),
+        ...(call.nativeFetch &&
+          !success && {
+            nativeFetchFailureCode: nativeFetchFailureCode(data, httpStatus),
+          }),
         durationMs: Math.round(performance.now() - call.started),
         ...(data.result !== undefined && {
           outputBytes: Buffer.byteLength(JSON.stringify(data.result)),

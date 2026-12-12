@@ -9,6 +9,15 @@ export const ProtectedFetchOutcomeSchema = Type.Union([
   Type.Literal("javascript_shell"),
   Type.Literal("raw_html"),
 ]);
+export const NativeFetchFailureCodeSchema = Type.Enum([
+  "http",
+  "invalid_url",
+  "dns",
+  "timeout",
+  "connection",
+  "interrupted",
+  "unclassified",
+]);
 
 const toolFailureFields = {
   errorClass: Type.Enum([

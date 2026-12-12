@@ -3,6 +3,7 @@ import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
+  NativeFetchFailureCodeSchema,
   NativeSdkToolFailureSchema,
   ProtectedBrowserFailureEvidenceSchema,
   ProtectedFetchOutcomeSchema,
@@ -546,6 +547,7 @@ const nativeEvent = Type.Union([
       target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       browserFailure: Type.Optional(NativeBrowserFailureSchema),
       fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),
+      nativeFetchFailureCode: Type.Optional(NativeFetchFailureCodeSchema),
       toolFailure: Type.Optional(NativeSdkToolFailureSchema),
       httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
       durationMs: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
@@ -755,6 +757,9 @@ export function parseNativeSessionExchange(
   if (
     (!admitted && (operation.frame !== null || frame !== null)) ||
     (frame && ("turnId" in frame ? frame.turnId !== turnId : turnId !== null)) ||
+    (frame?.type === "activity" &&
+      frame.nativeFetchFailureCode !== undefined &&
+      (frame.name !== "web_fetch" || frame.status !== "failed")) ||
     (frame &&
       (frame.type === "complete" || frame.type === "requestFailed") &&
       frame.sdkTurnOrder &&

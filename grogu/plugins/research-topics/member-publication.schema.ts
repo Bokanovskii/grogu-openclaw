@@ -79,6 +79,6 @@ export type HostResultPost = Static<typeof hostResultPostSchema>;
 
 export function validateHostResultPost(input: HostResultPost) {
   if (!Check(hostResultPostSchema, input)) {
-    throw new Error("Result staging requires its bounded host-owned source and destination.");
+    throw new ResearchCheckRefusal("publicationInvalid");
   }
 }

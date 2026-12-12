@@ -75,6 +75,16 @@ void test("usage survives the report evidence deadline and still counts each run
         toolFailure: { stage: "host", errorClass: "ToolInputError", reason: "invalid_arguments" },
       },
       {
+        tool: "sessions_send",
+        operation: "post",
+        status: "failed",
+        durationMs: 2,
+        failure: "tool_error",
+        postFailureCode: "research-check:publicationOperationConflict",
+        hostFailureDetail: "Result publication operation already describes a different request.",
+        toolFailure: { stage: "host", errorClass: "Error", reason: "exception" },
+      },
+      {
         tool: "web_fetch",
         operation: "web_fetch",
         status: "failed",

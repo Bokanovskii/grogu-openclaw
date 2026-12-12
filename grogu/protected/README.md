@@ -1971,6 +1971,12 @@ Main posts without a positive decision or a marked report), fixed
 Scratch receipts retain known worker refusal codes,
 operation names, or timeout phases. The detail does not copy topic IDs,
 argument values, or arbitrary exception messages.
+The owner's exact Health receipt records `postFailureCode` for refused
+`sessions_send` posts. Known validation, authority, and publication conflicts
+keep a bounded code and do not retain the post text or destination. An
+unexpected failure records `post_outcome_unconfirmed`; it is not evidence that
+the write is safe to repeat. If the SDK rejects an invocation before the host
+sees its mode, the receipt retains the SDK's validation reason instead.
 Native SDK `web_fetch` failures retain a fixed cause code with a plain message
 in owner request health, plus the HTTP status when the SDK reports it. Unrecognized
 failures are marked unclassified; the receipt never copies the SDK's raw error

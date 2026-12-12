@@ -260,6 +260,17 @@ const researchCheckRefusals = {
   monitoringFields: "Monitoring/retry requires an actual monitoringReason and nextDueAtMs.",
   observation: "Describe the new information in observation before extending inactivity.",
   deliveryContext: "Use the topic's current host-provided deliveryContextId.",
+  publicationTopicClosed: "Research goal is closing or closed; its content cannot be changed.",
+  publicationTopicExpired: "This Research topic expired. Do not send an update.",
+  publicationTopicRetired: "Result staging belongs to a retired topic generation.",
+  publicationCompletionChanged: "Result staging requires the current completion identity.",
+  publicationTargetInvalid: "Result staging requires its actual Main or a recorded conversation.",
+  publicationLinkedTopicRequired: "A linked-chat result requires its recorded topic context.",
+  publicationMainReferenceRequired:
+    "Use the Main reference for the recorded Main completion destination.",
+  publicationOperationConflict:
+    "Result publication operation already describes a different request.",
+  publicationInvalid: "Result staging requires its bounded host-owned source and destination.",
   inactive:
     "Research completion is pending. Content is frozen; explicitly reopen for an owner correction, confirm/finalize, or explicitly forget.",
 };
@@ -273,14 +284,22 @@ export class ResearchCheckRefusal extends Error {
   }
 }
 
-export function researchCheckRefusalMessage(error: unknown) {
+export function readResearchCheckRefusal(error: unknown) {
   if (!(error instanceof Error)) {
     return undefined;
   }
   const code: unknown = Object.getOwnPropertyDescriptor(error, "code")?.value;
-  return Object.entries(researchCheckRefusals).find(
-    ([reason]) => code === `research-check:${reason}`,
-  )?.[1];
+  for (const [reason, message] of Object.entries(researchCheckRefusals)) {
+    const expected = `research-check:${reason}`;
+    if (code === expected) {
+      return { code: expected, message };
+    }
+  }
+  return undefined;
+}
+
+export function researchCheckRefusalMessage(error: unknown) {
+  return readResearchCheckRefusal(error)?.message;
 }
 export const producerActions: ReadonlySet<Request["action"]> = new Set([
   "get",

@@ -1074,6 +1074,14 @@ describe("encrypted MEMBER research owner", () => {
         scope.execute({ type: "hostStagePublication", input: { ...host, request } }),
       );
     }
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostStagePublication",
+          input: { ...host, request: { ...notice, message: "Different synthetic Main notice." } },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "research-check:publicationOperationConflict" });
     const pending = (await page()).operations;
     expect(pending).toHaveLength(2);
     expect(pending.every((item) => item.resultId === null && item.receiptJson === null)).toBe(true);

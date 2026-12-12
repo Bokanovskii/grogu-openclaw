@@ -29,6 +29,7 @@ const call = Type.Object(
     nativeFetchFailureCode: Type.Optional(NativeFetchFailureCodeSchema),
     toolFailure: Type.Optional(ProtectedToolFailureEvidenceSchema),
     hostFailureDetail: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+    postFailureCode: Type.Optional(name),
     failure: Type.Optional(
       Type.Union([
         Type.Literal("sdk_error"),
@@ -75,8 +76,15 @@ export function isProtectedToolEvidence(input: unknown): input is ProtectedToolE
         returnedCount,
         toolFailure,
         hostFailureDetail,
+        postFailureCode,
         nativeFetchFailureCode,
       }) => {
+        if (
+          postFailureCode !== undefined &&
+          (tool !== "sessions_send" || operation !== "post" || toolFailure?.stage !== "host")
+        ) {
+          return false;
+        }
         if (
           nativeFetchFailureCode !== undefined &&
           (tool !== "web_fetch" || status !== "failed" || toolFailure?.stage !== "sdk")

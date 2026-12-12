@@ -38,7 +38,8 @@ Handles use canonical lowercase, nonzero UUID strings.
 Responses echo `version`, `requestId`, `op`, and the workspace/job handles present in the request.
 They do not echo `memberKey`.
 Errors contain one fixed `error` code instead of success fields:
-`invalid-request`, `capacity`, `not-found`, `conflict`, `not-ready`, `execution-failed`, or `internal-error`.
+`invalid-request`, `capacity`, `not-found`, `workspace-missing`, `conflict`,
+`not-ready`, `execution-failed`, or `internal-error`.
 Malformed frames without an admitted envelope close the connection.
 
 Native Sparky replies use `sparkyResponse` frames bound to the turn and request.
@@ -56,23 +57,28 @@ single-frame reply, so update the worker substrate and SDK runner first,
 including retiring older retained SDK sessions. Roll back the Gateway before
 rolling back those readers. The private protocol version does not change.
 
-| Operation           | Additional request fields                                                        | Success fields                                                                                      |
-| ------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `readiness`         | None                                                                             | `ready: true`                                                                                       |
-| `workspace.open`    | `workspaceId`, `memberKey`                                                       | `opened: true`                                                                                      |
-| `workspace.write`   | `workspaceId`, `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
-| `workspace.read`    | `workspaceId`, `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
-| `workspace.edit`    | `workspaceId`, `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
-| `workspace.execute` | `workspaceId`, `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
-| `workspace.status`  | `workspaceId`, `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
-| `workspace.cancel`  | `workspaceId`, `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
-| `workspace.output`  | `workspaceId`, `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
-| `workspace.close`   | `workspaceId`                                                                    | `closing: true`, `settled`                                                                          |
-| `network.exchange`  | `workspaceId`, `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`, or `error: "not-ready"` without a current channel                                       |
+| Operation             | Additional request fields                                                        | Success fields                                                                                      |
+| --------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `readiness`           | None                                                                             | `ready: true`                                                                                       |
+| `workspace.open`      | `workspaceId`, `memberKey`                                                       | `opened: true`, optional `scratchKeepalive: true`                                                   |
+| `workspace.keepalive` | `workspaceId`                                                                    | `retained: true`                                                                                    |
+| `workspace.write`     | `workspaceId`, `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
+| `workspace.read`      | `workspaceId`, `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.edit`      | `workspaceId`, `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
+| `workspace.execute`   | `workspaceId`, `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
+| `workspace.status`    | `workspaceId`, `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
+| `workspace.cancel`    | `workspaceId`, `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
+| `workspace.output`    | `workspaceId`, `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.close`     | `workspaceId`                                                                    | `closing: true`, `settled`                                                                          |
+| `network.exchange`    | `workspaceId`, `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`, or `error: "not-ready"` without a current channel                                       |
 
 `memberKey` is an opaque scheduling key from the host broker.
 It is not a member-selected identity or an authorization token.
 The broker owns member/session/run authorization and rechecks live authority before side effects.
+It renews active turn scratch while the model is quiet. An absent workspace
+returns `workspace-missing`; a missing file in an existing workspace remains
+`not-found`. The broker does not replay a failed write or silently recreate lost
+scratch. Ship the host and guest together before sending `workspace.keepalive`.
 The native service uses Linux memory pressure, available memory, and cgroup
 usage to decide whether to open another workspace. It leaves space for the
 guest supervisor and for existing work to grow. Image memory measurements

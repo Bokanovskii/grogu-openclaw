@@ -139,6 +139,9 @@ const safeSessionSendValidation = new Set([
 ]);
 
 function scriptWorkerFailureDetail(error: MemberWorkerFailure) {
+  if (error.reason === "workspace-missing") {
+    return error.message;
+  }
   return `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`;
 }
 

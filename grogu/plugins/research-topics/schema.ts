@@ -245,11 +245,13 @@ function requireShortTitle(title: string) {
     words.length > 5 ||
     words.some((word) => !/[\p{L}\p{N}]/u.test(word))
   ) {
-    throw new Error(shortTitleGuidance);
+    throw new ResearchCheckRefusal("shortTitle");
   }
 }
 
 const researchCheckRefusals = {
+  shortTitle: shortTitleGuidance,
+  missingTopic: "Unknown research topic. Use lookup to find its id.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
   operation:
     "Research operationId was already used with different check facts. Reread the topic before recording another check.",
@@ -329,9 +331,9 @@ export function parseLedgerRequest(input: LedgerOperations["request"]["input"]) 
   return { request, now: input.now };
 }
 
-export function requireResearchTopic<T>(topic: T | undefined, topicId: string): T {
+export function requireResearchTopic<T>(topic: T | undefined): T {
   if (!topic) {
-    throw new Error(`Unknown research topic: ${topicId}. Use lookup to find its id.`);
+    throw new ResearchCheckRefusal("missingTopic");
   }
   return topic;
 }
@@ -364,7 +366,7 @@ export function researchUpdateReceipt(
 export function researchReadResult(request: Request, rows: readonly { id: string }[]): unknown {
   switch (request.action) {
     case "get":
-      return requireResearchTopic(rows[0], request.id);
+      return requireResearchTopic(rows[0]);
     case "lookup":
       // Only reached for a ledger with no rows yet; matches the worker's empty batch shape.
       return {

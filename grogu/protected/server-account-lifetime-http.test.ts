@@ -3,7 +3,12 @@ import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
 import { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
-import { describeInvalidRequest, memberToolSchema } from "../plugins/research-topics/schema.js";
+import {
+  describeInvalidRequest,
+  memberToolSchema,
+  requireShortResearchTitle,
+  researchReadResult,
+} from "../plugins/research-topics/schema.js";
 import { ProtectedError } from "./errors.js";
 import { MemberWorkerControlTimeout, MemberWorkerFailure } from "./member-worker-contract.js";
 import { invalidToolArgumentField, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
@@ -97,6 +102,29 @@ test("native Research diagnostics preserve the worker refusal without the topic 
     /Research ledger revision changed\. Reread and reconcile before editing\./u,
   );
   assert.doesNotMatch(diagnostic, /synthetic-private-topic|private detail/u);
+});
+
+test("native Research diagnostics explain invalid titles and missing topics without input values", () => {
+  const privateInput = "synthetic-private";
+  const cases = [
+    {
+      call: () =>
+        requireShortResearchTitle({ action: "add", id: privateInput, title: privateInput }),
+      reason: /Use a plain Research title of 2–5 words/u,
+    },
+    {
+      call: () => researchReadResult({ action: "get", id: privateInput }, []),
+      reason: /Unknown research topic\. Use lookup to find its id\./u,
+    },
+  ];
+  for (const { call, reason } of cases) {
+    assert.throws(call, (error: unknown) => {
+      const diagnostic = nativeSendErrorDiagnostic(error, "tool", "research_topics");
+      assert.match(diagnostic, reason);
+      assert.doesNotMatch(diagnostic, /synthetic-private/u);
+      return true;
+    });
+  }
 });
 
 test("native scratch diagnostics retain known worker failures without private file details", () => {

@@ -4395,6 +4395,7 @@ export function createProtectedHttp(options: {
           const prepareChatFallback: NonNullable<ProtectedTurn["prepareNativeFallback"]> = async (
             fallbackSignal,
             failure,
+            continueFromJournal,
           ) => {
             const settings = fallbackSettings;
             const replacement = settings.replacementModel;
@@ -4402,7 +4403,9 @@ export function createProtectedHttp(options: {
               !settings.enabled ||
               !replacement ||
               (failure
-                ? failure.reason !== "no_response" && !canFallbackSparkyChat(failure)
+                ? !continueFromJournal &&
+                  failure.reason !== "no_response" &&
+                  !canFallbackSparkyChat(failure)
                 : sparkyHealth.status() !== "down")
             ) {
               return undefined;
@@ -4961,6 +4964,7 @@ export function createProtectedHttp(options: {
                     noteNativeSparkyRequestTools: timing.nativeSparkyRequestTools,
                     noteReplyRepeat: timing.noteReplyRepeat,
                     noteSparkyRequestOutcome: timing.noteSparkyRequestOutcome,
+                    noteSparkyWatchdog: timing.noteSparkyWatchdog,
                     toolTiming: timing.tool,
                     toolCalls: timing.toolCalls,
                     scriptEvidence: timing.scripts,

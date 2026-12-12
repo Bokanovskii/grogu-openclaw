@@ -604,7 +604,7 @@ struct ControlRequest {
           case "data":
             keys.insert("data")
             try require(try !chunk(frame["data"]).isEmpty, "Empty native Sparky response chunk.")
-          case "end": break
+          case "end", "idle": break
           default: throw WorkerError.refused("Invalid native Sparky response phase.")
           }
         }
@@ -984,8 +984,31 @@ struct ControlRequest {
               "workspaceFileChunk", "continuationReady"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
           if type == "continuationReady" {
-            try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
+            let continuationKeys: Set<String> = ["type", "turnId"]
+            let keys = Set(frame.keys)
+            try require((keys == continuationKeys || keys == continuationKeys.union(["failure"])) &&
+              canonicalUUID(frame["turnId"]),
               "Invalid native reply continuation receipt.")
+            if let value = frame["failure"] {
+              guard let failure = value as? [String: Any] else {
+                throw WorkerError.refused("Invalid native continuation failure.")
+              }
+              let failureKeys: Set<String> = ["reason", "status"]
+              let allowedFailureKeys = failureKeys.union(["timeoutMs", "sparkyExchangeInFlight"])
+              try require(failureKeys.isSubset(of: Set(failure.keys)) &&
+                Set(failure.keys).isSubset(of: allowedFailureKeys) &&
+                ["timeout", "stall"].contains(failure["reason"] as? String ?? ""),
+                "Invalid native continuation failure.")
+              if !(failure["status"] is NSNull) {
+                _ = try boundedInteger(failure["status"], maximum: 599, minimum: 100)
+              }
+              if let timeout = failure["timeoutMs"] {
+                _ = try boundedInteger(timeout, maximum: Int.max, minimum: 1)
+              }
+              if let inFlight = failure["sparkyExchangeInFlight"] {
+                _ = try boolean(inFlight)
+              }
+            }
           }
           if type == "complete", let event = frame["continuationReplyEventId"] {
             try require(canonicalUUID(frame["turnId"]) && canonicalUUID(event),

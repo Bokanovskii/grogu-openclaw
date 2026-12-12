@@ -45,6 +45,8 @@ const sparkyFinishReasons = [
 ] as const;
 const maxSparkyRequests = 16;
 export type SparkyRequestOutcome = {
+  openedMs?: number;
+  closedMs?: number;
   finishReason?: (typeof sparkyFinishReasons)[number];
   promptTokens?: number;
   completionTokens?: number;
@@ -83,6 +85,8 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
     }
     const finishReason = sparkyFinishReasons.find((reason) => reason === request.finishReason);
     requests.push({
+      openedMs: tokenCount(request.openedMs),
+      closedMs: tokenCount(request.closedMs),
       finishReason,
       promptTokens: tokenCount(request.promptTokens),
       completionTokens: tokenCount(request.completionTokens),

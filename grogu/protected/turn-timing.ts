@@ -245,6 +245,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   let replyRepeatEvidence: ReplyRepeatEvidence | undefined;
   let sparkyRequestOutcomes: SparkyRequestOutcomes | undefined;
+  let sparkyWatchdogExchangeInFlight: boolean | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
@@ -269,9 +270,18 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         truncated: order.truncated || events.length < order.events.length,
       });
     },
-    noteSparkyRequestOutcome(outcome: SparkyRequestOutcome) {
+    noteSparkyRequestOutcome(outcome: SparkyRequestOutcome, openedAt?: number) {
       sparkyRequestOutcomes ??= { requests: [], truncated: false };
-      appendSparkyRequestOutcome(sparkyRequestOutcomes, outcome);
+      appendSparkyRequestOutcome(sparkyRequestOutcomes, {
+        ...outcome,
+        ...(openedAt !== undefined && {
+          openedMs: Math.round(openedAt - startedAt),
+          closedMs: Math.round(performance.now() - startedAt),
+        }),
+      });
+    },
+    noteSparkyWatchdog(exchangeInFlight: boolean) {
+      sparkyWatchdogExchangeInFlight = exchangeInFlight;
     },
     noteReplyRepeat(facts: ReplyRepeatEvidence) {
       const provider = replyRepeatEvidence?.provider;
@@ -526,6 +536,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
           ...(replyRepeatEvidence ? { replyRepeatEvidence } : {}),
           ...(sparkyRequestOutcomes ? { sparkyRequestOutcomes } : {}),
+          ...(sparkyWatchdogExchangeInFlight !== undefined && { sparkyWatchdogExchangeInFlight }),
         }),
       );
       return {

@@ -189,7 +189,7 @@ export type NativeSessionFrame =
           retryAfter?: string;
         }
       | { phase: "data"; data: string }
-      | { phase: "end" }
+      | { phase: "end" | "idle" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
   | { type: "workspaceFileRead"; turnId: string; callId: string; offset: number }
@@ -432,9 +432,27 @@ export function isNativeSdkTurnOrder(value: unknown): value is NativeSdkTurnOrde
 const nativeTokenCount = Type.Optional(
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
+const nativeProviderFailure = {
+  reason: ProtectedProviderFailureReasonSchema,
+  status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
+  timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
+  sparkyExchangeInFlight: Type.Optional(Type.Boolean()),
+};
 const nativeEvent = Type.Union([
   Type.Object(
-    { type: Type.Literal("continuationReady"), turnId: nativeId },
+    {
+      type: Type.Literal("continuationReady"),
+      turnId: nativeId,
+      failure: Type.Optional(
+        Type.Object(
+          {
+            ...nativeProviderFailure,
+            reason: Type.Union([Type.Literal("timeout"), Type.Literal("stall")]),
+          },
+          { additionalProperties: false },
+        ),
+      ),
+    },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -701,9 +719,7 @@ const nativeEvent = Type.Union([
     {
       type: Type.Literal("requestFailed"),
       turnId: nativeId,
-      reason: ProtectedProviderFailureReasonSchema,
-      status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
-      timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
+      ...nativeProviderFailure,
       replaySafe: Type.Boolean(),
       toolWorkSettled: Type.Optional(Type.Literal(true)),
       sdkToolExposure: Type.Optional(nativeToolExposure),

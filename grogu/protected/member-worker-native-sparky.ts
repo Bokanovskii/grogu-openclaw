@@ -39,7 +39,7 @@ function parseSparkyRequest(body: string, model: string) {
   return { input, messages };
 }
 
-export class NativeSparkyIdleTimeout extends Error {
+class NativeSparkyIdleTimeout extends Error {
   constructor() {
     super("The Sparky response stopped making progress.");
   }
@@ -392,24 +392,26 @@ export async function* exchangeNativeSparkyResponse(
   requestId: string,
   observeTools?: ObserveTools,
   observeReply?: (facts: NonNullable<ReplyRepeatEvidence["provider"]>) => void,
-  observeOutcome?: (outcome: SparkyRequestOutcome) => void,
+  observeOutcome?: (outcome: SparkyRequestOutcome, openedAt: number) => void,
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
-  let dispatched = false;
-  const { response, idle, progress, dispose } = await relay(
-    body,
-    authority,
-    signal,
-    observeTools,
-    () => {
-      dispatched = true;
-    },
-  ).catch((error: unknown) => {
-    if (dispatched) {
-      observeOutcome?.({});
+  let openedAt: number | undefined;
+  let upstream: Awaited<ReturnType<typeof relay>>;
+  try {
+    upstream = await relay(body, authority, signal, observeTools, () => {
+      openedAt = performance.now();
+    });
+  } catch (error) {
+    if (openedAt !== undefined) {
+      observeOutcome?.({}, openedAt);
+    }
+    if (error instanceof NativeSparkyIdleTimeout && !signal.aborted) {
+      yield { ...envelope, phase: "idle" };
+      return;
     }
     throw error;
-  });
+  }
+  const { response, idle, progress, dispose } = upstream;
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");
@@ -419,6 +421,7 @@ export async function* exchangeNativeSparkyResponse(
     reader && (observeReply || observeOutcome)
       ? observeSparkyReply(media === "text/event-stream")
       : undefined;
+  let idleExpired = false;
   try {
     let first: ReadableStreamReadResult<Uint8Array> | undefined;
     let status = response.ok && !usable ? 502 : response.status;
@@ -471,15 +474,19 @@ export async function* exchangeNativeSparkyResponse(
     }
   } catch (error) {
     signal.throwIfAborted();
-    idle.throwIfAborted();
-    throw error;
+    if (!idle.aborted) {
+      throw error;
+    }
+    idleExpired = true;
   } finally {
     dispose();
     const facts = reply?.finish();
     if (facts?.repeat) {
       observeReply?.(facts.repeat);
     }
-    observeOutcome?.(facts?.outcome ?? {});
+    if (openedAt !== undefined) {
+      observeOutcome?.(facts?.outcome ?? {}, openedAt);
+    }
     if (reader) {
       // An errored read already released the upstream transport.
       try {
@@ -495,7 +502,7 @@ export async function* exchangeNativeSparkyResponse(
       await response.body?.cancel();
     }
   }
-  yield { ...envelope, phase: "end" };
+  yield { ...envelope, phase: idleExpired ? "idle" : "end" };
 }
 
 export function appendNativeSparkyRequest(

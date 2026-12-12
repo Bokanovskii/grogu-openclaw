@@ -581,6 +581,9 @@ export async function runNativeProtectedTurn(options: {
   };
   const recordFailure = (failure: NativeWorkerRequestFailure["failure"]) => {
     const { reason: failureReason, status } = failure;
+    if (selection.provider === "sparky" && failure.sparkyExchangeInFlight !== undefined) {
+      turn.noteSparkyWatchdog?.(failure.sparkyExchangeInFlight);
+    }
     const issue = providerTurnIssue(failure, recoveringFinalAnswer);
     if (
       selection.provider === "sparky" &&
@@ -1410,9 +1413,9 @@ export async function runNativeProtectedTurn(options: {
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
       onSdkTurnOrder: turn.noteNativeSdkTurnOrder,
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
-      onSparkyRequestOutcome(outcome) {
+      onSparkyRequestOutcome(outcome, openedAt) {
         sparkyReachedOutputLimit = outcome.finishReason === "length";
-        turn.noteSparkyRequestOutcome?.(outcome);
+        turn.noteSparkyRequestOutcome?.(outcome, openedAt);
       },
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
       onFrame(type, tool) {
@@ -1619,7 +1622,9 @@ export async function runNativeProtectedTurn(options: {
       });
       const fallbackReason =
         continuation && answering !== selected
-          ? "no_response"
+          ? reason === "timeout" || reason === "stall"
+            ? "timeout"
+            : "no_response"
           : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
             ? reason
             : undefined;
@@ -1745,9 +1750,14 @@ export async function runNativeProtectedTurn(options: {
     started = performance.now();
     turn.markTiming("providerRequestStartMs");
     let fallback = turn.input.fallback;
-    const resolveFallback = async (failure: NativeWorkerRequestFailure["failure"]) => {
+    const resolveFallback = async (
+      failure: NativeWorkerRequestFailure["failure"],
+      continueFromJournal?: boolean,
+    ) => {
       recordFailure(failure);
-      return fallback ?? (await turn.prepareNativeFallback?.(turn.signal, failure));
+      return (
+        fallback ?? (await turn.prepareNativeFallback?.(turn.signal, failure, continueFromJournal))
+      );
     };
     const acceptFallback = (target: NonNullable<typeof fallback>) => {
       if (!fallback) {
@@ -1777,11 +1787,11 @@ export async function runNativeProtectedTurn(options: {
               acceptFallback(target);
               return open(target, target.assertCurrent, firstMessageGeneration);
             },
-            async prepareContinuation() {
+            async prepareContinuation(failure) {
               if (selection.provider !== "sparky" || hasUnsettledScript()) {
                 return;
               }
-              const target = await resolveFallback(noResponse);
+              const target = await resolveFallback(failure, true);
               if (target?.provider !== "github-copilot" || target.model !== "gpt-6-luna") {
                 return;
               }
@@ -1827,7 +1837,7 @@ export async function runNativeProtectedTurn(options: {
                 onStart() {
                   acceptFallback(target);
                   selection = target;
-                  reason = modelFallback ? undefined : noResponse.reason;
+                  reason = failure.reason;
                   beginNextAttempt(true);
                 },
               };
@@ -1966,6 +1976,6 @@ export async function runNativeProtectedTurn(options: {
       id: selection.model,
       accountGrantId: selection.accountGrantId,
     },
-    reason,
+    modelFallback ? undefined : reason,
   );
 }

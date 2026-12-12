@@ -966,6 +966,17 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**send, "frame": frame})
 
+    def test_native_sparky_idle_is_a_bound_terminal_frame(self):
+        frame = {"type": "sparkyResponse", "turnId": REQUEST_ID, "requestId": TRANSFER_ID,
+                 "phase": "idle"}
+        exchange = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                           frame=frame)
+        self.assertEqual(protocol.validate_request(exchange), exchange)
+        for invalid in ({**frame, "turnId": "invalid"}, {**frame, "requestId": "invalid"},
+                        {**frame, "data": "e30="}, {**frame, "status": 504}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**exchange, "frame": invalid})
+
     def test_native_seats_frames_bind_turn_and_request(self):
         turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
                 "prompt": "Answer.", "tools": [], "seatsAero": True}

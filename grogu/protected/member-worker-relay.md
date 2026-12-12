@@ -41,6 +41,11 @@ Errors contain one fixed `error` code instead of success fields:
 `invalid-request`, `capacity`, `not-found`, `conflict`, `not-ready`, `execution-failed`, or `internal-error`.
 Malformed frames without an admitted envelope close the connection.
 
+Native Sparky replies use `sparkyResponse` frames bound to the turn and request.
+The `idle` phase closes the exchange when the upstream relay stops making progress.
+It carries no payload and can arrive before `status`. The host and guest must
+ship together before the Gateway sends this phase.
+
 Native Seats.aero replies use `seatsResponse` frames bound to the turn and
 request. A `status` frame carries the HTTP status and allowed headers, zero or
 more `data` frames carry up to 48 KiB each, and `end` completes the response.

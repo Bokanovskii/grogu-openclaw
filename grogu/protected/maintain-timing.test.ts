@@ -324,6 +324,8 @@ void test("maintenance returns only recent timing fields and allowlisted script 
               requests: [
                 {
                   finishReason: "tool_calls",
+                  openedMs: 171,
+                  closedMs: 508,
                   promptTokens: 10,
                   completionTokens: 2,
                   reply: "do-not-export",
@@ -338,6 +340,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
               ],
               truncated: false,
             },
+            sparkyWatchdogExchangeInFlight: false,
             admissionSteps: {
               storedAccount: { wallMs: 42, loopStallMs: 9, raw: "do-not-export" },
               copilotCatalog: { wallMs: 3, loopStallMs: "private text" },
@@ -503,12 +506,19 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     },
     sparkyRequestOutcomes: {
       requests: [
-        { finishReason: "tool_calls", promptTokens: 10, completionTokens: 2 },
+        {
+          finishReason: "tool_calls",
+          promptTokens: 10,
+          completionTokens: 2,
+          openedMs: 171,
+          closedMs: 508,
+        },
         { finishReason: "length", promptTokens: 80, completionTokens: 8, reasoningTokens: 8 },
         {},
       ],
       truncated: false,
     },
+    sparkyWatchdogExchangeInFlight: false,
   });
   assert.deepEqual(Object.keys(record(19)).slice(timingKeys.length), [
     "outcome",
@@ -529,6 +539,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "sparkyRequestTools",
     "replyRepeatEvidence",
     "sparkyRequestOutcomes",
+    "sparkyWatchdogExchangeInFlight",
   ]);
   const database = openOpenClawStateDatabase({ env });
   ensureProtectedFeedbackSchema(database);

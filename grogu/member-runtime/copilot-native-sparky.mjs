@@ -190,6 +190,9 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal, conti
   return {
     key,
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+    inFlight(turnId) {
+      return active?.turnId === turnId && active.published;
+    },
     // A queued exchange (e.g. compaction) must finish before the turn completes:
     // the host refuses completion while a Sparky exchange is in flight.
     async waitForEnd(turnId) {
@@ -231,8 +234,11 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal, conti
       } else if (frame.phase === "data" && response.headersSent) {
         const chunk = Buffer.from(frame.data, "base64");
         await write(active.rewrite ? active.rewrite(chunk) : chunk);
-      } else if (frame.phase === "end" && response.headersSent) {
-        if (active.rewrite) {
+      } else if (frame.phase === "idle" || (frame.phase === "end" && response.headersSent)) {
+        if (frame.phase === "idle") {
+          getTurn()?.sparkyRelayIdle?.abort();
+          response.destroy();
+        } else if (active.rewrite) {
           await write(active.rewrite());
         }
         active = undefined;

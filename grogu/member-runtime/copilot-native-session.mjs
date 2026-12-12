@@ -1509,6 +1509,7 @@ export async function runNativeCopilotSocket(
         throw new Error("Invalid native session turn.");
       }
       const accepted = {
+        sparkyRelayIdle: sparkyTurn ? new AbortController() : undefined,
         id: frame.turnId,
         calls: new Map(),
         slotWaiters: new Map(),
@@ -1716,6 +1717,11 @@ export async function runNativeCopilotSocket(
             loadedPlugins: frame.loadedPlugins,
             attachments,
             signal: lifetime.signal,
+            ...(sparkyTurn &&
+              sparky && {
+                sparkyExchangeInFlight: () => sparky.inFlight(accepted.id),
+                sparkyRelayIdle: accepted.sparkyRelayIdle.signal,
+              }),
             ...(frame.commitFirstMessage && {
               async onFirstMessage(messageId, signal) {
                 if (!isId(messageId) || accepted.firstMessage) {
@@ -1763,7 +1769,7 @@ export async function runNativeCopilotSocket(
             ...((!sparkyTurn || sparky) &&
               retainedState?.journal &&
               frame.clientTurnId && {
-                async onRecoverSettledTurn(signal) {
+                async onRecoverSettledTurn(signal, failure) {
                   if (accepted.calls.size || accepted.slotWaiters.size) {
                     return;
                   }
@@ -1778,7 +1784,20 @@ export async function runNativeCopilotSocket(
                     model: sparkyTurn ? "gpt-6-luna" : frame.model,
                   };
                   try {
-                    writeFrame(socket, { type: "continuationReady", turnId: accepted.id });
+                    writeFrame(socket, {
+                      type: "continuationReady",
+                      turnId: accepted.id,
+                      ...(failure.reason !== "no_response" && {
+                        failure: {
+                          reason: failure.reason,
+                          status: failure.status,
+                          ...(failure.timeoutMs !== undefined && { timeoutMs: failure.timeoutMs }),
+                          ...(failure.sparkyExchangeInFlight !== undefined && {
+                            sparkyExchangeInFlight: failure.sparkyExchangeInFlight,
+                          }),
+                        },
+                      }),
+                    });
                     const selection = await promise;
                     if (selection) {
                       continuationToken = selection.github?.token;
@@ -1927,6 +1946,9 @@ export async function runNativeCopilotSocket(
                 ...(Number.isSafeInteger(failure?.timeoutMs) && failure.timeoutMs > 0
                   ? { timeoutMs: failure.timeoutMs }
                   : {}),
+                ...(failure?.sparkyExchangeInFlight !== undefined && {
+                  sparkyExchangeInFlight: failure.sparkyExchangeInFlight,
+                }),
                 ...(failure?.reason === "no_response" &&
                 failure.journalContinuation === "settled-tools"
                   ? { toolWorkSettled: true }

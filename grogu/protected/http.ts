@@ -228,6 +228,7 @@ import {
   automationNoticeClose,
   automationNoticeOpen,
   mainAutomationPostLimit,
+  mainAutomationPostRefusals,
   selectMainAutomationLedgerPosts,
   withoutAutomationNoticeMarkers,
 } from "./automation-notification-text.js";
@@ -6514,14 +6515,14 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(
             409,
             "notification_not_requested",
-            "Post to Main only after notification_decision confirms a useful update.",
+            mainAutomationPostRefusals.notification_not_requested,
           );
         }
         if (!hasMemberFacingMainAlert(message)) {
           throw new ProtectedError(
             409,
             "notification_not_useful",
-            "Use one marked, member-facing report. Keep internal or placeholder results in run history.",
+            mainAutomationPostRefusals.notification_not_useful,
           );
         }
         // A staged write can settle after a lost reply. Do not reverse its notification intent.

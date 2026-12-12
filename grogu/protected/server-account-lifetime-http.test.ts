@@ -55,6 +55,18 @@ test("native send diagnostics include only fixed trusted sessions_send input err
   );
 });
 
+test("native sessions_send diagnostics retain the Main post refusal without its body", () => {
+  const failure = new ProtectedError(409, "notification_not_useful", "synthetic-private-post");
+  assert.match(
+    nativeSendErrorDiagnostic(failure, "tool", "sessions_send"),
+    /: Use one marked, member-facing report\. Keep internal or placeholder results in run history\.$/u,
+  );
+  assert.doesNotMatch(
+    nativeSendErrorDiagnostic(failure, "tool", "sessions_send"),
+    /synthetic-private-post/u,
+  );
+});
+
 test("native history diagnostics explain a rejected cursor without retaining its value", async () => {
   const history = createSessionsHistoryTool();
   await assert.rejects(

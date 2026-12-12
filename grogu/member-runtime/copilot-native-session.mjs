@@ -405,8 +405,11 @@ const browserElementTools = new Set([
   "browser_take_screenshot",
 ]);
 
+const maxWebActivityUrlLength = 8192;
+
 function webActivityUrl(value) {
-  const url = typeof value === "string" && value.length <= 8192 ? URL.parse(value) : null;
+  const url =
+    typeof value === "string" && value.length <= maxWebActivityUrlLength ? URL.parse(value) : null;
   return url && (url.protocol === "https:" || url.protocol === "http:") ? url : undefined;
 }
 
@@ -522,7 +525,7 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
   return { errorClass: errorClass ?? "other", reason, ...(field && { field }) };
 }
 
-function nativeFetchFailureCode(data, httpStatus) {
+function nativeFetchFailureCode(data, httpStatus, requestedUrl) {
   if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
     return "http";
   }
@@ -554,6 +557,13 @@ function nativeFetchFailureCode(data, httpStatus) {
   }
   if (code === "ABORT_ERR" || message.startsWith("AbortError:")) {
     return "interrupted";
+  }
+  if (
+    typeof requestedUrl === "string" &&
+    requestedUrl.length <= maxWebActivityUrlLength &&
+    !webActivityUrl(requestedUrl)
+  ) {
+    return "invalid_url";
   }
   return "unclassified";
 }
@@ -878,7 +888,7 @@ function observeTools(
         ...(fetchOutcome && { fetchOutcome }),
         ...(call.nativeFetch &&
           !success && {
-            nativeFetchFailureCode: nativeFetchFailureCode(data, httpStatus),
+            nativeFetchFailureCode: nativeFetchFailureCode(data, httpStatus, call.url),
           }),
         durationMs: Math.round(performance.now() - call.started),
         ...(data.result !== undefined && {

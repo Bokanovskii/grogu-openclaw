@@ -43,11 +43,17 @@ const sparkyFinishReasons = [
   "content_filter",
   "other",
 ] as const;
+const sparkyTerminations = [
+  "upstream_stream_disconnected",
+  "upstream_stream_closed_without_finish",
+] as const;
 const maxSparkyRequests = 16;
 export type SparkyRequestOutcome = {
   openedMs?: number;
   closedMs?: number;
   finishReason?: (typeof sparkyFinishReasons)[number];
+  termination?: (typeof sparkyTerminations)[number];
+  responseBytes?: number;
   promptTokens?: number;
   completionTokens?: number;
   reasoningTokens?: number;
@@ -84,10 +90,12 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
       return undefined;
     }
     const finishReason = sparkyFinishReasons.find((reason) => reason === request.finishReason);
+    const termination = sparkyTerminations.find((reason) => reason === request.termination);
     requests.push({
       openedMs: tokenCount(request.openedMs),
       closedMs: tokenCount(request.closedMs),
       finishReason,
+      ...(termination && { termination, responseBytes: tokenCount(request.responseBytes) }),
       promptTokens: tokenCount(request.promptTokens),
       completionTokens: tokenCount(request.completionTokens),
       reasoningTokens: tokenCount(request.reasoningTokens),
@@ -152,6 +160,7 @@ export function observeSparkyReply(streaming: boolean) {
   let buffer = "";
   let text = "";
   let observed = false;
+  let done = false;
   let skipLine = false;
   const outcome: SparkyRequestOutcome = {};
   function record(payload: string, key: "delta" | "message") {
@@ -193,7 +202,12 @@ export function observeSparkyReply(streaming: boolean) {
   }
   function line(value: string) {
     if (!skipLine && value.length <= maxText && value.startsWith("data:")) {
-      record(value.slice(5), "delta");
+      const data = value.slice(5);
+      if (data.trim() === "[DONE]") {
+        done = true;
+      } else {
+        record(data, "delta");
+      }
     }
     skipLine = false;
   }
@@ -225,7 +239,11 @@ export function observeSparkyReply(streaming: boolean) {
       } else if (buffer.length <= maxText) {
         record(buffer, "message");
       }
-      return { repeat: observed ? repeatSeam(replyRepeatWords(text)) : undefined, outcome };
+      return {
+        repeat: observed ? repeatSeam(replyRepeatWords(text)) : undefined,
+        finished: done || outcome.finishReason !== undefined,
+        outcome,
+      };
     },
   };
 }

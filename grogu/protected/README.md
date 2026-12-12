@@ -4150,8 +4150,11 @@ for both transports without changing how the SDK sends requests.
 For native Sparky turns, `sparkyRequestOutcomes` lists the last 16 HTTP requests
 in order, including turns with no final answer. Each entry carries the
 provider's allowlisted `finishReason`, `promptTokens`, and `completionTokens`
-when reported. It omits unavailable fields rather than substituting turn
-totals. `truncated` indicates that older requests were dropped.
+when reported, plus request open and close timing. A response body read failure
+or a Sparky SSE stream that closes without an observed finish reason or `[DONE]`
+records an allowlisted `termination` and the count of response bytes read.
+It omits unavailable fields rather than substituting turn totals. `truncated`
+indicates that older requests were dropped.
 The exact `turn-timings REQUEST_ID` output can include `sdkTurnOrder`: the
 ordered, elapsed event types for each
 native attempt, with turn-local tool ordinals and a final or no-final

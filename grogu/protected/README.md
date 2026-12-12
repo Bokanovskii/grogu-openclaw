@@ -1974,6 +1974,8 @@ Native SDK `web_fetch` failures retain a fixed cause code with a plain message
 in owner request health, plus the HTTP status when the SDK reports it. Unrecognized
 failures are marked unclassified; the receipt never copies the SDK's raw error
 message, the requested URL, or the response body.
+When a Sparky response starts and its body read then fails at the transport,
+Alcove records a disconnect separately from an idle timeout or worker failure.
 Time-window queries omit member rows whose chat link was removed.
 
 The human owner can read `/api/protected/v1/admin/health`. An authenticated

@@ -448,8 +448,24 @@ export async function* exchangeNativeSparkyResponse(
       ...(retryAfter !== null && /^[\x20-\x7e]{1,128}$/u.test(retryAfter) && { retryAfter }),
     };
     if (reader && first) {
+      const readNext = async () => {
+        try {
+          return await reader.read();
+        } catch (error) {
+          signal.throwIfAborted();
+          idle.throwIfAborted();
+          if (error instanceof TypeError) {
+            throw new ProtectedError(
+              502,
+              "provider_stream_disconnected",
+              "The connection to Sparky stopped before the response finished.",
+            );
+          }
+          throw error;
+        }
+      };
       let bytes = 0;
-      for (let next = first; !next.done; next = await reader.read()) {
+      for (let next = first; !next.done; next = await readNext()) {
         const chunk = next.value;
         signal.throwIfAborted();
         if (chunk.byteLength) {

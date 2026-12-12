@@ -327,6 +327,8 @@ export function turnErrorIssue(
       return providerTurnIssue({ reason: "plan_limit", status: null });
     case "chat_too_long":
       return providerTurnIssue({ reason: "context_window", status: null });
+    case "provider_stream_disconnected":
+      return { phase: "stream", reason: "stream_error", summary: error.message };
     case "operation_failed":
       if (phase === "stream") {
         return {

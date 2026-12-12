@@ -23,7 +23,7 @@ import { isProtectedConnectorCountTool } from "../../src/state/protected-tool-te
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {
   describeInvalidRequest,
-  researchCheckRefusals,
+  researchCheckRefusalMessage,
 } from "../plugins/research-topics/schema.js";
 import {
   protectedUserModelText,
@@ -136,6 +136,22 @@ const safeSessionSendValidation = new Set([
   "Task resume requires an admitted parent tool caller.",
 ]);
 
+function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
+  if (tool !== "research_topics" && tool !== "sessions_send") {
+    return undefined;
+  }
+  const refusal = researchCheckRefusalMessage(error);
+  if (refusal) {
+    return refusal;
+  }
+  return tool === "sessions_send" &&
+    error instanceof Error &&
+    isTrustedToolInputError(error) &&
+    safeSessionSendValidation.has(error.message)
+    ? error.message
+    : undefined;
+}
+
 function describeNativeSendError(error: unknown) {
   const inputError = error instanceof Error && isTrustedToolInputError(error) ? error : undefined;
   const errorClass: ProtectedToolFailureEvidence["errorClass"] =
@@ -189,7 +205,6 @@ function describeNativeSendError(error: unknown) {
         ? status
         : undefined,
     frames,
-    inputError,
   };
 }
 
@@ -257,18 +272,14 @@ export function nativeSendErrorDiagnostic(
   tool?: string,
   journal?: ReturnType<typeof journalPublishFailure>,
 ): string {
-  const { errorClass, httpStatus, frames, inputError } = describeNativeSendError(error);
+  const { errorClass, httpStatus, frames } = describeNativeSendError(error);
   const message =
     boundedNativeReplyFailure(undefined, journal) ??
     (error instanceof MemberWorkerFailure
       ? `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`
       : error instanceof ProtectedError
         ? redactSensitiveText(error.message, { mode: "tools" })
-        : tool === "sessions_send" &&
-            inputError &&
-            safeSessionSendValidation.has(inputError.message)
-          ? inputError.message
-          : "Exception message withheld.");
+        : (safeNativeToolFailureDetail(tool, error) ?? "Exception message withheld."));
   return truncateUtf8Prefix(
     [
       "Native send",
@@ -653,6 +664,7 @@ export async function runNativeProtectedTurn(options: {
       failureReason?: ProtectedToolFailureEvidence["reason"],
       errorClass: ProtectedToolFailureEvidence["errorClass"] = "Error",
       field?: ProtectedToolFailureEvidence["field"],
+      detail?: string,
     ) => {
       // The first specific reason wins; a generic error result never replaces it.
       const specific = failureReason !== undefined && failureReason !== "error_result";
@@ -660,6 +672,7 @@ export async function runNativeProtectedTurn(options: {
         hostFailureReasons.set(event.callId, failureReason ?? "unknown");
         toolEvidence?.note(evidenceId, {
           failure: "tool_error",
+          ...(detail && { hostFailureDetail: truncateUtf8Prefix(detail, 512) }),
           toolFailure: {
             stage: "host",
             errorClass,
@@ -779,7 +792,14 @@ export async function runNativeProtectedTurn(options: {
       }
       if (!tool || !admittedArguments) {
         const field = parameters && invalidToolArgumentField(parameters, toolInput);
-        noteFailure(tool ? "invalid_arguments" : "unavailable", "ToolInputError", field);
+        const researchValidation =
+          research && tool ? describeInvalidRequest(toolInput, false) : undefined;
+        noteFailure(
+          tool ? "invalid_arguments" : "unavailable",
+          "ToolInputError",
+          field,
+          researchValidation,
+        );
         if (automation) {
           return automationOutcome(
             "invalid",
@@ -791,9 +811,9 @@ export async function runNativeProtectedTurn(options: {
         }
         if (research) {
           return failResearch(
-            !tool
-              ? "Research is not available in this run."
-              : truncateUtf8Prefix(describeInvalidRequest(event.arguments, false), 1024),
+            researchValidation
+              ? truncateUtf8Prefix(researchValidation, 1024)
+              : "Research is not available in this run.",
           );
         }
         const text =
@@ -851,7 +871,8 @@ export async function runNativeProtectedTurn(options: {
       }
       signal.throwIfAborted();
       turn.assertCurrent();
-      noteFailure("exception", describeNativeSendError(error).errorClass);
+      const refusal = safeNativeToolFailureDetail(event.name, error);
+      noteFailure("exception", describeNativeSendError(error).errorClass, undefined, refusal);
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (
         readWorkspaceFile &&
@@ -873,16 +894,13 @@ export async function runNativeProtectedTurn(options: {
         );
       }
       if (research) {
-        const message = Object.values(researchCheckRefusals).find(
-          (refusal) => error instanceof Error && refusal === error.message,
-        );
-        if (message) {
-          turn.nativeErrorDiagnostic?.(`Research tool refused: ${message}`);
-        }
         return failResearch(
-          message ??
+          refusal ??
             "The Research tool could not confirm the operation. Read the topic before retrying a write.",
         );
+      }
+      if (event.name === "sessions_send" && refusal) {
+        return { type: "reply", text: refusal };
       }
       const scriptError =
         error instanceof ProtectedError

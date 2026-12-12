@@ -25,7 +25,7 @@ import {
   parseRequest,
   parseLedgerRequest,
   researchReadActions,
-  researchCheckRefusals,
+  ResearchCheckRefusal,
   researchReadResult,
   researchUpdateReceipt,
   readTopicObservations,
@@ -50,14 +50,14 @@ function schedule(topic: Schedule, changes: Partial<Schedule>): Schedule {
   const state = changes.workState ?? topic.workState;
   if (state !== "monitoring") {
     if (changes.nextDueAtMs != null || (changes.monitoringReason ?? "").trim()) {
-      throw new Error(researchCheckRefusals.monitoringState);
+      throw new ResearchCheckRefusal("monitoringState");
     }
     return { workState: state, monitoringReason: "", nextDueAtMs: null };
   }
   const reason = changes.monitoringReason ?? topic.monitoringReason;
   const due = changes.nextDueAtMs === undefined ? topic.nextDueAtMs : changes.nextDueAtMs;
   if (!reason.trim() || due === null) {
-    throw new Error(researchCheckRefusals.monitoringFields);
+    throw new ResearchCheckRefusal("monitoringFields");
   }
   return { workState: state, monitoringReason: reason, nextDueAtMs: due };
 }
@@ -419,7 +419,7 @@ class Ledger {
       changes.shortTitle = changes.shortTitle.trim();
     }
     if (newInformation && !observation) {
-      throw new Error("Describe the new information in observation before extending inactivity.");
+      throw new ResearchCheckRefusal("observation");
     }
     if (
       typeof changes.expiresAtMs === "number" &&
@@ -749,10 +749,13 @@ class Ledger {
             try {
               return researchUpdateReceipt(this.changeTopic(update, now, evidence));
             } catch (error) {
-              throw new Error(
+              const failure = new Error(
                 `updates.${index} (${update.id}): ${error instanceof Error ? error.message : String(error)}`,
                 { cause: error },
               );
+              throw error instanceof ResearchCheckRefusal
+                ? Object.assign(failure, { code: error.code })
+                : failure;
             }
           }),
         };
@@ -865,15 +868,13 @@ class Ledger {
         ]);
         if (topic.lastCheckOperationId === request.operationId) {
           if (topic.lastCheckFingerprint !== signature) {
-            throw new Error(researchCheckRefusals.operation);
+            throw new ResearchCheckRefusal("operation");
           }
           return { ...r.get(topic.id), replayed: true };
         }
         r.expectRevision(topic, request.expectedRevision);
         if (request.newInformation && !request.observation) {
-          throw new Error(
-            "Describe the new information in observation before extending inactivity.",
-          );
+          throw new ResearchCheckRefusal("observation");
         }
         const end =
           r.member || usesResearchInactivity(topic.completionRule)

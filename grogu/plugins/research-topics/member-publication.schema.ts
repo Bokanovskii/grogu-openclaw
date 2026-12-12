@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.js";
-import type { Topic } from "./schema.js";
+import { ResearchCheckRefusal, type Topic } from "./schema.js";
 
 const hostResultTopicSchema = object({
   id,
@@ -17,9 +17,17 @@ export function topicDeliveryContextId(
 }
 
 export function parseTopicDeliveryContext(contextId: string) {
-  const value: unknown = JSON.parse(contextId);
+  let value: unknown;
+  try {
+    value = JSON.parse(contextId);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+    throw new ResearchCheckRefusal("deliveryContext");
+  }
   if (!Array.isArray(value) || value.length !== 4) {
-    throw new Error("Use the topic's current host-provided deliveryContextId.");
+    throw new ResearchCheckRefusal("deliveryContext");
   }
   const topic: unknown = {
     id: value[0],
@@ -28,7 +36,7 @@ export function parseTopicDeliveryContext(contextId: string) {
     completionId: value[3],
   };
   if (!Check(hostResultTopicSchema, topic)) {
-    throw new Error("Use the topic's current host-provided deliveryContextId.");
+    throw new ResearchCheckRefusal("deliveryContext");
   }
   return topic;
 }

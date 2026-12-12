@@ -26,6 +26,7 @@ const call = Type.Object(
     browserFailure: Type.Optional(ProtectedBrowserFailureEvidenceSchema),
     fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),
     toolFailure: Type.Optional(ProtectedToolFailureEvidenceSchema),
+    hostFailureDetail: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
     failure: Type.Optional(
       Type.Union([
         Type.Literal("sdk_error"),
@@ -63,21 +64,30 @@ export function isProtectedConnectorCountTool(tool: string) {
 export function isProtectedToolEvidence(input: unknown): input is ProtectedToolEvidence {
   return (
     Value.Check(evidence, input) &&
-    input.calls.every(({ tool, operation, requestedLimit, returnedCount }) => {
-      if (requestedLimit === undefined && returnedCount === undefined) {
-        return true;
-      }
-      if (isProtectedConnectorCountTool(tool)) {
-        return operation === tool && requestedLimit === undefined;
-      }
-      if (tool !== "research_topics" || !["due", "list", "lookup"].includes(operation)) {
-        return false;
-      }
-      if (operation === "lookup") {
-        return (returnedCount ?? 0) <= (requestedLimit ?? 50) * researchLookupBatchLimit;
-      }
-      return (requestedLimit ?? 0) <= 50 && (returnedCount ?? 0) <= (requestedLimit ?? 50);
-    })
+    input.calls.every(
+      ({ tool, operation, requestedLimit, returnedCount, toolFailure, hostFailureDetail }) => {
+        if (
+          hostFailureDetail !== undefined &&
+          (toolFailure?.stage !== "host" ||
+            (tool !== "research_topics" && tool !== "sessions_send"))
+        ) {
+          return false;
+        }
+        if (requestedLimit === undefined && returnedCount === undefined) {
+          return true;
+        }
+        if (isProtectedConnectorCountTool(tool)) {
+          return operation === tool && requestedLimit === undefined;
+        }
+        if (tool !== "research_topics" || !["due", "list", "lookup"].includes(operation)) {
+          return false;
+        }
+        if (operation === "lookup") {
+          return (returnedCount ?? 0) <= (requestedLimit ?? 50) * researchLookupBatchLimit;
+        }
+        return (requestedLimit ?? 0) <= 50 && (returnedCount ?? 0) <= (requestedLimit ?? 50);
+      },
+    )
   );
 }
 

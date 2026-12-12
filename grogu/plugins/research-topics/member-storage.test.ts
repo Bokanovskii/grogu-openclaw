@@ -625,7 +625,10 @@ describe("encrypted MEMBER research owner", () => {
         admit,
         reader,
       ),
-    ).rejects.toThrow(/^updates\.1 \(rail-fares\): /u);
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/^updates\.1 \(rail-fares\): /u),
+      code: "research-check:revision",
+    });
     await expect(run({ action: "get", id: "ski-course" }, admit, reader)).resolves.toMatchObject({
       revision: 1,
     });

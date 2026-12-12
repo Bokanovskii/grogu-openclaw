@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
-import { memberToolSchema } from "../plugins/research-topics/schema.js";
+import { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
+import { describeInvalidRequest, memberToolSchema } from "../plugins/research-topics/schema.js";
 import { invalidToolArgumentField, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
 
@@ -51,6 +52,32 @@ test("native send diagnostics include only fixed trusted sessions_send input err
   );
 });
 
+test("native Research diagnostics preserve the worker refusal without the topic id", () => {
+  const failure = Object.assign(new Error("updates.1 (synthetic-private-topic): private detail"), {
+    code: "research-check:revision",
+  });
+  const diagnostic = nativeSendErrorDiagnostic(failure, "tool", "research_topics");
+  assert.match(
+    diagnostic,
+    /Research ledger revision changed\. Reread and reconcile before editing\./u,
+  );
+  assert.doesNotMatch(diagnostic, /synthetic-private-topic|private detail/u);
+});
+
+test("native session posting explains malformed Research context without recording its value", () => {
+  for (const contextId of ["synthetic-private-context", '["synthetic-private-topic"]']) {
+    assert.throws(
+      () => parseTopicDeliveryContext(contextId),
+      (error: unknown) => {
+        const diagnostic = nativeSendErrorDiagnostic(error, "tool", "sessions_send");
+        assert.match(diagnostic, /Use the topic's current host-provided deliveryContextId\./u);
+        assert.doesNotMatch(diagnostic, /synthetic-private-/u);
+        return true;
+      },
+    );
+  }
+});
+
 test("native send diagnostics name a terminal journal mismatch without copying its cause", () => {
   const mismatch = new JournalProjectionMismatch("terminal_text");
   const wrapper = new Error("Synthetic private reply text", { cause: mismatch });
@@ -70,6 +97,9 @@ test("invalid research arguments name the failing field of the requested action"
     updates: [{ id: "topic-1", expectedRevision: 1, changes: { observation: "x".repeat(1_001) } }],
   };
   assert.equal(invalidToolArgumentField(memberToolSchema, update), "updates");
+  const detail = describeInvalidRequest(update, false);
+  assert.match(detail, /updates\.0\.changes\.observation.{0,55}1000/u);
+  assert.doesNotMatch(detail, /topic-1|x{100}/u);
   assert.equal(
     invalidToolArgumentField(memberToolSchema, { action: "lookup", queries: [] }),
     "queries",

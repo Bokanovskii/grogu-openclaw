@@ -6185,7 +6185,8 @@ export function createProtectedHttp(options: {
       },
     };
     const managed = isManagedResearchAutomation(member.profileId, automation.id);
-    const alertByDefault = trigger === "scheduled" && !managed;
+    const requiresStagedAlert = isManagedAutomation(member.profileId, automation.id);
+    const alertByDefault = trigger === "scheduled" && !requiresStagedAlert;
     const notificationsDisabled = /^(?:never(?: notify)?|do not notify)[.!]?$/iu.test(
       definition.whenToNotify.trim(),
     );
@@ -6316,7 +6317,7 @@ export function createProtectedHttp(options: {
       `Notification intent: ${definition.whenToNotify}`,
       alertByDefault
         ? "A successful scheduled report alerts by default, even with no change. Call notification_decision with notify:false only if this member's explicit notification intent says not to alert on this result. Never suppress a report simply because it is routine. The host enforces quiet hours."
-        : managed
+        : requiresStagedAlert
           ? "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main."
           : "For Run now, follow the member's notification intent, including explicit requests for a report every run or when verification fails. If the intent leaves this result unspecified, notify only for a useful update. Call notification_decision with notify:true to deliver the report or notify:false to keep it in run history.",
       "Record a positive decision before calling sessions_send mode=post to Main.",
@@ -6485,7 +6486,7 @@ export function createProtectedHttp(options: {
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
-      ...(managed &&
+      ...(requiresStagedAlert &&
         !notificationsDisabled && {
           pendingAutomationReply: () => {
             if (notify === undefined) {
@@ -7744,7 +7745,7 @@ export function createProtectedHttp(options: {
               notify:
                 turn.notify &&
                 (turn.mainPostStaged ||
-                  (!isManagedResearchAutomation(member.profileId, automation.id) &&
+                  (!isManagedAutomation(member.profileId, automation.id) &&
                     hasMemberFacingMainAlert(
                       reply.text,
                       turn.completed || trigger === "scheduled",

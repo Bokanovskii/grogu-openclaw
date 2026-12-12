@@ -3495,6 +3495,75 @@ void test("owner-test /me does not reconcile Research", async (t) => {
   assert.ok(admitted.has(storageProfileId), "Startup must admit the isolated storage profile.");
 });
 
+void test("scheduled Personal Connections keeps its notification decision and stages only a useful alert", async (t) => {
+  let notify = false;
+  const pending: unknown[] = [];
+  const { app, call, id, ok } = await createSharingFixture(
+    t,
+    async (turn) => {
+      pending.push(turn.pendingAutomationReply?.());
+      assert.ok(turn.decideNotification);
+      turn.decideNotification(notify);
+      pending.push(turn.pendingAutomationReply?.());
+      if (notify) {
+        const post = turn.sessionAccess.postResult;
+        assert.ok(post);
+        const receipt = await post({
+          reference: "main",
+          message:
+            "[[GROGU_NOTIFICATION]]\nA verified fixture booking needs approval by Friday.\n[[/GROGU_NOTIFICATION]]",
+          operationId: "personal-connections-finding",
+          assertCurrent: turn.assertCurrent,
+        });
+        assert.equal(receipt.status, "staged");
+        pending.push(turn.pendingAutomationReply?.());
+      }
+    },
+    undefined,
+    {
+      assertStorageHostCurrent() {},
+      localPersonalConnections: true,
+      maxFileBytes: 64_000,
+    },
+  );
+  const automationId = managedPersonalConnectionsId(id("admin"));
+  const schedule = GatewayScheduler.prototype.schedule;
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automationId}`) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.initializeStorageMeasurement();
+  await app.startAutomations(() => {});
+  const { chatId } = await ok(await call("admin", "/conversations/main"));
+  for (notify of [false, true]) {
+    assert.ok(scheduled && "atMs" in scheduled);
+    await scheduled.run();
+  }
+  assert.deepEqual(pending, ["decide", undefined, "decide", "post", undefined]);
+  const history: unknown = await ok(
+    await call("admin", `/automations/${automationId}/run-history`),
+  );
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  assert.equal(history.runs.length, 2);
+  assert.ok(history.runs.every((run) => run.trigger === "scheduled" && run.status === "succeeded"));
+  const { chat } = await ok(await call("admin", `/chats/${chatId}`));
+  const posts = (chat.messages as ProtectedMessage[])
+    .map((message) => message.automationAlert)
+    .filter((alert) => alert?.automationId === automationId);
+  assert.deepEqual(
+    posts.map((alert) => alert?.runId),
+    [history.runs[0]?.id],
+  );
+});
+
 // Cold fixture/provider preparation needs a separate 90-second allowance.
 void test(
   "protected managed Research admits one native record and preserves pause across restart",

@@ -138,6 +138,16 @@ const safeSessionSendValidation = new Set([
   "Task resume requires an admitted parent tool caller.",
 ]);
 
+const safeSessionHistoryValidation = new Set([
+  "sessionKey required",
+  "limit must be a positive integer",
+  "offset must be a non-negative integer",
+  "pendingBefore must be a positive integer",
+  "textCursor required",
+  "sessionId requires messageId",
+  "textCursor requires messageId",
+]);
+
 function scriptWorkerFailureDetail(error: MemberWorkerFailure) {
   if (error.reason === "workspace-missing") {
     return error.message;
@@ -146,6 +156,13 @@ function scriptWorkerFailureDetail(error: MemberWorkerFailure) {
 }
 
 function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
+  if (tool === "sessions_history") {
+    return error instanceof Error &&
+      isTrustedToolInputError(error) &&
+      safeSessionHistoryValidation.has(error.message)
+      ? error.message
+      : undefined;
+  }
   if (tool === "script_input" || tool === "temporary_file_write") {
     if (error instanceof MemberWorkerFailure) {
       return scriptWorkerFailureDetail(error);
@@ -905,7 +922,13 @@ export async function runNativeProtectedTurn(options: {
       signal.throwIfAborted();
       turn.assertCurrent();
       const refusal = safeNativeToolFailureDetail(event.name, error);
-      noteFailure("exception", describeNativeSendError(error).errorClass, undefined, refusal);
+      const invalidHistory = event.name === "sessions_history" && refusal !== undefined;
+      noteFailure(
+        invalidHistory ? "invalid_arguments" : "exception",
+        describeNativeSendError(error).errorClass,
+        undefined,
+        refusal,
+      );
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (
         readWorkspaceFile &&
@@ -932,7 +955,7 @@ export async function runNativeProtectedTurn(options: {
             "The Research tool could not confirm the operation. Read the topic before retrying a write.",
         );
       }
-      if (event.name === "sessions_send" && refusal) {
+      if ((invalidHistory || event.name === "sessions_send") && refusal) {
         return { type: "reply", text: refusal };
       }
       const scriptError =

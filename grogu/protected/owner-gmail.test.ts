@@ -598,15 +598,17 @@ async function exerciseOwnerGmail(
     mainRead = true;
     requestStart = gmailRequests.length;
     assert.ok(ownerGmail);
-    const mainInbox = await ownerGmail.prepareMainInboxRead({
+    // The shared connector binding can outlive its original turn-bound deadline.
+    const lateTurn = {
       profileId,
       sessionHash: "synthetic-main-session",
       runId: "synthetic-main-run",
       signal: new AbortController().signal,
-      expiresAt: Date.now() + 60_000,
+      expiresAt: Date.now() - 1,
       assertCurrent: () => undefined,
       revalidate: async () => undefined,
-    });
+    };
+    const mainInbox = await ownerGmail.prepareMainInboxRead(lateTurn);
     assert.ok(mainInbox);
     const proof: unknown[] = [];
     const recordProof = (sample: unknown) => proof.push(sample);
@@ -713,7 +715,6 @@ async function exerciseOwnerGmail(
       sessionHash: "synthetic-main-session",
       runId: "synthetic-main-run",
       signal: new AbortController().signal,
-      expiresAt: Date.now() + 60_000,
       assertCurrent: () => undefined,
       revalidate: async () => undefined,
     });

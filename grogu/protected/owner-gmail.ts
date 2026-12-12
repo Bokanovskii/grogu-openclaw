@@ -21,6 +21,7 @@ import {
   connectorReadFailure,
   connectorReadFailureStage,
 } from "./personal-mcp-foreground-admission.js";
+import { protectedConnectorGrantTimeoutMs } from "./settings.js";
 
 type Login = Readonly<{ profileId: string; sessionHash: string }>;
 const mainInboxQuery = "in:inbox newer_than:7d";
@@ -339,12 +340,15 @@ export function createOwnerGmail({
     canSearch: (profileId: string) => !disconnecting && available(profileId),
     search,
     connectionId: connection.connectionId,
-    async prepareMainInboxRead(authority: Authority & { runId: string }) {
+    async prepareMainInboxRead(authority: Omit<Authority, "expiresAt"> & { runId: string }) {
       let phase: OwnerGmailPreparePhase = "admission";
       try {
-        return await prepare(authority, (next) => {
-          phase = next;
-        });
+        return await prepare(
+          { ...authority, expiresAt: Date.now() + protectedConnectorGrantTimeoutMs },
+          (next) => {
+            phase = next;
+          },
+        );
       } catch (error) {
         authority.signal.throwIfAborted();
         if (connectorReadFailureStage(error) !== "unclassified") {

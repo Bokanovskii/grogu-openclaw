@@ -155,11 +155,11 @@ for (const disconnected of [false, true]) {
       assert.equal((await frames.next()).value?.phase, "end");
     }
     const retained = readSparkyRequestOutcomes({ requests: receipts, truncated: false });
-    assert.equal(retained?.requests.length, 1);
-    assert.deepEqual(JSON.parse(JSON.stringify(retained?.requests[0])), {
-      termination,
-      responseBytes: partial.byteLength,
-    });
+    assert.ok(retained);
+    assert.equal(retained.requests.length, 1);
+    const [request] = retained.requests;
+    assert.equal(request?.termination, termination);
+    assert.equal(request?.responseBytes, partial.byteLength);
   });
 }
 

@@ -40,6 +40,7 @@ import { nativePublicationBuffers } from "./member-script-buffers.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
@@ -137,10 +138,37 @@ const safeSessionSendValidation = new Set([
   "Task resume requires an admitted parent tool caller.",
 ]);
 
+function scriptWorkerFailureDetail(error: MemberWorkerFailure) {
+  return `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`;
+}
+
 function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
+  if (tool === "script_input" || tool === "temporary_file_write") {
+    if (error instanceof MemberWorkerFailure) {
+      return scriptWorkerFailureDetail(error);
+    }
+    if (error instanceof MemberWorkerControlTimeout) {
+      return error.message;
+    }
+    if (error instanceof ProtectedError) {
+      switch (error.code) {
+        case "script_input_unavailable":
+          return "This attachment is not an admitted current script input.";
+        case "script_invalid":
+          return "The scratch request did not meet the script tool's input limits.";
+        case "script_busy":
+          return "Another operation is using the scratch workspace.";
+        case "script_unavailable":
+        case "script_transport_unavailable":
+          return "The isolated script worker is unavailable.";
+      }
+    }
+    return "The host did not receive a classified scratch operation failure.";
+  }
   if (tool !== "research_topics" && tool !== "sessions_send") {
     return undefined;
   }
+
   const refusal = researchCheckRefusalMessage(error);
   if (refusal) {
     return refusal;
@@ -276,11 +304,12 @@ export function nativeSendErrorDiagnostic(
   const { errorClass, httpStatus, frames } = describeNativeSendError(error);
   const message =
     boundedNativeReplyFailure(undefined, journal) ??
+    safeNativeToolFailureDetail(tool, error) ??
     (error instanceof MemberWorkerFailure
-      ? `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`
+      ? scriptWorkerFailureDetail(error)
       : error instanceof ProtectedError
         ? redactSensitiveText(error.message, { mode: "tools" })
-        : (safeNativeToolFailureDetail(tool, error) ?? "Exception message withheld."));
+        : "Exception message withheld.");
   return truncateUtf8Prefix(
     [
       "Native send",

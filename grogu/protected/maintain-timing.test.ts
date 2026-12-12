@@ -256,7 +256,21 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     truncated: false,
   };
   const toolEvidence: ProtectedToolEvidence = {
-    calls: [{ tool: "web_fetch", operation: "web_fetch", status: "done", durationMs: 2 }],
+    calls: [
+      { tool: "web_fetch", operation: "web_fetch", status: "done", durationMs: 2 },
+      ...(["script_input", "temporary_file_write"] as const).map((tool) => ({
+        tool,
+        operation: tool,
+        status: "failed" as const,
+        durationMs: 5,
+        toolFailure: {
+          stage: "host" as const,
+          errorClass: "MemberWorkerFailure" as const,
+          reason: "exception" as const,
+        },
+        hostFailureDetail: "Script worker: not-found (workspace.write).",
+      })),
+    ],
     truncated: false,
   };
   const sdkFailure = {

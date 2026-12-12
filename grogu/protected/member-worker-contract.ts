@@ -812,7 +812,8 @@ export type WorkspaceRequest =
   | MemberWorkerJournalRestore
   | { op: "native.journal.manifest"; jobId: string; leaseId: string }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
-  | { op: "workspace.close" | "workspace.keepalive" };
+  | { op: "workspace.close" }
+  | { op: "workspace.keepalive" };
 
 export type MemberWorkerRequest =
   | HostNetworkExchange

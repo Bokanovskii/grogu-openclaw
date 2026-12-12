@@ -4109,6 +4109,7 @@ test("quiet script turns renew their scratch and report a lost workspace without
     if (request.op === "workspace.close" && lost) {
       return { error: "not-found" };
     }
+    return undefined;
   });
   t.after(() => f.broker.shutdown());
   await f.broker.start();

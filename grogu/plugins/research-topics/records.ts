@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { topicDeliveryContextId } from "./member-publication.schema.js";
 import type { LedgerDatabase, SessionRef, Topic } from "./schema.js";
-import { readTopicObservations, requireResearchTopic, researchCheckRefusals } from "./schema.js";
+import { readTopicObservations, requireResearchTopic, ResearchCheckRefusal } from "./schema.js";
 
 type TopicLinks = {
   aliases: string[];
@@ -176,15 +176,13 @@ export class Records {
 
   expectRevision(topic: { revision: number }, expected: number | undefined) {
     if (topic.revision !== expected) {
-      throw new Error(researchCheckRefusals.revision);
+      throw new ResearchCheckRefusal("revision");
     }
   }
 
   active(topic: Topic) {
     if (topic.status !== "active") {
-      throw new Error(
-        "Research completion is pending. Content is frozen; explicitly reopen for an owner correction, confirm/finalize, or explicitly forget.",
-      );
+      throw new ResearchCheckRefusal("inactive");
     }
   }
 

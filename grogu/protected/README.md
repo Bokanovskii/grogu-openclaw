@@ -1960,6 +1960,9 @@ count when available. Refusals retain a safe message. The trace does not retain
 observations, notes, fetch steps, or source content from the tool call.
 The native Research tool lists its input fields in the SDK catalog. The host
 still validates each action separately and names missing or invalid fields.
+Owner-only tool receipts include `hostFailureDetail` for Research input
+validation and recognized Research or `sessions_send` refusals. The detail
+does not copy topic IDs, argument values, or arbitrary exception messages.
 Time-window queries omit member rows whose chat link was removed.
 
 The human owner can read `/api/protected/v1/admin/health`. An authenticated

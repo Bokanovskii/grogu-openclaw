@@ -26,6 +26,7 @@ import {
   researchCheckRefusalMessage,
 } from "../plugins/research-topics/schema.js";
 import {
+  mainAutomationPostRefusals,
   protectedUserModelText,
   renderMainAutomationPostContext,
 } from "./automation-notification-text.js";
@@ -192,6 +193,14 @@ function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
   const refusal = researchCheckRefusalMessage(error);
   if (refusal) {
     return refusal;
+  }
+  if (
+    tool === "sessions_send" &&
+    error instanceof ProtectedError &&
+    error.status === 409 &&
+    (error.code === "notification_not_requested" || error.code === "notification_not_useful")
+  ) {
+    return mainAutomationPostRefusals[error.code];
   }
   return tool === "sessions_send" &&
     error instanceof Error &&

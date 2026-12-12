@@ -3,6 +3,13 @@ import { wrapExternalContent } from "../../src/security/external-content.js";
 export const automationNoticeOpen = "[[GROGU_NOTIFICATION]]";
 export const automationNoticeClose = "[[/GROGU_NOTIFICATION]]";
 
+export const mainAutomationPostRefusals = {
+  notification_not_requested:
+    "Post to Main only after notification_decision confirms a useful update.",
+  notification_not_useful:
+    "Use one marked, member-facing report. Keep internal or placeholder results in run history.",
+} as const;
+
 export const mainAutomationPostLimit = 10;
 export type MainAutomationLedgerPost = { sequence: number; text: string };
 

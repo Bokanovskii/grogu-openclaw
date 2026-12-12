@@ -622,6 +622,16 @@ expectRefusal {
 try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
   "frame": ["type": "continuationReady", "turnId": jobID],
 ]) { _, new in new }))
+try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
+  "frame": [
+    "type": "continuationReady", "turnId": jobID,
+    "failure": ["reason": "timeout", "status": NSNull(), "timeoutMs": 300_000,
+                "sparkyExchangeInFlight": false],
+  ],
+]) { _, new in new }))
+_ = try nativeExchange([
+  "type": "sparkyResponse", "turnId": jobID, "requestId": requestID, "phase": "idle",
+])
 try finish.validateResponse(json(checkpointReply.merging([
   "frame": [
     "type": "complete", "turnId": jobID, "text": "Synthetic answer.",

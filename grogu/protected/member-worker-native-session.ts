@@ -36,7 +36,6 @@ import {
 import {
   appendNativeSparkyRequest,
   exchangeNativeSparkyResponse,
-  NativeSparkyIdleTimeout,
   prepareNativeSparkyRelay,
   type NativeSparkyRoute,
 } from "./member-worker-native-sparky.js";
@@ -98,7 +97,7 @@ export function isRevokedNativeWarmAuthority(error: unknown): boolean {
 }
 type RequestFailure = Pick<
   Extract<NativeSessionEvent, { type: "requestFailed" }>,
-  "reason" | "status" | "diagnostic" | "timeoutMs"
+  "reason" | "status" | "diagnostic" | "timeoutMs" | "sparkyExchangeInFlight"
 >;
 type NativeImages = readonly { mimeType: string; bytes: Uint8Array }[];
 type WorkspaceFileRead = (offset: number) => Promise<{ bytes: Buffer; totalBytes: number }>;
@@ -154,7 +153,9 @@ type Fallback = {
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
-  prepareContinuation?(): Promise<SettledContinuation | undefined>;
+  prepareContinuation?(
+    failure: NativeWorkerRequestFailure["failure"],
+  ): Promise<SettledContinuation | undefined>;
   onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
 };
 export type NativeSession = {
@@ -1071,7 +1072,7 @@ export async function openMemberWorkerNativeSession(options: {
                     );
                   }
                 }
-                if (next.value.phase === "end") {
+                if (next.value.phase === "end" || next.value.phase === "idle") {
                   sparkyOutput = undefined;
                   sparkyStreaming = false;
                 } else if (next.value.phase === "data") {
@@ -1234,7 +1235,9 @@ export async function openMemberWorkerNativeSession(options: {
               continuationOffered = true;
               continuing = input.prepareContinuation
                 ? input.prepareContinuation(current)
-                : await fallback?.prepareContinuation?.();
+                : await fallback?.prepareContinuation?.(
+                    event.failure ?? { reason: "no_response", status: null },
+                  );
               if (continuing) {
                 await continuing.authority.revalidate();
                 signal.throwIfAborted();
@@ -1255,6 +1258,9 @@ export async function openMemberWorkerNativeSession(options: {
                   reason: event.reason,
                   status: event.status,
                   ...(event.timeoutMs !== undefined && { timeoutMs: event.timeoutMs }),
+                  ...(event.sparkyExchangeInFlight !== undefined && {
+                    sparkyExchangeInFlight: event.sparkyExchangeInFlight,
+                  }),
                   ...(event.diagnostic && { diagnostic: event.diagnostic }),
                 },
                 !firstMessagePending &&
@@ -1447,12 +1453,8 @@ export async function openMemberWorkerNativeSession(options: {
         }
       } catch (error) {
         await closeSeatsOutput();
-        const failure =
-          !signal.aborted && error instanceof NativeSparkyIdleTimeout
-            ? new NativeWorkerRequestFailure({ reason: "timeout", status: null }, false)
-            : error;
         try {
-          return await retireAfterError(failure);
+          return await retireAfterError(error);
         } catch (settledError) {
           if (
             !fallback ||

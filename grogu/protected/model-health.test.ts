@@ -78,6 +78,7 @@ void test("an aborted Sparky exchange before headers remains the last dispatched
     model: "fixture",
     resolveCredential: async () => "synthetic",
   });
+
   const authority = { assertCurrent() {}, async revalidate() {} };
   const exchange = (model: string) =>
     exchangeNativeSparkyResponse(
@@ -96,6 +97,41 @@ void test("an aborted Sparky exchange before headers remains the last dispatched
   await assert.rejects(exchange("fixture").next(), aborted);
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(receipts, [{}]);
+});
+
+void test("Sparky closes an idle relay before handing control back to the SDK", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dispatched = Promise.withResolvers<void>();
+  const receipts: number[] = [];
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+    const response = Promise.withResolvers<Response>();
+    const signal = init.signal;
+    assert.ok(signal);
+    signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
+    dispatched.resolve();
+    return await response.promise;
+  });
+  const frames = exchangeNativeSparkyResponse(
+    prepareNativeSparkyRelay({
+      baseUrl: "https://provider.test/v1",
+      model: "fixture",
+      resolveCredential: async () => "synthetic",
+    }),
+    JSON.stringify({ model: "fixture", messages: [] }),
+    { assertCurrent() {}, async revalidate() {} },
+    new AbortController().signal,
+    "turn",
+    "request",
+    undefined,
+    undefined,
+    (_outcome, openedAt) => receipts.push(openedAt),
+  );
+  const terminal = frames.next();
+  await dispatched.promise;
+  t.mock.timers.tick(300_000);
+  assert.equal((await terminal).value?.phase, "idle");
+  assert.equal(receipts.length, 1);
+  assert.equal((await frames.next()).done, true);
 });
 
 void test("Sparky health uses recent chats and confirms recovery with authenticated inference", async (t) => {

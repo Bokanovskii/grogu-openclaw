@@ -289,7 +289,7 @@ def validate_request(value):
                     fields |= {"data"}
                     if not decode_chunk(frame.get("data")):
                         raise Refused("invalid-request")
-                elif phase != "end":
+                elif phase not in ("end", "idle"):
                     raise Refused("invalid-request")
                 handle(frame.get("requestId"))
             if frame["type"] == "seatsResponse":

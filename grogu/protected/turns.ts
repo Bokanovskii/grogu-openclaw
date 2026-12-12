@@ -98,6 +98,7 @@ export type ProtectedTurn = {
   prepareNativeFallback?: (
     signal: AbortSignal,
     failure?: Pick<ProtectedProviderFailure, "reason"> & { status: number | null },
+    continueFromJournal?: boolean,
   ) => Promise<TurnInput["fallback"]>;
   useCachedNativeFallback?: () => boolean;
   nativeFallbackSelected?: (marker: NonNullable<ProtectedMessage["modelFallback"]>) => void;
@@ -170,6 +171,7 @@ export type ProtectedTurn = {
   noteNativeSparkyRequestTools?: ProtectedTurnTimer["nativeSparkyRequestTools"];
   noteReplyRepeat?: ProtectedTurnTimer["noteReplyRepeat"];
   noteSparkyRequestOutcome?: ProtectedTurnTimer["noteSparkyRequestOutcome"];
+  noteSparkyWatchdog?: ProtectedTurnTimer["noteSparkyWatchdog"];
   /** Reports one finished tool call of the turn. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   toolCalls?: import("./turn-timing.js").ProtectedTurnTimer["toolCalls"];

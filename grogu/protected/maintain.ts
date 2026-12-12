@@ -689,6 +689,9 @@ async function main() {
         if (sparkyRequestOutcomes) {
           printed.sparkyRequestOutcomes = sparkyRequestOutcomes;
         }
+        if (typeof record.sparkyWatchdogExchangeInFlight === "boolean") {
+          printed.sparkyWatchdogExchangeInFlight = record.sparkyWatchdogExchangeInFlight;
+        }
         if (arg === undefined) {
           records.push(JSON.stringify(printed));
         } else {

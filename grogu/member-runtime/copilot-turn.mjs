@@ -423,6 +423,9 @@ async function sendTurn(
     onContinuationReply,
     native,
     replayEmptySparkyResponse,
+    recoverSparkyTurn,
+    sparkyExchangeInFlight,
+    sparkyRelayIdle,
   },
 ) {
   signal.throwIfAborted();
@@ -481,12 +484,34 @@ async function sendTurn(
   let idleTimer;
   const activeTools = new Set();
   const stalled = native || timeoutMs === undefined ? Promise.withResolvers() : undefined;
+  let idleFailure;
+  let idleInterruptedTool = false;
   const startedAt = performance.now();
   const stop = () => {
     abort ??= session.abort().then(
       () => ({ ok: true }),
       (error) => ({ ok: false, error }),
     );
+  };
+  const expireIdle = (relayExpired = false) => {
+    if (!stalled || idleFailure) {
+      return;
+    }
+    idleFailure = new NativeCopilotRequestFailure(
+      "timeout",
+      null,
+      false,
+      new Error("The Copilot session stopped making progress."),
+      5 * 60_000,
+    );
+    if (!relayExpired) {
+      idleFailure.sparkyExchangeInFlight = sparkyExchangeInFlight?.();
+    }
+    idleInterruptedTool = activeTools.size > 0;
+    stalled.resolve({ ok: false, error: idleFailure });
+    if (recoverSparkyTurn) {
+      stop();
+    }
   };
   const refreshIdle = () => {
     if (!stalled) {
@@ -496,18 +521,9 @@ async function sendTurn(
     if (activeTools.size > 0) {
       return;
     }
-    idleTimer = setTimeout(() => {
-      stalled.resolve({
-        ok: false,
-        error: new NativeCopilotRequestFailure(
-          "timeout",
-          null,
-          false,
-          new Error("The Copilot session stopped making progress."),
-          5 * 60_000,
-        ),
-      });
-    }, 5 * 60_000);
+    if (!idleFailure) {
+      idleTimer = setTimeout(expireIdle, 5 * 60_000);
+    }
   };
   const unsubscribe = session.on((event) => {
     if (signal.aborted || deliveryError) {
@@ -516,6 +532,7 @@ async function sendTurn(
     if (stalled && !event.checkpoint) {
       if (event.type === "tool.execution_start") {
         activeTools.add(event.data.toolCallId);
+        idleInterruptedTool ||= Boolean(idleFailure);
       } else if (event.type === "tool.execution_complete") {
         activeTools.delete(event.data.toolCallId);
       }
@@ -672,6 +689,7 @@ async function sendTurn(
     }
   });
   const cancellation = addAbortListener(signal, stop);
+  const relayExpiry = sparkyRelayIdle && addAbortListener(sparkyRelayIdle, () => expireIdle(true));
   refreshIdle();
   // The pinned SDK chunks long waits. Infinity leaves turn expiry to the idle watchdog.
   if (!commitFirstMessage) {
@@ -709,9 +727,11 @@ async function sendTurn(
   );
   const outcome = await (stalled ? Promise.race([completion, stalled.promise]) : completion);
   clearTimeout(idleTimer);
-  cancellation[Symbol.dispose]();
-  unsubscribe();
+  relayExpiry?.[Symbol.dispose]();
   const stopped = await abort;
+  cancellation[Symbol.dispose]();
+  clearTimeout(idleTimer);
+  unsubscribe();
   if (stopped?.ok === false) {
     throw stopped.error;
   }
@@ -721,10 +741,39 @@ async function sendTurn(
       : deliveryError.error;
   }
   signal.throwIfAborted();
+  const continuationWithoutAnswer = () => {
+    if (contentFiltered || untrackedWork || finalReplyText?.trim()) {
+      return;
+    }
+    if (
+      startedTools.size > 0 &&
+      [...startedTools].every((id) => finishedTools.has(id)) &&
+      [...requestedTools].every((id) => startedTools.has(id) && finishedTools.has(id))
+    ) {
+      return "settled-tools";
+    }
+    if (!startedTools.size && !requestedTools.size && !sawText && !lastReplyText) {
+      return "unanswered";
+    }
+  };
   if (!outcome.ok) {
-    throw native && !(outcome.error instanceof NativeCopilotRequestFailure)
-      ? nativeRequestFailure(outcome.error, replaySafe)
-      : outcome.error;
+    const failure =
+      native && !(outcome.error instanceof NativeCopilotRequestFailure)
+        ? nativeRequestFailure(outcome.error, replaySafe)
+        : outcome.error;
+    if (
+      recoverSparkyTurn &&
+      failure instanceof NativeCopilotRequestFailure &&
+      (failure.reason === "timeout" || failure.reason === "stall") &&
+      !idleInterruptedTool &&
+      !assistantStream?.finish()?.trim()
+    ) {
+      const continuation = continuationWithoutAnswer();
+      if (continuation) {
+        failure.journalContinuation = continuation;
+      }
+    }
+    throw failure;
   }
   const tail = assistantStream?.finish();
   if (tail) {
@@ -741,30 +790,13 @@ async function sendTurn(
     }
     // Continue from the journal after settled tools or a wholly unanswered turn.
     // Inference retries can make replay unsafe even when no tool ever ran.
-    const toolWorkSettled =
-      startedTools.size > 0 &&
-      [...startedTools].every((id) => finishedTools.has(id)) &&
-      [...requestedTools].every((id) => startedTools.has(id) && finishedTools.has(id));
-    const unanswered =
-      startedTools.size === 0 &&
-      requestedTools.size === 0 &&
-      !sawText &&
-      !tail?.trim() &&
-      !lastReplyText &&
-      !untrackedWork;
     throw new NativeCopilotRequestFailure(
       "no_response",
       null,
       replayEmptySparkyResponse ? noResponseReplaySafe : replaySafe,
       error,
       undefined,
-      contentFiltered
-        ? undefined
-        : toolWorkSettled
-          ? "settled-tools"
-          : unanswered
-            ? "unanswered"
-            : undefined,
+      !tail?.trim() || startedTools.size ? continuationWithoutAnswer() : undefined,
     );
   }
   if (finishWithCurrentHistory) {
@@ -1723,6 +1755,7 @@ export async function createNativeCopilotSession({
           signal,
           native: true,
           replayEmptySparkyResponse: sparkyTurn,
+          recoverSparkyTurn: sparkyTurn && Boolean(onRecoverSettledTurn),
         });
         await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
         if (seatsAttached) {
@@ -1744,7 +1777,6 @@ export async function createNativeCopilotSession({
           if (
             retainedState?.journal &&
             turn.clientTurnId &&
-            failure.reason === "no_response" &&
             (sparkyTurn
               ? failure.journalContinuation
               : failure.journalContinuation === "settled-tools") &&
@@ -1752,7 +1784,7 @@ export async function createNativeCopilotSession({
             !signal.aborted &&
             !(await session.rpc.metadata.activity()).hasActiveWork
           ) {
-            const fallback = await onRecoverSettledTurn(signal);
+            const fallback = await onRecoverSettledTurn(signal, failure);
             if (fallback) {
               signal.throwIfAborted();
               const fallbackToken = nativeGithubCredentialToken(fallback.github);

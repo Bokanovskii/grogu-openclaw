@@ -2005,6 +2005,12 @@ test("the first length-limited Sparky reply hands its settled tool result to Lun
 test("a native Sparky turn with no answer hands the admitted prompt to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, false));
 
+test("a stalled Sparky turn hands its settled tool result to Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, true, { stall: "sdk" }));
+
+test("an idle Sparky relay hands its settled tool result to Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, true, { stall: "relay" }));
+
 async function captureLunaResponses(t, answer) {
   const lunaRequests = [];
   const capi = createServer(async (req, res) => {
@@ -2184,7 +2190,7 @@ test("native image-only turns ask the Copilot provider to describe the attached 
   }
 });
 
-async function checkSparkyLunaContinuation(t, withTool) {
+async function checkSparkyLunaContinuation(t, withTool, { stall = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const sessionId = randomUUID();
@@ -2205,6 +2211,9 @@ async function checkSparkyLunaContinuation(t, withTool) {
     sparky: { model: "fixture" },
   });
   assert.equal((await receive()).type, "ready");
+  if (stall) {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+  }
   send({
     type: "turn",
     turnId,
@@ -2263,6 +2272,13 @@ async function checkSparkyLunaContinuation(t, withTool) {
         assert.match(JSON.stringify(body.messages), /The fixture contains 42/u);
       }
       const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
+      if (stall && sparkyCalls === 2) {
+        if (stall === "sdk") {
+          t.mock.timers.tick(300_000);
+        }
+        send({ ...frame, phase: "idle" });
+        continue;
+      }
       const wire =
         [
           [delta, null],
@@ -2288,6 +2304,14 @@ async function checkSparkyLunaContinuation(t, withTool) {
       send({ type: "toolResult", turnId, callId: event.callId, text: resultText });
     } else if (event.type === "continuationReady") {
       assert.equal(toolCalls, withTool ? 1 : 0);
+      if (stall) {
+        assert.deepEqual(event.failure, {
+          reason: "timeout",
+          status: null,
+          timeoutMs: 300_000,
+          ...(stall === "sdk" && { sparkyExchangeInFlight: true }),
+        });
+      }
       send({
         type: "continueSettledTurn",
         turnId,

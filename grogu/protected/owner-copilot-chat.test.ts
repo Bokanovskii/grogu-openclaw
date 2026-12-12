@@ -29,6 +29,7 @@ import type {
   SyntheticForegroundCalendarList,
   SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
+import { readSparkyRequestOutcomes } from "./reply-repeat-evidence.js";
 import {
   captureProtectedReportChatReference,
   projectProtectedReportChat,
@@ -653,7 +654,16 @@ async function prepareNativeTurns(
                 return {
                   ...base,
                   admitted: true,
-                  frame: { type: "continuationReady", turnId: frame.turnId },
+                  frame: {
+                    type: "continuationReady",
+                    turnId: frame.turnId,
+                    failure: {
+                      reason: "timeout",
+                      status: null,
+                      timeoutMs: 300_000,
+                      sparkyExchangeInFlight: false,
+                    },
+                  },
                 };
               }
               if (frame?.type === "continueSettledTurn") {
@@ -2441,21 +2451,23 @@ async function prepareNativeTurns(
       emptySparkyDetails.attempts[0]?.issue?.summary,
       "Sparky reached its response limit without giving a final answer.",
     );
-    assert.deepEqual(
+    const emptyRequests = readSparkyRequestOutcomes(
       timingRecords.find(({ requestId }) => requestId === emptySparkyRequestId)
         ?.sparkyRequestOutcomes,
-      {
-        requests: [
-          {
-            finishReason: "length",
-            promptTokens: 128,
-            completionTokens: 8192,
-            reasoningTokens: 8192,
-          },
-        ],
-        truncated: false,
-      },
     );
+    assert.ok(emptyRequests);
+    assert.equal(emptyRequests.truncated, false);
+    assert.equal(emptyRequests.requests.length, 1);
+    const requestOutcome = emptyRequests.requests[0];
+    assert.ok(requestOutcome);
+    const { openedMs, closedMs, ...response } = requestOutcome;
+    assert.deepEqual(response, {
+      finishReason: "length",
+      promptTokens: 128,
+      completionTokens: 8192,
+      reasoningTokens: 8192,
+    });
+    assert.ok(openedMs !== undefined && closedMs !== undefined && closedMs >= openedMs);
     const emptySparkyChatId = emptySparkyTrace.find(({ type }) => type === "start").chatId;
     const { chat: recoveredEmptySparky } = await ok(
       await call("recipient", `/chats/${emptySparkyChatId}`),
@@ -2492,13 +2504,14 @@ async function prepareNativeTurns(
       [model.id],
     );
     await setPlatformFallback(true);
+    const settledSparkyRequestId = randomUUID();
     const recoveredAfterTools = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
         text: settledSparkyPrompt,
-        requestId: randomUUID(),
+        requestId: settledSparkyRequestId,
       },
     });
     const settledTrace = (await recoveredAfterTools.text())
@@ -2507,6 +2520,12 @@ async function prepareNativeTurns(
       .map((line) => JSON.parse(line));
     assert.ifError(failure);
     assert.equal(settledTrace.at(-1).type, "done");
+    assert.equal(settledTrace.at(-1).diagnostics.attempts[0].issue.reason, "timeout");
+    assert.equal(
+      timingRecords.find(({ requestId }) => requestId === settledSparkyRequestId)
+        ?.sparkyWatchdogExchangeInFlight,
+      false,
+    );
     assert.deepEqual(
       settledTrace
         .filter(({ type }) => type === "delta" || type === "answer-reset")
@@ -2529,7 +2548,7 @@ async function prepareNativeTurns(
       { answeringModel, fallbackReason, requestedModel },
       {
         answeringModel: { provider: "github-copilot", id: copilotModel },
-        fallbackReason: "no_response",
+        fallbackReason: "timeout",
         requestedModel: { provider: model.provider, id: model.id },
       },
     );
@@ -2554,7 +2573,7 @@ async function prepareNativeTurns(
     assert.match(failedDetails.issue?.summary ?? "", /attempt to recover the answer failed/u);
     assert.deepEqual(
       failedDetails.attempts.map(({ issue }) => issue?.reason),
-      ["no_response", "sdk_error"],
+      ["timeout", "sdk_error"],
     );
     assert.equal(settledToolResults, 2, "the failed continuation did not replay the tool");
     failure = undefined;

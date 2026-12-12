@@ -3894,8 +3894,12 @@ If a journaled Sparky request reaches its response limit with only reasoning
 and no answer, Alcove stops retrying Sparky. When Luna fallback is authorized,
 it finishes the answer in the same session without repeating tools. Activity
 records why Sparky did not finish.
-Private request timings retain the finish reason and the provider's reported
-completion and reasoning token counts when available. Grogu requests Sparky's
+If the SDK stops making progress without an answer, Alcove stops its work first.
+It can then use the same fallback if the journal has no unfinished tool calls.
+Private request timings retain the open and close offsets, finish reason, and
+reported completion and reasoning token counts when available. They also show
+whether a Sparky relay exchange was open when the SDK watchdog fired. An open
+exchange does not prove that the provider was still generating. Grogu requests Sparky's
 8,192-token budget; the provider rejects higher values.
 
 After admission, a turn continues if the browser disconnects or the phone sleeps.

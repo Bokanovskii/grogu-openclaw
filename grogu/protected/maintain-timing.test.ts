@@ -257,7 +257,15 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   };
   const toolEvidence: ProtectedToolEvidence = {
     calls: [
-      { tool: "web_fetch", operation: "web_fetch", status: "done", durationMs: 2 },
+      {
+        tool: "web_fetch",
+        operation: "web_fetch",
+        status: "failed",
+        durationMs: 2,
+        failure: "sdk_error",
+        toolFailure: { stage: "sdk", errorClass: "Error", reason: "exception" },
+        nativeFetchFailureCode: "dns",
+      },
       ...(["script_input", "temporary_file_write"] as const).map((tool) => ({
         tool,
         operation: tool,

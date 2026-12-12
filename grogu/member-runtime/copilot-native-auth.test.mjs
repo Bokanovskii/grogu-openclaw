@@ -4423,6 +4423,25 @@ test("native web and Playwright activity crosses the socket without host wrapper
       emit({
         type: "tool.execution_start",
         data: {
+          toolCallId: "fetch-dns",
+          toolName: "web_fetch",
+          arguments: { url: "https://example.test/private-dns-marker" },
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "fetch-dns",
+          success: false,
+          error: {
+            code: "ENOTFOUND",
+            message: "Error: getaddrinfo ENOTFOUND https://example.test/private-dns-marker",
+          },
+        },
+      });
+      emit({
+        type: "tool.execution_start",
+        data: {
           toolCallId: "fetch-verified",
           toolName: "web_fetch",
           arguments: { url: "https://example.test/verified?token=secret#private" },
@@ -4701,6 +4720,19 @@ test("native web and Playwright activity crosses the socket without host wrapper
     status: "failed",
     httpStatus: 403,
     toolFailure: { errorClass: "other", reason: "http_error" },
+    nativeFetchFailureCode: "http",
+  });
+  const dns = { ...fetch, callId: "fetch-dns" };
+  assert.deepEqual((await receiveActivity("running")).event, {
+    ...dns,
+    status: "running",
+    target: "https://example.test",
+  });
+  assert.deepEqual((await receiveActivity("failed")).event, {
+    ...dns,
+    status: "failed",
+    toolFailure: { errorClass: "Error", reason: "exception" },
+    nativeFetchFailureCode: "dns",
   });
   const verified = { ...fetch, callId: "fetch-verified" };
   const verifiedStart = await receiveActivity("running");
@@ -4739,6 +4771,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     status: "failed",
     httpStatus: 404,
     toolFailure: { errorClass: "other", reason: "http_error" },
+    nativeFetchFailureCode: "http",
   });
   const githubSearch = { type: "activity", turnId, callId: "github-search", name: "web_search" };
   assert.deepEqual((await receiveActivity("running")).event, {

@@ -1965,6 +1965,10 @@ validation, recognized Research or `sessions_send` refusals, and scratch
 input or write exceptions. Scratch receipts retain known worker refusal codes,
 operation names, or timeout phases. The detail does not copy topic IDs,
 argument values, or arbitrary exception messages.
+Native SDK `web_fetch` failures retain a fixed cause code with a plain message
+in owner request health, plus the HTTP status when the SDK reports it. Unrecognized
+failures are marked unclassified; the receipt never copies the SDK's raw error
+message, the requested URL, or the response body.
 Time-window queries omit member rows whose chat link was removed.
 
 The human owner can read `/api/protected/v1/admin/health`. An authenticated

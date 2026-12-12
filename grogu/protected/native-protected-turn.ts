@@ -1186,6 +1186,9 @@ export async function runNativeProtectedTurn(options: {
           ...(httpStatus !== undefined && { httpStatus }),
           ...(event.name === "web_fetch" &&
             event.fetchOutcome && { fetchOutcome: event.fetchOutcome }),
+          ...(event.nativeFetchFailureCode && {
+            nativeFetchFailureCode: event.nativeFetchFailureCode,
+          }),
           ...(failure &&
             !browserFailure && {
               toolFailure: {

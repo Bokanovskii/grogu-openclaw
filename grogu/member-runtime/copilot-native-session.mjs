@@ -599,6 +599,9 @@ function nativeFetchFailureCode(data, httpStatus, requestedUrl) {
   ) {
     return "invalid_url";
   }
+  if ([301, 302, 303, 307, 308].includes(httpStatus)) {
+    return "redirect";
+  }
   return "unclassified";
 }
 

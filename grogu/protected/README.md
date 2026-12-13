@@ -3672,7 +3672,8 @@ up to 100. Both return `{ readAtMs }` and keep any existing read times. The
 server accepts only entries visible to the signed-in member. Refresh the inbox
 to see receipts from another device.
 The inbox includes the automation name, plus the topic title when recorded on
-the alert and the post text when Main delivery has committed. Main's
+the alert and a preview when Main delivery has committed. The preview is
+limited to 4,000 UTF-16 code units; Main keeps the full post. Main's
 `message.automationAlert` also includes the recorded name and topic title.
 Every signed-in human member manages their own devices. For human members,
 `/me` reports `capabilities.push: true`, and the client may call `GET /push/key`

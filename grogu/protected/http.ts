@@ -76,6 +76,7 @@ import {
 import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import {
   isProtectedScheduledPersonalReadFailure,
@@ -540,6 +541,7 @@ const maxTurnMetadataBytes = 112 * 1024;
 const directoryPreference = "grogu.protected.directory";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const ownerPushTestCooldownMs = 60_000;
+const inboxPreviewLimit = 4000;
 const automationStartTimeoutMs = 60_000;
 const preparedAutomationModelsTtlMs = 60_000;
 const chatWarmPath = "/chat-warm";
@@ -12170,7 +12172,14 @@ export function createProtectedHttp(options: {
                   { push: "not-started", readAtMs, automationName },
                   topicTitle ? { topicTitle } : {},
                   topicShortTitle ? { topicShortTitle } : {},
-                  mainText ? { text: mainText } : {},
+                  mainText
+                    ? {
+                        text:
+                          mainText.length > inboxPreviewLimit
+                            ? `${truncateUtf16Safe(mainText, inboxPreviewLimit - 1)}\u2026`
+                            : mainText,
+                      }
+                    : {},
                   main ? { main } : {},
                 ),
             ),

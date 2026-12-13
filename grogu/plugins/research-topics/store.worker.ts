@@ -82,9 +82,7 @@ function authorizedSessions(
       !retained &&
       (!caller || ref.sessionKey !== caller.sessionKey || ref.sessionId !== caller.sessionId)
     ) {
-      throw new Error(
-        "New session references must match the current caller's sessionKey and sessionId.",
-      );
+      throw new ResearchCheckRefusal("sessionReference");
     }
   }
   return unionLinks({ sessionRefs: existing }, { sessionRefs: requested }).sessionRefs;
@@ -440,7 +438,7 @@ class Ledger {
       changes.completionRule === undefined ? topic.completionRule : changes.completionRule;
     const expiryAfter = changes.expiresAtMs === undefined ? topic.expiresAtMs : changes.expiresAtMs;
     if (usesResearchInactivity(ruleAfter) && changes.expiresAtMs === null) {
-      throw new Error("The inactivity policy must keep its deadline.");
+      throw new ResearchCheckRefusal("inactivityDeadline");
     }
     if (r.member && (changes.completionRule !== undefined || changes.expiresAtMs !== undefined)) {
       requireTopicEnd({ completionRule: ruleAfter, expiresAtMs: expiryAfter });
@@ -673,10 +671,10 @@ class Ledger {
             query.selectFrom("topic_tombstones").select("id").where("id", "=", request.id),
           ).rows.length
         ) {
-          throw new Error("Research goal is closed. Its stable id cannot be added again.");
+          throw new ResearchCheckRefusal("closedTopic");
         }
         if (r.findTopic(request.id)) {
-          throw new Error("Research topic already exists. Use get/update; add never overwrites.");
+          throw new ResearchCheckRefusal("duplicateTopic");
         }
         const end = {
           completionRule: request.completionRule ?? null,

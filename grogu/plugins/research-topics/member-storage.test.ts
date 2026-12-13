@@ -441,6 +441,15 @@ describe("encrypted MEMBER research owner", () => {
       write(
         {
           action: "update",
+          updates: [{ id: "dated", expectedRevision: 1, changes: { expiresAtMs: null } }],
+        },
+        now + day,
+      ),
+    ).rejects.toMatchObject({ code: "research-check:inactivityDeadline" });
+    await expect(
+      write(
+        {
+          action: "update",
           updates: [{ id: "dated", expectedRevision: 1, changes: { expiresAtMs: now + 5 * day } }],
         },
         now + day,

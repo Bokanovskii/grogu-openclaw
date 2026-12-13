@@ -30,6 +30,9 @@ const call = Type.Object(
     toolFailure: Type.Optional(ProtectedToolFailureEvidenceSchema),
     hostFailureDetail: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
     postFailureCode: Type.Optional(name),
+    researchFailureCode: Type.Optional(
+      Type.String({ pattern: "^research-(?:check|storage):[A-Za-z]{1,40}$" }),
+    ),
     failure: Type.Optional(
       Type.Union([
         Type.Literal("sdk_error"),
@@ -77,11 +80,18 @@ export function isProtectedToolEvidence(input: unknown): input is ProtectedToolE
         toolFailure,
         hostFailureDetail,
         postFailureCode,
+        researchFailureCode,
         nativeFetchFailureCode,
       }) => {
         if (
           postFailureCode !== undefined &&
           (tool !== "sessions_send" || operation !== "post" || toolFailure?.stage !== "host")
+        ) {
+          return false;
+        }
+        if (
+          researchFailureCode !== undefined &&
+          (tool !== "research_topics" || status !== "failed" || toolFailure?.stage !== "host")
         ) {
           return false;
         }

@@ -6,6 +6,7 @@ import { parseTopicDeliveryContext } from "../plugins/research-topics/member-pub
 import {
   describeInvalidRequest,
   memberToolSchema,
+  parseRequest,
   requireShortResearchTitle,
   researchReadResult,
 } from "../plugins/research-topics/schema.js";
@@ -102,6 +103,32 @@ test("native Research diagnostics preserve the worker refusal without the topic 
     /Research ledger revision changed\. Reread and reconcile before editing\./u,
   );
   assert.doesNotMatch(diagnostic, /synthetic-private-topic|private detail/u);
+});
+
+test("native Research diagnostics keep the nested SQLite class without its SQL or path", () => {
+  const failure = new Error("synthetic-private-topic", {
+    cause: Object.assign(new Error("synthetic-private-sql-and-path"), { code: "ERR_SQLITE_ERROR" }),
+  });
+  const diagnostic = nativeSendErrorDiagnostic(failure, "tool", "research_topics");
+  assert.match(diagnostic, /The Research ledger reported a SQLite error\.$/u);
+  assert.doesNotMatch(diagnostic, /synthetic-private/u);
+});
+
+test("native Research diagnostics explain duplicate update inputs without the topic id", () => {
+  const update = {
+    id: "synthetic-private-topic",
+    expectedRevision: 1,
+    changes: { priority: "low" },
+  };
+  assert.throws(
+    () => parseRequest({ action: "update", updates: [update, update] }),
+    (error: unknown) => {
+      const diagnostic = nativeSendErrorDiagnostic(error, "tool", "research_topics");
+      assert.match(diagnostic, /Each topic id may appear once in updates\./u);
+      assert.doesNotMatch(diagnostic, /synthetic-private/u);
+      return true;
+    },
+  );
 });
 
 test("native Research diagnostics explain invalid titles and missing topics without input values", () => {

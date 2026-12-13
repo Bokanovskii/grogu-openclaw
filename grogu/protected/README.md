@@ -1964,6 +1964,8 @@ count when available. Refusals retain a safe message. The trace does not retain
 observations, notes, fetch steps, or source content from the tool call.
 The native Research tool lists its input fields in the SDK catalog. The host
 still validates each action separately and names missing or invalid fields.
+If the SDK rejects a call before dispatch, the receipt records the recognized
+SDK reason and, for missing input, a field from the declared tool schema.
 Owner-only tool receipts include `hostFailureDetail` for Research input
 validation, recognized Research or `sessions_send` refusals (including
 Main posts without a positive decision or a marked report), fixed
@@ -1978,9 +1980,11 @@ unexpected failure records `post_outcome_unconfirmed`; it is not evidence that
 the write is safe to repeat. If the SDK rejects an invocation before the host
 sees its mode, the receipt retains the SDK's validation reason instead.
 Native SDK `web_fetch` failures retain a fixed cause code with a plain message
-in owner request health, plus the HTTP status when the SDK reports it. Unrecognized
-failures are marked unclassified; the receipt never copies the SDK's raw error
-message, the requested URL, or the response body.
+in owner request health, plus the HTTP status when the SDK reports it.
+Recognized causes include URL permission denial, blocked network addresses,
+redirect limits, and response size limits. Unrecognized failures are marked
+unclassified; the receipt never copies the SDK's raw error message, the
+requested URL, or the response body.
 When a Sparky response starts and its body read then fails at the transport,
 Alcove records a disconnect separately from an idle timeout or worker failure.
 Time-window queries omit member rows whose chat link was removed.

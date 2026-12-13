@@ -127,6 +127,10 @@ export function buildHealthDetail({ runs, requests, lifecycle = [] }: Telemetry,
             timeout: "The fetch timed out.",
             connection: "The fetch connection failed.",
             interrupted: "The fetch was interrupted.",
+            permission_denied: "The SDK denied permission to fetch the URL.",
+            blocked_address: "The URL resolves to an address the SDK blocks.",
+            redirect: "The fetch exceeded its redirect limit.",
+            body_too_large: "The response body exceeded the fetch size limit.",
             unclassified: "The SDK reported a fetch failure without a recognized cause.",
           }[code];
           return Object.assign({}, call, { nativeFetchFailureMessage: message });

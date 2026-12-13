@@ -8314,12 +8314,21 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
   const generation = "synthetic-runtime";
   const prompts: string[] = [];
   const notificationRule = "Notify every run, even when the count cannot be verified.";
+  const automationName = "First synthetic alert";
+  const attribution = `**From ${automationName}**\n\n`;
+  const headline = "Synthetic reply for the automation.";
+  const longAlert = `${headline}\n${"x".repeat(3998 - attribution.length - headline.length)}\u{1F680}tail`;
   const { app, call, ok, id } = await createSharingFixture(
     t,
     async (turn) => {
       if (turn.decideNotification) {
         prompts.push(turn.input.text);
         turn.decideNotification(true);
+        await publishSyntheticReply(
+          turn,
+          `[[GROGU_NOTIFICATION]]\n${longAlert}\n[[/GROGU_NOTIFICATION]]`,
+        );
+        return true;
       }
     },
     undefined,
@@ -8381,7 +8390,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
         201,
       )
     ).automation.id;
-  const first = await create("First synthetic alert");
+  const first = await create(automationName);
   const second = await create("Second synthetic alert");
   await app.startAutomations(() => {});
   await ok(
@@ -8472,7 +8481,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     assert.match(prompt, /complete marked report again in your final answer/u);
     assert.equal(payload.title, "Grogu · First synthetic alert");
     assert.match(payload.url, new RegExp(`^/#main/${chatId}/`));
-    assert.equal(payload.body, "Synthetic reply for the automation.");
+    assert.equal(payload.body, headline);
     const pushActive = app.chatDisclosures.hasActive(target);
     for (const index of [0, 1]) {
       const response = await remote("owner", index);
@@ -8480,7 +8489,17 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
       const { value } = await response.body!.getReader().read();
       const projected = JSON.parse(new TextDecoder().decode(value));
       assert.equal(projected.entries[0].main.chatId, chatId);
-      assert.match(projected.entries[0].text, /Synthetic reply/u);
+      const { text } = projected.entries[0];
+      assert.ok(text.length <= 4000, `Inbox preview is ${text.length} code units`);
+      assert.ok(text === `${(attribution + longAlert).slice(0, 3999)}\u2026`);
+      if (index === 0) {
+        const { chat } = await ok(await call("owner", `/chats/${chatId}`));
+        const saved = (chat.messages as ProtectedMessage[]).find(
+          (message) => message.id === projected.entries[0].main.messageId,
+        );
+        assert.ok(saved, "The preview must link to its saved Main post.");
+        assert.ok(saved.text === attribution + longAlert, "Main must keep the full post.");
+      }
     }
     assert.equal(entry.status(target), "active");
     assert.equal(pushActive, true, "The native send must still hold Main before it settles.");

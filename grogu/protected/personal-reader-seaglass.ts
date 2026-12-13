@@ -6,6 +6,10 @@ import {
   createOwnedStdioProcess,
   OwnedStdioCleanupError,
 } from "../../src/process/owned-stdio.js";
+import {
+  isMessagesReadFailureCode,
+  type MessagesReadFailureCode,
+} from "../../src/state/protected-tool-telemetry.js";
 import { seaglassOwnerReadTools } from "./personal-mcp-seaglass-policy.js";
 
 export const sealedSeaglassMode = "seaglass-native-one-shot-v1";
@@ -64,8 +68,10 @@ export function createSeaglassReaderConnector(command: string, revoked: AbortSig
       signal.addEventListener("abort", terminate, { once: true });
       let success = false;
       let output: string | undefined;
+      let failure: MessagesReadFailureCode | undefined;
       try {
         const stdout: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
         let size = 0;
         let stderr = 0;
         child.onError(() => ioFailed.abort());
@@ -86,6 +92,8 @@ export function createSeaglassReaderConnector(command: string, revoked: AbortSig
             stderr += chunk.length;
             if (stderr > stderrBytes) {
               ioFailed.abort();
+            } else {
+              stderrChunks.push(chunk);
             }
           },
         );
@@ -104,7 +112,15 @@ export function createSeaglassReaderConnector(command: string, revoked: AbortSig
         const line = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
           Buffer.concat(stdout, size),
         );
-        if (
+        const diagnostic =
+          exit.code === 1 && exit.signal === null && !line.length
+            ? /^SEAGLASS_FAILURE:([a-z-]+)\nSeaglass reader could not complete the request\.\n$/u.exec(
+                Buffer.concat(stderrChunks, stderr).toString("utf8"),
+              )?.[1]
+            : undefined;
+        if (isMessagesReadFailureCode(diagnostic)) {
+          failure = diagnostic;
+        } else if (
           exit.code !== 0 ||
           exit.signal !== null ||
           stderr !== 0 ||
@@ -113,12 +129,13 @@ export function createSeaglassReaderConnector(command: string, revoked: AbortSig
           line.indexOf("\n") !== line.length - 1
         ) {
           throw unavailable();
+        } else {
+          const parsed: unknown = JSON.parse(line);
+          if (!isPlainObject(parsed)) {
+            throw unavailable();
+          }
+          output = line.slice(0, -1);
         }
-        const parsed: unknown = JSON.parse(line);
-        if (!isPlainObject(parsed)) {
-          throw unavailable();
-        }
-        output = line.slice(0, -1);
         success = true;
       } finally {
         try {
@@ -132,6 +149,15 @@ export function createSeaglassReaderConnector(command: string, revoked: AbortSig
         }
       }
       check();
+      if (success && !cleanupUnconfirmed && failure) {
+        return {
+          isError: true as const,
+          content: [
+            { type: "text" as const, text: "The Messages reader could not complete the read." },
+          ],
+          _meta: { messagesReadFailure: failure },
+        };
+      }
       if (!success || cleanupUnconfirmed || !output) {
         throw unavailable();
       }

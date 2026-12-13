@@ -1,4 +1,5 @@
 import { Type, type TObject } from "typebox";
+import type { MessagesReadFailureCode } from "../../../src/state/protected-tool-telemetry.js";
 
 export const MAIN_CONNECTOR_PLUGIN_ID = "alcove-main-connectors";
 export const MAIN_CONNECTOR_RESULT_GUIDANCE =
@@ -113,7 +114,11 @@ export type MainConnectorArguments = object;
 
 export type MainConnectorReadOutcome =
   | Readonly<{ status: "ok"; text: string }>
-  | Readonly<{ status: "unavailable"; message: string }>;
+  | Readonly<{
+      status: "unavailable";
+      message: string;
+      messagesReadFailure?: MessagesReadFailureCode;
+    }>;
 export type MainConnectorBindings = Readonly<{
   names: readonly MainConnectorToolName[];
   capabilities: readonly {

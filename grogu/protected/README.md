@@ -4855,6 +4855,9 @@ MCP stdio session. The adapter starts the fixed executable with no arguments
 and an empty environment only on the approved operation, not on readiness.
 It bounds the request, reply, diagnostics, and time; it rejects a second
 operation in the same admission. It holds the response until child settlement.
+When the signed reader emits a recognized database failure code, owner health
+retains that code for the failed Messages read without retaining stderr.
+An older reader still returns an unclassified database failure.
 The foreground broker also requires confirmed host retirement and current
 owner authority before returning metadata. The trusted `messagesReader`
 registration uses the existing fixed host control with its live enablement

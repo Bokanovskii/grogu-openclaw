@@ -45,11 +45,13 @@ import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
 import { runPersonalMcpService } from "./personal-mcp-service.js";
 import {
   createForegroundCalendarList,
+  createForegroundRecentMessages,
   type LocalForegroundCalendarList,
   type LocalForegroundRecentMessages,
 } from "./personal-mcp.js";
 import { createPersonalReaderScheduledCalendarHost } from "./personal-reader-control.js";
 import {
+  createSeaglassReaderConnector,
   sealedSeaglassCommand,
   sealedSeaglassMode,
   sealedSeaglassReadTools,
@@ -58,6 +60,64 @@ import { writeSyntheticSeaglassReader } from "./personal-reader-seaglass.test-su
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
+
+void test("a settled Messages failure is withheld if registration changes during retirement", async () => {
+  await withTestDir({ prefix: "seaglass-diagnostic-rpc-" }, async (dir) => {
+    const tls = certificates(dir);
+    const reservation = createTcpServer();
+    const port = await bind(reservation);
+    await reservation[Symbol.asyncDispose]();
+    const command = await writeSyntheticSeaglassReader(
+      dir,
+      {},
+      'process.stderr.write("SEAGLASS_FAILURE:database-locked\\nSeaglass reader could not complete the request.\\n", () => process.exit(1));',
+    );
+    for (const disconnectDuringRetirement of [false, true]) {
+      const signal = new AbortController().signal;
+      const authority = { profileId: "owner", signal, assertCurrent() {}, async revalidate() {} };
+      const connector = createSeaglassReaderConnector(command, signal);
+      let connected = true;
+      let server: Awaited<ReturnType<typeof listenLocalConnectionRpc>> | undefined;
+      const source = createForegroundRecentMessages({
+        id: "messages",
+        profileId: authority.profileId,
+        revoked: signal,
+        operator: {
+          sessionId: "session",
+          generation: "registration",
+          async observeStatus(binding) {
+            return { binding, state: connected ? "connected" : "unavailable" };
+          },
+          async admit(binding) {
+            await connector.start();
+            server = await listenLocalConnectionRpc(
+              { ...tls.server, port },
+              createLocalPersonalMcpRpcDispatch(binding, authority, {
+                connector,
+                readTools: sealedSeaglassReadTools,
+                revoked: signal,
+              }),
+            );
+            return { binding, rpc: { ...tls.client, port } };
+          },
+          async retire() {
+            await connector.stop();
+            await server?.[Symbol.asyncDispose]();
+            connected = !disconnectDuringRetirement;
+          },
+        },
+      });
+      const read = source.prepareOwnerRead(authority);
+      assert.ok(read);
+      await assert.rejects(
+        read.read({ tool: "recent_messages", args: {} }),
+        (error: unknown) =>
+          connectorReadFailureStage(error) ===
+          (disconnectDuringRetirement ? "run-ended" : "database-locked"),
+      );
+    }
+  });
+});
 
 async function bind(server: Server) {
   const listening = once(server, "listening");

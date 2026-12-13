@@ -102,6 +102,15 @@ void test("usage survives the report evidence deadline and still counts each run
         hostFailureDetail: "The inactivity policy must keep its deadline in expiresAtMs.",
         toolFailure: { stage: "host", errorClass: "Error", reason: "exception" },
       },
+      {
+        tool: "recent_messages",
+        operation: "recent_messages",
+        status: "failed",
+        durationMs: 2,
+        failure: "tool_error",
+        hostFailureDetail: "database-locked",
+        toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
+      },
       ...fetchFailures.map(([nativeFetchFailureCode]) => ({
         tool: "web_fetch",
         operation: "web_fetch",

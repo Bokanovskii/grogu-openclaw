@@ -8,6 +8,8 @@ import { createSeaglassReaderConnector } from "./personal-reader-seaglass.js";
 import { writeSyntheticSeaglassReader } from "./personal-reader-seaglass.test-support.js";
 
 const unavailable = /^Error: Seaglass reader is unavailable\.$/u;
+const failureMarker = (code: string) =>
+  `SEAGLASS_FAILURE:${code}\nSeaglass reader could not complete the request.\n`;
 
 void test("one-shot reader starts only for a valid operation, sends one object through EOF, and cannot relaunch", async () => {
   await withTestDir({ prefix: "seaglass-one-shot-" }, async (dir) => {
@@ -48,7 +50,29 @@ void test("one-shot reader starts only for a valid operation, sends one object t
   });
 });
 
-void test("one-shot reader withholds malformed or unsuccessful output without disclosing diagnostics", async (t) => {
+void test("one-shot reader forwards only a bounded failure from a settled child", async (t) => {
+  const report = (stderr: string, code = 1) =>
+    `process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(${code}));`;
+  await t.test("recognized failure", async () => {
+    await withTestDir({ prefix: "seaglass-failure-" }, async (dir) => {
+      const command = await writeSyntheticSeaglassReader(
+        dir,
+        {},
+        report(failureMarker("database-locked")),
+      );
+      const connector = createSeaglassReaderConnector(command, new AbortController().signal);
+      try {
+        await connector.start();
+        assert.deepEqual(await connector.call("recent_messages", "{}"), {
+          isError: true,
+          content: [{ type: "text", text: "The Messages reader could not complete the read." }],
+          _meta: { messagesReadFailure: "database-locked" },
+        });
+      } finally {
+        await connector.stop();
+      }
+    });
+  });
   const cases = {
     multiple: "process.stdout.write(reply + reply);",
     malformed: 'process.stdout.write("{bad}\\n");',
@@ -59,6 +83,10 @@ void test("one-shot reader withholds malformed or unsuccessful output without di
     "failed exit":
       'process.stderr.write("private diagnostic"); process.stdout.write(reply, () => process.exit(1));',
     "wrong argv exit": "process.stdout.write(reply, () => process.exit(2));",
+    "unknown marker": report(failureMarker("private-diagnostic")),
+    "extra stderr": report(`${failureMarker("database-locked")}private\n`),
+    "marker on wrong exit": report(failureMarker("database-locked"), 2),
+    "marker with stdout": `process.stdout.write(reply); ${report(failureMarker("database-locked"))}`,
   };
   for (const [name, finish] of Object.entries(cases)) {
     await t.test(name, async () => {

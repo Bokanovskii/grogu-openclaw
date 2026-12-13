@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ProtectedPersonalConnectionsStatus } from "@openclaw/gateway-protocol/protected";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
+import type { MessagesReadFailureCode } from "../../src/state/protected-tool-telemetry.js";
 import { createLocalConnectionRpcClient } from "./local-connection-rpc.js";
 import {
   createBoundLocalPersonalMcpClient,
@@ -15,6 +16,7 @@ type Binding = StatusBinding & Readonly<{ runId: string; registrationGeneration:
  * they can be logged without paths, bindings, or connector content.
  */
 export type ConnectorReadStage =
+  | MessagesReadFailureCode
   | "invalid-request"
   | "connection-unavailable"
   | "selection-unavailable"

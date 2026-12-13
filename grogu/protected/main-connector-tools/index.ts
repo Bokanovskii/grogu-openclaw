@@ -1,5 +1,5 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { jsonResult, textResult } from "openclaw/plugin-sdk/tool-results";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Value } from "typebox/value";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
@@ -59,12 +59,18 @@ export default definePluginEntry({
                   }
                   if (outcome.status === "unavailable") {
                     context.assertInvocationCurrent();
-                    return jsonResult({
-                      status: "unavailable",
+                    const unavailable = {
+                      status: "unavailable" as const,
                       message:
                         "message" in outcome && typeof outcome.message === "string"
                           ? outcome.message
                           : failed,
+                    };
+                    return textResult(serializeMainConnectorResult(unavailable), {
+                      ...unavailable,
+                      ...("messagesReadFailure" in outcome && {
+                        messagesReadFailure: outcome.messagesReadFailure,
+                      }),
                     });
                   }
                   if (

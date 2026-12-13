@@ -19,7 +19,11 @@ import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pric
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback-contract.js";
-import { isProtectedConnectorCountTool } from "../../src/state/protected-tool-telemetry.js";
+import {
+  isMessagesReadFailureCode,
+  isMessagesReadTool,
+  isProtectedConnectorCountTool,
+} from "../../src/state/protected-tool-telemetry.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {
   describeInvalidRequest,
@@ -1160,11 +1164,18 @@ export async function runNativeProtectedTurn(options: {
           result.details.kind === "error" ||
           (resultPost && result.details.status === "forbidden")))
     ) {
+      const messagesReason =
+        isMessagesReadTool(toolName) &&
+        isRecord(result.details) &&
+        result.details.status === "unavailable" &&
+        isMessagesReadFailureCode(result.details.messagesReadFailure)
+          ? result.details.messagesReadFailure
+          : undefined;
       noteFailure(
         "error_result",
         undefined,
         undefined,
-        undefined,
+        messagesReason,
         resultPost
           ? isRecord(result.details) && result.details.status === "forbidden"
             ? "post_unavailable"

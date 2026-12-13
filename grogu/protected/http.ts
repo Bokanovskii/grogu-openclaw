@@ -141,6 +141,10 @@ import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-del
 import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
 import { protectedRatingStorageEntry } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
+import {
+  isMessagesReadFailureCode,
+  isMessagesReadTool,
+} from "../../src/state/protected-tool-telemetry.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
 import { parseProtectedUsageCursor } from "../../src/state/protected-usage-cursor.js";
 import { userModelAccountGrantStorageBytes } from "../../src/state/user-model-account-grants.js";
@@ -1725,7 +1729,12 @@ export function createProtectedHttp(options: {
           );
           signal.throwIfAborted();
           authority.assertCurrent();
-          return { status: "unavailable", message };
+          return {
+            status: "unavailable",
+            message,
+            ...(isMessagesReadTool(name) &&
+              isMessagesReadFailureCode(stage) && { messagesReadFailure: stage }),
+          };
         }
       },
       assertReleaseCurrent: () => authority.assertCurrent(),

@@ -21,6 +21,10 @@ import { Memory } from "typebox/system";
 import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
+import {
+  isMessagesReadFailureCode,
+  isMessagesReadTool,
+} from "../../src/state/protected-tool-telemetry.js";
 import type { LocalMainConnectorHost } from "./main-connector-grant.js";
 import {
   appleCalendarEventListTool,
@@ -29,6 +33,7 @@ import {
 } from "./personal-mcp-calendar-policy.js";
 import {
   connectorReadFailure,
+  connectorReadFailureStage,
   createForegroundPersonalReadAdmission,
   type ConnectorReadStage,
   type ForegroundPersonalReadOperator,
@@ -835,13 +840,16 @@ export function createPersonalMcpBroker(
                 return null;
               }
               const { connection } = approval;
-              const read = (client: PersonalMcpConnector["client"]) =>
-                readText(client, approval.call, signal, deadline, check, {
-                  projectText: approval.projectText,
-                });
               return "admission" in connection
-                ? connection.admission.run(approval.id, signal, verify, read)
-                : read(connection.client);
+                ? connection.admission.run(approval.id, signal, verify, (client) =>
+                    readText(client, approval.call, signal, deadline, check, {
+                      projectText: approval.projectText,
+                      admitReaderDiagnostic: connection.provider === "seaglass",
+                    }),
+                  )
+                : readText(connection.client, approval.call, signal, deadline, check, {
+                    projectText: approval.projectText,
+                  });
             },
             delivery.release,
           );
@@ -902,7 +910,15 @@ async function withinRun<T, Released>(
     const result = await racePromiseWithAbortSignal(
       async () => {
         await verify();
-        const value = await operation(check, signal, deadline, verify);
+        let value: T;
+        try {
+          value = await operation(check, signal, deadline, verify);
+        } catch (error) {
+          if (isMessagesReadFailureCode(connectorReadFailureStage(error))) {
+            await verify();
+          }
+          throw error;
+        }
         await verify();
         return value;
       },
@@ -922,7 +938,15 @@ async function readText(
   signal: AbortSignal,
   deadline: number,
   check: () => void,
-  { projectText, singleText }: { projectText?: (text: string) => string; singleText?: true } = {},
+  {
+    projectText,
+    singleText,
+    admitReaderDiagnostic,
+  }: {
+    projectText?: (text: string) => string;
+    singleText?: true;
+    admitReaderDiagnostic?: boolean;
+  } = {},
 ) {
   check();
   let reply: Awaited<ReturnType<Client["callTool"]>>;
@@ -937,6 +961,15 @@ async function readText(
   }
   check();
   if (reply.isError || !Array.isArray(reply.content) || !reply.content.length) {
+    const reason = reply._meta?.messagesReadFailure;
+    if (
+      admitReaderDiagnostic &&
+      isMessagesReadTool(call.name) &&
+      reply.isError === true &&
+      isMessagesReadFailureCode(reason)
+    ) {
+      throw connectorReadFailure(reason, "The Messages reader could not complete the read.");
+    }
     throw connectorReadFailure("read-error-result", "The personal connection read failed.");
   }
   // Projected reads use one JSON text item and never release its structured copy.

@@ -58,6 +58,25 @@ const evidence = Type.Object(
 export type ProtectedToolCall = Static<typeof call>;
 export type ProtectedToolEvidence = Static<typeof evidence>;
 
+const messagesReadFailureCode = Type.Union([
+  Type.Literal("database-open"),
+  Type.Literal("database-permission"),
+  Type.Literal("database-locked"),
+  Type.Literal("database-schema"),
+  Type.Literal("database-query"),
+  Type.Literal("invalid-arguments"),
+]);
+
+export type MessagesReadFailureCode = Static<typeof messagesReadFailureCode>;
+
+export function isMessagesReadFailureCode(value: unknown): value is MessagesReadFailureCode {
+  return Value.Check(messagesReadFailureCode, value);
+}
+
+export function isMessagesReadTool(tool: unknown) {
+  return tool === "recent_messages" || tool === "count_messages" || tool === "search_messages";
+}
+
 export function isProtectedConnectorCountTool(tool: string) {
   return (
     tool === "gmail_search_threads" ||
@@ -108,7 +127,13 @@ export function isProtectedToolEvidence(input: unknown): input is ProtectedToolE
               tool !== "sessions_send" &&
               !(tool === "sessions_history" && toolFailure.reason === "invalid_arguments") &&
               tool !== "script_input" &&
-              tool !== "temporary_file_write"))
+              tool !== "temporary_file_write" &&
+              !(
+                isMessagesReadTool(tool) &&
+                operation === tool &&
+                status === "failed" &&
+                isMessagesReadFailureCode(hostFailureDetail)
+              )))
         ) {
           return false;
         }

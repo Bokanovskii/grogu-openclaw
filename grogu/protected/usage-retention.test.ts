@@ -15,12 +15,14 @@ import {
   listProtectedTelemetry,
   readProtectedFeedbackReport,
   readProtectedFeedbackStorageUsage,
+  readProtectedOwnerReportTelemetry,
   readProtectedTelemetryPage,
   readProtectedTurnToolEvidence,
   removeProtectedChatFeedback,
   setProtectedFeedback,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
+import { buildHealthDetail } from "./health.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { startProtectedUsageRetention } from "./usage-retention.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
@@ -63,6 +65,12 @@ void test("usage survives the report evidence deadline and still counts each run
   );
   const start = Date.UTC(2026, 0, 1);
   const runId = randomUUID();
+  const fetchFailures = [
+    ["permission_denied", "The SDK denied permission to fetch the URL."],
+    ["blocked_address", "The URL resolves to an address the SDK blocks."],
+    ["redirect", "The fetch exceeded its redirect limit."],
+    ["body_too_large", "The response body exceeded the fetch size limit."],
+  ] as const;
   const toolCalls = {
     calls: [
       {
@@ -94,15 +102,15 @@ void test("usage survives the report evidence deadline and still counts each run
         hostFailureDetail: "The inactivity policy must keep its deadline in expiresAtMs.",
         toolFailure: { stage: "host", errorClass: "Error", reason: "exception" },
       },
-      {
+      ...fetchFailures.map(([nativeFetchFailureCode]) => ({
         tool: "web_fetch",
         operation: "web_fetch",
-        status: "failed",
+        status: "failed" as const,
         durationMs: 2,
-        failure: "sdk_error",
-        nativeFetchFailureCode: "invalid_url",
-        toolFailure: { stage: "sdk", errorClass: "other", reason: "error_result" },
-      },
+        failure: "sdk_error" as const,
+        nativeFetchFailureCode,
+        toolFailure: { stage: "sdk", errorClass: "other", reason: "exception" } as const,
+      })),
     ],
     truncated: false,
   } satisfies ProtectedToolEvidence;
@@ -152,6 +160,22 @@ void test("usage survives the report evidence deadline and still counts each run
   };
   await recordProtectedUsage(stateDir, input);
   assert.deepEqual((await readProtectedTurnToolEvidence(stateDir, runId))?.toolEvidence, toolCalls);
+  const ownerHealth = await readProtectedOwnerReportTelemetry(stateDir, {
+    ownerProfileId: profileId,
+    runId,
+    health: true,
+  });
+  const receipts = buildHealthDetail(ownerHealth, runId);
+  assert.ok(receipts && "toolReceipts" in receipts);
+  assert.deepEqual(
+    receipts.toolReceipts?.calls
+      .filter(({ tool }) => tool === "web_fetch")
+      .map(({ nativeFetchFailureCode, ...call }) => [
+        nativeFetchFailureCode,
+        "nativeFetchFailureMessage" in call ? call.nativeFetchFailureMessage : undefined,
+      ]),
+    fetchFailures,
+  );
   await recordProtectedUsage(stateDir, input);
   const telemetryAtCreation = await listProtectedTelemetry(stateDir, { now: start, days: 1 });
   assert.equal(telemetryAtCreation.totals.runs, 1, "duplicate run receipts do not double count");

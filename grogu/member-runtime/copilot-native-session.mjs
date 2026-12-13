@@ -467,7 +467,7 @@ function browserFailureText(data) {
     .map((value) => value.slice(0, 8192));
 }
 
-function sdkToolFailure(parameters, data, credentials, httpStatus) {
+function sdkToolFailure(name, parameters, data, credentials, httpStatus) {
   const message = data.error?.message ?? data.result?.content;
   const diagnostic = providerDiagnostic(
     typeof message === "string" ? message.slice(0, 8192) : "",
@@ -477,13 +477,21 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
   const errorClass = /^(Error|TypeError|RangeError|TimeoutError|AbortError):\s*/u.exec(
     diagnostic,
   )?.[1];
+  // The SDK puts the parser's exception in error.message and names the malformed input in result.
+  const malformedJson =
+    typeof data.result?.content === "string" &&
+    data.result.content.startsWith(
+      `The arguments for the tool call '${name}' were not valid JSON. The arguments have been cleared.`,
+    );
   // SDK exception strings can contain arguments or tool output. Keep the reason, not the payload.
   const reason =
+    malformedJson ||
     /(?:invalid (?:tool )?arguments|argument validation failed|does not (?:match|conform to) the schema|missing required arguments|^invalid input:|were not valid JSON|JSON parse error)/iu.test(
       diagnostic,
     )
       ? "invalid_arguments"
-      : /(?:unknown tool|tool not found|tool is not (?:available|registered|activated|enabled))/iu.test(
+      : diagnostic === `Tool '${name}' does not exist.` ||
+          /(?:unknown tool|tool not found|tool is not (?:available|registered|activated|enabled))/iu.test(
             diagnostic,
           )
         ? "unavailable"
@@ -507,7 +515,7 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
                     : "unknown";
   const properties = parameters?.properties;
   const candidate =
-    reason === "invalid_arguments"
+    reason === "invalid_arguments" && !malformedJson
       ? (/missing required arguments(?: for tool '[^']{1,64}')?:\s*([A-Za-z_][A-Za-z0-9_-]{0,63})/iu.exec(
           diagnostic,
         ) ??
@@ -532,6 +540,28 @@ function nativeFetchFailureCode(data, httpStatus, requestedUrl) {
   const error = data.error;
   const message = typeof error?.message === "string" ? error.message.slice(0, 1024) : "";
   const code = error?.code;
+  const detail = message.replace(
+    /^(?:Error: )?(?:web_fetch sandbox proxy failed: )?(?:network fetch failed: )?/u,
+    "",
+  );
+  if (
+    detail === "Permission to access this URL was denied." ||
+    detail === "Permission to bypass the sandbox network policy for this URL was denied."
+  ) {
+    return "permission_denied";
+  }
+  if (detail.startsWith("WebFetchBlockedUrlError:")) {
+    return "blocked_address";
+  }
+  if (
+    detail.startsWith("WebFetchRedirectError:") ||
+    /^(?:exceeded the redirect limit of \d+|too many redirects)\b/u.test(detail)
+  ) {
+    return "redirect";
+  }
+  if (/^response body exceeded limit of \d+ bytes\b/u.test(detail)) {
+    return "body_too_large";
+  }
   if (code === "ERR_INVALID_URL" || /^(?:(?:TypeError|Error): )?invalid URL\b/iu.test(message)) {
     return "invalid_url";
   }
@@ -555,7 +585,11 @@ function nativeFetchFailureCode(data, httpStatus, requestedUrl) {
   ) {
     return "connection";
   }
-  if (code === "ABORT_ERR" || message.startsWith("AbortError:")) {
+  if (
+    code === "ABORT_ERR" ||
+    message.startsWith("AbortError:") ||
+    detail === "web_fetch sandbox re-resolution failed: session is no longer available"
+  ) {
     return "interrupted";
   }
   if (
@@ -879,6 +913,7 @@ function observeTools(
         ...(!success &&
           !browserCall && {
             toolFailure: sdkToolFailure(
+              call.name,
               definitions.find(({ name }) => name === call.name)?.parameters,
               data,
               credentials,

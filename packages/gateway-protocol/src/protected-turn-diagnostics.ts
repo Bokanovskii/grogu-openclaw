@@ -16,6 +16,10 @@ export const NativeFetchFailureCodeSchema = Type.Enum([
   "timeout",
   "connection",
   "interrupted",
+  "permission_denied",
+  "blocked_address",
+  "redirect",
+  "body_too_large",
   "unclassified",
 ]);
 

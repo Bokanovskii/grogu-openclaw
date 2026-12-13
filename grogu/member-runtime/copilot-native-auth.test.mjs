@@ -3660,6 +3660,33 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
   const finalText = "Saved the synthetic research update.";
   let registered;
   let emit;
+  const sdkResearchFailures = [
+    [
+      "research-unavailable",
+      { error: { code: "failure", message: "Tool 'research_topics_removed' does not exist." } },
+      { errorClass: "other", reason: "unavailable" },
+      "research_topics_removed",
+    ],
+    [
+      "research-validation",
+      {
+        error: {
+          code: "failure",
+          message: "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+        },
+        result: {
+          content:
+            "The arguments for the tool call 'research_topics' were not valid JSON. The arguments have been cleared. Arguments: {synthetic-private-json. JSON parse error: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+        },
+      },
+      { errorClass: "other", reason: "invalid_arguments" },
+    ],
+    [
+      "research-opaque",
+      { error: { code: "synthetic-private-code", message: "Tool execution failed" } },
+      { errorClass: "other", reason: "exception" },
+    ],
+  ];
   const sdkTool = (callId, toolName, args, completion) => {
     emit({
       type: "tool.execution_start",
@@ -3706,7 +3733,36 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
           },
         },
       );
-      await hostTool("research_topics", { action: "lookup", queries: ["synthetic"] }, "lookup");
+      for (const [callId, failure, , name = "research_topics"] of sdkResearchFailures) {
+        sdkTool(
+          callId,
+          name,
+          {},
+          {
+            start: {},
+            done: { success: false, ...failure },
+          },
+        );
+      }
+      const lookupArguments = { action: "lookup", queries: ["synthetic"] };
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "lookup",
+          toolName: "research_topics",
+          arguments: lookupArguments,
+        },
+      });
+      const outcome = await hostTool("research_topics", lookupArguments, "lookup");
+      assert.equal(outcome.resultType, "success", "The host owns application-level refusals.");
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "lookup",
+          success: true,
+          result: { content: outcome.textResultForLlm },
+        },
+      });
       await hostTool("research_topics", { action: "update", id: "synthetic" }, "update");
       await hostTool("automation_complete", { result: finalText }, "complete");
       emit({ type: "assistant.message", data: { content: finalText } });
@@ -3736,7 +3792,13 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
     tools: runTools.map((name) => ({
       name,
       description: `Synthetic ${name}.`,
-      parameters: { type: "object" },
+      parameters: {
+        type: "object",
+        ...(name === "research_topics" && {
+          properties: { action: { type: "string" } },
+          required: ["action"],
+        }),
+      },
     })),
   });
   const activity = [];
@@ -3746,10 +3808,16 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
   while (frame.type !== "complete") {
     assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
     if (frame.type === "activity" && frame.status !== "running") {
-      activity.push([frame.name, frame.status]);
+      activity.push([frame.callId, frame.name, frame.status, frame.toolFailure]);
+      assert.doesNotMatch(JSON.stringify(frame), /synthetic-private/u);
     } else if (frame.type === "tool") {
       hostCalls.push([frame.name, frame.arguments]);
-      send({ type: "toolResult", turnId: "scheduled-run", callId: frame.callId, text: "Done." });
+      send({
+        type: "toolResult",
+        turnId: "scheduled-run",
+        callId: frame.callId,
+        text: frame.callId === "lookup" ? "Failed: synthetic-private-host-refusal" : "Done.",
+      });
     } else if (frame.type === "sources") {
       ({ sources } = frame);
     }
@@ -3757,8 +3825,15 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
   }
   assert.equal(frame.text, finalText);
   assert.deepEqual(activity, [
-    ["web_search", "done"],
-    ["web_fetch", "done"],
+    ["search-call", "web_search", "done", undefined],
+    ["fetch-call", "web_fetch", "done", undefined],
+    ...sdkResearchFailures.map(([callId, , failure, name = "research_topics"]) => [
+      callId,
+      name,
+      "failed",
+      failure,
+    ]),
+    ["lookup", "research_topics", "done", undefined],
   ]);
   assert.deepEqual(hostCalls, [
     ["research_topics", { action: "lookup", queries: ["synthetic"] }],
@@ -4328,6 +4403,78 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ["fetch-malformed", "not a URL private-fetch-marker", "invalid_url"],
     ["fetch-opaque", "https://example.test/private-fetch-marker", "unclassified"],
   ];
+  const sdkFetchFailures = [
+    [
+      "fetch-blocked-address",
+      {
+        error: {
+          code: "failure",
+          message:
+            'WebFetchBlockedUrlError: URL "http://127.0.0.1:49421/ECONNRESET-private" resolves to blocked address 127.0.0.1. URLs must not target loopback, private, or link-local addresses.',
+        },
+        result: {
+          content:
+            'Failed to fetch http://127.0.0.1:49421/ECONNRESET-private: WebFetchBlockedUrlError: URL "http://127.0.0.1:49421/ECONNRESET-private" resolves to blocked address 127.0.0.1. URLs must not target loopback, private, or link-local addresses.',
+        },
+      },
+      "blocked_address",
+    ],
+    [
+      "fetch-denied",
+      {
+        error: {
+          message: "Permission to access this URL was denied.",
+          remediation: "review_sandbox_policy",
+        },
+      },
+      "permission_denied",
+    ],
+    [
+      "fetch-closed",
+      {
+        error: {
+          message: "web_fetch sandbox re-resolution failed: session is no longer available",
+        },
+      },
+      "interrupted",
+    ],
+    [
+      "fetch-redirect",
+      {
+        error: {
+          message:
+            "exceeded the redirect limit of 10 while following redirect https://example.test/private-fetch-marker from https://example.test/",
+        },
+      },
+      "redirect",
+    ],
+    [
+      "fetch-transport-redirect",
+      { error: { message: "network fetch failed: too many redirects (limit 10)" } },
+      "redirect",
+    ],
+    [
+      "fetch-redirect-budget",
+      {
+        error: {
+          message:
+            "WebFetchRedirectError: web_fetch exhausted the redirect chain network budget before fetching https://example.test/private-fetch-marker",
+        },
+      },
+      "redirect",
+    ],
+    [
+      "fetch-body-limit",
+      {
+        error: {
+          message:
+            "web_fetch sandbox proxy failed: network fetch failed: response body exceeded limit of 1024 bytes",
+        },
+      },
+      "body_too_large",
+    ],
+    ["fetch-no-cause", { error: { message: "web_fetch failed with no result." } }, "unclassified"],
+  ];
   let emit;
   const largeReply = "\u6f22".repeat(16_330);
   const switchTo = t.mock.fn(async ({ modelId }) => ({ modelId }));
@@ -4452,6 +4599,20 @@ test("native web and Playwright activity crosses the socket without host wrapper
         emit({
           type: "tool.execution_complete",
           data: { toolCallId, success: false, error: { message: "Fetch failed." } },
+        });
+      }
+      for (const [toolCallId, failure] of sdkFetchFailures) {
+        emit({
+          type: "tool.execution_start",
+          data: {
+            toolCallId,
+            toolName: "web_fetch",
+            arguments: { url: "https://example.test/private-fetch-marker" },
+          },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: { toolCallId, success: false, ...failure },
         });
       }
       emit({
@@ -4763,6 +4924,27 @@ test("native web and Playwright activity crosses the socket without host wrapper
       nativeFetchFailureCode,
     });
   }
+  const sdkFetchDiagnostics = [];
+  for (const [callId] of sdkFetchFailures) {
+    const call = { ...fetch, callId };
+    assert.deepEqual((await receiveActivity("running")).event, {
+      ...call,
+      status: "running",
+      target: "https://example.test",
+    });
+    const { event } = await receiveActivity("failed");
+    const { nativeFetchFailureCode, ...completion } = event;
+    assert.deepEqual(completion, {
+      ...call,
+      status: "failed",
+      toolFailure: { errorClass: "other", reason: "exception" },
+    });
+    sdkFetchDiagnostics.push([callId, nativeFetchFailureCode]);
+  }
+  assert.deepEqual(
+    sdkFetchDiagnostics,
+    sdkFetchFailures.map(([callId, , code]) => [callId, code]),
+  );
   const verified = { ...fetch, callId: "fetch-verified" };
   const verifiedStart = await receiveActivity("running");
   assert.deepEqual(verifiedStart.event, {

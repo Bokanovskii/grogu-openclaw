@@ -885,6 +885,10 @@ errors retain only their known codes. Untyped or unrecognized errors use
 boundary, not a diagnosis of an untyped exception. Previously latched failures
 still refuse admission; this diagnostic does not reset them or retry work.
 Existing receipt fields, failed outcomes, cleanup, and deadlines are unchanged.
+When a chat or automation turn hits a native transport refusal, its operator
+diagnostics retain the worker operation and a fixed transport reason, such as
+`endpoint-directory-custody` or `control-budget-full`. They do not retain
+socket paths or raw system errors.
 For `program-settlement`, `evidence.settlementFailure` names each failed check
 and records the terminal status flags, exit code, and output byte count.
 It contains no program output. The maintenance client checks this shape and

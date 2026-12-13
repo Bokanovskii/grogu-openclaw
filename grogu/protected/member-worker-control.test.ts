@@ -279,7 +279,11 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   reply = undefined;
   databaseMode = 0o40775;
   const beforeWritableParent = writes;
-  await assert.rejects(control.exchange(warmRequest, assertCurrent), /directory custody/u);
+  await assert.rejects(control.exchange(warmRequest, assertCurrent), {
+    code: "script_transport_unavailable",
+    operation: "readiness",
+    transportReason: "endpoint-directory-custody",
+  });
   assert.equal(writes, beforeWritableParent);
   databaseMode = 0o40755;
   socketDirectoryMode = 0o40733;

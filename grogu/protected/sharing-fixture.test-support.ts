@@ -427,7 +427,7 @@ export async function publishSyntheticReply(
 
 export async function createSharingFixture(
   t: FixtureCleanup,
-  onTurn?: ProtectedTurns["run"],
+  onTurn?: (turn: ProtectedTurn) => Promise<true | void>,
   deferredMember?: Member,
   options: {
     origin?: string;
@@ -526,9 +526,8 @@ export async function createSharingFixture(
       mainJournalWorker: syntheticHistoryWorker,
       async run(turn) {
         try {
-          const intent = await onTurn?.(turn);
-          if (intent) {
-            return intent;
+          if (await onTurn?.(turn)) {
+            return;
           }
           if (
             turn.automationContextAccess !== undefined &&

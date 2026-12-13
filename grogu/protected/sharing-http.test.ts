@@ -8330,6 +8330,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
         );
         return true;
       }
+      return undefined;
     },
     undefined,
     {

@@ -186,6 +186,42 @@ function scriptWorkerFailureDetail(error: MemberWorkerFailure) {
   return `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`;
 }
 
+function researchToolRefusal(error: unknown) {
+  let cause = error;
+  for (let depth = 0; depth < 4 && cause instanceof Error; depth++, cause = cause.cause) {
+    const refusal = readResearchCheckRefusal(cause);
+    if (refusal) {
+      return refusal;
+    }
+    const code: unknown = Object.getOwnPropertyDescriptor(cause, "code")?.value;
+    switch (code) {
+      case "ERR_SQLITE_ERROR":
+        return {
+          code: "research-storage:sqlite",
+          message: "The Research ledger reported a SQLite error.",
+        };
+      case "EACCES":
+      case "EPERM":
+        return {
+          code: "research-storage:permission",
+          message: "The Research ledger could not access its storage.",
+        };
+      case "ENOSPC":
+      case "EDQUOT":
+        return {
+          code: "research-storage:space",
+          message: "The Research ledger ran out of storage space.",
+        };
+      case "EIO":
+        return {
+          code: "research-storage:io",
+          message: "The Research ledger storage reported an I/O error.",
+        };
+    }
+  }
+  return undefined;
+}
+
 function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
   if (tool === "sessions_history") {
     return error instanceof Error &&
@@ -220,7 +256,10 @@ function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
     return undefined;
   }
 
-  const refusal = researchCheckRefusalMessage(error);
+  const refusal =
+    tool === "research_topics"
+      ? researchToolRefusal(error)?.message
+      : researchCheckRefusalMessage(error);
   if (refusal) {
     return refusal;
   }
@@ -780,6 +819,7 @@ export async function runNativeProtectedTurn(options: {
       field?: ProtectedToolFailureEvidence["field"],
       detail?: string,
       postFailureCode?: string,
+      researchFailureCode?: string,
     ) => {
       // The first specific reason wins; a generic error result never replaces it.
       const specific = failureReason !== undefined && failureReason !== "error_result";
@@ -789,6 +829,7 @@ export async function runNativeProtectedTurn(options: {
           failure: "tool_error",
           ...(detail && { hostFailureDetail: truncateUtf8Prefix(detail, 512) }),
           ...(postFailureCode && { operation: "post", postFailureCode }),
+          ...(researchFailureCode && { researchFailureCode }),
           toolFailure: {
             stage: "host",
             errorClass,
@@ -991,7 +1032,10 @@ export async function runNativeProtectedTurn(options: {
       const postRefusal = resultPost
         ? (resultPostRefusal(error) ?? postOutcomeUnconfirmed)
         : undefined;
-      const refusal = postRefusal?.message ?? safeNativeToolFailureDetail(event.name, error);
+      const researchRefusal = research ? researchToolRefusal(error) : undefined;
+      const refusal =
+        postRefusal?.message ??
+        (research ? researchRefusal?.message : safeNativeToolFailureDetail(event.name, error));
       const invalidHistory = event.name === "sessions_history" && refusal !== undefined;
       noteFailure(
         invalidHistory ? "invalid_arguments" : "exception",
@@ -999,6 +1043,7 @@ export async function runNativeProtectedTurn(options: {
         undefined,
         refusal,
         postRefusal?.code,
+        researchRefusal?.code,
       );
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (

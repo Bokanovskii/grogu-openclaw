@@ -249,9 +249,24 @@ function requireShortTitle(title: string) {
   }
 }
 
+export const topicEndRequiredText =
+  "Set a concrete completionRule from this topic's goal, or set expiresAtMs to its natural deadline.";
+
 const researchCheckRefusals = {
   shortTitle: shortTitleGuidance,
   missingTopic: "Unknown research topic. Use lookup to find its id.",
+  missingSource: "Unknown research source. Use source_list to find its id.",
+  duplicateTopic: "Research topic already exists. Use get/update; add never overwrites.",
+  closedTopic: "Research goal is closed. Its stable id cannot be added again.",
+  inactivityDeadline: "The inactivity policy must keep its deadline in expiresAtMs.",
+  topicEndRequired: topicEndRequiredText,
+  sessionReference: "New session references must match the current conversation.",
+  lookupScope: "Invalid research_topics lookup arguments. Send queries, automationId, or both.",
+  duplicateUpdate:
+    "Invalid research_topics update arguments. Each topic id may appear once in updates.",
+  briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
+  notesTooLong:
+    "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
   operation:
     "Research operationId was already used with different check facts. Reread the topic before recording another check.",
@@ -278,8 +293,8 @@ const researchCheckRefusals = {
 export class ResearchCheckRefusal extends Error {
   readonly code: string;
 
-  constructor(reason: keyof typeof researchCheckRefusals) {
-    super(researchCheckRefusals[reason]);
+  constructor(reason: keyof typeof researchCheckRefusals, message = researchCheckRefusals[reason]) {
+    super(message);
     this.code = `research-check:${reason}`;
   }
 }
@@ -862,16 +877,12 @@ export function parseRequest(value: unknown): Request {
     throw new Error(describeInvalidRequest(value));
   }
   if (value.action === "lookup" && !value.queries && value.automationId === undefined) {
-    throw new Error(
-      "Invalid research_topics lookup arguments. Send queries, automationId, or both.",
-    );
+    throw new ResearchCheckRefusal("lookupScope");
   }
   if (value.action === "update") {
     const ids = new Set(value.updates.map((update) => update.id));
     if (ids.size !== value.updates.length) {
-      throw new Error(
-        "Invalid research_topics update arguments. Each topic id may appear once in updates.",
-      );
+      throw new ResearchCheckRefusal("duplicateUpdate");
     }
   }
   const fields: [string, { brief?: string; notes?: string }][] =
@@ -884,12 +895,13 @@ export function parseRequest(value: unknown): Request {
           : [];
   for (const [field, { brief, notes }] of fields) {
     if (brief !== undefined && Buffer.byteLength(brief, "utf8") > 65_536) {
-      throw new Error("Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.");
+      throw new ResearchCheckRefusal("briefTooLarge");
     }
     const notesLength = notes !== undefined && notes.length > notesLimit ? [...notes].length : 0;
     if (notesLength > notesLimit) {
       const count = (n: number) => n.toLocaleString("en-US");
-      throw new Error(
+      throw new ResearchCheckRefusal(
+        "notesTooLong",
         `Invalid research_topics ${value.action} arguments. ${field} is ${count(notesLength)} characters; limit ${count(notesLimit)}. ` +
           "notes is a short summary that replaces the old one; move details and history to brief.",
       );
@@ -908,8 +920,6 @@ export function hasTopicEnd(fields: {
   );
 }
 
-export const topicEndRequiredText =
-  "Set a concrete completionRule from this topic's goal, or set expiresAtMs to its natural deadline.";
 export const researchInactivityRule = "Close after 14 days without new information.";
 export const researchInactivityMs = 14 * 24 * 60 * 60 * 1000;
 export function usesResearchInactivity(rule: string | null | undefined) {
@@ -971,7 +981,7 @@ export function readResearchAutomationEndId(rule: string | null) {
 
 export function requireTopicEnd(fields: Parameters<typeof hasTopicEnd>[0]) {
   if (!hasTopicEnd(fields)) {
-    throw new Error(topicEndRequiredText);
+    throw new ResearchCheckRefusal("topicEndRequired");
   }
 }
 

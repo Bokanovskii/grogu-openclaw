@@ -86,7 +86,7 @@ void test("a settled Messages failure is withheld if registration changes during
           sessionId: "session",
           generation: "registration",
           async observeStatus(binding) {
-            return { binding, state: connected ? "connected" : "disconnected" };
+            return { binding, state: connected ? "connected" : "unavailable" };
           },
           async admit(binding) {
             await connector.start();

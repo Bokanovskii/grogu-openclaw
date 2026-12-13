@@ -897,6 +897,24 @@ export class MemberWorkerConnectionLost extends Error {
 
 export class MemberWorkerNativeAdmissionDisconnected extends MemberWorkerConnectionLost {}
 
+export class MemberWorkerTransportFailure extends ProtectedError {
+  constructor(
+    readonly operation: MemberWorkerRequest["op"],
+    readonly transportReason:
+      | "service-identity"
+      | "endpoint-directory-custody"
+      | "endpoint-socket-custody"
+      | "endpoint-custody-timeout"
+      | "endpoint-changed"
+      | "control-budget-timeout"
+      | "control-budget-full"
+      | "request-size",
+    message: string,
+  ) {
+    super(503, "script_transport_unavailable", message);
+  }
+}
+
 export class MemberWorkerControlTimeout extends Error {
   constructor(readonly controlPhase: "connect" | "write" | "reply" | "admission") {
     super(

@@ -7,12 +7,12 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { hasErrnoCode } from "../../src/infra/errno.js";
-import { ProtectedError } from "./errors.js";
 import {
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
+  MemberWorkerTransportFailure,
   memberWorkerAdmissionCode,
   nativeWorkerStartFailure,
   parseMemberWorkerResponse,
@@ -79,20 +79,32 @@ export async function readMemberWorkerDiskPressure(
   }
 }
 
-function unavailable(message: string): never {
-  throw new ProtectedError(503, "script_transport_unavailable", message);
-}
+type TransportRefusal = (
+  reason: MemberWorkerTransportFailure["transportReason"],
+  message: string,
+) => MemberWorkerTransportFailure;
 
-async function inspectPrivateEndpoint(path: string, uid: number, assertCurrent: () => void) {
+async function inspectPrivateEndpoint(
+  path: string,
+  uid: number,
+  assertCurrent: () => void,
+  refuse: TransportRefusal,
+) {
   const directory = await lstat(dirname(path));
   assertCurrent();
   if (!directory.isDirectory() || directory.uid !== uid || (directory.mode & 0o077) !== 0) {
-    unavailable("The script worker endpoint has unconfirmed directory custody.");
+    throw refuse(
+      "endpoint-directory-custody",
+      "The script worker endpoint has unconfirmed directory custody.",
+    );
   }
   const stat = await lstat(path);
   assertCurrent();
   if (!stat.isSocket() || stat.uid !== uid || (stat.mode & 0o077) !== 0) {
-    unavailable("The script worker endpoint has unconfirmed protected-service custody.");
+    throw refuse(
+      "endpoint-socket-custody",
+      "The script worker endpoint has unconfirmed protected-service custody.",
+    );
   }
   return stat;
 }
@@ -102,19 +114,23 @@ async function inspectEndpoint(
   gid: number,
   assertCurrent: () => void,
   privateEndpoint: string | undefined,
+  refuse: TransportRefusal,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       (async () => {
         if (privateEndpoint) {
-          return await inspectPrivateEndpoint(privateEndpoint, uid, assertCurrent);
+          return await inspectPrivateEndpoint(privateEndpoint, uid, assertCurrent, refuse);
         }
         for (const path of ["/", "/private", "/private/var", "/private/var/db"]) {
           const directory = await lstat(path);
           assertCurrent();
           if (!directory.isDirectory() || directory.uid !== 0 || (directory.mode & 0o022) !== 0) {
-            unavailable("The script worker endpoint has unconfirmed directory custody.");
+            throw refuse(
+              "endpoint-directory-custody",
+              "The script worker endpoint has unconfirmed directory custody.",
+            );
           }
         }
         const socketDirectory = await lstat(endpointDirectory);
@@ -125,7 +141,10 @@ async function inspectEndpoint(
           socketDirectory.gid !== workerGroup ||
           (socketDirectory.mode & 0o7777) !== 0o731
         ) {
-          unavailable("The script worker endpoint has unconfirmed directory custody.");
+          throw refuse(
+            "endpoint-directory-custody",
+            "The script worker endpoint has unconfirmed directory custody.",
+          );
         }
         const stat = await lstat(launchdEndpoint);
         assertCurrent();
@@ -135,20 +154,17 @@ async function inspectEndpoint(
           stat.gid !== gid ||
           (stat.mode & 0o777) !== 0o600
         ) {
-          unavailable("The script worker endpoint has unconfirmed protected-service custody.");
+          throw refuse(
+            "endpoint-socket-custody",
+            "The script worker endpoint has unconfirmed protected-service custody.",
+          );
         }
         return stat;
       })(),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () =>
-            reject(
-              new ProtectedError(
-                503,
-                "script_transport_unavailable",
-                "Script worker endpoint custody timed out.",
-              ),
-            ),
+            reject(refuse("endpoint-custody-timeout", "Script worker endpoint custody timed out.")),
           phaseMilliseconds,
         );
       }),
@@ -234,6 +250,8 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
     async exchange(request, assertCurrent, signal, onDispatch, context) {
       const healthProbe = context && "healthProbe" in context;
       const warmLease = context && "id" in context ? context : undefined;
+      const refuse: TransportRefusal = (reason, message) =>
+        new MemberWorkerTransportFailure(request.op, reason, message);
       const reportFailure = (error: unknown) => {
         if (error instanceof MemberWorkerConnectionLost) {
           error.operation = request.op;
@@ -245,7 +263,9 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         const reason =
           error instanceof ControlDepthRefusal
             ? "request-too-deep"
-            : (failure?.refusalReason ?? memberWorkerAdmissionCode(error));
+            : error instanceof MemberWorkerTransportFailure
+              ? error.transportReason
+              : (failure?.refusalReason ?? memberWorkerAdmissionCode(error));
         if (request.op === "readiness" && reason === "not-ready") {
           return;
         }
@@ -274,7 +294,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         process.geteuid?.() !== uid ||
         process.getegid?.() !== gid
       ) {
-        unavailable("The script worker requires the existing protected service identity.");
+        throw refuse(
+          "service-identity",
+          "The script worker requires the existing protected service identity.",
+        );
       }
       const background = healthProbe || warmLease?.background === true;
       if (background && active >= 3) {
@@ -300,22 +323,25 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
           }
         } catch (error) {
           if (error === deadline.reason) {
-            unavailable("Timed out waiting for the script worker control budget.");
+            throw refuse(
+              "control-budget-timeout",
+              "Timed out waiting for the script worker control budget.",
+            );
           }
           throw error;
         }
       }
       if (active >= 4) {
-        unavailable("The script worker control budget is full.");
+        throw refuse("control-budget-full", "The script worker control budget is full.");
       }
       active++;
       activeWarm += Number(background);
       try {
-        const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint);
+        const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint, refuse);
         admitted();
         const body = Buffer.from(JSON.stringify(request), "utf8");
         if (!body.length || body.length > frameLimit) {
-          unavailable("The script request is too large.");
+          throw refuse("request-size", "The script request is too large.");
         }
         const frame = Buffer.allocUnsafe(4 + body.length);
         frame.writeUInt32BE(body.length);
@@ -372,7 +398,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
                 after.gid !== before.gid ||
                 after.mode !== before.mode
               ) {
-                unavailable("The script worker endpoint changed during connection.");
+                throw refuse(
+                  "endpoint-changed",
+                  "The script worker endpoint changed during connection.",
+                );
               }
               if (finished) {
                 return;

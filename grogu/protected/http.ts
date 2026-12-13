@@ -427,6 +427,7 @@ import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MemberWorkerRetirementError,
+  MemberWorkerTransportFailure,
   memberWorkerAdmissionCode,
   nativeWorkerStartFailure,
   nativeSessionCredential,
@@ -5411,7 +5412,9 @@ export function createProtectedHttp(options: {
               attemptIssues,
               terminal,
             );
-            if (issue instanceof MemberWorkerFailure) {
+            if (!signal.aborted && primary instanceof MemberWorkerTransportFailure) {
+              errorDiagnostic = `Native worker transport refusal: ${primary.transportReason} (${primary.operation}).`;
+            } else if (issue instanceof MemberWorkerFailure) {
               const operation = issue.operation ? ` (${issue.operation})` : "";
               errorDiagnostic ??= `Native worker refusal: ${memberWorkerAdmissionCode(issue)}${operation}.`;
             }

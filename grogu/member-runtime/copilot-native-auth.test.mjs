@@ -4464,6 +4464,15 @@ test("native web and Playwright activity crosses the socket without host wrapper
       "redirect",
     ],
     [
+      "fetch-redirect-status",
+      {
+        error: { message: "Failed to fetch https://example.test/private-fetch-marker." },
+        toolTelemetry: { metrics: { httpStatusCode: 302 } },
+      },
+      "redirect",
+      302,
+    ],
+    [
       "fetch-body-limit",
       {
         error: {
@@ -4933,17 +4942,17 @@ test("native web and Playwright activity crosses the socket without host wrapper
       target: "https://example.test",
     });
     const { event } = await receiveActivity("failed");
-    const { nativeFetchFailureCode, ...completion } = event;
+    const { nativeFetchFailureCode, httpStatus, ...completion } = event;
     assert.deepEqual(completion, {
       ...call,
       status: "failed",
       toolFailure: { errorClass: "other", reason: "exception" },
     });
-    sdkFetchDiagnostics.push([callId, nativeFetchFailureCode]);
+    sdkFetchDiagnostics.push([callId, nativeFetchFailureCode, httpStatus]);
   }
   assert.deepEqual(
     sdkFetchDiagnostics,
-    sdkFetchFailures.map(([callId, , code]) => [callId, code]),
+    sdkFetchFailures.map(([callId, , code, httpStatus]) => [callId, code, httpStatus]),
   );
   const verified = { ...fetch, callId: "fetch-verified" };
   const verifiedStart = await receiveActivity("running");

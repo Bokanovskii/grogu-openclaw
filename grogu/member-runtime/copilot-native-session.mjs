@@ -467,7 +467,7 @@ function browserFailureText(data) {
     .map((value) => value.slice(0, 8192));
 }
 
-function sdkToolFailure(name, parameters, data, credentials, httpStatus) {
+function sdkToolFailure({ name, nativeShellSession }, parameters, data, credentials, httpStatus) {
   const message = data.error?.message ?? data.result?.content;
   const diagnostic = providerDiagnostic(
     typeof message === "string" ? message.slice(0, 8192) : "",
@@ -477,6 +477,18 @@ function sdkToolFailure(name, parameters, data, credentials, httpStatus) {
   const errorClass = /^(Error|TypeError|RangeError|TimeoutError|AbortError):\s*/u.exec(
     diagnostic,
   )?.[1];
+  const shellId = nativeShellSession ? data.result?.structuredContent?.shellId : undefined;
+  if (
+    typeof shellId === "string" &&
+    shellId.length <= 128 &&
+    data.error?.code === "failure" &&
+    typeof data.error.message === "string" &&
+    data.error.message.startsWith(
+      `shellId: ${shellId} not found or was never created. Please supply a valid shell ID.`,
+    )
+  ) {
+    return { errorClass: errorClass ?? "other", reason: "shell_session_gone" };
+  }
   // The SDK puts the parser's exception in error.message and names the malformed input in result.
   const malformedJson =
     typeof data.result?.content === "string" &&
@@ -790,6 +802,7 @@ function observeTools(
         name,
         started: performance.now(),
         nativeFetch,
+        nativeShellSession: !server && name === "read_bash",
         webSearch,
         ...(nativeFetch && { url: data.arguments?.url }),
       });
@@ -916,7 +929,7 @@ function observeTools(
         ...(!success &&
           !browserCall && {
             toolFailure: sdkToolFailure(
-              call.name,
+              call,
               definitions.find(({ name }) => name === call.name)?.parameters,
               data,
               credentials,

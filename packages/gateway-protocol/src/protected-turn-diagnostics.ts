@@ -44,6 +44,7 @@ const toolFailureFields = {
     "interrupted",
     "http_error",
     "result_too_large",
+    "shell_session_gone",
     "error_result",
     "exception",
     "unknown",

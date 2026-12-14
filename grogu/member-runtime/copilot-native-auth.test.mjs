@@ -2526,13 +2526,28 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         ],
         ["mcp-auth", { toolTelemetry: { metrics: { httpStatusCode: 401 } } }],
         ["mcp-timeout", { error: { message: "TimeoutError: upstream deadline exceeded" } }],
+        [
+          "shell-missing",
+          {
+            error: {
+              code: "failure",
+              message:
+                "shellId: fixture-private-shell not found or was never created. Please supply a valid shell ID.\n\n<no active shell sessions>",
+            },
+            result: { structuredContent: { shellId: "fixture-private-shell" } },
+          },
+        ],
       ]) {
         const mcp = callId.startsWith("mcp-");
         emit({
           type: "tool.execution_start",
           data: {
             toolCallId: callId,
-            toolName: mcp ? "fixture-mcp-inspect" : "custom_fixture",
+            toolName: mcp
+              ? "fixture-mcp-inspect"
+              : callId === "shell-missing"
+                ? "read_bash"
+                : "custom_fixture",
             ...(mcp && { mcpConfigServerName: "fixture-mcp", mcpToolName: "inspect" }),
             arguments: {},
           },
@@ -2598,7 +2613,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
       failures.push([frame.callId, frame.toolFailure, frame.httpStatus]);
       assert.doesNotMatch(
         JSON.stringify(frame),
-        /private connector context|upstream deadline exceeded/u,
+        /private connector context|upstream deadline exceeded|fixture-private-shell/u,
       );
     }
     frame = await nextFrame();
@@ -2611,6 +2626,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["mcp-error-result", { errorClass: "other", reason: "error_result" }, 200],
     ["mcp-auth", { errorClass: "other", reason: "permission_denied" }, 401],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
+    ["shell-missing", { errorClass: "other", reason: "shell_session_gone" }, undefined],
   ]);
   send({ type: "close" });
   await worker;

@@ -1991,6 +1991,8 @@ Recognized causes include URL permission denial, blocked network addresses,
 redirect limits, and response size limits. Unrecognized failures are marked
 unclassified; the receipt never copies the SDK's raw error message, the
 requested URL, or the response body.
+When the SDK cannot find a shell session for `read_bash`, the
+receipt records `shell_session_gone` without retaining the shell ID or error text.
 When a Sparky response starts and its body read then fails at the transport,
 Alcove records a disconnect separately from an idle timeout or worker failure.
 Time-window queries omit member rows whose chat link was removed.

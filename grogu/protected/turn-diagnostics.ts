@@ -426,6 +426,7 @@ const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reas
   timeout: "timed out",
   interrupted: "was interrupted",
   result_too_large: "returned more data than could be shown",
+  shell_session_gone: "could not find the shell session",
   error_result: "returned an error",
   http_error: "received an error",
   exception: "failed with an internal error",

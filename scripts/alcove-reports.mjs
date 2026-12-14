@@ -34,6 +34,7 @@ async function main() {
         "Lists open reports across members. Use --all to include reviewed reports.\n" +
         "Use REPORT_ID for saved evidence. Use --run-id, --chat-id, or --from and --to for telemetry.\n" +
         "Use --health for recent failures or --request ID for one run or request.\n" +
+        "Health can omit runs that still have usage totals. Use --run-id RUN_ID to look up retained usage separately.\n" +
         "Use --resolve REPORT_ID to mark a report as reviewed.\n" +
         "Times are Unix milliseconds, including --from and excluding --to. Keep the output private.\n",
     );
@@ -117,9 +118,16 @@ async function main() {
     signal: AbortSignal.timeout(id || telemetry || health ? 60_000 : 15_000),
   });
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
-    process.stderr.write(
-      `Alcove reports request failed: ${method} ${url.pathname} (HTTP ${response.status}).\n`,
-    );
+    if (requestId !== undefined && response.status === 404) {
+      process.stderr.write(
+        "Alcove exact health is unavailable (HTTP 404). " +
+          "If your grant is current, use --run-id RUN_ID to look for retained usage separately.\n",
+      );
+    } else {
+      process.stderr.write(
+        `Alcove reports request failed: ${method} ${url.pathname} (HTTP ${response.status}).\n`,
+      );
+    }
     process.exitCode = 1;
     await response.body?.cancel();
     return;

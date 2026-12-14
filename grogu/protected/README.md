@@ -4762,7 +4762,7 @@ The release lead can check a prepared Seaglass payload without running it:
 Use an unchanged, private `0700` payload directory and a manifest outside it.
 Take the manifest digest from the release review, not from the candidate files.
 The manifest has `sourceRevision`, `pythonVersion` (major.minor), and `files`.
-`sourceRevision` must be `ce4d6c4ea972239744508a0c89d4a91f403109c2`.
+`sourceRevision` must be `138d346514598a2293e273fe1468cdb38e0a5b75` for a new release.
 `files` maps every slash-separated payload path to its lowercase SHA-256 digest.
 Place the native entry at `bin/ai.grogu.seaglass-reader` and CPython at
 `lib/libpython<version>.dylib`. Place the standard library and extensions under
@@ -4845,7 +4845,7 @@ unreadable Contacts database is skipped, so names fall back to handles.
 Replies are capped at 16 KiB, counted after the host's ASCII JSON and the
 tool result's second JSON encoding, so they fit the 24 KiB owner tool limit.
 
-The [native host at Seaglass #8](https://github.com/Bokanovskii/seaglass/tree/ce4d6c4ea972239744508a0c89d4a91f403109c2/tools/reader)
+The [pinned native host](https://github.com/Bokanovskii/seaglass/tree/138d346514598a2293e273fe1468cdb38e0a5b75/tools/reader)
 takes no arguments. It reads one UTF-8 JSON object (`name` and `arguments`,
 at most 16,384 bytes) from stdin through EOF. Its only operations are
 `recent_messages`, `count_messages`, `search_messages`, and `get_conversation`. Success is one JSON value followed

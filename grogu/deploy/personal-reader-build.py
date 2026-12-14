@@ -21,13 +21,14 @@ LABEL = "ai.grogu.personal-reader"
 CALENDAR_ID = "ai.grogu.calendar-reader"
 APP = "Grogu Calendar Reader.app"
 ARTIFACT = "personal-reader"
-SEAGLASS_REVISION = "ce4d6c4ea972239744508a0c89d4a91f403109c2"
+SEAGLASS_REVISION = "138d346514598a2293e273fe1468cdb38e0a5b75"
 SEAGLASS_ENTRY = "bin/ai.grogu.seaglass-reader"
 SEAGLASS_NATIVE = {
     SEAGLASS_ENTRY, "lib/libpython3.13.dylib", "lib/python3.13/lib-dynload/_sqlite3.so",
 }
 SEAGLASS_HOST = {"deps/grogu_seaglass_reader.py", "deps/reader_host.py"}
 SEAGLASS_DRY_TEAM = "32NXR5CK7C"
+SEAGLASS_DRY_REVISION = "ce4d6c4ea972239744508a0c89d4a91f403109c2"
 # Seaglass #8's tools/reader/host.py, copied byte for byte into the inventory.
 SEAGLASS_DRY_HOST_SHA256 = "ea86c129d20687d68d325a38e3f765d0b22b0879add3f876e4059bdbbaac5dc9"
 MACHO_MAGIC = {
@@ -105,7 +106,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def check_seaglass_payload(payload, manifest, expected, *, signed=False):
+def check_seaglass_payload(payload, manifest, expected, *, signed=False, source_revision=SEAGLASS_REVISION):
     """Check a prepared candidate without executing or signing any of its files."""
     with manifest.open("rb") as stream:
         data = stream.read(1024 * 1024 + 1)
@@ -118,7 +119,7 @@ def check_seaglass_payload(payload, manifest, expected, *, signed=False):
         raise ValueError("Unrecognized Seaglass payload manifest.")
     version = pins["pythonVersion"]
     files = pins["files"]
-    if pins["sourceRevision"] != SEAGLASS_REVISION or not isinstance(version, str) or (
+    if pins["sourceRevision"] != source_revision or not isinstance(version, str) or (
         not re.fullmatch(r"3\.(11|12|13|14)", version)
     ) or not isinstance(files, dict):
         raise ValueError("Seaglass requires the pinned source and a supported CPython layout.")
@@ -226,7 +227,10 @@ def check_signed_seaglass(payload, manifest, release_pins, *, dry=None):
         or len(set(identifiers.values())) != len(SEAGLASS_NATIVE)
     ):
         raise ValueError("Seaglass requires exact identifiers for all three native components.")
-    files = check_seaglass_payload(payload, manifest, pins["manifestSha256"], signed=True)
+    files = check_seaglass_payload(
+        payload, manifest, pins["manifestSha256"], signed=True,
+        source_revision=SEAGLASS_DRY_REVISION if dry is not None else SEAGLASS_REVISION,
+    )
     if dry is not None and files["deps/reader_host.py"] != SEAGLASS_DRY_HOST_SHA256:
         raise ValueError("Dry launch requires the approved EOF witness host, not the stock payload.")
     # Match the reviewed Apple Development leaf and WWDR chain, not Calendar's Developer ID rule.

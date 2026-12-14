@@ -104,7 +104,7 @@ class PackageTest(unittest.TestCase):
             manifest = stage / "manifest.json"
             files = write_payload(payload)
             pins = {
-                "sourceRevision": "ce4d6c4ea972239744508a0c89d4a91f403109c2",
+                "sourceRevision": "138d346514598a2293e273fe1468cdb38e0a5b75",
                 "pythonVersion": "3.13", "files": files,
             }
 
@@ -192,14 +192,23 @@ class PackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "approved Apple Development team"):
                     build.check_signed_seaglass(payload, manifest, release_file, dry=release["manifestSha256"])
                 self.assertFalse(seen)
+                release_revision = pins["sourceRevision"]
+                pins["sourceRevision"] = "ce4d6c4ea972239744508a0c89d4a91f403109c2"
                 dry_release = {
                     **release, "team": "32NXR5CK7C",
                     "leafCommonName": "Apple Development: Synthetic Reader (32NXR5CK7C)",
+                    "manifestSha256": pin(),
                 }
                 release_file.write_text(json.dumps(dry_release))
+                with self.assertRaisesRegex(ValueError, "requires the pinned source"):
+                    build.check_signed_seaglass(payload, manifest, release_file)
                 with self.assertRaisesRegex(ValueError, "approved EOF witness host"):
-                    build.check_signed_seaglass(payload, manifest, release_file, dry=release["manifestSha256"])
+                    build.check_signed_seaglass(
+                        payload, manifest, release_file, dry=dry_release["manifestSha256"],
+                    )
                 self.assertFalse(seen)
+                pins["sourceRevision"] = release_revision
+                self.assertEqual(pin(), release["manifestSha256"])
                 release_file.write_text(json.dumps(release))
                 seal = build.check_signed_seaglass(payload, manifest, release_file)
                 self.assertEqual(seal["files"], files)
@@ -282,9 +291,8 @@ class PackageTest(unittest.TestCase):
                 codesign.assert_not_called()
                 package.assert_not_called()
 
-                run(*local)
-                self.assertFalse(package.call_args.kwargs["dry"])
-                package.reset_mock()
+                run(*local, failure="requires the pinned source")
+                package.assert_not_called()
                 release_file.write_text(json.dumps({
                     **release, "leafCommonName": "Developer ID Application: Synthetic Reader (32NXR5CK7C)",
                 }))

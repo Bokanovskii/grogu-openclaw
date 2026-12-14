@@ -3344,17 +3344,20 @@ test("prepared Sparky verifies its registered model without calling the provider
 test("native provider exceptions reach the bound turn without exposing credentials or permitting replay", async (t) => {
   const model = "claude-haiku-5.5";
   const token = "github_pat_synthetic_fixture_token";
-  for (const [code, reason] of [
-    ["unrecognized_provider_error", "http_error"],
-    ["unsupported_parameter", "model_unavailable"],
+  for (const [reason, status, code, errorType, expectedCode = code] of [
+    ["http_error", 400, "unrecognized_provider_error", "query"],
+    ["model_unavailable", 400, "unsupported_parameter", "query"],
+    ["sdk_error", null, undefined, "query", "query"],
+    ["sdk_error", null, undefined, "private-fixture-category", ""],
   ]) {
-    await t.test(code, async (subtest) => {
+    await t.test(`${reason}: ${code ?? errorType}`, async (subtest) => {
       subtest.mock.method(CopilotClient.prototype, "start", async () => {});
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {});
       const error = Object.assign(
         new TypeError(`Provider refused. Bearer ${token} ${"é".repeat(900)}`),
         {
-          data: { errorType: "query", statusCode: 400, providerErrorCode: code },
+          code: -32603,
+          data: { errorType, statusCode: status, providerErrorCode: code },
         },
       );
       subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -3379,11 +3382,11 @@ test("native provider exceptions reach the bound turn without exposing credentia
         type: "requestFailed",
         turnId: "failure-turn",
         reason,
-        status: 400,
+        status,
         replaySafe: false,
       });
       assert.equal(diagnostic.name, "TypeError");
-      assert.equal(diagnostic.code, code);
+      assert.equal(diagnostic.code, expectedCode);
       assert.match(diagnostic.message, /^Provider refused\. \[redacted\]/u);
       assert.ok(Buffer.byteLength(diagnostic.message) <= 800);
       assert.doesNotMatch(JSON.stringify(diagnostic), /synthetic_fixture_token/u);

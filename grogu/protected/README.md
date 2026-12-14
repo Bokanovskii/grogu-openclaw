@@ -1993,6 +1993,9 @@ unclassified; the receipt never copies the SDK's raw error message, the
 requested URL, or the response body.
 When the SDK cannot find a shell session for `read_bash`, the
 receipt records `shell_session_gone` without retaining the shell ID or error text.
+If a model request fails without a specific error code, its owner diagnostic
+keeps a recognized SDK category, such as `query`. The category does not change
+retry or fallback behavior.
 When a Sparky response starts and its body read then fails at the transport,
 Alcove records a disconnect separately from an idle timeout or worker failure.
 Time-window queries omit member rows whose chat link was removed.

@@ -21,6 +21,16 @@ const maxImageChunkBytes = 48 * 1024;
 const maxHistoryRecordBytes = 8 * 1024 * 1024;
 const maxWorkspaceFileBytes = 8 * 1024 * 1024;
 const maxImages = 10;
+const sdkSessionErrorTypes = new Set([
+  "authentication",
+  "authorization",
+  "context_limit",
+  "policy",
+  "query",
+  "quota",
+  "rate_limit",
+  "session_limits",
+]);
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const generatedImageExtensions = new Map([
   ["image/png", "png"],
@@ -157,10 +167,14 @@ function providerDiagnostic(error, credentials, messageLimit = 800) {
   return {
     name: bounded(error?.name, 64) || "Error",
     message: bounded(error?.message ?? error?.data?.message ?? error, messageLimit),
-    code: bounded(
-      error?.data?.providerErrorCode ?? error?.data?.errorCode ?? error?.data?.code ?? error?.code,
-      96,
-    ),
+    code:
+      bounded(
+        error?.data?.providerErrorCode ??
+          error?.data?.errorCode ??
+          error?.data?.code ??
+          error?.code,
+        96,
+      ) || (sdkSessionErrorTypes.has(error?.data?.errorType) ? error.data.errorType : ""),
   };
 }
 
@@ -1159,16 +1173,9 @@ export async function runNativeCopilotSocket(
                 Math.abs(error.code) <= 2_147_483_647 && {
                   rpcCode: error.code,
                 }),
-              ...([
-                "authentication",
-                "authorization",
-                "context_limit",
-                "policy",
-                "query",
-                "quota",
-                "rate_limit",
-                "session_limits",
-              ].includes(error?.data?.errorType) && { sdkCode: error.data.errorType }),
+              ...(sdkSessionErrorTypes.has(error?.data?.errorType) && {
+                sdkCode: error.data.errorType,
+              }),
               ...(Number.isInteger(error?.data?.statusCode) &&
                 error.data.statusCode >= 100 &&
                 error.data.statusCode <= 599 && {

@@ -44,6 +44,7 @@ const sparkyFinishReasons = [
   "other",
 ] as const;
 const sparkyTerminations = [
+  "upstream_fetch_failed",
   "upstream_stream_disconnected",
   "upstream_stream_closed_without_finish",
 ] as const;
@@ -51,6 +52,7 @@ const maxSparkyRequests = 16;
 export type SparkyRequestOutcome = {
   openedMs?: number;
   closedMs?: number;
+  httpStatus?: number;
   finishReason?: (typeof sparkyFinishReasons)[number];
   termination?: (typeof sparkyTerminations)[number];
   responseBytes?: number;
@@ -91,9 +93,11 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
     }
     const finishReason = sparkyFinishReasons.find((reason) => reason === request.finishReason);
     const termination = sparkyTerminations.find((reason) => reason === request.termination);
+    const httpStatus = tokenCount(request.httpStatus);
     requests.push({
       openedMs: tokenCount(request.openedMs),
       closedMs: tokenCount(request.closedMs),
+      ...(httpStatus !== undefined && httpStatus >= 400 && httpStatus <= 599 && { httpStatus }),
       finishReason,
       ...(termination && { termination, responseBytes: tokenCount(request.responseBytes) }),
       promptTokens: tokenCount(request.promptTokens),

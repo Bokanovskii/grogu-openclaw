@@ -2,7 +2,53 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openNativeSparkyEndpoint } from "../member-runtime/copilot-native-sparky.mjs";
 import { MemberWorkerFailure, type NativeSessionFrame } from "./member-worker-contract.js";
-import { appendNativeSparkyRequest } from "./member-worker-native-sparky.js";
+import {
+  appendNativeSparkyRequest,
+  exchangeNativeSparkyResponse,
+  prepareNativeSparkyRelay,
+} from "./member-worker-native-sparky.js";
+import { readSparkyRequestOutcomes } from "./reply-repeat-evidence.js";
+
+for (const status of [undefined, 530] as const) {
+  void test(`Sparky retains ${status === undefined ? "a failed fetch" : `upstream HTTP ${status}`}`, async (t) => {
+    const receipts: unknown[] = [];
+    t.mock.method(globalThis, "fetch", async () => {
+      if (status === undefined) {
+        throw new TypeError("fetch failed", { cause: new Error("private transport detail") });
+      }
+      return new Response(null, { status });
+    });
+    const frames = exchangeNativeSparkyResponse(
+      prepareNativeSparkyRelay({
+        baseUrl: "https://provider.test/v1",
+        model: "fixture",
+        resolveCredential: async () => "synthetic",
+      }),
+      JSON.stringify({ model: "fixture", stream: true, messages: [] }),
+      { assertCurrent() {}, async revalidate() {} },
+      new AbortController().signal,
+      "turn",
+      "request",
+      undefined,
+      undefined,
+      (outcome) => receipts.push(outcome),
+    );
+    const statuses: number[] = [];
+    for await (const frame of frames) {
+      if (frame.phase === "status") {
+        statuses.push(frame.status);
+      }
+    }
+    assert.deepEqual(statuses, [status ?? 502]);
+    const retained = readSparkyRequestOutcomes({ requests: receipts, truncated: false });
+    assert.equal(retained?.requests.length, 1);
+    assert.equal(retained.requests[0]?.httpStatus, status);
+    assert.equal(
+      retained.requests[0]?.termination,
+      status === undefined ? "upstream_fetch_failed" : undefined,
+    );
+  });
+}
 
 void test("the Sparky guest and host admit a 14 MiB request, but not another byte", async (t) => {
   const limit = 14 * 1024 * 1024;
@@ -10,6 +56,7 @@ void test("the Sparky guest and host admit a 14 MiB request, but not another byt
   const lifetime = new AbortController();
   const turn = { id: "turn" };
   const endpoint = await openNativeSparkyEndpoint({
+    continueFromJournal: undefined,
     getTurn: () => turn,
     signal: lifetime.signal,
     async publish({

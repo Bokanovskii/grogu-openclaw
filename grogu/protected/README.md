@@ -4182,7 +4182,9 @@ for both transports without changing how the SDK sends requests.
 For native Sparky turns, `sparkyRequestOutcomes` lists the last 16 HTTP requests
 in order, including turns with no final answer. Each entry carries the
 provider's allowlisted `finishReason`, `promptTokens`, and `completionTokens`
-when reported, plus request open and close timing. A response body read failure
+when reported, plus request open and close timing. A failed fetch records
+`termination: upstream_fetch_failed`, not the 502 that the relay sends to the
+SDK. An upstream HTTP error records the actual `httpStatus`. A response body read failure
 or a Sparky SSE stream that closes without an observed finish reason or `[DONE]`
 records an allowlisted `termination` and the count of response bytes read.
 It omits unavailable fields rather than substituting turn totals. `truncated`

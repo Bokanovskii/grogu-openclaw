@@ -43,6 +43,21 @@ export type ProtectedCopilotModel = {
   qualifiedRuntimeAuth?: QualifiedCopilotRuntimeAuth;
 };
 
+type CopilotLookupFailure = {
+  stage: "account" | "catalog";
+  errorClass: "http" | "timeout" | "network" | "other";
+  status?: number;
+};
+
+export class ProtectedCopilotLookupError extends ProtectedError {
+  readonly diagnostic: string;
+
+  constructor(failure: CopilotLookupFailure) {
+    super(502, "provider_failed", "The model list could not be loaded.");
+    this.diagnostic = `copilot-model-lookup:${JSON.stringify(failure)}`;
+  }
+}
+
 // Only GitHub's public account-tier endpoints can receive a parallel probe. Tenant-specific
 // credentials and alternate endpoints always wait for fresh GitHub account discovery.
 const recentAccountMs = 60_000;
@@ -229,6 +244,7 @@ export function createProtectedCopilotModelLookup(
       }
       return true;
     };
+    let lookupFailure: CopilotLookupFailure | undefined;
     try {
       await authority.revalidate();
       assertCredential();
@@ -262,11 +278,10 @@ export function createProtectedCopilotModelLookup(
             const retry =
               !retried &&
               (errorClass === "network" || (status !== undefined && status >= 500 && status < 600));
-            console.warn(
-              "[protected-copilot-model-lookup]",
-              JSON.stringify({ stage, errorClass, status, retry }),
-            );
+            const failure = { stage, errorClass, status } satisfies CopilotLookupFailure;
+            console.warn("[protected-copilot-model-lookup]", JSON.stringify({ ...failure, retry }));
             if (!retry) {
+              lookupFailure = failure;
               throw error;
             }
             retried = true;
@@ -473,6 +488,9 @@ export function createProtectedCopilotModelLookup(
           await authority.invalidate?.();
         }
         throw new ProtectedError(401, "provider_auth_failed", "Reconnect this provider first.");
+      }
+      if (lookupFailure) {
+        throw new ProtectedCopilotLookupError(lookupFailure);
       }
       throw new ProtectedError(502, "provider_failed", "The model list could not be loaded.");
     } finally {

@@ -100,7 +100,10 @@ void test("account and catalog failures share one retry, and HTTP denials are no
   const { lookup, state, calls } = fixture();
   state.accountFailures.push(new CopilotRuntimeAuthError({ reason: "http_error", status: 503 }));
   state.catalogFailures.push(new LiveModelCatalogHttpError("github-copilot", 502));
-  await assert.rejects(lookup(credential, member), { code: "provider_failed" });
+  await assert.rejects(lookup(credential, member), {
+    code: "provider_failed",
+    diagnostic: 'copilot-model-lookup:{"stage":"catalog","errorClass":"http","status":502}',
+  });
   assert.deepEqual(calls.splice(0), ["account", "account", individual]);
 
   state.catalogFailures.push(new LiveModelCatalogHttpError("github-copilot", 403));
@@ -114,6 +117,19 @@ void test("account and catalog failures share one retry, and HTTP denials are no
       { stage: "catalog", errorClass: "http", status: 403, retry: false },
     ],
   );
+});
+
+void test("a failed Copilot account retry retains a bounded network reason", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { lookup, state } = fixture();
+  const failedFetch = () =>
+    new TypeError("fetch failed", { cause: new Error("ECONNRESET private endpoint") });
+  state.accountFailures.push(failedFetch(), failedFetch());
+
+  await assert.rejects(lookup(credential, member), {
+    code: "provider_failed",
+    diagnostic: 'copilot-model-lookup:{"stage":"account","errorClass":"network"}',
+  });
 });
 
 void test("a later lookup overlaps both live checks and keeps no stale model or grant", async (t) => {

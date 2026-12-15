@@ -3854,6 +3854,8 @@ share one retry for a network failure or HTTP 5xx across both reads. The
 retry request has a five-second deadline and never selects or replays a runner.
 The private runtime log records `[protected-copilot-model-lookup]` with only
 the failed stage, error class, HTTP status when known, and retry decision.
+If the lookup blocks a turn, the exact Health record keeps the final failed
+stage, error class, and any HTTP status under `copilot-model-lookup`.
 Pinned private-route qualification keeps its existing behavior.
 `thinking.nativeChoices` groups aliases for the same model effort.
 `thinking.orchestrationLevels` lists harness modes such as `ultra` separately.

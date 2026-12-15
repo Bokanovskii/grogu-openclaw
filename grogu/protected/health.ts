@@ -163,6 +163,7 @@ type ModelHealth = {
   requests: number;
   failed: number;
   timeouts: number;
+  outputLimits: number;
   fallbacksFrom: number;
   fallbacksTo: number;
   latency: number[];
@@ -200,6 +201,7 @@ export function summarizeHealth(
       requests: 0,
       failed: 0,
       timeouts: 0,
+      outputLimits: 0,
       fallbacksFrom: 0,
       fallbacksTo: 0,
       latency: [],
@@ -305,6 +307,7 @@ export function summarizeHealth(
       const stats = modelHealth(request);
       const failed = request.outcome !== null && !normalModelOutcomes.has(request.outcome);
       stats.requests++;
+      stats.outputLimits += request.outputLimitStops ?? 0;
       if (request.wallDurationMs !== null) {
         stats.latency.push(request.wallDurationMs);
       }
@@ -405,8 +408,6 @@ export function summarizeHealth(
         const [p50Ms, p95Ms] = percentiles(latency);
         const [firstOutputP50Ms, firstOutputP95Ms] = percentiles(firstOutput);
         return Object.assign(stats, {
-          // Sparky's finish_reason is logged but not stored in Health telemetry.
-          outputLimits: null,
           p50Ms,
           p95Ms,
           firstOutputP50Ms,

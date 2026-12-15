@@ -88,6 +88,7 @@ export function readProtectedFeedbackStoredData(
           "q.cache_read_tokens",
           "q.cache_write_tokens",
           "q.reasoning_tokens",
+          "q.output_limit_stops",
         ]),
     ).rows.map((row) => {
       const request: ProtectedModelRequestMetadata = {
@@ -102,6 +103,7 @@ export function readProtectedFeedbackStoredData(
         cacheReadTokens: row.cache_read_tokens,
         cacheWriteTokens: row.cache_write_tokens,
         reasoningTokens: row.reasoning_tokens,
+        outputLimitStops: row.output_limit_stops ?? undefined,
       };
       return {
         id: `request:${row.id}`,

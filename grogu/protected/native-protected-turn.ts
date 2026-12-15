@@ -666,6 +666,7 @@ export async function runNativeProtectedTurn(options: {
   let selection: Selection = turn.input;
   let recoveringFinalAnswer = false;
   let sparkyReachedOutputLimit = false;
+  let outputLimitStops = 0;
   let reason: string | undefined;
   let modelFallback: ProtectedMessage["modelFallback"];
   const selectChatFallback = (fallback: Selection) => {
@@ -717,6 +718,7 @@ export async function runNativeProtectedTurn(options: {
         cacheReadTokens: metered && cacheReadReported ? usage.cacheRead : null,
         cacheWriteTokens: metered ? usage.cacheWrite : null,
         reasoningTokens: null,
+        outputLimitStops,
       },
       selection.accountGrantId,
       issue,
@@ -767,6 +769,7 @@ export async function runNativeProtectedTurn(options: {
     recoveringFinalAnswer = continuing;
     recorded = false;
     metered = false;
+    outputLimitStops = 0;
     inputReported = true;
     outputReported = true;
     cacheReadReported = false;
@@ -1277,6 +1280,8 @@ export async function runNativeProtectedTurn(options: {
         }
       }
       metered = true;
+      // Sparky's relay hides its length stop from the SDK; the host counts it from the raw stream.
+      outputLimitStops += Number(event.outputLimit === true && selection.provider !== "sparky");
       inputReported &&= event.inputTokens !== undefined && event.inputTokens !== null;
       outputReported &&= event.outputTokens !== undefined && event.outputTokens !== null;
       cacheReadReported ||= event.cacheReadTokens !== undefined;
@@ -1631,6 +1636,7 @@ export async function runNativeProtectedTurn(options: {
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
       onSparkyRequestOutcome(outcome, openedAt) {
         sparkyReachedOutputLimit = outcome.finishReason === "length";
+        outputLimitStops += Number(sparkyReachedOutputLimit);
         turn.noteSparkyRequestOutcome?.(outcome, openedAt);
       },
       onToolEvidenceTruncated: turn.toolCalls?.truncate,

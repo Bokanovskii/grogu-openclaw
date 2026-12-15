@@ -82,6 +82,7 @@ export type FeedbackDatabase = {
     cache_read_tokens: number | null;
     cache_write_tokens: number | null;
     reasoning_tokens: number | null;
+    output_limit_stops: number | null;
   };
   protected_feedback_reports: {
     id: string;
@@ -118,7 +119,7 @@ export type FeedbackDatabase = {
 
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_feedback_runs",
-  migrateExistingTables: ["protected_feedback_runs"],
+  migrateExistingTables: ["protected_feedback_runs", "protected_feedback_requests"],
   additionalTables: [
     "protected_feedback_requests",
     "protected_feedback_reports",
@@ -158,6 +159,7 @@ export type ProtectedModelRequestMetadata = {
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
   reasoningTokens: number | null;
+  outputLimitStops?: number;
 };
 
 export type ProtectedProducedFile = {
@@ -354,7 +356,8 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
         !nonNegativeInteger(request.outputTokens) ||
         !nonNegativeInteger(request.cacheReadTokens) ||
         !nonNegativeInteger(request.cacheWriteTokens) ||
-        !nonNegativeInteger(request.reasoningTokens),
+        !nonNegativeInteger(request.reasoningTokens) ||
+        !nonNegativeInteger(request.outputLimitStops ?? null),
     ) ||
     input.files.some(
       (file) =>
@@ -468,6 +471,7 @@ export function insertProtectedTurnTelemetry(
         cache_read_tokens: request.cacheReadTokens,
         cache_write_tokens: request.cacheWriteTokens,
         reasoning_tokens: request.reasoningTokens,
+        output_limit_stops: request.outputLimitStops ?? null,
       }),
     );
     requestEntries.push({

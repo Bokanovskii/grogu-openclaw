@@ -184,6 +184,7 @@ export function readProtectedOwnerReportTelemetry(
     cacheReadTokens: row.cache_read_tokens,
     cacheWriteTokens: row.cache_write_tokens,
     reasoningTokens: row.reasoning_tokens,
+    outputLimitStops: row.output_limit_stops,
   }));
   return {
     ...(health && { lifecycle }),

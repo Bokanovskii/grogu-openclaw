@@ -38,6 +38,11 @@ import type { OwnerRouteRule } from "./owner-route-counts.js";
 import type { Source, Widget } from "./tool-events.js";
 import type { RetainedSdkFailure } from "./turn-diagnostics.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
+/** Output-limit stops are counted per provider attempt; earlier rows lack them. */
+export type ProtectedModelRequestRecord = TerminalModelRequestMetadata & {
+  outputLimitStops?: number;
+};
+
 export type TurnInput = {
   text: string;
   timeZone?: string;
@@ -190,7 +195,7 @@ export type ProtectedTurn = {
   ) => void;
   modelSelected?: (provider: string, model: string) => void;
   modelRequest: (
-    record: TerminalModelRequestMetadata,
+    record: ProtectedModelRequestRecord,
     accountGrantId?: string,
     issue?: ProtectedTurnIssue,
   ) => void;

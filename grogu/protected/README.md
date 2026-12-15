@@ -2013,8 +2013,8 @@ counts. Sparky status reflects the current inference health, not the time window
 Summaries also list `models`, one entry per provider and model in the sampled
 runs, with request, failure, timeout, fallback, latency, first-output, and
 failure-reason counts, plus 24 equal time buckets across the window.
-`outputLimits` is `null` because Sparky's finish reason is not stored with
-Health telemetry.
+`outputLimits` counts provider requests that stopped at their output token cap
+(finish reason `length`). Requests stored before this count existed count as 0.
 Open examples by their canonical run ID. Reused request IDs return `409` with up
 to three matching run IDs instead of choosing a run silently.
 

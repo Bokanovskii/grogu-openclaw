@@ -8606,7 +8606,11 @@ export function createProtectedHttp(options: {
           const detail = buildHealthDetail(current, selection.runId);
           return detail ?? notFound();
         }
-        return { ...selection, sparkyHealth: sparkyHealth.status(), ...summarizeHealth(current) };
+        return {
+          ...selection,
+          sparkyHealth: sparkyHealth.status(),
+          ...summarizeHealth(current, selection),
+        };
       };
       if (pathname === "/admin/health" && method === "GET") {
         if (

@@ -154,6 +154,23 @@ const normalModelOutcomes = new Set([
   "eof",
   "cancelled",
 ]);
+const completedModelOutcomes = new Set(["complete", "completed", "protocol_complete", "eof"]);
+const timeoutPattern = /timeout|timed_out|deadline/iu;
+const timelineBuckets = 24;
+type ModelHealth = {
+  provider: string | null;
+  model: string | null;
+  requests: number;
+  failed: number;
+  timeouts: number;
+  fallbacksFrom: number;
+  fallbacksTo: number;
+  latency: number[];
+  firstOutput: number[];
+  lastFailureAt: number | null;
+  reasons: Map<string, number>;
+  timeline: { at: number; requests: number; failed: number }[];
+};
 type Bucket = {
   source: Source;
   failure?: Failure;
@@ -163,8 +180,41 @@ type Bucket = {
   examples: Map<string, string>;
 };
 
-export function summarizeHealth({ runs, requests, nextCursor, lifecycle = [] }: Telemetry) {
+function percentiles(values: number[]) {
+  const sorted = values.toSorted((a, b) => a - b);
+  return [0.5, 0.95].map((quantile) => sorted[Math.ceil(sorted.length * quantile) - 1] ?? null);
+}
+
+export function summarizeHealth(
+  { runs, requests, nextCursor, lifecycle = [] }: Telemetry,
+  { from, to }: { from: number; to: number },
+) {
   const buckets = new Map<string, Bucket>();
+  const models = new Map<string, ModelHealth>();
+  const width = (to - from) / timelineBuckets;
+  const modelHealth = ({ provider, model }: { provider: string | null; model: string | null }) => {
+    const key = JSON.stringify([provider, model]);
+    const entry = models.get(key) ?? {
+      provider,
+      model,
+      requests: 0,
+      failed: 0,
+      timeouts: 0,
+      fallbacksFrom: 0,
+      fallbacksTo: 0,
+      latency: [],
+      firstOutput: [],
+      lastFailureAt: null,
+      reasons: new Map<string, number>(),
+      timeline: Array.from({ length: timelineBuckets }, (_, index) => ({
+        at: Math.floor(from + index * width),
+        requests: 0,
+        failed: 0,
+      })),
+    };
+    models.set(key, entry);
+    return entry;
+  };
   const requestsByRun = new Map<string, Telemetry["requests"]>();
   for (const request of requests) {
     const group = requestsByRun.get(request.runId);
@@ -245,7 +295,63 @@ export function summarizeHealth({ runs, requests, nextCursor, lifecycle = [] }: 
           }
         : undefined,
     );
-    for (const request of requestsByRun.get(run.id) ?? []) {
+    const chain = requestsByRun.get(run.id) ?? [];
+    const attempts = [...(run.diagnostics?.attempts ?? [])];
+    const slot =
+      run.at >= from && run.at < to
+        ? Math.min(timelineBuckets - 1, Math.floor((run.at - from) / width))
+        : undefined;
+    for (const request of chain) {
+      const stats = modelHealth(request);
+      const failed = request.outcome !== null && !normalModelOutcomes.has(request.outcome);
+      stats.requests++;
+      if (request.wallDurationMs !== null) {
+        stats.latency.push(request.wallDurationMs);
+      }
+      const bucket = slot === undefined ? undefined : stats.timeline[slot];
+      if (bucket) {
+        bucket.requests++;
+        bucket.failed += Number(failed);
+      }
+      if (failed) {
+        const index = attempts.findIndex(
+          (attempt) =>
+            attempt.issue &&
+            attempt.provider === request.provider &&
+            attempt.model === request.model,
+        );
+        const attemptIssue = index === -1 ? undefined : attempts.splice(index, 1)[0]?.issue;
+        const reason = attemptIssue?.reason ?? request.outcome!;
+        stats.failed++;
+        stats.timeouts += Number(
+          timeoutPattern.test(request.outcome!) || timeoutPattern.test(reason),
+        );
+        stats.reasons.set(reason, (stats.reasons.get(reason) ?? 0) + 1);
+        stats.lastFailureAt = Math.max(stats.lastFailureAt ?? 0, run.at);
+      }
+    }
+    const final = chain.at(-1);
+    if (final) {
+      if (run.firstOutputMs !== null) {
+        modelHealth(final).firstOutput.push(run.firstOutputMs);
+      }
+      const abandoned = new Set(
+        chain
+          .filter(
+            (request) =>
+              (request.provider !== final.provider || request.model !== final.model) &&
+              !completedModelOutcomes.has(request.outcome ?? ""),
+          )
+          .map(({ provider, model }) => JSON.stringify([provider, model])),
+      );
+      if (abandoned.size > 0 && completedModelOutcomes.has(final.outcome ?? "")) {
+        modelHealth(final).fallbacksTo++;
+        for (const key of abandoned) {
+          models.get(key)!.fallbacksFrom++;
+        }
+      }
+    }
+    for (const request of chain) {
       add(
         { feature, provider: request.provider, model: request.model },
         run.id,
@@ -276,7 +382,7 @@ export function summarizeHealth({ runs, requests, nextCursor, lifecycle = [] }: 
     sampledRuns: sampled.length,
     truncated: nextCursor !== null || ordered.length > sampled.length,
     groups: [...buckets.values()].map(({ source, failure, count, failed, latency, examples }) => {
-      latency.sort((a, b) => a - b);
+      const [p50Ms, p95Ms] = percentiles(latency);
       const denominator = failure
         ? (buckets.get(JSON.stringify([source, undefined]))?.count ?? count)
         : count;
@@ -285,13 +391,30 @@ export function summarizeHealth({ runs, requests, nextCursor, lifecycle = [] }: 
           count,
           failed,
           failureRate: failed / denominator,
-          p50Ms: latency[Math.ceil(latency.length * 0.5) - 1] ?? null,
-          p95Ms: latency[Math.ceil(latency.length * 0.95) - 1] ?? null,
+          p50Ms,
+          p95Ms,
           examples: Array.from(examples, ([runId, requestId]) => ({ runId, requestId })),
         },
         source,
         failure,
       );
     }),
+    models: [...models.values()]
+      .toSorted((a, b) => b.requests - a.requests)
+      .map(({ latency, firstOutput, reasons, ...stats }) => {
+        const [p50Ms, p95Ms] = percentiles(latency);
+        const [firstOutputP50Ms, firstOutputP95Ms] = percentiles(firstOutput);
+        return Object.assign(stats, {
+          // Sparky's finish_reason is logged but not stored in Health telemetry.
+          outputLimits: null,
+          p50Ms,
+          p95Ms,
+          firstOutputP50Ms,
+          firstOutputP95Ms,
+          reasons: Array.from(reasons, ([reason, count]) => ({ reason, count }))
+            .toSorted((a, b) => b.count - a.count)
+            .slice(0, 5),
+        });
+      }),
   };
 }

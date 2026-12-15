@@ -20,8 +20,15 @@ function run(id: string, at: number, extra: Record<string, unknown> = {}) {
   };
 }
 
-function request(runId: string, model: string, outcome: string, wallDurationMs: number) {
+function request(
+  runId: string,
+  model: string,
+  outcome: string,
+  wallDurationMs: number,
+  outputLimitStops?: number | null,
+) {
   return {
+    outputLimitStops,
     requestId: `${runId}-${model}`,
     runId,
     provider: model === "qwen3.8-flash-next" ? "sparky" : "github-copilot",
@@ -58,7 +65,7 @@ const telemetry = {
   requests: [
     request("fallback", "qwen3.8-flash-next", "stall_abort", 45_000),
     request("fallback", "gpt-6-luna", "complete", 15_000),
-    request("sparky", "qwen3.8-flash-next", "complete", 2_000),
+    request("sparky", "qwen3.8-flash-next", "complete", 2_000, 1),
     request("old", "qwen3.8-flash-next", "provider_unavailable", 10),
   ],
   nextCursor: null,
@@ -77,7 +84,7 @@ void test("model health reports Sparky fallbacks, timeouts, reasons, and timelin
       requests: 3,
       failed: 2,
       timeouts: 1,
-      outputLimits: null,
+      outputLimits: 1,
       fallbacksFrom: 1,
       fallbacksTo: 0,
       p50Ms: 2_000,
@@ -106,6 +113,7 @@ void test("model health reports Sparky fallbacks, timeouts, reasons, and timelin
       model: luna.model,
       requests: luna.requests,
       failed: luna.failed,
+      outputLimits: luna.outputLimits,
       fallbacksTo: luna.fallbacksTo,
       firstOutputP50Ms: luna.firstOutputP50Ms,
       reasons: luna.reasons,
@@ -115,6 +123,7 @@ void test("model health reports Sparky fallbacks, timeouts, reasons, and timelin
       model: "gpt-6-luna",
       requests: 1,
       failed: 0,
+      outputLimits: 0,
       fallbacksTo: 1,
       firstOutputP50Ms: 900,
       reasons: [],

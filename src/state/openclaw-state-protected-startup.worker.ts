@@ -143,7 +143,7 @@ export function prepareProtectedSharedStateInWorker(params: {
       "protected_automation_run_lifecycle",
     ];
     const needsAutomationColumns = missingFirstUseStateColumns(db, automationTables).length > 0;
-    const feedbackTables = ["protected_feedback_runs"];
+    const feedbackTables = ["protected_feedback_runs", "protected_feedback_requests"];
     const needsFeedbackColumns = missingFirstUseStateColumns(db, feedbackTables).length > 0;
     if (!needsAutomationColumns && !needsFeedbackColumns) {
       return;

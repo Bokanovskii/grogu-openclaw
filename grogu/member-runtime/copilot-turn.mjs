@@ -653,6 +653,7 @@ async function sendTurn(
           transport,
           websocketFallbackAfterMs,
           websocketFallbackStartedThisCall,
+          finishReason,
         } = event.data;
         onUsage({
           inputTokens,
@@ -682,6 +683,7 @@ async function sendTurn(
           websocketFallbackAfterMs <= 120_000
             ? { websocketFallbackAfterMs: Math.round(websocketFallbackAfterMs) }
             : {}),
+          ...(native && finishReason === "length" ? { outputLimit: true } : {}),
         });
       }
     } catch (error) {

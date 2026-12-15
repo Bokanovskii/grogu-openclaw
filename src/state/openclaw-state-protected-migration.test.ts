@@ -79,6 +79,7 @@ it.each([
                 tool_calls_json: _toolCalls,
                 request_id: _requestId,
                 run_details_json: _runDetails,
+                output_limit_stops: _outputLimitStops,
                 ...existing
               } = row;
               return existing;
@@ -115,6 +116,7 @@ it.each([
         ALTER TABLE protected_feedback_runs DROP COLUMN tool_calls_json;
         ALTER TABLE protected_feedback_runs DROP COLUMN request_id;
         ALTER TABLE protected_feedback_runs DROP COLUMN run_details_json;
+        ALTER TABLE protected_feedback_requests DROP COLUMN output_limit_stops;
         ALTER TABLE protected_automation_run_lifecycle DROP COLUMN run_chat_id;
       `);
       if (!driftedIndex) {
@@ -227,6 +229,9 @@ it.each([
         request_id: null,
         run_details_json: null,
       });
+      expect(
+        opened.db.prepare("SELECT output_limit_stops FROM protected_feedback_requests").get(),
+      ).toEqual({ output_limit_stops: null });
       expect(
         opened.db
           .prepare("PRAGMA index_info(idx_protected_feedback_reports_created)")

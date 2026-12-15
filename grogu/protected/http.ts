@@ -110,7 +110,6 @@ import {
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
 import { coerceToFailoverError } from "../../src/agents/failover-error.js";
-import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/conversation-title.js";
@@ -528,7 +527,12 @@ import {
   type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
-import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
+import type {
+  ProtectedModelRequestRecord,
+  ProtectedTurn,
+  ProtectedTurns,
+  TurnInput,
+} from "./turns.js";
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
@@ -4561,7 +4565,7 @@ export function createProtectedHttp(options: {
           let responseId: string | null = null;
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
-          const modelRequests: TerminalModelRequestMetadata[] = [];
+          const modelRequests: ProtectedModelRequestRecord[] = [];
           const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           let firstAdmissionSettled = false;
@@ -5570,6 +5574,7 @@ export function createProtectedHttp(options: {
               cacheReadTokens: record.cacheReadTokens,
               cacheWriteTokens: record.cacheWriteTokens,
               reasoningTokens: record.reasoningTokens,
+              outputLimitStops: record.outputLimitStops,
             }));
             const telemetry: ProtectedTurnTelemetryInput = {
               id: run.id,

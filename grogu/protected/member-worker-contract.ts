@@ -569,6 +569,7 @@ const nativeEvent = Type.Union([
       transport: Type.Optional(Type.Union([Type.Literal("http"), Type.Literal("websocket")])),
       websocketFallbackStartedThisCall: Type.Optional(Type.Boolean()),
       websocketFallbackAfterMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000 })),
+      outputLimit: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: true },
   ),

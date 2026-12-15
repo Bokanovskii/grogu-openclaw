@@ -2830,7 +2830,8 @@ CREATE TABLE IF NOT EXISTS protected_feedback_requests (
   output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
   cache_read_tokens INTEGER CHECK (cache_read_tokens IS NULL OR cache_read_tokens >= 0),
   cache_write_tokens INTEGER CHECK (cache_write_tokens IS NULL OR cache_write_tokens >= 0),
-  reasoning_tokens INTEGER CHECK (reasoning_tokens IS NULL OR reasoning_tokens >= 0)
+  reasoning_tokens INTEGER CHECK (reasoning_tokens IS NULL OR reasoning_tokens >= 0),
+  output_limit_stops INTEGER
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS protected_feedback_reports (

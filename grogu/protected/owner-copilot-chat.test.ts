@@ -2420,6 +2420,7 @@ async function prepareNativeTurns(
     );
     const fallbackPath = `/chats/${fallbackChat.id}`;
     const emptySparkyRequestId = randomUUID();
+    const emptySparkyFrom = Date.now();
     const emptySparkyTurn = await call("recipient", "/first-turns", {
       method: "POST",
       body: {
@@ -2468,6 +2469,17 @@ async function prepareNativeTurns(
       reasoningTokens: 8192,
     });
     assert.ok(openedMs !== undefined && closedMs !== undefined && closedMs >= openedMs);
+    const emptySparkyHealth = await ok(
+      await call("admin", `/admin/health?from=${emptySparkyFrom}&to=${Date.now() + 1}`),
+    );
+    const emptySparkyOutputLimits = new Map(
+      emptySparkyHealth.models.map((entry: { provider: string; outputLimits: number }) => [
+        entry.provider,
+        entry.outputLimits,
+      ]),
+    );
+    assert.equal(emptySparkyOutputLimits.get("sparky"), 1);
+    assert.equal(emptySparkyOutputLimits.get("github-copilot"), 0);
     const emptySparkyChatId = emptySparkyTrace.find(({ type }) => type === "start").chatId;
     const { chat: recoveredEmptySparky } = await ok(
       await call("recipient", `/chats/${emptySparkyChatId}`),

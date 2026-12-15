@@ -244,6 +244,7 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "protected_automation_owner_inbox",
     "protected_automation_run_lifecycle",
     "protected_feedback_reports",
+    "protected_feedback_requests",
     "protected_feedback_runs",
   ]);
   const updated = db

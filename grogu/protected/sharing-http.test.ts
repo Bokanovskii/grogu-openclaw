@@ -7773,7 +7773,22 @@ void test("the reports grant returns only the member chat prefix they attached",
       firstVisibleMs: 11,
       completionMs: 12,
       files: [],
-      requests: [],
+      requests: [
+        {
+          requestId: randomUUID(),
+          provider: "sparky",
+          model: "synthetic",
+          outcome: "complete",
+          usageSource: null,
+          wallDurationMs: 9,
+          inputTokens: null,
+          outputTokens: 8192,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
+          reasoningTokens: null,
+          outputLimitStops: 1,
+        },
+      ],
       storageOverheadBytes: 0,
     },
   } satisfies Parameters<typeof recordProtectedUsage>[1];
@@ -7916,6 +7931,17 @@ void test("the reports grant returns only the member chat prefix they attached",
   assert.equal((await call("admin", `/admin/health?requestId=${privateRunId}`)).status, 404);
   const summary = await ok(await call("admin", `/admin/health?from=${now}&to=${now + 1}`));
   assert.equal(summary.sampledRuns, 2);
+  assert.deepEqual(
+    summary.models.map(
+      (entry: { provider: string; model: string; requests: number; outputLimits: number }) => [
+        entry.provider,
+        entry.model,
+        entry.requests,
+        entry.outputLimits,
+      ],
+    ),
+    [["sparky", "synthetic", 1, 1]],
+  );
   assert.ok(
     summary.groups.some(
       (group: { feature: string; reason?: string; failed: number }) =>
@@ -7951,6 +7977,7 @@ void test("the reports grant returns only the member chat prefix they attached",
       id: retryRunId,
       createdAt: now + 1,
       diagnostics: undefined,
+      requests: [],
     },
   });
   const collision = await call(

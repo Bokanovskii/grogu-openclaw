@@ -446,6 +446,7 @@ import {
 } from "./model-default-preferences.js";
 import {
   createProtectedCopilotModelLookup,
+  ProtectedCopilotLookupError,
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
@@ -5884,6 +5885,7 @@ export function createProtectedHttp(options: {
             { ...context, requestId: replySource.requestId },
             diagnostics,
             issue.code,
+            error instanceof ProtectedCopilotLookupError ? error.diagnostic : undefined,
           );
         } catch (diagnosticError) {
           process.stderr.write(
@@ -5942,6 +5944,7 @@ export function createProtectedHttp(options: {
     > & { id: string | null; requestId?: string },
     diagnostics: ProtectedTurnDiagnostics,
     errorCode: string,
+    errorDiagnostic?: string,
   ) => {
     const { profile, id: chatId, assertCurrent } = context;
     const memberLabel = redactFeedbackText(profile.displayName?.trim() || "User");
@@ -5951,6 +5954,7 @@ export function createProtectedHttp(options: {
       storageEntryOverheadBytes +
         38 +
         (context.requestId?.length ?? 0) +
+        Buffer.byteLength(errorDiagnostic ?? "") +
         Buffer.byteLength(memberLabel) +
         Buffer.byteLength(JSON.stringify(diagnostics)),
       await context.storageLimit(assertCurrent),
@@ -5970,6 +5974,7 @@ export function createProtectedHttp(options: {
           chatId,
           responseId: null,
           errorCode,
+          errorDiagnostic,
           diagnostics,
           reasoningSummaryChars: null,
           admissionMs: diagnostics.durationMs,

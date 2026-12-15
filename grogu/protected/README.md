@@ -2010,6 +2010,11 @@ milliseconds for a window of up to seven days, or set `requestId` to a retained
 request or run UUID for one record. Summaries report the newest 250 visible
 runs and flag larger windows as truncated. Choose a narrower window for complete
 counts. Sparky status reflects the current inference health, not the time window.
+Summaries also list `models`, one entry per provider and model in the sampled
+runs, with request, failure, timeout, fallback, latency, first-output, and
+failure-reason counts, plus 24 equal time buckets across the window.
+`outputLimits` is `null` because Sparky's finish reason is not stored with
+Health telemetry.
 Open examples by their canonical run ID. Reused request IDs return `409` with up
 to three matching run IDs instead of choosing a run silently.
 

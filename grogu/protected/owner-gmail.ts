@@ -280,7 +280,7 @@ export function createOwnerGmail({
         let released: string | undefined;
         let proof: GmailReadProof | undefined;
         const binding = { ...connection, sessionHash: login.sessionHash, runId };
-        const diagnostic = diagnoseMainRead();
+        const diagnostic = diagnoseMainRead(runId);
         const read = prepareGmailForegroundRead({
           custody,
           diagnostics: diagnostic.progress,

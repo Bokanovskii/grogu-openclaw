@@ -5373,6 +5373,8 @@ instead of a generic error. It records
 the furthest stage reached (`received` before authorization), the latest
 provider call (`initial-tool-call` or `approval-replay`), its observed HTTP
 class and parse outcome, and any server-side deadline that ended the attempt.
+A failed Main read includes the turn's `runId`. When a recognized network error
+stops the fetch before headers, the record includes `providerTransport: "network"`.
 For HTTP 400–599 it also records the exact status, known Google error status
 and reason, known JSON-RPC error code, and fixed categories for fields in
 Google `BadRequest` details. Missing, unknown, or unreadable values become `other`.

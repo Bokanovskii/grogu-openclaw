@@ -4,6 +4,7 @@ import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { prepareGmailForegroundRead } from "./gmail-foreground-read.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
+import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
 import { personalAutomationMirrors } from "./personal-automation-mirrors.fixture.js";
 
 type Rpc = {
@@ -251,6 +252,35 @@ test("fails explicitly without echoing provider content or retrying failed and u
   assert.ok(captured.every(({ options }) => options.url.endsWith("/mcp/v1")));
 });
 
+test("records a Gmail network failure before headers under the exact run", async (t) => {
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const runId = "8f40913c-d2b9-4aea-952c-e5b2ae588311";
+  const diagnostic = createGmailSearchDiagnostics("main")(runId);
+  reply = () => {
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error(syntheticBody), { code: "ECONNRESET" }),
+    });
+  };
+  await assert.rejects(
+    executeGmailMcpOperation({ ...admitted(searchInbox), diagnostics: diagnostic.progress }),
+    { message: "Gmail MCP request failed. Check the connection and provider access." },
+  );
+  diagnostic.finish("unavailable");
+  const [line] = stderr.mock.calls[0]?.arguments ?? [];
+  assert.ok(typeof line === "string");
+  assert.doesNotMatch(line, new RegExp(syntheticBody));
+  const { runId: recordedRun, providerStage, providerTransport, providerHttp } = JSON.parse(line);
+  assert.deepEqual(
+    { recordedRun, providerStage, providerTransport, providerHttp },
+    {
+      recordedRun: runId,
+      providerStage: "initial-tool-call",
+      providerTransport: "network",
+      providerHttp: "not-observed",
+    },
+  );
+});
+
 test("cancels oversized or stalled error bodies and releases the guarded fetch", async (t) => {
   for (const kind of ["oversized", "stalled"] as const) {
     let canceled = false;
@@ -305,6 +335,9 @@ test("cancels oversized or stalled error bodies and releases the guarded fetch",
           ...admitted(searchInbox),
           diagnostics: {
             providerRequest() {},
+            providerNetworkFailed() {
+              assert.fail("An HTTP response is not a network failure before headers.");
+            },
             providerResponse: (status) => observed.push(status),
             providerError() {
               assert.fail("An incomplete body must not yield error codes.");

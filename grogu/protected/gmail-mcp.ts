@@ -9,6 +9,7 @@ import {
 import { fetchWithSsrFGuard } from "../../src/infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../../src/infra/net/guarded-body-stream.js";
 import { isPlainObject } from "../../src/infra/plain-object.js";
+import { isTransientNetworkError } from "../../src/infra/retryable-network-errors.js";
 import {
   gmailProviderErrorReasons,
   gmailProviderErrorStatuses,
@@ -394,6 +395,11 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
       requireHttps: true,
       capture: false,
       beforeRequest: assertCurrent,
+    }).catch((error: unknown) => {
+      if (!requestSignal.aborted && isTransientNetworkError(error)) {
+        diagnostics?.providerNetworkFailed();
+      }
+      throw error;
     });
     diagnostics?.providerResponse(response.status);
     if (!response.ok) {

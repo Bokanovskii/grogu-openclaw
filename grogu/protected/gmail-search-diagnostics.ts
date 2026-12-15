@@ -78,6 +78,7 @@ type ProviderError = {
 export type GmailSearchProgress = {
   stage: (value: Exclude<Stage, "received">) => void;
   providerRequest: (stage: ProviderStage) => void;
+  providerNetworkFailed: () => void;
   providerResponse: (status: number) => void;
   providerError: (value: ProviderError) => void;
   parsed: (value: "approval" | "result") => void;
@@ -100,11 +101,12 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
     windowMs: 60_000,
     now: () => performance.now(),
   });
-  return () => {
+  return (runId?: string) => {
     let stage: Stage = "received";
     let providerStage: ProviderStage | undefined;
     let providerHttp: HttpClass = "not-observed";
     let providerHttpStatus: number | undefined;
+    let providerTransport: "network" | undefined;
     let providerError: ProviderError | undefined;
     let responseParse: Parse = "not-observed";
     let timeout: Timeout = "none";
@@ -116,8 +118,12 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
         providerStage = value;
         providerHttp = "not-observed";
         providerHttpStatus = undefined;
+        providerTransport = undefined;
         providerError = undefined;
         responseParse = "not-observed";
+      },
+      providerNetworkFailed() {
+        providerTransport = "network";
       },
       providerResponse(status) {
         providerHttp = httpClasses[Math.floor(status / 100)] ?? "other";
@@ -147,8 +153,10 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
         const record = {
           event: "protected-gmail-read",
           surface,
+          ...(outcome === "unavailable" && runId && { runId }),
           stage,
           providerStage,
+          ...(providerTransport && { providerTransport }),
           providerHttp,
           providerHttpStatus,
           providerErrorStatus: providerError?.status,

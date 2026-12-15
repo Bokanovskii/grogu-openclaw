@@ -373,6 +373,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
       if (error instanceof TypeError) {
         return {
           response: new Response(null, { status: 502 }),
+          fetchFailed: true,
           idle: idle.signal,
           progress,
           dispose,
@@ -411,7 +412,7 @@ export async function* exchangeNativeSparkyResponse(
     }
     throw error;
   }
-  const { response, idle, progress, dispose } = upstream;
+  const { response, fetchFailed, idle, progress, dispose } = upstream;
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");
@@ -511,7 +512,13 @@ export async function* exchangeNativeSparkyResponse(
           ? "upstream_stream_closed_without_finish"
           : undefined;
       observeOutcome?.(
-        { ...facts?.outcome, ...(termination && { termination, responseBytes: bytes }) },
+        {
+          ...facts?.outcome,
+          ...(fetchFailed
+            ? { termination: "upstream_fetch_failed" as const }
+            : response.status >= 400 && { httpStatus: response.status }),
+          ...(termination && { termination, responseBytes: bytes }),
+        },
         openedAt,
       );
     }

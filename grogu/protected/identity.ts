@@ -45,6 +45,39 @@ function denied(): never {
   throw new ProtectedError(401, "unauthorized", "Sign in again to continue.");
 }
 
+/**
+ * Access did not answer, so the session is neither confirmed nor refused. The request still fails closed,
+ * but with a retryable 503, so the app keeps the person signed in and checks again.
+ */
+class IdentityUnavailable extends ProtectedError {
+  constructor(reason: string) {
+    super(503, "identity_unavailable", "Sign-in could not be checked. Try again.");
+    // Only a fixed reason: never a URL, header, token or error message.
+    process.stderr.write(`Protected Access check unavailable: ${reason}.\n`);
+  }
+}
+
+/** Fetches from Access. A network error, timeout, rate limit or server error is unavailable, not a refusal. */
+async function accessFetch(
+  fetchImpl: typeof fetch,
+  input: string | URL,
+  init: RequestInit,
+): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetchImpl(input, init);
+  } catch (error) {
+    throw new IdentityUnavailable(
+      error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network",
+    );
+  }
+  if (response.status === 429 || response.status >= 500) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new IdentityUnavailable(`status ${response.status}`);
+  }
+  return response;
+}
+
 async function boundedJson(response: Response, maxBytes: number): Promise<unknown> {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -125,7 +158,7 @@ export function createCloudflareAccessVerifier(options: {
   const refreshKeys = async () => {
     pendingKeys ??= (async () => {
       const payload = await boundedJson(
-        await fetchImpl(`${issuer.origin}/cdn-cgi/access/certs`, {
+        await accessFetch(fetchImpl, `${issuer.origin}/cdn-cgi/access/certs`, {
           redirect: "error",
           signal: AbortSignal.timeout(10_000),
         }),
@@ -316,7 +349,7 @@ export function createCloudflareAccessVerifier(options: {
         }
         assertTokenCurrent();
         const identity = await boundedJson(
-          await fetchImpl(`${issuer.origin}/cdn-cgi/access/get-identity`, {
+          await accessFetch(fetchImpl, `${issuer.origin}/cdn-cgi/access/get-identity`, {
             headers: { Cookie: `CF_Authorization=${token}` },
             redirect: "error",
             signal: AbortSignal.timeout(10_000),
@@ -395,7 +428,10 @@ export function createCloudflareAccessVerifier(options: {
         assertCurrent,
         revalidate,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof IdentityUnavailable) {
+        throw error;
+      }
       // Fetch errors can retain the token. Never propagate their cause or message.
       return denied();
     }

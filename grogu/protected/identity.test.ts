@@ -418,7 +418,7 @@ void test("failed and thrown remote revalidations are never reused", async () =>
   );
   now += 5 * 60_000;
   remoteFailure = "throw";
-  await assert.rejects(identity.revalidate(), /synthetic Access outage/u);
+  await assert.rejects(identity.revalidate(), { status: 503, code: "identity_unavailable" });
   remoteFailure = "wrong-identity";
   await assert.rejects(identity.revalidate(), { status: 401 });
   await identity.revalidate();
@@ -549,4 +549,40 @@ void test("verified email binds new admission and is cached only while admission
   allowed = false;
   await assert.rejects(identity.revalidate(), { status: 401 });
   assert.equal(bindings, 2);
+});
+
+void test("an Access outage is a retryable 503, while a refusal stays a 401", async () => {
+  let answer: "throw" | "timeout" | 429 | 502 | 403 | undefined;
+  const verify = createCloudflareAccessVerifier({
+    issuer,
+    audience,
+    isAllowed: () => true,
+    fetchImpl: (async (input: string | URL) => {
+      if (String(input) === `${issuer}/cdn-cgi/access/certs`) {
+        return Response.json({ keys: [jwk] });
+      }
+      if (answer === "throw") {
+        throw new TypeError("fetch failed");
+      }
+      if (answer === "timeout") {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }
+      if (answer) {
+        return new Response("no", { status: answer });
+      }
+      return Response.json({ user_uuid: human });
+    }) as typeof fetch,
+  });
+  const request = () =>
+    new Request(`${origin}/me`, {
+      headers: { cookie: `CF_Authorization=${token({ sub: human })}` },
+    });
+  for (const outage of ["throw", "timeout", 429, 502] as const) {
+    answer = outage;
+    await assert.rejects(verify(request()), { status: 503, code: "identity_unavailable" });
+  }
+  answer = 403;
+  await assert.rejects(verify(request()), { status: 401, code: "unauthorized" });
+  answer = undefined;
+  assert.equal((await verify(request())).subject, human);
 });

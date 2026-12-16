@@ -151,14 +151,27 @@ type HotMissReason =
   | "capacity"
   | "not-ready"
   | "start-failed"
-  | "after-claim";
+  | "after-claim"
+  | "expired"
+  | "revoked"
+  | "replaced"
+  | "not-requested";
+type HotMismatch = "other-chat" | "binding" | "github" | "trace" | "model";
+type HotKeyParts = {
+  binding: string;
+  github: NativeOpening["github"];
+  traceSdk?: true;
+  journalGeneration?: string;
+};
 type WarmSetupNote = Parameters<ProtectedTurnTimer["note"]>;
+// Queued replacements expire; recorded lease outcomes do not, so every cold Send has a reason.
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
 const HOT_LEASE_MS = 600_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
+  keyParts: HotKeyParts;
   sparkyModel?: string;
   sparkyOnly: boolean;
   waitingClaims: number;
@@ -174,15 +187,36 @@ type HotLease = {
   setupNotes?: WarmSetupNote[];
 };
 
-function hotLeaseKey(
+function hotKeyParts(
   binding: string,
   github: NativeOpening["github"],
   traceSdk?: true,
   journalGeneration?: string,
-) {
+  startupBinding?: string,
+): HotKeyParts {
+  return {
+    binding: journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
+    github,
+    traceSdk,
+    journalGeneration,
+  };
+}
+function hotLeaseKey({ binding, github, traceSdk, journalGeneration }: HotKeyParts) {
   return createHash("sha256")
     .update(JSON.stringify([binding, github, traceSdk, journalGeneration]))
     .digest("hex");
+}
+function hotMismatch(lease: HotKeyParts, send: HotKeyParts): HotMismatch {
+  if (lease.journalGeneration !== send.journalGeneration) {
+    return "other-chat";
+  }
+  if (lease.binding !== send.binding) {
+    return "binding";
+  }
+  if (lease.traceSdk !== send.traceSdk) {
+    return "trace";
+  }
+  return JSON.stringify(lease.github) === JSON.stringify(send.github) ? "model" : "github";
 }
 
 // Separate fresh and exact-history slots per member; see "fresh and reopened Sends claim separate workers".
@@ -214,12 +248,12 @@ export function createProtectedScriptBroker(options: {
   const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
+  // Last lease outcome per slot; a Send for another binding sees the slot as replaced.
   const hotMisses = new LruCache<{
+    key: string;
     reason: HotMissReason;
-    expires: number;
     workerFailure?: ProtectedWorkerStartFailure;
   }>(HOT_MISS_LIMIT);
-  const lastHotClaim = new LruCache<number>(HOT_MISS_LIMIT);
   const deferredHot = new Map<
     string,
     {
@@ -1639,23 +1673,13 @@ export function createProtectedScriptBroker(options: {
       if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration, prime)) {
         return;
       }
-      const key = hotLeaseKey(
-        journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
-        github,
-        traceSdk,
-        journalGeneration,
-      );
-      const missKey = JSON.stringify([target, key]);
+      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration, startupBinding);
+      const key = hotLeaseKey(keyParts);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
-          hotMisses.set(missKey, {
-            reason,
-            expires: performance.now() + HOT_MISS_MS,
-            ...(workerFailure && { workerFailure }),
-          });
+          hotMisses.set(target, { key, reason, ...(workerFailure && { workerFailure }) });
         }
       };
-      hotMisses.delete(missKey);
       if (
         closed ||
         failure ||
@@ -1747,6 +1771,7 @@ export function createProtectedScriptBroker(options: {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const lease: HotLease = {
         key,
+        keyParts,
         sparkyModel: sparky?.model,
         sparkyOnly: model.startsWith("sparky/"),
         waitingClaims: 0,
@@ -1784,6 +1809,7 @@ export function createProtectedScriptBroker(options: {
         if (hotLeases.get(target) !== lease) {
           return;
         }
+        noteMiss("expired");
         if (lease.renewAtExpiry && !deferredHot.has(target)) {
           deferredHot.set(target, {
             key,
@@ -1795,7 +1821,8 @@ export function createProtectedScriptBroker(options: {
         drainDeferredHot();
       };
       hotLeases.set(target, lease);
-      lastHotClaim.delete(target);
+      // Later lifecycle steps overwrite this; a lease that ends without one was replaced.
+      noteMiss("replaced");
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
       const openSpare = (prepareJournal?: PrepareNativeJournal) =>
@@ -1855,6 +1882,9 @@ export function createProtectedScriptBroker(options: {
             (lifetime.signal.aborted && error === lifetime.signal.reason) ||
             isRevokedNativeWarmAuthority(error)
           ) {
+            if (hotLeases.get(target) === lease) {
+              noteMiss("revoked");
+            }
             lease.retire();
             return;
           }
@@ -1910,33 +1940,26 @@ export function createProtectedScriptBroker(options: {
       noteSetup?: ProtectedTurnTimer["note"],
       markLookup?: ProtectedTurnTimer["at"],
     ): Promise<
-      | { outcome: "no-lease"; reason?: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
-      | { outcome: "binding-mismatch" }
+      | { outcome: "no-lease"; reason: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
+      | { outcome: "binding-mismatch"; mismatch: HotMismatch }
       | { outcome: "ready"; session: NativeSession }
     > {
       const target = hotSlot(invocation.memberId, journalGeneration);
-      const key = hotLeaseKey(
-        journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
-        github,
-        traceSdk,
-        journalGeneration,
-      );
-      const noLease = () => {
-        const missKey = JSON.stringify([target, key]);
-        const miss = hotMisses.peek(missKey);
-        hotMisses.delete(missKey);
-        if (miss && performance.now() < miss.expires) {
-          return {
-            outcome: "no-lease",
-            reason: miss.reason,
-            ...(miss.workerFailure && { workerFailure: miss.workerFailure }),
-          } as const;
+      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration, startupBinding);
+      const key = hotLeaseKey(keyParts);
+      const noLease = (reason?: HotMissReason) => {
+        if (reason) {
+          hotMisses.set(target, { key, reason });
         }
-        const claimedAt = lastHotClaim.peek(target);
-        if (claimedAt !== undefined && performance.now() - claimedAt < HOT_LEASE_MS) {
-          return { outcome: "no-lease", reason: "after-claim" } as const;
+        const miss = hotMisses.peek(target);
+        if (miss?.key !== key) {
+          return { outcome: "no-lease", reason: miss ? "replaced" : "not-requested" } as const;
         }
-        return { outcome: "no-lease" } as const;
+        return {
+          outcome: "no-lease",
+          reason: miss.reason,
+          ...(miss.workerFailure && { workerFailure: miss.workerFailure }),
+        } as const;
       };
       let lease = hotLeases.get(target);
       const queued = deferredHot.get(target);
@@ -1977,11 +2000,11 @@ export function createProtectedScriptBroker(options: {
           ? model !== `sparky/${lease.sparkyModel ?? ""}`
           : lease.sparkyOnly)
       ) {
-        return { outcome: "binding-mismatch" };
+        return { outcome: "binding-mismatch", mismatch: hotMismatch(lease.keyParts, keyParts) };
       }
       if (!lease.accountCurrent()) {
         lease.retire();
-        return noLease();
+        return noLease("revoked");
       }
       const preparation = warming.get(target);
       noteSetup?.("nativeWarmStartToLookupMs", performance.now() - lease.startedAt);
@@ -2010,7 +2033,7 @@ export function createProtectedScriptBroker(options: {
         }
         if (!lease.accountCurrent()) {
           lease.retire();
-          return noLease();
+          return noLease("revoked");
         }
       }
       if (!lease.session) {
@@ -2031,7 +2054,7 @@ export function createProtectedScriptBroker(options: {
           async claim(current, resolveSparkyCredential) {
             const claimed = await session.claim(current, resolveSparkyCredential);
             if (claimed && !hotLeases.has(target)) {
-              lastHotClaim.set(target, performance.now());
+              hotMisses.set(target, { key, reason: "after-claim" });
             }
             if (claimed) {
               drainDeferredHot();
@@ -2634,7 +2657,6 @@ export function createProtectedScriptBroker(options: {
     ready = false;
     scriptsReady = false;
     hotMisses.clear();
-    lastHotClaim.clear();
     deferredHot.clear();
     for (const lease of hotLeases.values()) {
       lease.retire();

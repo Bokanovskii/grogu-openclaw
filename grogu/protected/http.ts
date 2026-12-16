@@ -416,6 +416,7 @@ import {
   protectedMaintenanceResponse,
   protectedSeatsAeroCallbackPath,
   protectedUserDrainMs,
+  recordProtectedReadinessRefusal,
 } from "./maintenance.js";
 import {
   createManagedAutomationOwner,
@@ -8156,8 +8157,19 @@ export function createProtectedHttp(options: {
     try {
       if (path === "/healthz" && request.method === "GET") {
         const listening = listenerReady() && !releaseMaintenance.active;
-        const ready = listening && guestReady();
-        const response = json({ ready }, ready ? 200 : 503);
+        const reason = releaseMaintenance.active
+          ? "maintenance"
+          : !listening
+            ? "listener-not-ready"
+            : options.probeGuestReadiness
+              ? workerHealth
+                ? workerHealth.unavailableReason()
+                : "worker-probe-not-started"
+              : undefined;
+        if (reason) {
+          recordProtectedReadinessRefusal("runtime", reason);
+        }
+        const response = json({ ready: !reason }, reason ? 503 : 200);
         if (options.proxyDisclosures) {
           response.headers.set(protectedListenerReadyHeader, String(listening));
         }

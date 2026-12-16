@@ -32,6 +32,7 @@ import {
   memberFacingSavedAlertText,
   protectedConversationId,
 } from "./chats.js";
+import { ProtectedError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
@@ -300,10 +301,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const answer = "Synthetic answer.";
   const preamble = "I’ll check the source.";
   const toolTurnId = randomUUID();
-  const completed = snapshot(
-    admitted.opening.leaseId,
-    image,
-    user,
+  const forkTail = [
     { type: "session.resume", id: randomUUID(), data: {} },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId: toolTurnId } },
     {
@@ -319,7 +317,8 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId } },
     { type: "assistant.message", id: randomUUID(), data: { turnId, content: answer } },
     { type: "assistant.turn_end", id: randomUUID(), data: { turnId } },
-  );
+  ];
+  const completed = snapshot(admitted.opening.leaseId, image, user, ...forkTail);
   await admitted.publish(completed.manifest, completed.read, { requestId, userText, answer });
   assert.deepEqual(
     (await chats.read(authority, chatId)).messages.map(({ role, text }) => ({ role, text })),
@@ -328,6 +327,46 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       { role: "assistant", text: `${preamble}\n\n${answer}` },
     ],
   );
+  await t.test("a committed side chat does not wait for worker cleanup", async () => {
+    const cleanupPending = new ProtectedError(503, "script_cleanup_pending", "Cleanup pending.");
+    const warnings = t.mock.method(console, "warn", () => {});
+    const scripts = {
+      async openNativeCopilot(
+        ...args: Parameters<Parameters<typeof chats.createSide>[3]["scripts"]["openNativeCopilot"]>
+      ) {
+        const prepareJournal = args[6]!;
+        const opening = await prepareJournal(worker as never, () => worker as never);
+        const fork = snapshot(opening.leaseId, image, user, ...forkTail);
+        return {
+          async forkHistory() {},
+          async sealJournal() {
+            return { manifest: fork.manifest, source: { read: fork.read } };
+          },
+          async close() {
+            throw cleanupPending;
+          },
+        } as never;
+      },
+    };
+    const { chat, created } = await chats.createSide(
+      authority,
+      chatId,
+      { requestId: randomUUID() },
+      { authority: { ...authority, signal: new AbortController().signal }, files, scripts },
+    );
+    assert.equal(created, true);
+    const committed = await chats.readEntry(authority, chat.id);
+    assert.equal(committed.protectedSideParentId, chatId);
+    assert.ok(committed.protectedSdkJournal);
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    assert.equal(warnings.mock.callCount(), 1);
+    assert.match(
+      String(warnings.mock.calls[0]?.arguments[1]),
+      /"reason":"fork_worker_cleanup_failed_after_commit","code":"script_cleanup_pending"/u,
+    );
+  });
 });
 
 test("publishes an SDK journal only under the current chat and worker lease", async (t) => {

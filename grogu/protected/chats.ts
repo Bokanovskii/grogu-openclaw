@@ -67,7 +67,7 @@ import {
   protectedChatSessionStore,
   validProtectedChatId as validId,
 } from "./chat-session-store.js";
-import { ProtectedError, unavailable } from "./errors.js";
+import { ProtectedError, publicError, unavailable } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   createSdkJournalProjectionCache,
@@ -1236,6 +1236,7 @@ export function createProtectedChats(options: {
         };
       },
     );
+    let committed = false;
     try {
       if (!target || !session.forkHistory || !session.sealJournal) {
         throw new Error("The admitted SDK worker cannot fork chat history.");
@@ -1265,9 +1266,24 @@ export function createProtectedChats(options: {
         await assertParentCurrent();
         return [...retained];
       });
+      committed = true;
     } finally {
       target?.settle();
-      await session.close();
+      const closing = session.close();
+      if (!committed) {
+        await closing;
+      } else {
+        // The child chat is committed; the broker makes the next open wait for this settlement.
+        closing.catch((error: unknown) => {
+          console.warn(
+            "[protected-side-chat]",
+            JSON.stringify({
+              reason: "fork_worker_cleanup_failed_after_commit",
+              code: publicError(error).code,
+            }),
+          );
+        });
+      }
     }
   };
   return {

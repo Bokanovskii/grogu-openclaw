@@ -47,10 +47,17 @@ const call = Type.Object(
   },
   { additionalProperties: false },
 );
+// A receipt that fails validation is dropped from calls and named here, without
+// its contents, so one bad receipt never costs the run row.
+const rejectedCall = Type.Object(
+  { index: count, tool: Type.Optional(name), field: name },
+  { additionalProperties: false },
+);
 const evidence = Type.Object(
   {
     calls: Type.Array(call, { maxItems: protectedToolCallLimit }),
     truncated: Type.Boolean(),
+    rejected: Type.Optional(Type.Array(rejectedCall, { maxItems: protectedToolCallLimit })),
   },
   { additionalProperties: false },
 );
@@ -86,83 +93,118 @@ export function isProtectedConnectorCountTool(tool: string) {
   );
 }
 
+/** Names the first field that makes one receipt invalid, or undefined when it is valid. */
+function protectedToolCallRejection(input: unknown): string | undefined {
+  if (!Value.Check(call, input)) {
+    // Only schema-owned names leave this function; an unknown key is not echoed.
+    const path = Value.Errors(call, input)[0]?.instancePath.split("/")[1];
+    if (path && Object.hasOwn(call.properties, path)) {
+      return path;
+    }
+    return path ? "additionalProperties" : "call";
+  }
+  const {
+    tool,
+    operation,
+    status,
+    requestedLimit,
+    returnedCount,
+    toolFailure,
+    hostFailureDetail,
+    postFailureCode,
+    researchFailureCode,
+    nativeFetchFailureCode,
+  } = input;
+  if (
+    postFailureCode !== undefined &&
+    (tool !== "sessions_send" || operation !== "post" || toolFailure?.stage !== "host")
+  ) {
+    return "postFailureCode";
+  }
+  if (
+    researchFailureCode !== undefined &&
+    (tool !== "research_topics" || status !== "failed" || toolFailure?.stage !== "host")
+  ) {
+    return "researchFailureCode";
+  }
+  if (
+    nativeFetchFailureCode !== undefined &&
+    (tool !== "web_fetch" || status !== "failed" || toolFailure?.stage !== "sdk")
+  ) {
+    return "nativeFetchFailureCode";
+  }
+  if (
+    hostFailureDetail !== undefined &&
+    (toolFailure?.stage !== "host" ||
+      (tool !== "research_topics" &&
+        tool !== "sessions_send" &&
+        !(tool === "sessions_history" && toolFailure.reason === "invalid_arguments") &&
+        tool !== "script_input" &&
+        tool !== "temporary_file_write" &&
+        !(
+          isMessagesReadTool(tool) &&
+          operation === tool &&
+          status === "failed" &&
+          isMessagesReadFailureCode(hostFailureDetail)
+        )))
+  ) {
+    return "hostFailureDetail";
+  }
+  if (requestedLimit === undefined && returnedCount === undefined) {
+    return undefined;
+  }
+  const limitField = requestedLimit === undefined ? "returnedCount" : "requestedLimit";
+  if (isProtectedConnectorCountTool(tool)) {
+    return operation === tool && requestedLimit === undefined ? undefined : limitField;
+  }
+  if (tool !== "research_topics" || !["due", "list", "lookup"].includes(operation)) {
+    return limitField;
+  }
+  if (operation === "lookup") {
+    return (returnedCount ?? 0) <= (requestedLimit ?? 50) * researchLookupBatchLimit
+      ? undefined
+      : "returnedCount";
+  }
+  return (returnedCount ?? 0) <= (requestedLimit ?? 50) ? undefined : "returnedCount";
+}
+
 export function isProtectedToolEvidence(input: unknown): input is ProtectedToolEvidence {
   return (
     Value.Check(evidence, input) &&
-    input.calls.every(
-      ({
-        tool,
-        operation,
-        status,
-        requestedLimit,
-        returnedCount,
-        toolFailure,
-        hostFailureDetail,
-        postFailureCode,
-        researchFailureCode,
-        nativeFetchFailureCode,
-      }) => {
-        if (
-          postFailureCode !== undefined &&
-          (tool !== "sessions_send" || operation !== "post" || toolFailure?.stage !== "host")
-        ) {
-          return false;
-        }
-        if (
-          researchFailureCode !== undefined &&
-          (tool !== "research_topics" || status !== "failed" || toolFailure?.stage !== "host")
-        ) {
-          return false;
-        }
-        if (
-          nativeFetchFailureCode !== undefined &&
-          (tool !== "web_fetch" || status !== "failed" || toolFailure?.stage !== "sdk")
-        ) {
-          return false;
-        }
-        if (
-          hostFailureDetail !== undefined &&
-          (toolFailure?.stage !== "host" ||
-            (tool !== "research_topics" &&
-              tool !== "sessions_send" &&
-              !(tool === "sessions_history" && toolFailure.reason === "invalid_arguments") &&
-              tool !== "script_input" &&
-              tool !== "temporary_file_write" &&
-              !(
-                isMessagesReadTool(tool) &&
-                operation === tool &&
-                status === "failed" &&
-                isMessagesReadFailureCode(hostFailureDetail)
-              )))
-        ) {
-          return false;
-        }
-        if (requestedLimit === undefined && returnedCount === undefined) {
-          return true;
-        }
-        if (isProtectedConnectorCountTool(tool)) {
-          return operation === tool && requestedLimit === undefined;
-        }
-        if (tool !== "research_topics" || !["due", "list", "lookup"].includes(operation)) {
-          return false;
-        }
-        if (operation === "lookup") {
-          return (returnedCount ?? 0) <= (requestedLimit ?? 50) * researchLookupBatchLimit;
-        }
-        return (requestedLimit ?? 0) <= 50 && (returnedCount ?? 0) <= (requestedLimit ?? 50);
-      },
-    )
+    input.calls.every((entry) => protectedToolCallRejection(entry) === undefined)
   );
+}
+
+/** Keeps every valid receipt and names each rejected one by index, tool, and field. */
+export function sanitizeProtectedToolEvidence(input: ProtectedToolEvidence): ProtectedToolEvidence {
+  const calls: ProtectedToolCall[] = [];
+  const rejected: NonNullable<ProtectedToolEvidence["rejected"]> = [...(input.rejected ?? [])];
+  for (const [index, entry] of input.calls.slice(0, protectedToolCallLimit).entries()) {
+    const field = protectedToolCallRejection(entry);
+    if (field === undefined) {
+      calls.push(entry);
+      continue;
+    }
+    const tool = (entry as { tool?: unknown }).tool;
+    rejected.push({
+      index,
+      ...(Value.Check(name, tool) && { tool }),
+      field,
+    });
+  }
+  return {
+    calls,
+    truncated: input.truncated === true || input.calls.length > protectedToolCallLimit,
+    ...(rejected.length > 0 && { rejected: rejected.slice(0, protectedToolCallLimit) }),
+  };
 }
 
 export function encodeProtectedToolEvidence(input: ProtectedToolEvidence | undefined) {
   if (!input) {
     return null;
   }
-  if (!isProtectedToolEvidence(input)) {
-    throw new Error("Protected tool call evidence is invalid.");
-  }
-  return JSON.stringify(input);
+  const value = isProtectedToolEvidence(input) ? input : sanitizeProtectedToolEvidence(input);
+  return JSON.stringify(value);
 }
 
 export function parseProtectedToolEvidence(raw: string | null): ProtectedToolEvidence | undefined {

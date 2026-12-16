@@ -3876,7 +3876,12 @@ async function checkNativeToolCatalog(t, provider) {
     });
     assert.deepEqual(
       registered
-        .filter(({ name }) => name !== "open_alcove_browser" && name !== "load_plugin")
+        .filter(
+          ({ name }) =>
+            !["open_alcove_browser", "alcove_browser-browser_navigate", "load_plugin"].includes(
+              name,
+            ),
+        )
         .map(({ name }) => name),
       tools.map(({ name }) => name),
     );
@@ -4890,6 +4895,9 @@ test("native web and Playwright activity crosses the socket without host wrapper
   let browserMcpInitialized = false;
   const discoveringBrowserTools = Promise.withResolvers();
   const releaseBrowserTools = Promise.withResolvers();
+  const browserNavigate = t.mock.fn(async () => ({
+    content: [{ type: "text", text: "Synthetic navigation result." }],
+  }));
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools,
     rpc: {
@@ -4900,7 +4908,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
             tools: [
               { name: "gmail_search_threads", deferLoading: false, description: "Do not retain." },
               { name: "custom_fixture", deferLoading: false, input_schema: { private: true } },
-              ...(browserStarted ? [{ name: "alcove_browser-browser_navigate" }] : []),
+              { name: "alcove_browser-browser_navigate", deferLoading: false },
             ],
           };
         },
@@ -4924,6 +4932,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
           browserToolsReady = true;
           return { tools: [{ name: "browser_navigate" }] };
         },
+        callTool: browserNavigate,
       },
     },
     on: (listener) => {
@@ -4935,19 +4944,34 @@ test("native web and Playwright activity crosses the socket without host wrapper
       if (prompt === "Return a long reply.") {
         return { data: { content: largeReply } };
       }
-      const browser = setTools.mock.calls[0].arguments[0][0];
-      const opened = browser.handler({}, {});
+      const browser = setTools.mock.calls[0].arguments[0].find(
+        ({ name }) => name === "alcove_browser-browser_navigate",
+      );
+      assert.ok(browser, "Navigation must exist before MCP attachment.");
+      const firstUrl = "https://example.test/first";
+      const opened = browser.handler({ url: firstUrl }, {});
       const attached = await Promise.race([
         opened.then(() => false),
         discoveringBrowserTools.promise.then(() => true),
       ]);
-      assert.equal(attached, true, "The open result must wait for tool discovery.");
+      assert.equal(attached, true, "Navigation must wait for tool discovery.");
       const { hooks } = createSession.mock.calls[0].arguments[0];
-      const navigate = { toolName: "alcove_browser-browser_navigate", toolCallId: "first-nav" };
-      assert.equal(hooks.onPreToolUse(navigate).permissionDecision, "deny");
+      const takeSnapshot = {
+        toolName: "alcove_browser-browser_snapshot",
+        toolCallId: "first-snapshot",
+      };
+      assert.equal(hooks.onPreToolUse(takeSnapshot).permissionDecision, "deny");
       assert.equal(browserToolsReady, false);
+      assert.equal(browserNavigate.mock.callCount(), 0);
       releaseBrowserTools.resolve();
-      await opened;
+      assert.equal(await opened, "Synthetic navigation result.");
+      assert.deepEqual(browserNavigate.mock.calls[0].arguments, [
+        {
+          serverName: "alcove_browser",
+          toolName: "browser_navigate",
+          arguments: { url: firstUrl },
+        },
+      ]);
       assert.equal(browserToolsReady, true);
       assert.equal(browserStarts, 1);
       assert.equal(browserStartsBeforeMcp, false);
@@ -5577,7 +5601,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   });
   const gmail = { name: "gmail_search_threads", deferLoading: false };
   const custom = { name: "custom_fixture", deferLoading: false };
-  const navigate = { name: "alcove_browser-browser_navigate", deferLoading: null };
+  const navigate = { name: "alcove_browser-browser_navigate", deferLoading: false };
   assert.deepEqual(await receive(), {
     type: "sources",
     turnId,
@@ -5595,7 +5619,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     turnId,
     text: "Public sources read.",
     sdkToolExposure: [
-      { phase: "dispatch", tools: [gmail, custom] },
+      { phase: "dispatch", tools: [gmail, custom, navigate] },
       { phase: "first-response", tools: [gmail, custom, navigate] },
       { phase: "playwright", tools: [gmail, custom, navigate] },
     ],
@@ -5605,7 +5629,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   ]);
   assert.deepEqual(
     setTools.mock.calls[0].arguments[0].map(({ name }) => name),
-    ["open_alcove_browser", "load_plugin", "custom_fixture"],
+    ["open_alcove_browser", "alcove_browser-browser_navigate", "load_plugin", "custom_fixture"],
   );
   send({
     type: "turn",
@@ -5897,7 +5921,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   );
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(
-    body.tools.length <= 14,
+    body.tools.length <= 15,
     `The first native request exposed ${body.tools.length} tools.`,
   );
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
@@ -5910,6 +5934,10 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   assert.ok(!body.tools.some(({ function: tool }) => tool.name === "tool_search_tool"));
   const openBrowser = body.tools.find(({ function: tool }) => tool.name === "open_alcove_browser");
   assert.ok(openBrowser, "The first native request must expose the browser entry point.");
+  assert.ok(
+    body.tools.some(({ function: tool }) => tool.name === "alcove_browser-browser_navigate"),
+    "The first native request must expose navigation before Playwright starts.",
+  );
   assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_click")));
   assert.equal(browserStarts, 0);
   assert.ok(
@@ -5956,10 +5984,15 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     tool.name.endsWith("browser_click"),
   );
   assert.ok(click, "Starting the browser must expose the actual Playwright click tool.");
-  const navigate = browser.body.tools.find(({ function: tool }) =>
+  const [navigate, ...duplicateNavigate] = browser.body.tools.filter(({ function: tool }) =>
     tool.name.endsWith("browser_navigate"),
   );
   assert.ok(navigate);
+  assert.equal(
+    duplicateNavigate.length,
+    0,
+    "The MCP attach must not expose a second owner for navigation.",
+  );
   const wait = browser.body.tools.find(({ function: tool }) =>
     tool.name.endsWith("browser_wait_for"),
   );
@@ -6093,7 +6126,8 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       }
       assert.ok(dispatch?.some(({ name }) => name === "web_fetch"));
       assert.ok(dispatch.some(({ name }) => name === "gmail_search_threads"));
-      assert.ok(!dispatch.some(({ name }) => name.endsWith("browser_navigate")));
+      assert.ok(dispatch.some(({ name }) => name === "alcove_browser-browser_navigate"));
+      assert.ok(!dispatch.some(({ name }) => name.endsWith("browser_click")));
       for (const snapshot of response.sdkToolExposure) {
         assert.ok(
           snapshot.tools?.every(({ deferLoading }) => deferLoading !== true),
@@ -6109,7 +6143,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       const grep = profile.tools.find(({ name }) => name === "grep");
       assert.ok(grep?.schemaBytes > 0 && grep.tokens > 0);
       assert.ok(
-        observed("playwright")?.some(({ name }) => name.endsWith("browser_navigate")),
+        observed("playwright")?.some(({ name }) => name.endsWith("browser_click")),
         "The SDK must report the late-bound Playwright tools.",
       );
       break;

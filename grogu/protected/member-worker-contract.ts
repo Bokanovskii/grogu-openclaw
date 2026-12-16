@@ -956,8 +956,6 @@ export class MemberWorkerTransportFailure extends ProtectedError {
       | "endpoint-socket-custody"
       | "endpoint-custody-timeout"
       | "endpoint-changed"
-      | "control-budget-timeout"
-      | "control-budget-full"
       | "request-size",
     message: string,
   ) {

@@ -286,11 +286,11 @@ retry. A startup spare can recover without a member hint or a workspace release.
 The broker keeps new speculative preparation behind foreground worker admission.
 With guest memory and warm admission, it can start after the foreground worker
 accepts the start, without waiting for its SDK to open.
-If speculative traffic helps fill the control
-connection budget, foreground requests can wait briefly for a slot rather than
-failing a running turn on its next exchange.
-Workspace close can also wait briefly for a slot when all connections are busy.
-Closing releases capacity for other work and does not increase the connection limit.
+When the control connections are busy, foreground requests and workspace
+closes wait in arrival order until a slot opens or the caller cancels.
+Warm preparation does not jump ahead of queued work.
+If the caller cancels after dispatch, the host ignores the reply but keeps
+the slot until the native connection closes or the drain times out.
 An exact saved-chat hint can cancel an incompatible unclaimed spare during
 preparation. The replacement waits for confirmed workspace close, not stale SDK readiness.
 A Send already waiting for its exact spare keeps priority over a different journal.
@@ -816,8 +816,9 @@ and reason. For `worker-unavailable` at the entry, use the corresponding runtime
 record to find the worker refusal. Neither the record nor the response includes
 request content or member identifiers.
 
-The runtime samples the guest without
-waiting for a health request. Each sample has a five-second limit, and the
+The runtime samples the guest without waiting for a health request.
+The host reserves one connection for that sample, so busy work slots do not
+make a healthy worker fail readiness. Each sample has a five-second limit, and the
 runtime waits ten seconds before the next sample. The runtime logs one alert
 when failed samples span at least 30 seconds, then waits for recovery before
 it can alert again. Deployments without a configured worker check only listener
@@ -906,7 +907,7 @@ still refuse admission; this diagnostic does not reset them or retry work.
 Existing receipt fields, failed outcomes, cleanup, and deadlines are unchanged.
 When a chat or automation turn hits a native transport refusal, its operator
 diagnostics retain the worker operation and a fixed transport reason, such as
-`endpoint-directory-custody` or `control-budget-full`. They do not retain
+`endpoint-directory-custody` or `endpoint-changed`. They do not retain
 socket paths or raw system errors.
 For `program-settlement`, `evidence.settlementFailure` names each failed check
 and records the terminal status flags, exit code, and output byte count.

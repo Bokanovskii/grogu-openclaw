@@ -2,11 +2,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, openSync, writeFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { alcoveProofFetch, runAlcoveProofTransport } from "./lib/alcove-proof-transport.mjs";
+import {
+  alcoveProofFetch,
+  readAlcoveOwnerProofHeaders,
+  runAlcoveProofTransport,
+} from "./lib/alcove-proof-transport.mjs";
 import { catalogSelection } from "./lib/alcove-warm-selection.mjs";
 
 const origin = "https://chat.bokanovski.com";
@@ -53,39 +56,14 @@ const exactTiming = (requestId) => {
   assert.equal(value.requestId, requestId);
   return value;
 };
-function loadHeaders() {
-  const access = JSON.parse(
-    readFileSync(`${homedir()}/.config/grogu-protected/test-service-token.json`, "utf8"),
-  );
-  const token = execFileSync(
-    "/usr/bin/security",
-    ["find-generic-password", "-s", "ai.grogu.alcove-owner-test", "-a", origin, "-w"],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 },
-  ).trim();
-  assert(
-    typeof access.client_id === "string" &&
-      access.client_id &&
-      typeof access.client_secret === "string" &&
-      access.client_secret &&
-      /^alcove_owner_test_[A-Za-z0-9_-]{43}$/u.test(token),
-  );
-  return new Headers({
-    "CF-Access-Client-Id": access.client_id,
-    "CF-Access-Client-Secret": access.client_secret,
-    "X-Grogu-Test-Client-Id": access.client_id,
-    "X-Grogu-Test-Client-Secret": access.client_secret,
-    "X-Grogu-Owner-Test-Token": token,
-    "Content-Type": "application/json",
-    Accept: "application/x-ndjson, application/json",
-    Origin: origin,
-  });
-}
 let headers;
 let failed = 0;
 let checked = 0;
 const row = (value) => {
   checked++;
-  if (!value.passed) failed++;
+  if (!value.passed) {
+    failed++;
+  }
   emit(value);
 };
 const code = (value) => (/^[a-z0-9_]{1,64}$/u.test(value ?? "") ? value : undefined);
@@ -93,8 +71,12 @@ const call = (path, { method = "GET", body, version, plainTestClient } = {}) => 
   const remaining = deadline - Date.now();
   assert(remaining > 0, "Release window closed; reconcile any unfinished fixture.");
   const requestHeaders = new Headers(headers);
-  if (plainTestClient) requestHeaders.delete("X-Grogu-Owner-Test-Token");
-  if (version) requestHeaders.set("If-Match", version);
+  if (plainTestClient) {
+    requestHeaders.delete("X-Grogu-Owner-Test-Token");
+  }
+  if (version) {
+    requestHeaders.set("If-Match", version);
+  }
   return alcoveProofFetch(`${origin}/api/protected/v1${path}`, {
     method,
     redirect: "error",
@@ -121,7 +103,9 @@ async function idle(id) {
   for (let attempt = 0; attempt < 15; attempt++) {
     const { status, value } = await json(chatPath(id));
     assert(status === 200 && value.chat.id === id && typeof value.chat.version === "string");
-    if (!value.activeRun && !value.chat.activeRun) return value.chat;
+    if (!value.activeRun && !value.chat.activeRun) {
+      return value.chat;
+    }
     await setTimeout(500);
   }
   throw new Error("Chat remained busy; preserve the fixture.");
@@ -169,8 +153,9 @@ async function turn(
   surface,
   selection,
   text,
-  { id, draftId, title, bind, chatOpenMs, switchedFrom },
+  { id: initialChatId, draftId, title, bind, chatOpenMs, switchedFrom },
 ) {
+  let id = initialChatId;
   assert(deadline - Date.now() > 150_000, "Insufficient release window for Send and cleanup.");
   const target = id ? { chatId: id } : { draftRequestId: draftId };
   const requestId = draftId ?? randomUUID();
@@ -182,7 +167,9 @@ async function turn(
       model: selection.model,
     },
   });
-  if (warm.status === 204) await setTimeout(3_000);
+  if (warm.status === 204) {
+    await setTimeout(3_000);
+  }
   const path = id ? `${chatPath(id)}/turns` : "/first-turns";
   const started = performance.now();
   const response = await call(path, {
@@ -212,7 +199,9 @@ async function turn(
   let carry = "";
   let terminal;
   const frame = (line) => {
-    if (!line.trim()) return;
+    if (!line.trim()) {
+      return;
+    }
     const event = JSON.parse(line);
     const elapsed = Math.round(performance.now() - started);
     if (event.type === "start") {
@@ -244,7 +233,9 @@ async function turn(
       assert(carry.length <= 1024 * 1024);
       const lines = carry.split("\n");
       carry = lines.pop();
-      for (const line of lines) frame(line);
+      for (const line of lines) {
+        frame(line);
+      }
     }
     frame(carry);
   } else {
@@ -335,18 +326,19 @@ async function chatCases(model, selection, switched, mainId) {
         id: parent,
         chatOpenMs: Math.round(performance.now() - started),
       });
-      if (switched)
+      if (switched) {
         await turn("settings-changed", switched, prompts[2], {
           id: parent,
           switchedFrom: selection,
         });
-      else
+      } else {
         row({
           surface: "settings-changed",
           model,
           notRun: "Catalog lacks distinct allowed context sizes and reasoning levels.",
           passed: false,
         });
+      }
       const parentBefore = await idle(parent);
       const sidePrompt = prompt();
       const side = await json(`${chatPath(parent)}/side`, {
@@ -375,8 +367,11 @@ async function chatCases(model, selection, switched, mainId) {
   } finally {
     if (!parent) {
       const recovered = await json(`/first-turns/${draftId}`);
-      if (recovered.status === 200) parent = recovered.value.chat.id;
-      else assert.equal(recovered.status, 404);
+      if (recovered.status === 200) {
+        parent = recovered.value.chat.id;
+      } else {
+        assert.equal(recovered.status, 404);
+      }
     }
     if (parent) {
       const chat = await idle(parent);
@@ -545,12 +540,16 @@ async function automationCase() {
           method: "DELETE",
           version: current.value.automation.version,
         });
-        if (deleted.status !== 409 || deleted.error !== "automation_busy") break;
+        if (deleted.status !== 409 || deleted.error !== "automation_busy") {
+          break;
+        }
         await setTimeout(500);
       }
       assert.equal(deleted?.status, 204);
       assert.equal((await json(path)).status, 404);
-      if (runChatId) assert.equal((await json(chatPath(runChatId))).status, 404);
+      if (runChatId) {
+        assert.equal((await json(chatPath(runChatId))).status, 404);
+      }
       emit({ surface: "automation", model, cleanup: 404, runChatCleanup: runChatId ? 404 : null });
     }
   }
@@ -559,7 +558,7 @@ async function automationCase() {
 let stage = "preflight";
 try {
   assert.equal(liveHost(), host);
-  headers = await runAlcoveProofTransport(loadHeaders);
+  headers = await runAlcoveProofTransport(() => readAlcoveOwnerProofHeaders(origin));
   const me = await json("/me");
   emit({ host, isolatedOwnerTestHttp: me.status, isolatedOwnerTestError: me.error });
   assert(
@@ -607,7 +606,9 @@ try {
   assert.equal(liveHost(), host);
   assert.equal(checked, models.length * 5 + 1);
   emit({ gate: failed === 0 ? "pass" : "fail", checked, failed });
-  if (failed) process.exitCode = 1;
+  if (failed) {
+    process.exitCode = 1;
+  }
 } catch (error) {
   emit({ gate: "incomplete", stage, failure: error instanceof Error ? error.name : "unknown" });
   process.exitCode = 1;

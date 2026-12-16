@@ -25,6 +25,11 @@ from urllib.parse import quote
 import uuid
 
 
+spec = importlib.util.spec_from_file_location(
+    "qualification", Path(__file__).with_name("member-worker-qualification.py"))
+qualification = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(qualification)
+
 VERSION = "member-worker-private-v1"
 MEDIA = {
     "kernel": 128 * 1024**2, "initrd": 256 * 1024**2,
@@ -786,6 +791,8 @@ def stop_boot(child):
 
 def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_identity=None,
              host_send=None):
+    qualification.require_isolated_operator()
+    qualification.require_live_health()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(ENDPOINT)
         listener.listen(4)
@@ -799,28 +806,36 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
                 args.append("--member-files")
             child = subprocess.Popen(
                 args,
-                pass_fds=(listener.fileno(),), stdout=subprocess.PIPE,
+                pass_fds=(listener.fileno(), *qualification.inherited_lease(Path(stage))),
+                stdout=subprocess.PIPE,
             )
-            with child.stdout:
+            with child.stdout, qualification.watch_candidate(child) as failures:
                 try:
-                    ready, _, _ = select.select([child.stdout], [], [], 90)
-                    require(ready and child.stdout.readline(128) ==
-                            b"Disposable native control listener started.\n",
-                            "The disposable control listener did not start.")
-                    result = probe(phase, child, native_mode, measurements, host_send)
-                except BaseException:
-                    exit_code, _ = stop_boot(child)
-                    if exit_code != 143:
-                        print(f"The disposable VM stopped after a failure (exit {exit_code}).",
-                              file=sys.stderr)
+                    try:
+                        ready, _, _ = select.select([child.stdout], [], [], 90)
+                        require(ready and child.stdout.readline(128) ==
+                                b"Disposable native control listener started.\n",
+                                "The disposable control listener did not start.")
+                        result = probe(phase, child, native_mode, measurements, host_send)
+                    except BaseException:
+                        exit_code, _ = stop_boot(child)
+                        if exit_code != 143:
+                            print(f"The disposable VM stopped after a failure (exit {exit_code}).",
+                                  file=sys.stderr)
+                        raise
+                    exit_code, clean = stop_boot(child)
+                except (OSError, ValueError, RuntimeError) as error:
+                    if failures:
+                        raise RuntimeError(f"Qualification aborted: {failures[0]} {error}") from error
                     raise
-                exit_code, clean = stop_boot(child)
-                require(exit_code == 143,
-                        f"The disposable VM stopped, but the native proof failed (exit {exit_code}).")
-                require(clean, "The disposable VM stopped without a clean guest shutdown.")
-                if measurements is not None:
-                    measurements["shutdownExitCode"] = exit_code
-                return result
+            require(not failures, f"Qualification aborted: {''.join(failures)}")
+            qualification.require_live_health()
+            require(exit_code == 143,
+                    f"The disposable VM stopped, but the native proof failed (exit {exit_code}).")
+            require(clean, "The disposable VM stopped without a clean guest shutdown.")
+            if measurements is not None:
+                measurements["shutdownExitCode"] = exit_code
+            return result
         finally:
             Path(ENDPOINT).unlink()
 

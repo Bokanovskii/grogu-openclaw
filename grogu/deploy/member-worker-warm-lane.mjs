@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { appendFileSync, fstatSync, readdirSync } from "node:fs";
+import { lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
+import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
+
+process.title = "grogu-qualification-warm-lane";
+const { values } = parseArgs({
+  options: {
+    host: { type: "string" },
+    inputs: { type: "string" },
+    pin: { type: "string" },
+  },
+});
+const stage = process.env.GROGU_STAGE;
+const stageInfo = stage && (await lstat(stage));
+assert(
+  stageInfo &&
+    /^(?:\/Users\/groguQualification)\/\.grogu-release-scratch\/grogu-proof-[a-zA-Z0-9_]+$/u.test(
+      stage,
+    ) &&
+    stage === (await realpath(stage)) &&
+    stageInfo.isDirectory() &&
+    stageInfo.uid === process.getuid() &&
+    (stageInfo.mode & 0o777) === 0o700,
+  "Start the warm lane in a private groguQualification proof lease.",
+);
+assert(
+  values.host && values.inputs && /^[a-f0-9]{64}$/u.test(values.pin ?? ""),
+  "Supply the reviewed --host, --inputs and --pin.",
+);
+for (const directory of [values.host, values.inputs]) {
+  assert(
+    directory.startsWith(`${stage}/`) && directory === (await realpath(directory)),
+    "Warm inputs must be inside the qualification lease.",
+  );
+}
+
+const gate = path.join(stage, "gate");
+const home = path.join(stage, "home");
+const vm = path.join(stage, "vm");
+const credential = path.join(home, "secrets/copilot-requests-pat");
+const config = path.join(home, "config/protected.json");
+const tokenFile = path.join(gate, "lane-token");
+const lease = await lstat(path.join(stage, ".grogu-scratch-lease"), { bigint: true });
+const leaseFd = readdirSync("/dev/fd")
+  .filter((name) => /^\d+$/u.test(name))
+  .map(Number)
+  .find((fd) => {
+    try {
+      const info = fstatSync(fd, { bigint: true });
+      return info.dev === lease.dev && info.ino === lease.ino;
+    } catch (error) {
+      if (error?.code === "EBADF") {
+        return false;
+      }
+      throw error;
+    }
+  });
+assert(leaseFd !== undefined, "The warm lane did not inherit the active scratch lease.");
+// Even the baseline host must boot through the current guarded proof driver.
+const proofDriver = fileURLToPath(new URL("./member-worker-retained-proof.py", import.meta.url));
+const { accessIssuer, accessAudience, ownerSubject, ownerCopilotDelegationPrivateRepository } =
+  JSON.parse(await readFile(path.join(stage, "owner-binding.json"), "utf8"));
+const credentialInfo = await lstat(credential);
+assert(
+  credential === (await realpath(credential)) &&
+    credentialInfo.isFile() &&
+    credentialInfo.uid === stageInfo.uid &&
+    credentialInfo.nlink === 1 &&
+    (credentialInfo.mode & 0o777) === 0o400,
+  "Supply only the read-only Copilot credential in the leased fixture home.",
+);
+const port = 19889;
+const origin = "https://chat.bokanovski.com";
+const token = `alcove_loopback_owner_${randomBytes(32).toString("base64url")}`;
+const loopbackOwnerDigest = createHash("sha256")
+  .update(`alcove-loopback-owner-v1\0${token}`)
+  .digest("hex");
+const controller = new AbortController();
+const client = createCandidateLaneClient({
+  base: `http://127.0.0.1:${port}/api/protected/v1`,
+  origin,
+  token,
+  fetch: (input, init) =>
+    fetch(input, {
+      ...init,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]),
+    }),
+});
+process.once("SIGINT", () => controller.abort(new Error("Qualification interrupted.")));
+process.once("SIGTERM", () => controller.abort(new Error("Qualification interrupted.")));
+const env = {
+  HOME: home,
+  GROGU_STAGE: stage,
+  PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+  OPENCLAW_STATE_DIR: path.join(home, "state"),
+  OPENCLAW_CONFIG_PATH: path.join(home, "config/openclaw.json"),
+  OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets/storage-key"),
+};
+const children = [];
+let watchdogFailure;
+function launch(name, command, args, onLine = () => {}) {
+  const child = spawn(command, args, {
+    cwd: values.host,
+    env,
+    stdio: name === "worker" ? ["ignore", "pipe", "pipe", leaseFd] : ["ignore", "pipe", "ignore"],
+  });
+  const exited = once(child, "close").then(([code]) => code);
+  children.push({ name, child, exited });
+  createInterface({ input: child.stdout }).on("line", onLine);
+  if (name === "worker") {
+    createInterface({ input: child.stderr }).on("line", (line) => {
+      watchdogFailure ??= /Live \/healthz (?:returned HTTP \d{3}|unavailable \([a-zA-Z]+\))/u.exec(
+        line,
+      )?.[0];
+    });
+  }
+  return exited;
+}
+
+async function maintain(...args) {
+  const code = await launch("maintain", process.execPath, [
+    "--import",
+    "./scripts/tsx.mjs",
+    "./grogu/protected/maintain.ts",
+    ...args,
+  ]);
+  assert.equal(code, 0, "Isolated warm fixture initialization failed.");
+}
+
+const evidence = await openCandidateProofEvidence(path.join(gate, "lane-evidence.jsonl"));
+let workerReceipt;
+let tokenPublished = false;
+const stopped = [];
+try {
+  await Promise.all(
+    [vm, env.OPENCLAW_STATE_DIR, path.dirname(config)].map((dir) => mkdir(dir, { mode: 0o700 })),
+  );
+  await writeFile(env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE, randomBytes(32), {
+    flag: "wx",
+    mode: 0o600,
+  });
+  const deploy = path.join(stage, "deploy.json");
+  await writeFile(deploy, JSON.stringify({ origin, accessIssuer, accessAudience, port: 19789 }), {
+    flag: "wx",
+    mode: 0o600,
+  });
+  await maintain("init", "--deploy-json", deploy);
+  const defaults = JSON.parse(await readFile(config, "utf8"));
+  await writeFile(
+    config,
+    JSON.stringify({
+      ...defaults,
+      allowedSubjects: [ownerSubject],
+      ownerSubject,
+      ownerCopilotAllChats: true,
+      ownerCopilotDelegationPrivateRepository,
+      loopbackOwnerDigest,
+      memberScripts: true,
+      memberWorkerEndpoint: path.join(vm, "control.sock"),
+      candidatePort: port,
+    }),
+  );
+  await maintain("provision-storage-key");
+  controller.signal.throwIfAborted();
+  const { promise: workerReady, resolve: ready } = Promise.withResolvers();
+  const workerExit = launch(
+    "worker",
+    "/usr/bin/python3",
+    ["-B", "-I", proofDriver, vm, values.inputs, values.pin, "--serve"],
+    (line) => {
+      if (line.startsWith('{"candidateWorker": "ready"')) {
+        ready();
+      } else if (line.startsWith('{"oldBoot":')) {
+        workerReceipt = JSON.parse(line);
+      }
+    },
+  ).then((code) => {
+    assert.equal(
+      code,
+      0,
+      watchdogFailure ?? "The guarded disposable worker did not settle cleanly.",
+    );
+    assert(workerReceipt?.diskRemoved, "The disposable worker did not remove its disk.");
+  });
+  const bounded = async (ms) => {
+    await sleep(ms, undefined, { ref: false, signal: controller.signal });
+    throw new Error("The isolated warm lane did not reach readiness.");
+  };
+  await Promise.race([workerReady, workerExit, bounded(8 * 60_000)]);
+  const hostExit = launch(
+    "host",
+    process.execPath,
+    [
+      "--title=grogu-qualification-host",
+      "--import",
+      "./scripts/tsx.mjs",
+      "./grogu/protected/main.ts",
+      config,
+    ],
+    (line) => {
+      if (line.includes("[protected-turn-timing] ") || line.includes("nativeWarm")) {
+        appendFileSync(path.join(gate, "host-timing.log"), `${line}\n`, { mode: 0o600 });
+      }
+    },
+  ).then(() => {
+    throw new Error("The isolated warm host exited before the arm finished.");
+  });
+  const waitForHost = async () => {
+    while (!controller.signal.aborted) {
+      const signedIn = await client.signIn().then(
+        () => true,
+        () => false,
+      );
+      if (signedIn) {
+        return;
+      }
+      await sleep(500, undefined, { signal: controller.signal });
+    }
+    controller.signal.throwIfAborted();
+  };
+  await Promise.race([waitForHost(), hostExit, workerExit, bounded(5 * 60_000)]);
+  await writeFile(tokenFile, token, { mode: 0o600, flag: "wx" });
+  tokenPublished = true;
+  process.stderr.write(`${JSON.stringify({ laneReady: true, port })}\n`);
+  const waitForStop = async () => {
+    while (true) {
+      controller.signal.throwIfAborted();
+      if (await lstat(path.join(gate, "stop"), { throwIfNoEntry: false })) {
+        return;
+      }
+      await sleep(250, undefined, { signal: controller.signal });
+    }
+  };
+  await Promise.race([waitForStop(), hostExit, workerExit]);
+} finally {
+  controller.abort();
+  await Promise.allSettled([
+    unlink(credential),
+    ...(tokenPublished ? [unlink(tokenFile)] : []),
+  ]).then((results) => {
+    for (const result of results) {
+      if (result.status === "rejected") {
+        process.exitCode = 1;
+        process.stderr.write("The host owner must reconcile a disposable credential file.\n");
+      }
+    }
+  });
+  for (const { name, child, exited } of children.toReversed()) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+    }
+    const code = await Promise.race([exited, sleep(90_000, "timeout", { ref: false })]);
+    stopped.push({ name, code });
+  }
+  const receipt = {
+    kind: "warm-lane",
+    stopped,
+    diskRemoved: workerReceipt?.diskRemoved === true,
+    sameDisk: workerReceipt?.sameDisk === true,
+    mediaSeal: workerReceipt?.candidateServe?.workerMediaSeal,
+    watchdogFailure,
+  };
+  await evidence.record(receipt);
+  await evidence.close();
+  process.stdout.write(`${JSON.stringify(receipt)}\n`);
+}
+assert(
+  workerReceipt?.diskRemoved && stopped.every(({ code }) => code === 0),
+  "The warm lane did not close every owned process and remove its disposable disk.",
+);

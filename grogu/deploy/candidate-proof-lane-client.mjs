@@ -39,7 +39,7 @@ function candidateResearchFailure(run) {
   };
 }
 
-/** @param {{ base: string; origin: string; token: string; fetch?: typeof fetch;
+/** @param {{ base: string; origin: string; token?: string; fetch?: typeof fetch;
  * clock?: { now: () => number; sleep: (ms: number) => Promise<unknown> } }} options */
 export function createCandidateLaneClient({
   base,
@@ -53,7 +53,9 @@ export function createCandidateLaneClient({
   /** @param {string} route @param {RequestInit} [init] */
   async function api(route, init = {}) {
     const headers = new Headers(init.headers);
-    headers.set("Authorization", `Bearer ${token}`);
+    if (token) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
     headers.set("Origin", origin);
     if (profile) {
       headers.set("X-Grogu-Profile", profile);
@@ -131,6 +133,14 @@ export function createCandidateLaneClient({
       const { version } = (await json(`/chats/${id}`)).chat;
       await api(`/chats/${id}`, { method: "DELETE", headers: { "If-Match": version } });
     },
+    /** @param {string} id @param {string} version @param {string} userMessageId @param {string} replyMessageId */
+    async deleteTail(id, version, userMessageId, replyMessageId) {
+      await api(`/chats/${id}/messages/tail`, {
+        method: "DELETE",
+        headers: { "If-Match": version },
+        body: JSON.stringify({ userMessageId, replyMessageId }),
+      });
+    },
     /** @param {Record<string, unknown>} definition */
     async createAutomation(definition) {
       return (await json("/automations", post(definition))).automation;
@@ -185,6 +195,15 @@ export function createCandidateLaneClient({
           outcome,
           wallDurationMs,
         })),
+        ...(evidence.tools && {
+          tools: evidence.tools.map((entry) => ({
+            tool: entry.tool,
+            status: entry.status,
+            durationMs: entry.durationMs,
+            httpStatus: entry.httpStatus,
+            reason: entry.reason,
+          })),
+        }),
         ...(evidence.toolReceipts && {
           toolReceipts: {
             truncated: evidence.toolReceipts.truncated,

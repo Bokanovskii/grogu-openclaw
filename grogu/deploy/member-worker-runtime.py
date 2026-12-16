@@ -11,11 +11,15 @@ import stat
 import subprocess
 import sys
 import time
-import urllib.request
 
 spec = importlib.util.spec_from_file_location("media", Path(__file__).with_name("member-worker-media.py"))
 media = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(media)
+
+spec = importlib.util.spec_from_file_location(
+    "qualification", Path(__file__).with_name("member-worker-qualification.py"))
+qualification = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(qualification)
 
 NATIVE_SECONDS = 1200
 # The established operator margin covers reservation/dispatch and the native five-second stop.
@@ -34,13 +38,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def health():
-    return {url: urllib.request.urlopen(url, timeout=5).status for url in
-            ("http://127.0.0.1:19789/healthz", "http://127.0.0.1:19790/ready")}
-
-
 def preflight(stage, native_sha):
-    require(sys.platform == "darwin" and os.getuid() != 0, "Use the operator Mac without sudo.")
+    require(sys.platform == "darwin", "Run qualification on the macOS worker host.")
     require(stage.is_absolute() and stage.resolve() == stage, "Use a canonical absolute stage.")
     media.private(stage, directory=True)
     require({path.name for path in stage.iterdir()} == INPUTS,
@@ -81,22 +80,26 @@ def guest_report(stage):
 
 
 def run(stage, native_sha):
-    before_health = health()
-    require(all(value == 200 for value in before_health.values()), "Protected health is not 200.")
+    qualification.require_isolated_operator()
+    qualification.require_live_health()
     preflight(stage, native_sha)
+    lease = qualification.inherited_lease(stage)
+    qualification.require_live_health()
     started = time.monotonic()
     before_usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     result = {"scope": "one operator runtime build; no production adoption",
-              "ok": False, "nativeSHA256": native_sha, "beforeHealth": before_health,
+              "ok": False, "nativeSHA256": native_sha,
               "nativeSeconds": NATIVE_SECONDS, "outerSeconds": OUTER_SECONDS,
               "stopSeconds": STOP_SECONDS, "nativeExit": None, "guestReport": None}
     process = None
     output, errors = b"", b""
     interrupted = []
     previous = {}
+    failures = []
     try:
         process = subprocess.Popen(
             [str(stage / "member-worker"), str(stage), str(NATIVE_SECONDS), "--control", "runtime"],
+            pass_fds=lease,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         result["nativePID"] = process.pid
 
@@ -106,16 +109,28 @@ def run(stage, native_sha):
 
         for number in (signal.SIGINT, signal.SIGTERM):
             previous[number] = signal.signal(number, forward)
-        try:
-            output, errors = process.communicate(timeout=OUTER_SECONDS)
-        except subprocess.TimeoutExpired:
-            result["outerExpired"] = True
-            process.send_signal(signal.SIGTERM)
-            try:
-                output, errors = process.communicate(timeout=STOP_SECONDS)
-            except subprocess.TimeoutExpired as error:
-                output, errors = error.output or b"", error.stderr or b""
-                raise ValueError("Native stop is unconfirmed. Retain run custody; do not retry.") from error
+        deadline = time.monotonic() + OUTER_SECONDS
+        with qualification.watch_candidate(process) as failures:
+            while True:
+                try:
+                    output, errors = process.communicate(
+                        timeout=max(0, min(qualification.INTERVAL_SECONDS, deadline - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if not failures and time.monotonic() < deadline:
+                        continue
+                    if not failures:
+                        result["outerExpired"] = True
+                        process.send_signal(signal.SIGTERM)
+                    try:
+                        output, errors = process.communicate(timeout=STOP_SECONDS)
+                    except subprocess.TimeoutExpired as error:
+                        output, errors = error.output or b"", error.stderr or b""
+                        raise ValueError(
+                            "Native stop is unconfirmed. Retain run custody; do not retry.") from error
+                    break
+        if failures:
+            raise ValueError(f"Qualification aborted: {failures[0]}")
         result["nativeExit"] = process.returncode
         require(not interrupted and not result.get("outerExpired"),
                 "Operator build was interrupted or exceeded its outer deadline.")
@@ -134,6 +149,7 @@ def run(stage, native_sha):
         digest = media.digest(artifact)
         require(report["evidence"].get("artifactSHA256") == digest,
                 "Runtime export differs from the guest digest.")
+        qualification.require_live_health()
         result["artifact"] = {"bytes": size, "sha256": digest}
         result["ok"] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -143,6 +159,8 @@ def run(stage, native_sha):
             signal.signal(number, handler)
         if interrupted:
             result["interruptedSignals"] = interrupted
+        if failures:
+            result["liveHealthFailure"] = failures[0]
         if process is not None:
             result["nativeExit"] = process.poll()
             result["nativeStillRunning"] = process.returncode is None
@@ -155,15 +173,6 @@ def run(stage, native_sha):
         result["hostChildUserCPUSeconds"] = usage.ru_utime - before_usage.ru_utime
         result["hostChildSystemCPUSeconds"] = usage.ru_stime - before_usage.ru_stime
         result["hostAttribution"] = "Child measurements are not complete guest CPU accounting."
-        try:
-            result["afterHealth"] = health()
-            if not all(value == 200 for value in result["afterHealth"].values()):
-                result["ok"] = False
-                result["error"] = "Protected health after the build is not 200."
-        except OSError as error:
-            result["ok"] = False
-            result["afterHealthError"] = str(error)
-            result["error"] = "Protected health after the build is unavailable."
         body = (json.dumps(result, sort_keys=True) + "\n").encode()
         require(len(body) <= 128 * 1024, "Operator result exceeds its byte bound.")
         fd = os.open(stage / RESULT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

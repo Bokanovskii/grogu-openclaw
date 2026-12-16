@@ -33,19 +33,15 @@ void test("candidate proof evidence is identity-bound and omits private fields",
         modelChain: [
           { provider: "sparky", model: "private model", outcome: "failed", wallDurationMs: 9 },
         ],
-        toolReceipts: {
-          truncated: false,
-          calls: [
-            {
-              tool: "web_fetch",
-              operation: "web_fetch",
-              status: "failed",
-              durationMs: 6,
-              httpStatus: 503,
-              arguments: { url: "private url" },
-            },
-          ],
-        },
+        tools: [
+          {
+            tool: "web_fetch",
+            status: "failed",
+            durationMs: 6,
+            httpStatus: 503,
+            arguments: { url: "private url" },
+          },
+        ],
       });
     },
   });
@@ -56,7 +52,9 @@ void test("candidate proof evidence is identity-bound and omits private fields",
   assert.deepEqual(evidence.modelChain, [
     { provider: "sparky", outcome: "failed", wallDurationMs: 9 },
   ]);
-  assert.equal(evidence.toolReceipts?.calls[0]?.httpStatus, 503);
+  assert.deepEqual(evidence.tools, [
+    { tool: "web_fetch", status: "failed", durationMs: 6, httpStatus: 503, reason: undefined },
+  ]);
   assert.doesNotMatch(JSON.stringify(evidence), /private|arguments/u);
 });
 

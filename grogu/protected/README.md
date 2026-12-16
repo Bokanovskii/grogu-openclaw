@@ -6501,16 +6501,11 @@ rules to fill gaps in this matrix.
 
 ### Candidate proof lane
 
-For Personal Connections status, the candidate proof calls
-`owner-connections-status` on the installed service's private
-`runtime-control.sock`. The installed runtime selects and revalidates its
-configured owner and returns the normal status response, including Gmail.
-The operation accepts no profile or credentials and does not enable
-connectors on the candidate. Gmail status uses the installed reader's normal
-refresh behavior; grants and credentials stay with that reader. The proof
-retains only connector kinds and states. Install the status operation on the
-serving backend before using it in a disposable proof. A missing or refused
-operation fails the check; the proof never substitutes local or saved status.
+Keep native qualification separate from the real-account check. Use the
+supervised disposable worker drivers for the candidate. They abort their own
+child if the serving worker's `/healthz` fails. They never operate the installed
+worker. Run the real-account check after installing the exact reviewed release:
+the public origin cannot prove a candidate that is not serving yet.
 
 Before a browser proof, sign in with the candidate client and call
 `prepareBrowserProfile()`. It saves a synthetic display name on the disposable
@@ -6530,14 +6525,11 @@ state. It records the run error code and timestamps, plus available provider
 reason, HTTP status, and up to four attempt outcomes. Do not export the raw run
 or diagnostic summaries, model IDs, or message text.
 
-Before cutover, Release can prove the exact candidate host and guest against the
-owner's real accounts without touching production storage. Run it on Grogubot as
-the protected service user, from the reviewed candidate host checkout (with its
-client build), using the same pinned worker inputs that the retained proof uses:
+From the operator Mac, run the real-account proof through the public origin
+using the existing Cloudflare Access service token and owner test grant:
 
 ```sh
-node grogu/deploy/candidate-proof-lane.mjs --host /reviewed/host \
-  --inputs /reviewed/inputs --pin INPUTS_SHA256 [--port 19889] [--samples 6] \
+node grogu/deploy/candidate-proof-lane.mjs --host FULL_LIVE_HOST_SHA \
   --evidence /private/new-candidate-receipt.jsonl \
   [--gmail-query 'in:inbox newer_than:30d']
 ```
@@ -6557,38 +6549,15 @@ operator receipt before the managed media lease ends. Keep a settled fixture
 when its expected evidence is missing; a rejected request that never started
 should instead record its refusal and the absence of a run.
 
-The script:
-
-1. Creates a disposable private home with a fresh storage key, runs `maintain.ts
-init` and `provision-storage-key`, and admits only the production owner
-   subject. It copies the owner's Copilot settings and points
-   `ownerCopilotDelegationCredentialFile` at the production file, so the
-   candidate uses the owner's real GitHub/Copilot access. It never copies
-   credential stores or owner storage.
-2. Starts the guest with `member-worker-retained-proof.py --serve` and the host
-   with `candidatePort` (loopback, default 19889) and `memberWorkerEndpoint` set
-   to the guest's private socket.
-3. Generates a one-run owner bearer in memory and writes only its digest as
-   `loopbackOwnerDigest`. The host accepts that bearer only from a loopback peer
-   on a loopback `Host`, with no Cloudflare headers. Any other bearer request is
-   refused, never passed to Access. The bearer is never written or logged.
-4. Proves web_search and web_fetch without `tool_search_tool` in a regular chat,
-   a side chat, Main, and an isolated automation Run. It then measures
-   first-visible latency (p50/p95) for `gpt-6-luna` and `claude-haiku-5.5` on
-   fresh chats.
-5. Reads the owner's real Gmail once. Production mints a short-lived access
-   token from the owner's existing grant through the `owner-gmail-delegation`
-   runtime-control action, on the service-user-only `config/runtime-control.sock`.
-   The refresh token never leaves production. The lane holds the access token in
-   memory, passes it over stdin to the candidate's
-   `grogu/protected/candidate-gmail-read.ts`, which searches through the
-   candidate's own Gmail adapter, and records only the thread count. Production
-   logs each delegation as `protected-gmail-delegation` with
-   `profile: "candidate-lane"`. This check needs production to run a host that
-   has the action; otherwise it fails with an HTTP error.
-6. Stops the host and guest, removes the home and the disposable disk, and
-   prints one JSON receipt (`passed`, per-check results, latency). On failure it
-   adds redacted log tails.
+The proof verifies that the same live listener runs from the reviewed release
+directory before and after the checks. It reads the owner's connection status
+and runs one Gmail search through the
+normal authenticated endpoints. The receipt excludes Gmail results, and no
+connector grants or runtime-control sockets are used by the client. The
+regular, side, Main, and automation Sends exercise the owner's model and tools
+but use the isolated test profile for all fixture writes. It removes only
+settled proof fixtures after saving their matching Health evidence. Use the
+separate production warm-path check below for the timing matrix.
 
 Production configuration never sets `loopbackOwnerDigest`, `candidatePort`, or
 `memberWorkerEndpoint`; the host refuses them behind the release entry. Telemetry

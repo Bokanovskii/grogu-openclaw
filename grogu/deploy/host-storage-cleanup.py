@@ -65,6 +65,14 @@ MEDIA_PINS = "grogu/deploy/member-worker-media.py"
 CANDIDATE_REGISTRATION = "candidate-media.json"
 CANDIDATE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
+READER_HOME = HOST_DB / "ai.grogu.personal-reader"
+READER_LAUNCHER = Path("/Library/PrivilegedHelperTools/ai.grogu.personal-reader")
+READER_RELEASES = READER_LAUNCHER.with_name("ai.grogu.personal-reader-releases")
+READER_ROLLBACKS = {
+    "launcher-prior": "prior",
+    "companion-prior": READER_LAUNCHER.name,
+    "signer-v2": f"previous/{READER_LAUNCHER.name}",
+}
 CACHE_TOOLS = (
     ("node-v26.12.1/bin/node",
      "06eb3f5762c2b6890e99d03f931bf01d9b20fd341dec1a8c1ef5c1809e66102b"),
@@ -432,6 +440,87 @@ def retire_state(apply, retiring):
     return result
 
 
+def reader_launcher_pins(launcher):
+    """Read the exact immutable runtime paths embedded by the signed launcher build."""
+    fd = os.open(launcher, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or not 0 < info.st_size <= 4 * 1024**2
+                or launcher.resolve(strict=True) != launcher):
+            raise ValueError(f"Untrusted reader launcher: {launcher.name}")
+        data = stream.read(info.st_size)
+    prefix = re.escape(os.fsencode(READER_RELEASES))
+    pins = set(re.findall(rb"(?:\A|(?<=\x00))" + prefix + rb"/([0-9a-f]{40})/(node|source)(?=\x00)",
+                          data))
+    if len(pins) != 2 or {role for _, role in pins} != {b"node", b"source"}:
+        raise ValueError(f"Cannot establish exact reader release pins: {launcher.name}")
+    for commit, role in pins:
+        path = READER_RELEASES / os.fsdecode(commit) / os.fsdecode(role)
+        if path.resolve(strict=True) != path:
+            raise ValueError(f"Reader launcher pins an indirect path: {path.name}")
+    return {os.fsdecode(commit) for commit, _ in pins}
+
+
+def newest_reader_rollback():
+    candidates = []
+    for directory in READER_HOME.iterdir():
+        match = re.fullmatch(r"(launcher-prior|companion-prior|signer-v2)-[0-9a-f]{8}", directory.name)
+        if not match:
+            continue
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError(f"Untrusted reader rollback directory: {directory.name}")
+        candidates.append((info.st_mtime_ns, directory / READER_ROLLBACKS[match[1]]))
+    return max(candidates)[1] if candidates else None
+
+
+def retire_reader_releases(apply, retiring, record):
+    """Retain the installed reader and its newest rollback on the same host volume."""
+    try:
+        root = READER_RELEASES.lstat()
+    except FileNotFoundError:
+        return
+    try:
+        device = retiring.parent.stat().st_dev
+        if (not stat.S_ISDIR(root.st_mode) or root.st_uid != os.geteuid()
+                or root.st_mode & 0o022 or root.st_dev != device
+                or READER_RELEASES.resolve(strict=True) != READER_RELEASES):
+            raise ValueError("Expected a root-owned reader release directory on the host volume.")
+        active = reader_launcher_pins(READER_LAUNCHER)
+        rollback = newest_reader_rollback()
+        previous = reader_launcher_pins(rollback) if rollback else set()
+    except (OSError, ValueError) as error:
+        record["failures"].append(entry(READER_RELEASES.name, f"reader releases not retired: {error}"))
+        return
+    for path in sorted(READER_RELEASES.iterdir()):
+        label = f"{READER_RELEASES.name}/{path.name}"
+        if not RELEASE_COMMIT.fullmatch(path.name):
+            record["unmanaged"].append(label)
+            continue
+        try:
+            original = path.lstat()
+            if (not stat.S_ISDIR(original.st_mode) or original.st_uid != os.geteuid()
+                    or original.st_mode & 0o022 or original.st_dev != device):
+                raise ValueError("Expected a root-owned reader release on the host volume.")
+            if path.name in active | previous:
+                owners = (["installed"] if path.name in active else []) + (
+                    ["newest rollback"] if path.name in previous else [])
+                record["kept"].append(entry(label, f"{' and '.join(owners)} reader launcher pins"))
+            elif time.time() - max(original.st_mtime, original.st_ctime) < LEGACY_GRACE:
+                record["kept"].append(entry(label, "reader release grace period"))
+            elif media_held(path):
+                record["kept"].append(entry(label, "open in a running process"))
+            else:
+                size = (remove_tree(path, original, retiring, legacy=True) if apply
+                        else tree_bytes(path, device))
+                record["removed"].append(entry(label, "reader release outside installed and rollback pins", size))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["failures"].append(entry(label, str(error)))
+
+
 def retire_legacy_scratch(user, apply, retiring, record, name):
     home = Path(user.pw_dir)
     path = home / name
@@ -511,6 +600,7 @@ def cleanup(user, apply):
                     record[key] += media[key]
             except (OSError, ValueError) as error:
                 record["failures"].append(entry("release media", f"not retired: {error}"))
+            retire_reader_releases(apply, retiring, record)
             for name in (LEGACY_SDK_SCRATCH, LEGACY_WM_SCRATCH):
                 retire_legacy_scratch(user, apply, retiring, record, name)
     record["logicalBytes"] = sum(item.get("bytes", 0) for item in record["removed"])

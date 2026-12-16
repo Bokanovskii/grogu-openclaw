@@ -27,6 +27,9 @@ class HostStorageCleanup(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
+        reader = patch.object(cleanup, "READER_RELEASES", self.home / "reader-releases")
+        reader.start()
+        self.addCleanup(reader.stop)
         floor = patch.object(cleanup, "BUILD_FLOOR", 0)
         floor.start()
         self.addCleanup(floor.stop)
@@ -371,6 +374,75 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(result["failures"], [])
         self.assertEqual(sorted(p.name for p in state.iterdir()), ["retiring", "state.json"])
         self.assertEqual(list(retiring.iterdir()), [])
+
+    def test_reader_cleanup_keeps_installed_pins_and_only_the_latest_rollback(self):
+        state = self.home / "state"
+        retiring = state / "retiring"
+        retiring.mkdir(parents=True)
+        protected = self.home / "reader"
+        protected.mkdir()
+        launcher = self.home / "launcher"
+        latest = protected / "signer-v2-cccccccc" / "previous" / "ai.grogu.personal-reader"
+        latest.parent.mkdir(parents=True)
+        previous = protected / "launcher-prior-dddddddd" / "prior"
+        previous.parent.mkdir()
+        releases = self.home / "reader-releases"
+        releases.mkdir()
+        for revision in "abcdef":
+            self.old_media(releases / (revision * 40))
+        (releases / ("a" * 40) / "node").touch()
+        for revision in "bcdf":
+            (releases / (revision * 40) / "source").mkdir()
+        for name in "abcdef":
+            os.utime(releases / (name * 40), (1, 1))
+        def pins(file, node, source):
+            file.write_bytes(b"MACHO\0" + str(releases / (node * 40) / "node").encode() + b"\0"
+                             + str(releases / (source * 40) / "source").encode() + b"\0")
+
+        pins(launcher, "a", "b")
+        pins(latest, "a", "c")
+        pins(previous, "a", "d")
+        os.utime(latest, (1, 1))
+        os.utime(latest.parent.parent, (200, 200))
+        os.utime(previous.parent, (100, 100))
+
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        scratch = {"removed": [], "kept": [], "failures": []}
+        with (patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "operator_account", side_effect=KeyError("no qualification account")),
+              patch.object(cleanup, "as_user", return_value=json.dumps(scratch)),
+              patch.object(cleanup, "retire_media", side_effect=lambda *_: {"releases": {}}),
+              patch.object(cleanup, "READER_HOME", protected),
+              patch.object(cleanup, "READER_LAUNCHER", launcher),
+              patch.object(cleanup, "media_held", side_effect=lambda path: path.name == "e" * 40)):
+            active_bytes = launcher.read_bytes()
+            launcher.write_bytes(b"unknown launcher layout")
+            refused = cleanup.cleanup(user, True)
+            self.assertIn("Cannot establish exact reader release pins", refused["failures"][0]["reason"])
+            self.assertTrue((releases / ("d" * 40)).exists())
+            launcher.write_bytes(active_bytes)
+            still_fresh = cleanup.cleanup(user, True)
+            self.assertIn(cleanup.entry(f"{releases.name}/{'d' * 40}", "reader release grace period"),
+                          still_fresh["kept"])
+            now = int(time.time()) + cleanup.LEGACY_GRACE + 10
+            os.utime(releases / ("f" * 40), (now - 60, now - 60))
+            incomplete = protected / "signer-v2-ffffffff"
+            incomplete.mkdir()
+            with patch.object(cleanup.time, "time", return_value=now):
+                refused = cleanup.cleanup(user, True)
+                self.assertEqual(len(refused["failures"]), 1)
+                self.assertTrue((releases / ("d" * 40)).exists())
+                incomplete.rmdir()
+                record = cleanup.cleanup(user, True)
+
+        self.assertEqual(record["failures"], [])
+        self.assertFalse((releases / ("d" * 40)).exists())
+        self.assertTrue(all((releases / (revision * 40)).exists() for revision in "abcef"))
+        self.assertEqual({item["reason"] for item in record["kept"]},
+                         {"installed reader launcher pins", "newest rollback reader launcher pins",
+                          "installed and newest rollback reader launcher pins",
+                          "open in a running process", "reader release grace period"})
 
     def test_each_run_publishes_queryable_telemetry(self):
         telemetry = self.home / "host-storage.jsonl"

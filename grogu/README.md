@@ -764,6 +764,13 @@ is missing or invalid, the job removes no release media and records a failure.
 The guest worker prunes its own OCI image cache to the live and predecessor
 images at boot and during maintenance.
 
+For the personal reader, the job keeps the exact Node and source release
+directories pinned by the installed launcher and newest rollback launcher.
+Other source trees under `ai.grogu.personal-reader-releases` are eligible
+after one hour if no process has them open. Cleanup leaves the launchers,
+reader databases, and personal data untouched. If it cannot establish the
+pins, it records a failure and leaves all reader releases in place.
+
 ### Release cleanup step
 
 Every release and activation runs cleanup first:

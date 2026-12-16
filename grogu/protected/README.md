@@ -5038,7 +5038,15 @@ remain unchanged.
 
 For a separately authorized install, use a root-owned, verified, extracted
 companion under a canonical absolute path `$G_REVIEWED_READER_DIR` and a
-precreated controller root. Check the existing destinations for trusted
+precreated controller root. The host owner must hold the protected release
+lock directory (`/private/var/run/ai.grogu.protected.release`) from before
+publishing any immutable reader source tree through launcher verification
+or verified rollback. Acquire it with an exclusive `mkdir`; stop if it
+already exists, and release it only after the operation settles. Cleanup
+uses the same lock and keeps only the installed launcher pins and the newest
+rollback launcher pins. Mark rollback publication by updating the rollback
+directory's modification time after writing and verifying its launcher. Older
+rollback launchers are not usable recovery points. Check the existing destinations for trusted
 ownership, mode and layout before updating. Verify the candidate's reviewed
 signatures and verify installed signatures before comparing. Leave identical
 files and bundles in place. Run this block from a root shell so it can

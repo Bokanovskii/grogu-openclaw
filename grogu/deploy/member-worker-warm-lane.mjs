@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { appendFileSync, fstatSync, readdirSync } from "node:fs";
+import { appendFileSync, fstatSync, lstatSync, readdirSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -234,7 +234,7 @@ try {
   const waitForStop = async () => {
     while (true) {
       controller.signal.throwIfAborted();
-      if (await lstat(path.join(gate, "stop"), { throwIfNoEntry: false })) {
+      if (lstatSync(path.join(gate, "stop"), { throwIfNoEntry: false })) {
         return;
       }
       await sleep(250, undefined, { signal: controller.signal });

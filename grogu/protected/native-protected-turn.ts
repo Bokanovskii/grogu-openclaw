@@ -1765,7 +1765,6 @@ export async function runNativeProtectedTurn(options: {
           github,
           undefined,
           generation ?? undefined,
-          hotBindings.startupBinding,
           turn.noteTiming,
           turn.markStep,
         )

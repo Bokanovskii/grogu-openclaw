@@ -21,7 +21,8 @@ concurrency:
 
 jobs:
   # Fast hermetic gate for every pull request: Send-path invariants, base tools and the
-  # release preflight guards, plus typecheck and lint scoped to the pull request's files.
+  # release preflight guards (including grogu/protected/warm-path-guards.test.ts), plus
+  # typecheck and lint scoped to the pull request's files.
   send-path:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04

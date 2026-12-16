@@ -60,6 +60,10 @@ require_candidate
   run_guard 'fresh and reopened Sends claim separate workers|new focus hint prepares a lease|interactive spare claims reuse' \
     grogu/protected/member-scripts.test.ts \
     --experimental-test-module-mocks --import ./scripts/tsx.mjs
+  # Warm-path guards: every new chat claims the warm worker, whatever its model or provider.
+  run_guard 'Haiku and Sparky after a shared Copilot default prime|Haiku and Sparky after a Sparky default prime|refills at once, and a capacity-refused refill retries|joins that worker and never starts a second cold one|does not depend on the Send|every cold path names its reason|reaches the provider request within its budget' \
+    grogu/protected/warm-path-guards.test.ts \
+    --experimental-test-module-mocks --import ./scripts/tsx.mjs
 )
 require_candidate
 printf 'Backend preflight passed for %s.\n' "$candidate" >&2

@@ -2708,7 +2708,6 @@ export function createProtectedHttp(options: {
       "github-copilot",
       undefined,
       true,
-      binding,
     );
   };
   let memberFilesRoot: Awaited<ReturnType<typeof openProtectedMemberFilesRoot>> | undefined;
@@ -4869,10 +4868,6 @@ export function createProtectedHttp(options: {
                           const grantId = input.accountGrantId;
                           return {
                             binding: chatWarmBinding(sessionHash, accountId ?? null, grantId),
-                            ...(!grantId &&
-                              accountId && {
-                                startupBinding: ownCopilotSpareBinding(accountId),
-                              }),
                           };
                         },
                         recordWarmWorkerFailure: timing.warmWorkerFailure,
@@ -13280,9 +13275,6 @@ export function createProtectedHttp(options: {
                 }
               : undefined,
             prime,
-            authProfileId && !input.accountGrantId
-              ? ownCopilotSpareBinding(authProfileId)
-              : undefined,
           );
         }
       }

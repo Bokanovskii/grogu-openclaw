@@ -158,7 +158,7 @@ type HotMissReason =
   | "not-requested";
 type HotMismatch = "other-chat" | "binding" | "github" | "trace" | "model";
 type HotKeyParts = {
-  binding: string;
+  binding?: string;
   github: NativeOpening["github"];
   traceSdk?: true;
   journalGeneration?: string;
@@ -192,10 +192,11 @@ function hotKeyParts(
   github: NativeOpening["github"],
   traceSdk?: true,
   journalGeneration?: string,
-  startupBinding?: string,
 ): HotKeyParts {
+  // A fresh worker serves any model, provider or grant that uses the same credential; the
+  // Send's own admission checks the grant. See "a new chat claims the warm worker".
   return {
-    binding: journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
+    binding: journalGeneration === undefined && !traceSdk ? undefined : binding,
     github,
     traceSdk,
     journalGeneration,
@@ -1663,7 +1664,6 @@ export function createProtectedScriptBroker(options: {
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       journal?: WarmNativeJournal,
       prime?: HotLease["prime"],
-      startupBinding?: string,
     ): void {
       const journalGeneration = journal?.generation ?? undefined;
       const target = hotSlot(invocation.memberId, journalGeneration);
@@ -1673,7 +1673,7 @@ export function createProtectedScriptBroker(options: {
       if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration, prime)) {
         return;
       }
-      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration, startupBinding);
+      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
       const key = hotLeaseKey(keyParts);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
@@ -1720,7 +1720,6 @@ export function createProtectedScriptBroker(options: {
           sparky,
           journal,
           queuedPrime,
-          startupBinding,
         );
       const defer = () => {
         deferredHot.set(target, {
@@ -1936,7 +1935,6 @@ export function createProtectedScriptBroker(options: {
       github: NativeOpening["github"],
       traceSdk?: true,
       journalGeneration?: string,
-      startupBinding?: string,
       noteSetup?: ProtectedTurnTimer["note"],
       markLookup?: ProtectedTurnTimer["at"],
     ): Promise<
@@ -1945,7 +1943,7 @@ export function createProtectedScriptBroker(options: {
       | { outcome: "ready"; session: NativeSession }
     > {
       const target = hotSlot(invocation.memberId, journalGeneration);
-      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration, startupBinding);
+      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
       const key = hotLeaseKey(keyParts);
       const noLease = (reason?: HotMissReason) => {
         if (reason) {

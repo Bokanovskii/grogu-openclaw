@@ -1941,6 +1941,11 @@ Use `--health` to summarize recent failures and Sparky status. Add `--from` or
 `--to` in Unix milliseconds to set the window. Use `--request RUN_OR_REQUEST_ID`
 to read one record with the same grant. These modes require the Health API.
 
+For each operator sweep, run `node scripts/sweep-send-compaction.mjs FROM_MS TO_MS`
+with the same window and Grogubot SSH access. It reports measured SDK compaction
+p95 and maximum for interactive Sends, flags samples above 1 second, and reports
+no measurement rather than zero when there are no samples.
+
 Pass a report ID to read its description and retained evidence. The owner gets
 the full saved transcript and linked automation result for their own reports.
 For a saved automation post in Main, the owner reader returns the exact

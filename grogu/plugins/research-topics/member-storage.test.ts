@@ -215,7 +215,10 @@ describe("encrypted MEMBER research owner", () => {
           producer: true,
           assertCurrent,
           withMutationAdmission: binding.withMutationAdmission,
-          producerMainSession: async () => mainSession,
+          producerMainSession: async () => ({
+            ...mainSession,
+            lifecycleRevision: "main-generation",
+          }),
           changeTopicFollow: (id: string, follow: boolean) => {
             if (follow) {
               followed.add(id);

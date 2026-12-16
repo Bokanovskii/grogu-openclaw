@@ -75,7 +75,8 @@ export function handleCompletion(
         topicId: topic.id,
         destinationId: "main",
         kind: "main",
-        ...evidence.mainSession,
+        sessionKey: evidence.mainSession.sessionKey,
+        sessionId: evidence.mainSession.sessionId,
         receiptJson: null,
       },
     ];

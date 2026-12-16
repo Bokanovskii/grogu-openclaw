@@ -974,7 +974,10 @@ export async function runNativeProtectedTurn(options: {
         }
         toolEvidence?.note(evidenceId, {
           operation: action,
-          ...(researchReadAction && typeof limit === "number" && { requestedLimit: limit }),
+          // Unadmitted arguments are model input; only a schema-valid limit is evidence.
+          ...(researchReadAction &&
+            admittedArguments &&
+            typeof limit === "number" && { requestedLimit: limit }),
         });
       }
       if (!tool || !admittedArguments) {

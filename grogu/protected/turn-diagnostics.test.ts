@@ -3,7 +3,10 @@ import { test } from "node:test";
 import { Value } from "typebox/value";
 import { FailoverError } from "../../src/agents/failover/error.js";
 import { isProtectedRunDetails } from "../../src/state/protected-run-details.js";
-import { encodeProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
+import {
+  encodeProtectedToolEvidence,
+  parseProtectedToolEvidence,
+} from "../../src/state/protected-tool-telemetry.js";
 import { publicError } from "./errors.js";
 import {
   boundedNativeReplyFailure,
@@ -46,12 +49,58 @@ void test("batched research lookup evidence stays storable", () => {
   assert.ok(
     encodeProtectedToolEvidence({ calls: [{ ...lookup, returnedCount: 120 }], truncated: false }),
   );
-  assert.throws(() =>
-    encodeProtectedToolEvidence({
-      calls: [{ ...lookup, requestedLimit: 2, returnedCount: 41 }],
+  assert.deepEqual(
+    JSON.parse(
+      encodeProtectedToolEvidence({
+        calls: [{ ...lookup, requestedLimit: 2, returnedCount: 41 }],
+        truncated: false,
+      })!,
+    ),
+    {
+      calls: [],
       truncated: false,
-    }),
+      rejected: [{ index: 0, tool: "research_topics", field: "returnedCount" }],
+    },
   );
+});
+
+void test("one invalid receipt is dropped and named while the run's other receipts are kept", () => {
+  const valid = {
+    tool: "web_search",
+    operation: "web_search",
+    status: "done" as const,
+    durationMs: 1,
+  };
+  // An unadmitted research limit (schema allows 1-50) used to reject the whole run row.
+  const badLimit = {
+    tool: "research_topics",
+    operation: "due",
+    status: "failed" as const,
+    durationMs: 1,
+    requestedLimit: 100,
+    hostFailureDetail: "Synthetic private validation text",
+    toolFailure: {
+      stage: "host" as const,
+      errorClass: "ToolInputError" as const,
+      reason: "invalid_arguments" as const,
+    },
+  };
+  const misplaced = { ...valid, tool: "bash", operation: "bash", postFailureCode: "synthetic" };
+  const encoded = encodeProtectedToolEvidence({
+    calls: [valid, badLimit, misplaced, { ...valid, secret: "Synthetic private value" } as never],
+    truncated: false,
+  });
+  assert.ok(encoded);
+  assert.doesNotMatch(encoded, /Synthetic private/u);
+  assert.deepEqual(parseProtectedToolEvidence(encoded), {
+    calls: [valid],
+    truncated: false,
+    rejected: [
+      { index: 1, tool: "research_topics", field: "requestedLimit" },
+      { index: 2, tool: "bash", field: "postFailureCode" },
+      { index: 3, tool: "web_search", field: "additionalProperties" },
+    ],
+  });
 });
 
 void test("a history mismatch is storable and names where fields diverged without content", () => {

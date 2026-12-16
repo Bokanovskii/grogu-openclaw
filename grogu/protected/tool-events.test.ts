@@ -65,6 +65,24 @@ void test("native browser failures read as plain sentences that keep their reaso
     "Timed out after 3 minutes while running a script on the page · Last page: https://www.snow-forecast.com",
   );
   assert.equal(activityFailureReason(timedOut.tool, timedOut.detail), "timeout");
+  const hung = projectNativeToolActivity(
+    "browser_evaluate",
+    "evaluate",
+    "failed",
+    undefined,
+    {
+      stage: "evaluate",
+      error: "page-unresponsive",
+      pageState: "closed",
+      origin: "https://www.snow-forecast.com",
+    },
+    19_023,
+  );
+  assert.equal(
+    hung?.detail?.target,
+    "Page stopped responding while running a script on the page, so Alcove closed it · Last page: https://www.snow-forecast.com",
+  );
+  assert.equal(activityFailureReason(hung.tool, hung.detail), "page-unresponsive");
   const limited = projectNativeToolActivity("browser_click", "click", "failed", undefined, {
     stage: "click",
     error: "navigation-timeout",

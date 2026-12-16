@@ -11,6 +11,7 @@
 !smoke.mjs
 !browser-process.mjs
 !browser-window-manager.py
+!browser-mcp-watchdog.mjs
 !copilot-control-proof.mjs
 !copilot-native-seats.mjs
 !copilot-native-session.mjs

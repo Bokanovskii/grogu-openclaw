@@ -194,6 +194,8 @@ function nativeBrowserServerConfig(directory) {
       "-B",
       fileURLToPath(new URL("./browser-window-manager.py", import.meta.url)),
       process.execPath,
+      fileURLToPath(new URL("./browser-mcp-watchdog.mjs", import.meta.url)),
+      process.execPath,
       fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
       "--browser",
       "chromium",

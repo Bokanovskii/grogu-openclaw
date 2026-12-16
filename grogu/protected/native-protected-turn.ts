@@ -1624,6 +1624,9 @@ export async function runNativeProtectedTurn(options: {
         },
       }),
       async onEvent(event) {
+        if (event.type === "sdkTiming") {
+          turn.markStep("nativeSdkTimingReceived");
+        }
         if (event.type !== "sdkTiming" || !turn.traceNativeSdk) {
           await onEvent(event, selected);
         }
@@ -1822,6 +1825,7 @@ export async function runNativeProtectedTurn(options: {
       input.images = undefined;
     }
     input.commitJournal = async (sealed, answer, continuation) => {
+      turn.markStep("journalCommitStarted");
       const answering = continuation ? selection : selected;
       await publishSources(projectReplySources(answer, missingPages));
       const pendingScripts = [...currentScriptRows].filter((id) => {
@@ -2178,6 +2182,7 @@ export async function runNativeProtectedTurn(options: {
       }),
     );
     await primary.session.close();
+    turn.markStep("nativeSessionClosed");
   }
   const reply = result;
   if (reply.type !== "complete") {

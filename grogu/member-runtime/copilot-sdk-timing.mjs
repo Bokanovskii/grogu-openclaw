@@ -227,7 +227,8 @@ export async function createNativeSdkTiming(scratch) {
           return unavailable;
         }
         let spans = await read();
-        if (awaitRequestSpans && boundary.sdkSendStartMs !== undefined) {
+        // Wait only once the export has begun; an empty trace must not hold back the reply.
+        if (awaitRequestSpans && spans.length && boundary.sdkSendStartMs !== undefined) {
           for (
             let poll = 0;
             poll < requestSpanPolls &&

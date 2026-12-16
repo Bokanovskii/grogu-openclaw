@@ -4375,6 +4375,8 @@ export function createProtectedHttp(options: {
     let attached = true;
     let completion!: Promise<ProtectedTurnCompletion>;
     let settled!: Promise<ProtectedTurnCompletion>;
+    // The client shows "Writing" from the last reply text until done arrives.
+    let lastDeltaAt: number | undefined;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const encoder = new TextEncoder();
@@ -4403,6 +4405,15 @@ export function createProtectedHttp(options: {
             event.type !== "progress"
           ) {
             timing.mark("firstClientVisibleOutputMs");
+          }
+          if (published && event.type === "delta") {
+            lastDeltaAt = performance.now();
+          }
+          if (published && event.type === "done" && lastDeltaAt !== undefined) {
+            const doneAt = performance.now();
+            timing.at("replyLastDelta", lastDeltaAt);
+            timing.at("doneSent", doneAt);
+            timing.note("replyEndToDoneMs", doneAt - lastDeltaAt);
           }
         };
         // Silent reasoning can last minutes. A blank NDJSON line keeps the Cloudflare tunnel

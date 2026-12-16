@@ -5,6 +5,9 @@ runs:
   steps:
     - name: Install ripgrep
       shell: bash
+      # Anonymous API downloads share the runner IP's rate limit and fail with 403.
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         if command -v rg >/dev/null 2>&1; then
@@ -29,6 +32,7 @@ runs:
         curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 \
           --header "Accept: application/octet-stream" \
           --header "X-GitHub-Api-Version: 2022-11-28" \
+          --header "Authorization: Bearer $GH_TOKEN" \
           "https://api.github.com/repos/BurntSushi/ripgrep/releases/assets/$asset_id" \
           --output "$archive"
         echo "$checksum  $archive" | sha256sum --check --strict

@@ -2031,6 +2031,9 @@ keep a bounded code and do not retain the post text or destination. An
 unexpected failure records `post_outcome_unconfirmed`; it is not evidence that
 the write is safe to repeat. If the SDK rejects an invocation before the host
 sees its mode, the receipt retains the SDK's validation reason instead.
+If recovery finishes with notification work pending, the run records a delivery
+failure that distinguishes a missing decision, an unstaged Main post, and a
+Main post whose outcome was not confirmed. Do not retry an unconfirmed post.
 Native SDK `web_fetch` and Playwright failures show a fixed reason in Health's
 Tools list and failure groups. Fetch reasons include DNS, TLS, timeout,
 HTTP status, permission denial, blocked addresses, redirect limits, and size

@@ -105,7 +105,6 @@ export function listProtectedFeedbackReports(
     status: "open" | "all";
     now: number;
     allTime?: { cursor?: { at: number; id: string } };
-    ownerProfileId?: string;
   },
 ) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
@@ -179,10 +178,10 @@ export function replaceProtectedStoredTurnDiagnostics(
   );
 }
 
-export function readProtectedFeedbackReport(stateDir: string, id: string, ownerProfileId?: string) {
+export function readProtectedFeedbackReport(stateDir: string, id: string) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.readReport",
-    input: { id, ownerProfileId },
+    input: { id },
   });
 }
 
@@ -198,7 +197,7 @@ export function readProtectedOwnerReportTelemetry(
 
 export function setProtectedFeedbackReportStatus(
   stateDir: string,
-  input: { id: string; status: ProtectedFeedbackStatus; now: number; ownerProfileId?: string },
+  input: { id: string; status: ProtectedFeedbackStatus; now: number },
   assertCurrent: () => void,
 ) {
   return runOpenClawStateWorkerOperation(

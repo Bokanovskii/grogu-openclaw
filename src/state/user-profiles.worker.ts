@@ -481,8 +481,8 @@ export const userProfileOperations = {
     input: Parameters<typeof listProtectedFeedbackReports>[1],
     { open },
   ) => listProtectedFeedbackReports(open(), input),
-  "protectedFeedback.readReport": (input: { id: string; ownerProfileId?: string }, { open }) =>
-    readProtectedFeedbackReport(open(), input.id, input.ownerProfileId),
+  "protectedFeedback.readReport": (input: { id: string }, { open }) =>
+    readProtectedFeedbackReport(open(), input.id),
   "protectedFeedback.ownerReportTelemetry": (
     input: Parameters<typeof readProtectedOwnerReportTelemetry>[1],
     { open },

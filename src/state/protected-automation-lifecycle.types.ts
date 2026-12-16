@@ -7,7 +7,6 @@ import type { ProtectedTurnDiagnostics } from "../../packages/gateway-protocol/s
 import type { SqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import type { KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
-import type { ProtectedAdmissionIdentity } from "./protected-admission-current.js";
 import type {
   ProtectedAutomationCheckColumns,
   ProtectedAutomationCheckDecision,
@@ -124,15 +123,6 @@ export type ProtectedAutomationLifecycleCommand = {
       kind: "start";
       runId: string;
       chatId: string;
-      now: number;
-    }
-  | {
-      kind: "reserve-private" | "claim-private" | "confirm-private-running";
-      runId: string;
-      definitionRevision: number;
-      scheduledAtMs: number;
-      member: ProtectedAdmissionIdentity;
-      target: { chatId: string; sessionKey: string; lifecycleRevision: string };
       now: number;
     }
   | {

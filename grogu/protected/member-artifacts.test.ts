@@ -548,75 +548,69 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     },
   );
 
-  await t.test(
-    "a marker committed while staging replacement bytes fences publication",
-    async () => {
-      const source = await freshScope();
-      const created = await owner.execute(source, {
-        action: "create",
-        filename: "race.txt",
-        encoding: "utf8",
-        content: "Original bytes",
-      });
-      assert.ok("artifact" in created);
-      const race = {
-        ...source,
-        chatId: secondId,
-        files: {
-          ...source.files,
-          async create(...args: Parameters<typeof source.files.create>) {
-            await source.files.create(...args);
-            const db = new DatabaseSync(resolveOpenClawStateSqlitePath(env));
-            try {
-              db.prepare(
-                "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-              ).run(source.profileId, secondId);
-            } finally {
-              db.close();
-            }
-          },
+  await t.test("a legacy private marker does not fence file reuse in another chat", async () => {
+    const source = await freshScope();
+    const created = await owner.execute(source, {
+      action: "create",
+      filename: "race.txt",
+      encoding: "utf8",
+      content: "Original bytes",
+    });
+    assert.ok("artifact" in created);
+    const race = {
+      ...source,
+      chatId: secondId,
+      files: {
+        ...source.files,
+        async create(...args: Parameters<typeof source.files.create>) {
+          await source.files.create(...args);
+          const db = new DatabaseSync(resolveOpenClawStateSqlitePath(env));
+          try {
+            db.prepare(
+              "INSERT OR IGNORE INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+            ).run(source.profileId, secondId);
+          } finally {
+            db.close();
+          }
         },
-      };
-      await assert.rejects(
-        owner.execute(race, {
-          action: "update",
-          id: created.artifact.id,
-          expectedVersion: created.artifact.version,
-          encoding: "utf8",
-          content: "Must not publish",
-        }),
-        { code: "artifact_private" },
-      );
-      const result = await owner.execute(source, {
-        action: "read",
-        id: created.artifact.id,
-        expectedVersion: created.artifact.version,
-      });
-      assert.ok("content" in result);
-      assert.equal(Buffer.from(result.content, "base64").toString(), "Original bytes");
+      },
+    };
+    const updated = await owner.execute(race, {
+      action: "update",
+      id: created.artifact.id,
+      expectedVersion: created.artifact.version,
+      encoding: "utf8",
+      content: "Reused in a marked chat",
+    });
+    assert.ok("artifact" in updated);
+    const result = await owner.execute(source, {
+      action: "read",
+      id: updated.artifact.id,
+      expectedVersion: updated.artifact.version,
+    });
+    assert.ok("content" in result);
+    assert.equal(Buffer.from(result.content, "base64").toString(), "Reused in a marked chat");
 
-      const unknown = await owner.execute(
-        { ...source, chatId: undefined },
-        {
-          action: "create",
-          filename: "unattributed.txt",
-          encoding: "utf8",
-          content: "Unattributed bytes",
-        },
-      );
-      assert.ok("artifact" in unknown && !unknown.artifact.source);
-      await assert.rejects(
-        owner.execute(race, {
-          action: "update",
-          id: unknown.artifact.id,
-          expectedVersion: unknown.artifact.version,
-          encoding: "utf8",
-          content: "Must not acquire provenance from this write",
-        }),
-        { code: "artifact_private" },
-      );
-    },
-  );
+    const unknown = await owner.execute(
+      { ...source, chatId: undefined },
+      {
+        action: "create",
+        filename: "unattributed.txt",
+        encoding: "utf8",
+        content: "Unattributed bytes",
+      },
+    );
+    assert.ok("artifact" in unknown && !unknown.artifact.source);
+    const attributed = await owner.execute(race, {
+      action: "update",
+      id: unknown.artifact.id,
+      expectedVersion: unknown.artifact.version,
+      encoding: "utf8",
+      content: "Acquires provenance from this write",
+    });
+    assert.ok("artifact" in attributed);
+    assert.equal(attributed.artifact.source?.chatId, secondId);
+  });
 
   await t.test(
     "legacy files and complete encrypted widgets migrate once and survive without a chat",

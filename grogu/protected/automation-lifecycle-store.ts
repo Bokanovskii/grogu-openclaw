@@ -102,13 +102,6 @@ export async function writeProtectedAutomationLifecycle(
   authority: ProtectedAutomationLifecycleAuthority,
   options?: LifecycleOptions,
 ) {
-  if (
-    original.kind === "reserve-private" ||
-    original.kind === "claim-private" ||
-    original.kind === "confirm-private-running"
-  ) {
-    throw new Error("Private scheduled custody requires a live handoff.");
-  }
   return writeLifecycle(stateDir, original, authority, { kind: "member" }, undefined, options);
 }
 

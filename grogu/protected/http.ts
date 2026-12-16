@@ -3219,17 +3219,8 @@ export function createProtectedHttp(options: {
   const latestTurnResult = (
     runId: string,
     diagnostics: ProtectedTurnDiagnostics | undefined,
-    ownerPrivate: boolean,
   ): Parameters<typeof chats.saveLatestTurn>[3] =>
-    diagnostics
-      ? {
-          runId,
-          outcome: diagnostics.outcome,
-          ...(ownerPrivate && {
-            privateDiagnostics: { ...diagnostics, attempts: diagnostics.attempts.slice(-20) },
-          }),
-        }
-      : { runId, outcome: "complete" };
+    diagnostics ? { runId, outcome: diagnostics.outcome } : { runId, outcome: "complete" };
   const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
@@ -3870,11 +3861,7 @@ export function createProtectedHttp(options: {
               authority,
               id,
               current.lifecycleRevision,
-              latestTurnResult(
-                diagnostics.runId,
-                diagnostics,
-                await chats.isOwnerPrivate(authority, id),
-              ),
+              latestTurnResult(diagnostics.runId, diagnostics),
             );
           } catch (saveError) {
             recordWriteFailure(saveError);
@@ -4440,7 +4427,6 @@ export function createProtectedHttp(options: {
           let answeringModel: ProtectedMessage["answeringModel"];
           let fallbackReason: ProtectedMessage["fallbackReason"];
           let modelFallback: ProtectedMessage["modelFallback"];
-          let sparkyObservation: Promise<void> | undefined;
           const canUseChatFallback =
             context.humanChat &&
             input.provider === "sparky" &&
@@ -4625,12 +4611,7 @@ export function createProtectedHttp(options: {
                 settlementAuthority,
                 id,
                 sessionEntry.lifecycleRevision,
-                latestTurnResult(
-                  run.id,
-                  diagnostics,
-                  diagnostics !== undefined &&
-                    (await chats.isOwnerPrivate(settlementAuthority, id)),
-                ),
+                latestTurnResult(run.id, diagnostics),
               );
             } catch (error) {
               recordWriteFailure(error);
@@ -5056,30 +5037,7 @@ export function createProtectedHttp(options: {
                           health = "down";
                         }
                         if (health) {
-                          const observed = health;
-                          const at = Date.now();
-                          sparkyObservation = chats
-                            .isOwnerPrivate(
-                              { profileId: profile.id, assertCurrent: assertRunLifetime },
-                              id,
-                            )
-                            .then((privateChat) => {
-                              if (!privateChat) {
-                                sparkyHealth.turn(observed, at);
-                              }
-                            })
-                            .catch((error: unknown) => {
-                              process.stderr.write(
-                                `${JSON.stringify({
-                                  event: "protected.sparky-health",
-                                  phase: "chat_evidence",
-                                  reason: "privacy_check_failed",
-                                  httpStatus: issue?.httpStatus ?? null,
-                                  elapsedMs: Date.now() - at,
-                                  error: publicError(error).code,
-                                })}\n`,
-                              );
-                            });
+                          sparkyHealth.turn(health);
                         }
                       }
                       if (
@@ -5533,7 +5491,6 @@ export function createProtectedHttp(options: {
             } else {
               firstJournalAdmission?.resolve();
             }
-            await sparkyObservation;
             if (createdAttachments.length) {
               const cleanupAuthority = {
                 profileId: profile.id,
@@ -5686,7 +5643,6 @@ export function createProtectedHttp(options: {
               const storedEntries = await recordProtectedUsage(options.stateDir, {
                 runId: run.id,
                 profileId: profile.id,
-                chatId: id,
                 model: `${input.provider}/${input.model}`,
                 messages: messageCount,
                 tokens,
@@ -5735,9 +5691,8 @@ export function createProtectedHttp(options: {
               );
             }
             if (diagnostics && telemetryMayBeMissing) {
-              await logUnstoredTurnDiagnostics(
+              logUnstoredTurnDiagnostics(
                 { profileId: profile.id, assertCurrent: assertGrant },
-                id,
                 diagnostics,
               );
             }
@@ -5802,24 +5757,21 @@ export function createProtectedHttp(options: {
                       const revalidateSettlement = () => checkGrant(assertCurrent);
                       const settlementAuthority = { profileId: profile.id, assertCurrent };
                       await revalidateSettlement();
-                      const ownerPrivate = await chats.isOwnerPrivate(settlementAuthority, id);
-                      if (!ownerPrivate) {
-                        await recordLateTurnDiagnostics(
-                          {
-                            ...context,
-                            authority: settlementAuthority,
-                            assertCurrent,
-                            revalidate: revalidateSettlement,
-                          },
-                          diagnostics,
-                          "delivery_pending",
-                        );
-                      }
+                      await recordLateTurnDiagnostics(
+                        {
+                          ...context,
+                          authority: settlementAuthority,
+                          assertCurrent,
+                          revalidate: revalidateSettlement,
+                        },
+                        diagnostics,
+                        "delivery_pending",
+                      );
                       await chats.saveLatestTurn(
                         settlementAuthority,
                         id,
                         sessionEntry.lifecycleRevision,
-                        latestTurnResult(run.id, diagnostics, ownerPrivate),
+                        latestTurnResult(run.id, diagnostics),
                         true,
                       );
                     } catch (error) {
@@ -5914,7 +5866,7 @@ export function createProtectedHttp(options: {
           process.stderr.write(
             `Protected admission telemetry could not be recorded (${publicError(diagnosticError).code}).\n`,
           );
-          await logUnstoredTurnDiagnostics(context.authority, context.id, diagnostics);
+          logUnstoredTurnDiagnostics(context.authority, diagnostics);
         }
         await context.revalidate();
         context.assertCurrent();
@@ -5923,22 +5875,11 @@ export function createProtectedHttp(options: {
       throw error;
     }
   };
-  const logUnstoredTurnDiagnostics = async (
+  const logUnstoredTurnDiagnostics = (
     authority: ProtectedChatAuthority,
-    chatId: string | null,
     diagnostics: ProtectedTurnDiagnostics,
   ) => {
-    const release = chatId
-      ? chatDisclosures.tryAcquireDisclosure({ ownerProfileId: authority.profileId, chatId })
-      : undefined;
-    if (chatId && !release) {
-      process.stderr.write("Protected fallback diagnostics could not hold chat privacy.\n");
-      return;
-    }
     try {
-      if (chatId && (await chats.isOwnerPrivate(authority, chatId))) {
-        return;
-      }
       authority.assertCurrent();
       const { runId, durationMs, outcome, issue } = diagnostics;
       const { phase, reason, httpStatus, timeoutMs } = issue;
@@ -5955,9 +5896,7 @@ export function createProtectedHttp(options: {
         })}\n`,
       );
     } catch {
-      process.stderr.write("Protected fallback diagnostics could not confirm chat privacy.\n");
-    } finally {
-      release?.();
+      process.stderr.write("Protected fallback diagnostics lost member authority.\n");
     }
   };
   const recordProtectedAdmissionDiagnostics = async (
@@ -6099,7 +6038,7 @@ export function createProtectedHttp(options: {
       process.stderr.write(
         `Protected turn diagnostics could not be recorded (${publicError(error).code}).\n`,
       );
-      await logUnstoredTurnDiagnostics(context.authority, chatId, diagnostics);
+      logUnstoredTurnDiagnostics(context.authority, diagnostics);
     }
   };
   const resultDeliveryIssue: ProtectedTurnIssue = {
@@ -8090,7 +8029,7 @@ export function createProtectedHttp(options: {
               process.stderr.write(
                 `Protected automation admission telemetry could not be recorded (${publicError(diagnosticError).code}).\n`,
               );
-              await logUnstoredTurnDiagnostics(memberAuthority.authority, runChatId, diagnostics);
+              logUnstoredTurnDiagnostics(memberAuthority.authority, diagnostics);
             }
           }
           const finished =
@@ -8553,12 +8492,8 @@ export function createProtectedHttp(options: {
           await revalidate();
         }
       };
-      const readReportForDisclosure = async (
-        reportId: string,
-        checkAccess = revalidate,
-        ownerProfileId?: string,
-      ) => {
-        const read = () => readProtectedFeedbackReport(options.stateDir, reportId, ownerProfileId);
+      const readReportForDisclosure = async (reportId: string, checkAccess = revalidate) => {
+        const read = () => readProtectedFeedbackReport(options.stateDir, reportId);
         let report = await read();
         await checkAccess();
         if (report?.chatId) {
@@ -8566,7 +8501,7 @@ export function createProtectedHttp(options: {
             ownerProfileId: report.member.personId,
             chatId: report.chatId,
           });
-          // A marker may have committed between the first read and the hold.
+          // The report may have changed between the first read and the hold.
           report = await read();
           await checkAccess();
         }
@@ -8788,13 +8723,13 @@ export function createProtectedHttp(options: {
             ) {
               return invalid();
             }
-            if (!(await readReportForDisclosure(reportId, revalidateReport, ownerProfileId))) {
+            if (!(await readReportForDisclosure(reportId, revalidateReport))) {
               return notFound();
             }
             assertReportOwner();
             const updated = await setProtectedFeedbackReportStatus(
               options.stateDir,
-              { id: reportId, status: input.status, now: Date.now(), ownerProfileId },
+              { id: reportId, status: input.status, now: Date.now() },
               assertReportOwner,
             );
             await revalidateReport();
@@ -8810,7 +8745,6 @@ export function createProtectedHttp(options: {
                 status: status === "all" ? "all" : "open",
                 now: Date.now(),
                 allTime: cursor ? { cursor } : {},
-                ownerProfileId,
               },
               revalidateReport,
             );
@@ -8952,7 +8886,7 @@ export function createProtectedHttp(options: {
             reports.audit("read");
             return reply(telemetry);
           }
-          const report = await readReportForDisclosure(reportId!, revalidateReport, ownerProfileId);
+          const report = await readReportForDisclosure(reportId!, revalidateReport);
           if (!report) {
             return notFound();
           }
@@ -9022,7 +8956,7 @@ export function createProtectedHttp(options: {
           const linkedAutomation =
             reportedAutomation ??
             (automationId && linkedRunId ? { automationId, runId: linkedRunId } : undefined);
-          let [run] = linkedAutomation
+          const [run] = linkedAutomation
             ? ((await listProtectedAutomationLifecycleRuns(
                 options.stateDir,
                 linkedAutomation.automationId,
@@ -9032,9 +8966,6 @@ export function createProtectedHttp(options: {
             : [];
           if (run?.runChatId) {
             await holdChatDisclosure(profileId, run.runChatId);
-            if (!own && (await chats.isOwnerPrivate(authority, run.runChatId))) {
-              run = undefined;
-            }
             await authority.revalidate();
           }
           const automation = reportedAutomation ?? (run ? linkedAutomation : undefined);
@@ -9052,11 +8983,7 @@ export function createProtectedHttp(options: {
               }
             }
           }
-          const current = await readProtectedFeedbackReport(
-            options.stateDir,
-            report.id,
-            ownerProfileId,
-          );
+          const current = await readProtectedFeedbackReport(options.stateDir, report.id);
           await authority.revalidate();
           if (!current) {
             return notFound();
@@ -14059,11 +13986,7 @@ export function createProtectedHttp(options: {
       if (rest === "turn-diagnostics" && method === "GET") {
         requireProfile();
         await holdChatDisclosure(profile.id, id);
-        const { protectedLatestTurn: latest } = await chats.readEntry(authority, id);
-        if (latest && latest.outcome !== "complete" && latest.privateDiagnostics) {
-          await revalidate();
-          return json({ diagnostics: [latest.privateDiagnostics] });
-        }
+        await chats.readEntry(authority, id);
         const diagnostics = await readProtectedChatTurnDiagnostics(options.stateDir, {
           profileId: profile.id,
           chatId: id,

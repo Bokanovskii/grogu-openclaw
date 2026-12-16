@@ -32,8 +32,7 @@ signed-in members. It lists only server models offered in chat. A model is
 flagged after at least three recorded turns in 15 minutes with a majority
 affected by provider availability or rate limits. Sparky uses the same cached
 health as chat fallback. Neither endpoint probes providers on demand or reveals
-counts or member IDs. Owner-private chats do not contribute to member-visible
-health.
+counts or member IDs.
 
 `GET /api/protected/v1/model-fallback` gives signed-in members the owner setting
 (`enabled`, `replacementModel`) and `sparkyHealth` (`unknown`, `up`, or `down`).
@@ -1620,12 +1619,6 @@ artifact reference to that chat. Shared metadata exposes no other chat reference
 or private source identifiers. Standalone artifacts are owner-private.
 Deleted-chat grants and aliases never authorize shared reads of retained content.
 
-Files and widgets from a permanently owner-private chat keep that source even
-if the owner deletes the chat and retains its artifacts. They cannot be attached
-to an unmarked chat or served through shared chat lists, downloads, or widget
-views. A private chat can replace or rename a file only if the file has a
-private source and all of its chat links are private.
-
 `GET /chats/:id/delete-preview` returns the
 parent and side-chat versions, an opaque preview version, and affected counts.
 The delete body selects `artifactRetention: "retain"` or `"delete-exclusive"`.
@@ -2051,7 +2044,7 @@ failure-reason counts, plus 24 equal time buckets across the window.
 Open examples by their canonical run ID. Reused request IDs return `409` with up
 to three matching run IDs instead of choosing a run silently.
 
-The view uses existing run retention and excludes owner-private chats. Across
+The view uses existing run retention and includes every chat. Across
 members it returns only operational metadata, including ordered model requests
 and tool names, status, duration, and measured byte counts. Diagnostic text and
 Health returns 404 for usage-only rows without a linked chat or retained
@@ -2082,10 +2075,9 @@ Owned chat reads include a
 `failed` or `degraded` outcome, even if no reply was saved. A new turn hides the
 previous issue while it runs. A healthy turn clears the field to `null` before
 the stream sends `done`. Stopping a turn does not replace the last outcome.
-Match details by `runId`, not by message or list position. An owner-private chat
-keeps only its current diagnostic in its own metadata, outside shared telemetry.
+Match details by `runId`, not by message or list position.
 If storage cannot accept a diagnostic, the host logs the run ID, phase,
-reason, and observed timing or HTTP status after checking chat privacy. It sends
+reason, and observed timing or HTTP status after confirming member authority. It sends
 the owner a rate-limited notification without chat or member details.
 Owner turn telemetry can include a short `errorDiagnostic`. A private worker
 refusal records the fixed reason and, for a bound worker reply, the control
@@ -2110,10 +2102,7 @@ Use `--resolve REPORT_ID` to mark a report as reviewed. The same grant permits
 `PATCH /api/protected/v1/report-reader/reports/:id` with `{"status":"reviewed"}`
 or `{"status":"open"}` to reopen it. The request requires the exact service
 `Origin` and returns only the report ID and status. The reader can update
-reports it can read, including reports on the owner's Main and other chats
-with a legacy owner-private marker. That marker no longer blocks submitting
-a report from an owned chat. The owner admin route still excludes marked
-chats; use the report reader for those reports.
+reports it can read, including reports on the owner's Main.
 The listener records `protected_report_submission` with the time, phase,
 reason, and HTTP status. Failed submissions include the internal member,
 chat, and reply or post IDs where available. It does not log report text.
@@ -3132,16 +3121,15 @@ Main runs on the same native Copilot SDK path, native history, and shared tool
 list as every other owner chat. There is no owner-private Main route: turns,
 sides, shares, and export treat Main and other chats the same way. Chats that
 an older release marked owner-private (the `protected_owner_private_chats`
-table) keep only report, usage, telemetry, and cross-chat artifact hiding;
-the marker no longer changes model routing, tools, logging, sharing, or
-side creation. The runtime does not create new markers.
+table) follow the same rules as every other chat. The leftover marker no longer
+affects reports, Usage, telemetry, Health, file reuse, model routing, tools,
+logging, sharing, or side creation, and the runtime does not create new markers.
 
-To retire the obsolete marker from only the configured owner's Main, stop
+To clean up the leftover marker row for only the configured owner's Main, stop
 the protected listener and run `retire-legacy-main-privacy --json` through
 the maintenance helper. Use `{}` to inspect, then `{"apply":true}` to remove
-the marker. The command keeps the chat and its reports and does not change
-markers on any other chat. After restart, Main follows normal report, Usage,
-telemetry, and cross-chat artifact rules.
+the row. The command keeps the chat and its reports, does not change rows for
+any other chat, and does not change runtime behavior.
 
 When all worker workspaces are busy, native chats wait in arrival order for up
 to 15 seconds. An explicit capacity refusal at job start can be retried

@@ -13,11 +13,7 @@ import {
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import { sdkErrorDiagnosticPrefix, uuidPattern } from "./protected-feedback-contract.js";
 import { isProtectedRunDetails, type ProtectedRunDetails } from "./protected-run-details.js";
-import {
-  isActiveMember,
-  isNotProtectedOwnerPrivateChat,
-  isProtectedChatOwnerPrivate,
-} from "./protected-sharing.js";
+import { isActiveMember } from "./protected-sharing.js";
 import {
   encodeProtectedToolEvidence,
   parseProtectedToolEvidence,
@@ -537,14 +533,7 @@ function turnDiagnosticsRow(db: DatabaseSync, input: TurnDiagnosticsIdentity) {
     .selectFrom("protected_feedback_runs")
     .select(["chat_id", "diagnostics_json", "error_code"])
     .where("id", "=", input.runId)
-    .where("profile_id", "=", input.profileId)
-    .where(
-      isNotProtectedOwnerPrivateChat(
-        db,
-        "protected_feedback_runs.profile_id",
-        "protected_feedback_runs.chat_id",
-      ),
-    );
+    .where("profile_id", "=", input.profileId);
 }
 
 export function readProtectedStoredTurnDiagnostics(
@@ -660,13 +649,6 @@ export function readProtectedChatTurnDiagnostics(
       .select("diagnostics_json")
       .where("profile_id", "=", input.profileId)
       .where("chat_id", "=", input.chatId)
-      .where(
-        isNotProtectedOwnerPrivateChat(
-          db,
-          "protected_feedback_runs.profile_id",
-          "protected_feedback_runs.chat_id",
-        ),
-      )
       .where("diagnostics_json", "is not", null)
       .orderBy("created_at", "desc")
       .orderBy("id", "desc")
@@ -684,17 +666,7 @@ export function recordProtectedTurnTelemetry(
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      if (
-        !isActiveMember(db, input.profileId) ||
-        (input.chatId &&
-          isProtectedChatOwnerPrivate(db, {
-            ownerProfileId: input.profileId,
-            chatId: input.chatId,
-          }))
-      ) {
-        return [];
-      }
-      return insertProtectedTurnTelemetry(db, input);
+      return isActiveMember(db, input.profileId) ? insertProtectedTurnTelemetry(db, input) : [];
     },
     { path: database.path },
     { operationLabel: "protected.feedback.telemetry.record" },

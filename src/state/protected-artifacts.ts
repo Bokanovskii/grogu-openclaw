@@ -14,7 +14,6 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
-import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 
 const location = Type.String({
   pattern:
@@ -59,9 +58,6 @@ export type ProtectedArtifactRow = {
   pending: ProtectedArtifactPending | null;
   storedBytes: number;
 };
-export type ProtectedArtifactWritePolicy =
-  | { action: "content" | "link"; chatId?: string }
-  | { action: "forget-source" };
 type ArtifactDatabase = {
   protected_artifact_migrations: { profile_id: string };
   protected_artifacts: {
@@ -262,45 +258,6 @@ export function measureProtectedArtifactMetadata(
     ) + 4096
   );
 }
-export function readProtectedArtifactPrivateChats(
-  { db }: OpenClawStateDatabase,
-  input: { profileId: string; chatIds: string[] },
-) {
-  return input.chatIds.filter((chatId) =>
-    isProtectedChatOwnerPrivate(db, { ownerProfileId: input.profileId, chatId }),
-  );
-}
-
-function permitsArtifactWrite(
-  db: DatabaseSync,
-  profileId: string,
-  current: ProtectedArtifactRecord | null,
-  policy: ProtectedArtifactWritePolicy,
-) {
-  if (!current) {
-    return true;
-  }
-  const isPrivate = (chatId: string | undefined) =>
-    chatId !== undefined && isProtectedChatOwnerPrivate(db, { ownerProfileId: profileId, chatId });
-  const source = current.artifact.source?.chatId;
-  const privateSource = isPrivate(source);
-  if (policy.action === "forget-source") {
-    return !privateSource;
-  }
-  const { chatId } = policy;
-  const privateTarget = chatId !== undefined && isPrivate(chatId);
-  if (policy.action === "link") {
-    return !privateSource || privateTarget;
-  }
-  // Replacement and rename keep the original provenance. Do not write private
-  // content behind an unmarked source or through any unmarked link.
-  return privateTarget
-    ? privateSource &&
-        (chatId === source || current.artifact.chatIds.includes(chatId)) &&
-        current.artifact.chatIds.every(isPrivate)
-    : !privateSource;
-}
-
 export function compareAndSwapProtectedArtifact(
   database: OpenClawStateDatabase,
   input: {
@@ -310,9 +267,8 @@ export function compareAndSwapProtectedArtifact(
     generation: string;
     current: ProtectedArtifactRecord | null;
     pending: ProtectedArtifactPending | null;
-    policy?: ProtectedArtifactWritePolicy;
   },
-): ProtectedArtifactRow | null | "private" {
+): ProtectedArtifactRow | null {
   ensure({ database, path: database.path });
   if (
     (input.current !== null && !Value.Check(recordSchema, input.current)) ||
@@ -332,13 +288,6 @@ export function compareAndSwapProtectedArtifact(
       ).rows[0];
       if ((existing?.generation ?? null) !== input.expectedGeneration) {
         throw new Error("Artifact changed before its storage commit.");
-      }
-      if (
-        input.policy &&
-        existing &&
-        !permitsArtifactWrite(db, input.profileId, decode(db, existing).current, input.policy)
-      ) {
-        return "private";
       }
       if (!input.current && !input.pending) {
         executeSqliteQuerySync(

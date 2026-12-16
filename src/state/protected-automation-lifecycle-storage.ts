@@ -11,18 +11,6 @@ import { mainPostLedgerKey } from "./protected-automation-results-encryption.js"
 import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
 
-export function encodePrivateScheduledTarget(
-  target: { chatId: string; sessionKey: string; lifecycleRevision: string },
-  phase: "pending" | "confirmed",
-) {
-  return JSON.stringify({
-    chatId: target.chatId,
-    sessionKey: target.sessionKey,
-    lifecycleRevision: target.lifecycleRevision,
-    phase,
-  });
-}
-
 export function readPrivateScheduledTarget(value: string | null) {
   if (value === null) {
     return undefined;
@@ -221,21 +209,7 @@ export function applyProtectedAutomationLifecycleWrite(
         .set({ status: "running", started_at_ms: command.now, run_chat_id: command.chatId })
         .where("id", "=", command.runId),
     );
-  } else if (command.kind === "reserve-private" || command.kind === "confirm-private-running") {
-    executeSqliteQuerySync(
-      db,
-      k
-        .updateTable("protected_automation_run_lifecycle")
-        .set({
-          disclosure_class: "owner-private",
-          private_target_json: encodePrivateScheduledTarget(
-            command.target,
-            command.kind === "reserve-private" ? "pending" : "confirmed",
-          ),
-        })
-        .where("id", "=", command.runId),
-    );
-  } else if (command.kind === "claim-private" || command.kind === "recover-private-interrupted") {
+  } else if (command.kind === "recover-private-interrupted") {
     executeSqliteQuerySync(
       db,
       k
@@ -244,12 +218,6 @@ export function applyProtectedAutomationLifecycleWrite(
           status: "failed",
           finished_at_ms: command.now,
           error_code: "interrupted",
-          ...(command.kind === "claim-private"
-            ? {
-                disclosure_class: "owner-private",
-                private_target_json: encodePrivateScheduledTarget(command.target, "confirmed"),
-              }
-            : {}),
         })
         .where("id", "=", command.runId),
     );

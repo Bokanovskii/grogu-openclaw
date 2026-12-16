@@ -16,10 +16,6 @@ import {
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
-import {
-  isProtectedAdmissionActive,
-  selectCurrentProtectedAdmission,
-} from "./protected-admission-current.js";
 import { prepareProtectedAutomationInboxReceipts } from "./protected-automation-inbox-receipts.js";
 import {
   readProtectedAutomationLifecycleAuthority,
@@ -29,7 +25,6 @@ import { prepareProtectedAutomationLifecycleRetirements } from "./protected-auto
 import {
   applyProtectedAutomationLifecycleWrite,
   chatRow,
-  encodePrivateScheduledTarget,
   readPrivateScheduledTarget,
   runRows,
   typed,
@@ -50,7 +45,6 @@ import {
   readProtectedAutomationSharingStorageUsage,
 } from "./protected-automation-sharing.js";
 import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
-import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 
 type RunRow = Selectable<
   ProtectedAutomationLifecycleDatabase["protected_automation_run_lifecycle"]
@@ -379,52 +373,6 @@ export function prepareProtectedAutomationLifecycle(
     const row = rows.find((retained) => retained.id === command.runId);
     if (!row || row.profile_id !== command.profileId) {
       return { status: "conflict" };
-    }
-    if (
-      command.kind === "reserve-private" ||
-      command.kind === "claim-private" ||
-      command.kind === "confirm-private-running"
-    ) {
-      boundedId(command.target.chatId);
-      if (!command.target.sessionKey || Buffer.byteLength(command.target.sessionKey) > 512) {
-        return { status: "conflict" };
-      }
-      boundedId(command.target.lifecycleRevision);
-      const reserving = command.kind === "reserve-private";
-      if (
-        !hasProtectedScheduledDisclosure(database.db) ||
-        (reserving
-          ? row.disclosure_class !== "normal" || row.private_target_json !== null
-          : row.disclosure_class !== "owner-private" ||
-            row.private_target_json !== encodePrivateScheduledTarget(command.target, "pending")) ||
-        row.trigger !== "scheduled" ||
-        row.status !== "running" ||
-        row.started_at_ms === null ||
-        command.now < row.started_at_ms ||
-        command.member.profileId !== row.profile_id ||
-        row.definition_revision !== command.definitionRevision ||
-        row.scheduled_at_ms !== command.scheduledAtMs ||
-        automation.definitionRevision !== command.definitionRevision ||
-        !automation.enabled ||
-        (command.kind === "confirm-private-running" &&
-          (!automation.definition || automation.definition.contextAccess === "isolated")) ||
-        !row.run_chat_id ||
-        row.run_chat_id === command.target.chatId ||
-        !isProtectedChatOwnerPrivate(database.db, {
-          ownerProfileId: row.profile_id,
-          chatId: command.target.chatId,
-          requireUnshared: true,
-        }) ||
-        !(command.kind === "confirm-private-running"
-          ? isProtectedAdmissionActive(database, command.member)
-          : executeSqliteQuerySync(
-              database.db,
-              selectCurrentProtectedAdmission(database, command.member),
-            ).rows[0])
-      ) {
-        return { status: "conflict" };
-      }
-      return { status: "prepared", write };
     }
     if (command.kind === "recover-private-interrupted") {
       if (

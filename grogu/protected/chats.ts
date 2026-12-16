@@ -446,17 +446,6 @@ export function createProtectedChats(options: {
     ownsTransient,
   } = protectedChatSessionStore(options.stateDir);
   const sdkProjection = createSdkJournalProjectionCache();
-  const isOwnerPrivate = (
-    authority: ProtectedChatAuthority,
-    chatId: string,
-    requireUnshared?: true,
-  ) =>
-    runProtectedSharing(
-      options.stateDir,
-      "protectedSharing.isOwnerPrivateChat",
-      { ownerProfileId: authority.profileId, chatId, requireUnshared },
-      authority.assertCurrent,
-    );
   const withTrackedChatWrite = <T>(
     authority: ProtectedChatAuthority,
     entry: SessionEntry,
@@ -2254,7 +2243,13 @@ export function createProtectedChats(options: {
       }
       await authority.revalidate();
       if (!apply) {
-        return { chatId, status: (await isOwnerPrivate(authority, chatId)) ? "present" : "absent" };
+        const present = await runProtectedSharing(
+          options.stateDir,
+          "protectedSharing.hasLegacyMainPrivacyMarker",
+          { ownerProfileId: authority.profileId, chatId },
+          authority.assertCurrent,
+        );
+        return { chatId, status: present ? "present" : "absent" };
       }
       const removed = await runProtectedSharing(
         options.stateDir,
@@ -2491,10 +2486,7 @@ export function createProtectedChats(options: {
       reportAccess?: { submitting: true },
     ) {
       const current = await readEntry(authority, id);
-      if (
-        !reportAccess?.submitting &&
-        (!current.protectedSdkJournal || (await isOwnerPrivate(authority, id)))
-      ) {
+      if (!reportAccess?.submitting && !current.protectedSdkJournal) {
         return missing();
       }
       const { chat, usage } = await readWithUsage(authority, id, current);
@@ -2511,11 +2503,7 @@ export function createProtectedChats(options: {
       reference: TranscriptPrefix & { title: string; source?: "sdk-journal" },
     ) {
       const current = await readEntry(authority, id);
-      if (
-        reference.source !== "sdk-journal" ||
-        !current.protectedSdkJournal ||
-        (await isOwnerPrivate(authority, id))
-      ) {
+      if (reference.source !== "sdk-journal" || !current.protectedSdkJournal) {
         return undefined;
       }
       const { chat } = await readWithUsage(authority, id, current);
@@ -2740,7 +2728,6 @@ export function createProtectedChats(options: {
       });
       return stats.sizeBytes;
     },
-    isOwnerPrivate,
     withTrackedChatWrite,
     async create(
       authority: ProtectedChatAuthority,

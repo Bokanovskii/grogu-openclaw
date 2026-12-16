@@ -27,7 +27,6 @@ import {
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
 import { isProtectedRunDetails } from "./protected-run-details.js";
-import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 import {
   isMessagesReadFailureCode,
   isProtectedToolEvidence,
@@ -315,7 +314,6 @@ export function removeProtectedChatFeedbackEvidence(
           .where("chat_id", "=", chatId)
           .where("evidence_state", "=", "available"),
       );
-      const ownerPrivate = isProtectedChatOwnerPrivate(db, { ownerProfileId: profileId, chatId });
       const retainedRuns = executeSqliteQuerySync(
         db,
         queries
@@ -328,8 +326,7 @@ export function removeProtectedChatFeedbackEvidence(
           db,
           queries
             .updateTable("protected_feedback_runs")
-            // Legacy owner-private chats stay out of Health, so they keep the full scrub.
-            .set(ownerPrivate ? clearedProtectedRunEvidence : deletedChatRunEvidence(evidence))
+            .set(deletedChatRunEvidence(evidence))
             .where("id", "=", id)
             .returning(protectedFeedbackRunStorageColumns),
         ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes)),

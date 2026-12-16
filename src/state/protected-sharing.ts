@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
@@ -71,38 +70,8 @@ const newShareId = () => randomBytes(32).toString("base64url");
 const displayName = (value: string | null | undefined) =>
   (value?.trim() || "Family member").slice(0, 40);
 
-function hasRawChatDisclosure(db: DatabaseSync, ref: ChatRef): boolean {
-  const schema = getAdmittedSqliteSchemaFacts(db);
-  if (!schema) {
-    throw new Error("Chat privacy requires an admitted sharing schema.");
-  }
-  const tables = ["protected_chat_shares", "protected_chat_share_grants"] as const;
-  const [links, grants] = tables.map((table) => schema.tables.has(table));
-  if (links !== grants) {
-    throw new Error("Chat privacy requires a complete sharing schema.");
-  }
-  // Include unclaimed links and legacy grants even when a marker hides them from readers.
-  return Boolean(
-    links &&
-    tables.some(
-      (table) =>
-        executeSqliteQuerySync(
-          db,
-          queries(db)
-            .selectFrom(table)
-            .select("chat_id")
-            .where("owner_profile_id", "=", ref.ownerProfileId)
-            .where("chat_id", "=", ref.chatId)
-            .limit(1),
-        ).rows[0],
-    ),
-  );
-}
-
-export function isProtectedChatOwnerPrivate(
-  db: DatabaseSync,
-  ref: ChatRef & { requireUnshared?: true },
-): boolean {
+/** Dry-run presence check for the legacy Main marker retirement command only. */
+export function hasProtectedLegacyMainPrivacyMarker(db: DatabaseSync, ref: ChatRef): boolean {
   return (
     isSqliteStorageValueEncryptionStrict(db) &&
     Boolean(
@@ -114,24 +83,8 @@ export function isProtectedChatOwnerPrivate(
           .where("owner_profile_id", "=", ref.ownerProfileId)
           .where("chat_id", "=", ref.chatId),
       ).rows[0],
-    ) &&
-    (!ref.requireUnshared || !hasRawChatDisclosure(db, ref))
+    )
   );
-}
-
-// Non-protected databases do not have the marker table. NULL chat IDs do not match a marker.
-export function isNotProtectedOwnerPrivateChat(
-  db: DatabaseSync,
-  ownerRef: string,
-  chatRef: string,
-) {
-  return isSqliteStorageValueEncryptionStrict(db)
-    ? sql<boolean>`not exists (
-        select 1 from protected_owner_private_chats as privacy
-        where privacy.owner_profile_id = ${sql.ref(ownerRef)}
-          and privacy.chat_id = ${sql.ref(chatRef)}
-      )`
-    : sql<boolean>`true`;
 }
 
 export function retireProtectedLegacyMainPrivacyMarker(

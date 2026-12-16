@@ -28,7 +28,7 @@ import {
   deleteProtectedChatShare,
   disableProtectedMainMessagesConsent,
   enableProtectedMainMessagesConsent,
-  isProtectedChatOwnerPrivate,
+  hasProtectedLegacyMainPrivacyMarker,
   listProtectedSharedChats,
   readProtectedChatAccess,
   readProtectedChatShare,
@@ -92,10 +92,10 @@ export const protectedSharingOperations = {
     input: Parameters<typeof disableProtectedMainMessagesConsent>[1],
     { open },
   ) => disableProtectedMainMessagesConsent(open(), input),
-  "protectedSharing.isOwnerPrivateChat": (
-    input: Parameters<typeof isProtectedChatOwnerPrivate>[1],
+  "protectedSharing.hasLegacyMainPrivacyMarker": (
+    input: Parameters<typeof hasProtectedLegacyMainPrivacyMarker>[1],
     { open },
-  ) => isProtectedChatOwnerPrivate(open().db, input),
+  ) => hasProtectedLegacyMainPrivacyMarker(open().db, input),
   "protectedSharing.read": (input: Parameters<typeof readProtectedChatShare>[1], { open }) =>
     readProtectedChatShare(open(), input),
   "protectedSharing.create": (

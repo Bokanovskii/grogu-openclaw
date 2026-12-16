@@ -19,7 +19,6 @@ import type {
   ProtectedArtifactPending,
   ProtectedArtifactRecord,
   ProtectedArtifactRow,
-  ProtectedArtifactWritePolicy,
 } from "../../src/state/protected-artifacts.js";
 import type { ProtectedArtifactWorkerOperations } from "../../src/state/protected-artifacts.worker.js";
 import {
@@ -241,9 +240,8 @@ export function createProtectedMemberArtifacts(options: {
     row: ProtectedArtifactRow | undefined,
     current: ProtectedArtifactRecord | null,
     pending: ProtectedArtifactPending | null,
-    policy?: ProtectedArtifactWritePolicy,
-  ) => {
-    const result = await runProtectedArtifacts(
+  ) =>
+    runProtectedArtifacts(
       options.stateDir,
       "protectedArtifacts.commit",
       {
@@ -253,32 +251,9 @@ export function createProtectedMemberArtifacts(options: {
         generation: randomUUID(),
         current,
         pending,
-        policy,
       },
       scope.assertCurrent,
     );
-    if (result === "private") {
-      throw new ProtectedError(
-        409,
-        "artifact_private",
-        "This change would cross an owner-private chat boundary.",
-      );
-    }
-    return result;
-  };
-  const privateChats = async (scope: Scope, chatIds: Iterable<string>) => {
-    const ids = [...new Set(chatIds)];
-    return new Set(
-      ids.length
-        ? await runProtectedArtifacts(
-            options.stateDir,
-            "protectedArtifacts.privateChats",
-            { profileId: scope.profileId, chatIds: ids },
-            scope.assertCurrent,
-          )
-        : [],
-    );
-  };
   const remove = async (scope: Scope, location: string) => {
     await scope.revalidate();
     try {
@@ -490,16 +465,11 @@ export function createProtectedMemberArtifacts(options: {
       }
     }
   }
-  async function rewrite(
-    scope: Scope,
-    row: ProtectedArtifactRow,
-    record: ProtectedArtifactRecord,
-    policy?: ProtectedArtifactWritePolicy,
-  ) {
+  async function rewrite(scope: Scope, row: ProtectedArtifactRow, record: ProtectedArtifactRecord) {
     const receipt = await reserve(scope, row, record);
     try {
       await scope.revalidate();
-      await commit(scope, row.id, row, record, null, policy);
+      await commit(scope, row.id, row, record, null);
       receipt?.settle();
     } catch (error) {
       try {
@@ -960,43 +930,21 @@ export function createProtectedMemberArtifacts(options: {
       (!scope.isolated || (scope.runId !== undefined && record.runId === scope.runId))
     );
   }
-  async function visibleRecords(
-    scope: Scope,
-    records: ProtectedArtifactRecord[],
-    attaching = false,
-  ) {
-    const chatId = scope.shared?.chatId ?? scope.chatId;
-    if (!chatId) {
+  async function holdSharedSources(scope: Scope, records: ProtectedArtifactRecord[]) {
+    if (!scope.shared) {
       return records;
     }
     const sources = new Set(
       records.flatMap(({ artifact }) => (artifact.source?.chatId ? [artifact.source.chatId] : [])),
     );
-    sources.delete(chatId);
-    const marked = await privateChats(scope, sources);
-    if (scope.shared) {
-      const disclosed = [...sources].filter((source) => !marked.has(source));
-      for (const source of disclosed) {
-        await scope.shared.holdSource(source);
-      }
-      // Recheck after admission: the source could have been marked while acquiring its hold.
-      for (const source of await privateChats(scope, disclosed)) {
-        marked.add(source);
-      }
-      await scope.revalidate();
+    sources.delete(scope.shared.chatId);
+    for (const source of sources) {
+      await scope.shared.holdSource(source);
     }
-    const privateTarget =
-      !scope.shared && marked.size > 0 && (await privateChats(scope, [chatId])).has(chatId);
-    return records.filter(({ artifact }) => {
-      const source = artifact.source?.chatId;
-      return (
-        !source ||
-        !marked.has(source) ||
-        (privateTarget && (attaching || artifact.chatIds.includes(chatId)))
-      );
-    });
+    await scope.revalidate();
+    return records;
   }
-  async function target(scope: Scope, id: string, expectedVersion?: string, attaching = false) {
+  async function target(scope: Scope, id: string, expectedVersion?: string) {
     const row = (await rows(scope)).find(
       (item) =>
         item.id === id ||
@@ -1006,9 +954,7 @@ export function createProtectedMemberArtifacts(options: {
     if (!row?.current || !permitted(scope, row.current)) {
       throw absent();
     }
-    if (!(await visibleRecords(scope, [row.current], attaching)).length) {
-      throw absent();
-    }
+    await holdSharedSources(scope, [row.current]);
     if (expectedVersion !== undefined && row.current.artifact.version !== expectedVersion) {
       throw changed();
     }
@@ -1034,7 +980,7 @@ export function createProtectedMemberArtifacts(options: {
         ? [current]
         : [],
     );
-    const artifacts = (await visibleRecords(scope, records))
+    const artifacts = (await holdSharedSources(scope, records))
       .map(({ artifact }) => artifact)
       .toSorted((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     let start = 0;
@@ -1152,22 +1098,14 @@ export function createProtectedMemberArtifacts(options: {
       ...(scope.runId ? { runId: scope.runId } : {}),
     };
     const receipt = await reserve(scope, previous?.row, record, record.payloadBytes);
-    const policy = { action: "content", chatId: scope.chatId } as const;
     let committed = false;
     try {
-      let row = await commit(
-        scope,
-        id,
-        previous?.row,
-        previous?.record ?? null,
-        {
-          kind: input.action === "create" ? "create" : "replace",
-          next: record,
-          removeLocation: record.location,
-          stagingBytes: record.payloadBytes,
-        },
-        policy,
-      );
+      let row = await commit(scope, id, previous?.row, previous?.record ?? null, {
+        kind: input.action === "create" ? "create" : "replace",
+        next: record,
+        removeLocation: record.location,
+        stagingBytes: record.payloadBytes,
+      });
       if (!row) {
         throw new Error("File write journal was not saved.");
       }
@@ -1186,7 +1124,6 @@ export function createProtectedMemberArtifacts(options: {
               stagingBytes: previous.record.payloadBytes,
             }
           : null,
-        policy,
       );
       if (!row) {
         throw new Error("Saved file was not committed.");
@@ -1245,21 +1182,9 @@ export function createProtectedMemberArtifacts(options: {
       if (input.action === "create" || input.action === "update") {
         return await replace(scope, input);
       }
-      const { row, record } = await target(
-        scope,
-        input.id,
-        input.expectedVersion,
-        input.action === "attach",
-      );
+      const { row, record } = await target(scope, input.id, input.expectedVersion);
       if (input.action === "delete") {
-        const deleting = await commit(
-          scope,
-          row.id,
-          row,
-          null,
-          { kind: "delete", next: record },
-          scope.chatId ? { action: "content", chatId: scope.chatId } : undefined,
-        );
+        const deleting = await commit(scope, row.id, row, null, { kind: "delete", next: record });
         if (!deleting) {
           throw new Error("Artifact deletion was not recorded.");
         }
@@ -1293,10 +1218,7 @@ export function createProtectedMemberArtifacts(options: {
       }
       record.artifact.version = randomUUID();
       record.artifact.updatedAt = Date.now();
-      await rewrite(scope, row, record, {
-        action: input.action === "rename" ? "content" : "link",
-        chatId: scope.chatId,
-      });
+      await rewrite(scope, row, record);
       return { artifact: record.artifact, writeApplied: true as const };
     });
   }
@@ -1345,7 +1267,7 @@ export function createProtectedMemberArtifacts(options: {
         const records = (await rows(scope)).flatMap(({ current }) =>
           current && permitted(scope, current) ? [current] : [],
         );
-        for (const record of await visibleRecords(scope, records)) {
+        for (const record of await holdSharedSources(scope, records)) {
           for (const chatId of record.artifact.chatIds) {
             const chat = visible.get(chatId);
             if (!chat) {
@@ -1443,7 +1365,6 @@ export function createProtectedMemberArtifacts(options: {
         }
         const selected = new Set(chatIds);
         const inventory = await rows(scope);
-        const marked = await privateChats(scope, selected);
         if (retention === "delete-exclusive") {
           const artifacts = inventory.flatMap((row) => (row.current ? [row.current.artifact] : []));
           const version = createHash("sha256")
@@ -1492,18 +1413,11 @@ export function createProtectedMemberArtifacts(options: {
           } else {
             record.artifact.chatIds = record.artifact.chatIds.filter((id) => !selected.has(id));
             const source = record.artifact.source?.chatId;
-            const forgetSource =
-              source !== undefined && selected.has(source) && !marked.has(source);
-            if (forgetSource && record.artifact.source) {
+            if (source !== undefined && selected.has(source) && record.artifact.source) {
               delete record.artifact.source.chatId;
             }
             record.artifact.version = randomUUID();
-            await rewrite(
-              scope,
-              row,
-              record,
-              forgetSource ? { action: "forget-source" } : undefined,
-            );
+            await rewrite(scope, row, record);
             retainedArtifacts++;
           }
         }

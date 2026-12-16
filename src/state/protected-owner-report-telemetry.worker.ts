@@ -12,7 +12,6 @@ import {
   type FeedbackDatabase,
 } from "./protected-feedback.js";
 import { parseProtectedRunDetails, protectedHealthRunLimit } from "./protected-run-details.js";
-import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 import { parseProtectedToolEvidence } from "./protected-tool-telemetry.js";
 
 export type ProtectedReportTelemetryQuery = { ownerProfileId: string } & (
@@ -34,14 +33,7 @@ export function readProtectedOwnerReportTelemetry(
   ensureProtectedFeedbackSchema(database);
   const { db } = database;
   const k = getNodeSqliteKysely<FeedbackDatabase>(db);
-  let runs = k
-    .selectFrom("protected_feedback_runs as run")
-    .where((eb) =>
-      eb.or([
-        eb("run.profile_id", "=", input.ownerProfileId),
-        isNotProtectedOwnerPrivateChat(db, "run.profile_id", "run.chat_id"),
-      ]),
-    );
+  let runs = k.selectFrom("protected_feedback_runs as run");
   const report = "reportProfileId" in input;
   const health = !report && input.health === true;
   if (report) {
@@ -63,7 +55,6 @@ export function readProtectedOwnerReportTelemetry(
     const { chatId, runId, from, to, cursor } = input;
     runs = health
       ? runs
-          .where(isNotProtectedOwnerPrivateChat(db, "run.profile_id", "run.chat_id"))
           .where((eb) =>
             // Deleted chats keep content-free telemetry without a chat link; fully
             // scrubbed rows (retention, member removal) clear all of it and stay hidden.

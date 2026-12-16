@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -468,10 +467,7 @@ void test("model health flags offered models with a recent majority of unavailab
       errorCode = null,
       requests = [requestFor(model, errorCode ? "http_error" : "completed")],
       createdAt = now,
-      chatId = null,
-    }: Partial<
-      Pick<ProtectedTurnTelemetryInput, "errorCode" | "requests" | "createdAt" | "chatId">
-    > = {},
+    }: Partial<Pick<ProtectedTurnTelemetryInput, "errorCode" | "requests" | "createdAt">> = {},
   ) => {
     const id = randomUUID();
     return recordProtectedUsage(stateDir, {
@@ -489,7 +485,7 @@ void test("model health flags offered models with a recent majority of unavailab
         createdAt,
         agentId: null,
         status: errorCode ? "failed" : "complete",
-        chatId,
+        chatId: null,
         responseId: null,
         errorCode,
         reasoningSummaryChars: null,
@@ -524,20 +520,6 @@ void test("model health flags offered models with a recent majority of unavailab
   await record("half", "bob", { errorCode: "provider_busy" });
   await record("half", "carol", { errorCode: "provider_rejected" });
   await record("half", "carol");
-  const privateChatId = randomUUID();
-  await record("private-only", "alice", { errorCode: "provider_busy", chatId: privateChatId });
-  await record("private-only", "bob", { errorCode: "provider_busy" });
-  await record("private-only", "carol");
-  const fixtureDb = new DatabaseSync(db);
-  try {
-    fixtureDb
-      .prepare(
-        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-      )
-      .run("alice", privateChatId);
-  } finally {
-    fixtureDb.close();
-  }
 
   const get = (authenticated = true) =>
     app.fetch(

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { ProtectedTurnDiagnosticsSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -556,7 +555,7 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
     durationMs: 9,
     errorMessage: `Timed out on ${secret}`,
   } as const;
-  const record = async (chatId: string, beforeDelete = () => {}) => {
+  const record = async (chatId: string) => {
     const runId = randomUUID();
     const requestId = randomUUID();
     const now = Date.now();
@@ -648,7 +647,6 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
         storageOverheadBytes: 0,
       },
     });
-    beforeDelete();
     await removeProtectedChatFeedback(stateDir, profileId, chatId, 0);
     const telemetry = await readProtectedOwnerReportTelemetry(stateDir, {
       ownerProfileId: profileId,
@@ -657,23 +655,6 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
     });
     return { runId, requestId, telemetry };
   };
-  const privateChatId = randomUUID();
-  // An older release could mark a chat owner-private after runs were recorded.
-  const privateRun = await record(privateChatId, () => {
-    const db = new DatabaseSync(resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }));
-    try {
-      db.prepare(
-        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-      ).run(profileId, privateChatId);
-    } finally {
-      db.close();
-    }
-  });
-  assert.equal(
-    buildHealthDetail(privateRun.telemetry, privateRun.requestId),
-    undefined,
-    "a deleted legacy owner-private chat stays out of Health",
-  );
   const chatId = randomUUID();
   const { runId, requestId, telemetry } = await record(chatId);
   const health = buildHealthDetail(telemetry, requestId);

@@ -24,7 +24,6 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedTelemetryRun,
 } from "./protected-feedback.js";
-import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 import { parseProtectedUsageCursor } from "./protected-usage-cursor.js";
 
 export function readProtectedResponseFeedbackStoredData(
@@ -237,16 +236,7 @@ function selectProtectedExtendedTelemetry(
             .toISOString()
             .slice(0, 10),
         );
-  let filtered = k
-    .selectFrom("protected_feedback_runs")
-    .where(
-      isNotProtectedOwnerPrivateChat(
-        db,
-        "protected_feedback_runs.profile_id",
-        "protected_feedback_runs.chat_id",
-      ),
-    )
-    .where("created_at", "<=", input.now);
+  let filtered = k.selectFrom("protected_feedback_runs").where("created_at", "<=", input.now);
   if (rangeStart !== null) {
     filtered = filtered.where("created_at", ">=", rangeStart);
   }
@@ -324,7 +314,6 @@ function listExtendedProtectedAdminTelemetry(
   input: AdminTelemetryQuery,
 ) {
   const { db, rangeStart, eligible, filtered } = selectProtectedExtendedTelemetry(database, input);
-  const visibleReport = isNotProtectedOwnerPrivateChat(db, "report.profile_id", "report.chat_id");
   const aggregate = filtered.select(({ fn }) => [
     fn.countAll<number>().as("runs"),
     fn.countAll<number>().filterWhere("status", "=", "failed").as("errors"),
@@ -346,14 +335,13 @@ function listExtendedProtectedAdminTelemetry(
       ))`.as("ratingsDown"),
     sql<number>`count(*) filter (where exists (
       select 1 from protected_feedback_reports as report
-      where report.run_id = protected_feedback_runs.id and ${visibleReport}
+      where report.run_id = protected_feedback_runs.id
     ) or exists (
       select 1 from protected_feedback_reports as report
       where report.profile_id = protected_feedback_runs.profile_id
         and report.chat_id = protected_feedback_runs.chat_id
         and report.response_id = protected_feedback_runs.response_id
         and report.run_id is null
-        and ${visibleReport}
     ))`.as("reports"),
     fn.min<number | null>("created_at").as("first"),
     fn.sum<number | null>("input_tokens").as("inputTokens"),
@@ -543,13 +531,6 @@ export function listProtectedAdminTelemetry(
   let query = queries
     .selectFrom("protected_feedback_runs")
     .selectAll()
-    .where(
-      isNotProtectedOwnerPrivateChat(
-        database.db,
-        "protected_feedback_runs.profile_id",
-        "protected_feedback_runs.chat_id",
-      ),
-    )
     .where("created_at", ">=", cutoff);
   if (input.member) {
     query = query.where("profile_id", "=", input.member);
@@ -598,7 +579,6 @@ export function listProtectedAdminTelemetry(
       queries
         .selectFrom("protected_feedback_reports as report")
         .select(["id", "run_id", "profile_id", "chat_id", "response_id"])
-        .where(isNotProtectedOwnerPrivateChat(database.db, "report.profile_id", "report.chat_id"))
         .where("created_at", ">=", cutoff),
     ).rows;
     for (const row of reportRows) {

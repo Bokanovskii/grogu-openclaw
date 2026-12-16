@@ -17,7 +17,6 @@ import type {
   ProtectedAutomationReplyRequest,
   ProtectedAutomationStartRequest,
 } from "../../../packages/gateway-protocol/src/protected-conversations.js";
-import type { ProtectedTurnDiagnostics } from "../../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type {
   ProtectedChatResponse,
   ProtectedMessage,
@@ -572,11 +571,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedShareDisclosureEpoch?: string;
     protectedLatestTurn?:
       | { runId: string; outcome: "complete" }
-      | {
-          runId: string;
-          outcome: "failed" | "degraded";
-          privateDiagnostics?: ProtectedTurnDiagnostics;
-        };
+      | { runId: string; outcome: "failed" | "degraded" };
     /**
      * Tracks whether the persisted model selection came from an explicit user
      * action (`/model`, `sessions.patch`), a temporary runtime fallback, or an

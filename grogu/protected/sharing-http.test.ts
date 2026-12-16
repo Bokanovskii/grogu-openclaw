@@ -95,7 +95,6 @@ import {
 import { ProtectedError } from "./errors.js";
 import {
   listProtectedTelemetry,
-  readProtectedFeedbackStorageUsage,
   readProtectedTelemetryPage,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
@@ -2354,7 +2353,7 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
 });
 
 void test("ordinary chat deletion drains through native share and side cascade cleanup", async (t) => {
-  const { app, call, ok, id, databasePath } = await createSharingFixture(t);
+  const { app, call, ok, id } = await createSharingFixture(t);
   const invoke = (route: string, init?: Parameters<typeof call>[2]) => call("owner", route, init);
   const create = async () => (await ok(await invoke("/chats", { method: "POST", body: {} }))).chat;
   const parent = await create();
@@ -2371,16 +2370,8 @@ void test("ordinary chat deletion drains through native share and side cascade c
     }),
     201,
   );
-  const privateChat = await create();
+  const unrelatedChat = await create();
   const ownerProfileId = id("owner");
-  const db = new DatabaseSync(databasePath);
-  try {
-    db.prepare(
-      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-    ).run(ownerProfileId, privateChat.id);
-  } finally {
-    db.close();
-  }
   const parentRoute = `/chats/${parent.id}`;
   const { chat } = await ok(await invoke(parentRoute));
   const { share } = await ok(await invoke(`${parentRoute}/share`, { method: "POST" }));
@@ -2422,7 +2413,7 @@ void test("ordinary chat deletion drains through native share and side cascade c
       return closure;
     });
     const unrelated = await app.chatDisclosures.closeTrackedAdmission(
-      { ownerProfileId, chatId: privateChat.id },
+      { ownerProfileId, chatId: unrelatedChat.id },
       t.signal,
     );
     assert.equal(unrelated.status, "closed");
@@ -2441,12 +2432,12 @@ void test("ordinary chat deletion drains through native share and side cascade c
   assert.equal((await invoke(`/chats/${side.id}`)).status, 404);
   assert.equal((await call("recipient", sharedRoute)).status, 404);
   await ok(
-    await invoke(`/chats/${privateChat.id}`, {
+    await invoke(`/chats/${unrelatedChat.id}`, {
       method: "DELETE",
-      headers: { "if-match": privateChat.version },
+      headers: { "if-match": unrelatedChat.version },
     }),
   );
-  assert.equal((await invoke(`/chats/${privateChat.id}`)).status, 404);
+  assert.equal((await invoke(`/chats/${unrelatedChat.id}`)).status, 404);
 });
 
 void test("protected topics and result posts bind ordinary and side turns to their native conversation", async (t) => {
@@ -6583,16 +6574,20 @@ void test("deleting a published automation unpublishes it and removes its follow
   }
 });
 
-void test("private artifact provenance fences shared files and widgets after restart", async (t) => {
+void test("legacy private markers no longer fence file reuse or shared files", async (t) => {
   const { call, ok, id, chats, restart, usersRoot, encryption, databasePath } =
-    await createSharingFixture(t, undefined, undefined, {
-      maxFileBytes: null,
-      proxyDisclosures: (request) =>
-        request.headers.has("x-test-mark-source-during-hold")
-          ? async (target) => markSourceDuringHold(target)
-          : undefined,
-    });
+    await createSharingFixture(t, undefined, undefined, { maxFileBytes: null });
   const authority = { profileId: id("owner"), assertCurrent() {} };
+  const markPrivate = (chatId: string) => {
+    const db = new DatabaseSync(databasePath);
+    try {
+      db.prepare(
+        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+      ).run(authority.profileId, chatId);
+    } finally {
+      db.close();
+    }
+  };
   const source = await chats.create(authority);
   const destination = await chats.create(authority);
   const files = await createAuthorizedUserFiles({
@@ -6604,150 +6599,60 @@ void test("private artifact provenance fences shared files and widgets after res
   });
   t.after(() => files.dispose());
   const widget = await createCanvasDocument(
-    { title: "Synthetic widget", html: "<p>Private widget bytes</p>" },
+    { title: "Synthetic widget", html: "<p>Marked widget bytes</p>" },
     { storage: { files, directory: `chats/${source.id}/widgets` } },
   );
-  const action = (chatId: string, body: object, member: Member = "owner") =>
-    call(member, `/chats/${chatId}/files`, { method: "POST", body });
-  const create = (chatId: string, content: string, member?: Member) =>
-    action(chatId, { action: "create", filename: "notes.txt", encoding: "utf8", content }, member);
-  const { artifact: file } = await ok(await create(source.id, "Private file bytes"));
+  markPrivate(source.id);
+  const action = (chatId: string, body: object) =>
+    call("owner", `/chats/${chatId}/files`, { method: "POST", body });
+  const create = (chatId: string, content: string) =>
+    action(chatId, { action: "create", filename: "notes.txt", encoding: "utf8", content });
+  const link = (chatId: string, artifact: { id: string; version: string }) =>
+    action(chatId, { action: "attach", id: artifact.id, expectedVersion: artifact.version });
+  const { artifact: file } = await ok(await create(source.id, "Marked file bytes"));
   const { artifact: publicFile } = await ok(await create(destination.id, "Public file bytes"));
   const library = await ok(await call("owner", "/artifacts", {}));
   const widgetArtifact = library.artifacts.find(
     (artifact: { widgetId?: string }) => artifact.widgetId === widget.id,
   );
   assert.ok(widgetArtifact);
-  const link = (chatId: string, artifact: { id: string; version: string }, actionName = "attach") =>
-    action(chatId, { action: actionName, id: artifact.id, expectedVersion: artifact.version });
   await ok(await link(destination.id, file));
   await ok(await link(destination.id, widgetArtifact));
   const { share } = await ok(
     await call("owner", `/chats/${destination.id}/share`, { method: "POST" }),
   );
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
-  const shared = `/shared/chats/${authority.profileId}/${destination.id}`;
-  assert.equal(
-    await (await call("recipient", `${shared}/artifacts/${file.id}/download`, {})).text(),
-    "Private file bytes",
-  );
-
-  // Model a marker commit just before the entry confirms its source disclosure hold.
-  const held: string[] = [];
-  function markSourceDuringHold({
-    ownerProfileId,
-    chatId,
-  }: {
-    ownerProfileId: string;
-    chatId: string;
-  }) {
-    assert.equal(ownerProfileId, authority.profileId);
-    held.push(chatId);
-    if (chatId === source.id) {
-      const db = new DatabaseSync(databasePath);
-      try {
-        db.prepare(
-          "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-        ).run(ownerProfileId, chatId);
-      } finally {
-        db.close();
-      }
-    }
-  }
-  assert.equal(
-    (
-      await call("recipient", `${shared}/artifacts/${file.id}/download`, {
-        headers: { "x-test-mark-source-during-hold": "1" },
-      })
-    ).status,
-    404,
-  );
-  assert.deepEqual(held, [destination.id, source.id]);
   await restart();
 
-  const fresh = await chats.create(authority);
-  const db = new DatabaseSync(databasePath);
-  try {
-    db.prepare(
-      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-    ).run(authority.profileId, fresh.id);
-  } finally {
-    db.close();
-  }
-  const { artifact: freshFile } = await ok(await create(fresh.id, "Fresh private bytes"));
-  const update = (chatId: string, artifact: { id: string; version: string }) =>
-    action(chatId, {
-      action: "update",
-      id: artifact.id,
-      expectedVersion: artifact.version,
-      encoding: "utf8",
-      content: "Updated private bytes",
-    });
-  const responses = await Promise.all([
-    link(destination.id, freshFile),
-    update(fresh.id, publicFile),
-  ]);
-  assert.deepEqual(
-    responses.map((response) => response.status),
-    [404, 409],
-  );
-  for (const version of [freshFile.version, "stale"]) {
-    const refused = await link(destination.id, { ...freshFile, version }, "detach");
-    assert.equal(refused.status, 404);
-  }
-  const { artifact: updated } = await ok(await update(fresh.id, freshFile));
-  const { artifact: detached } = await ok(await link(fresh.id, updated, "detach"));
-  assert.deepEqual(detached.chatIds, []);
-  await ok(await link(fresh.id, detached));
-  const privateRead = await ok(await action(fresh.id, { action: "read", id: updated.id }));
-  assert.equal(Buffer.from(privateRead.content, "base64").toString(), "Updated private bytes");
-  assert.match(
-    (await ok(await call("owner", `/chats/${source.id}/widgets/${widget.id}`))).html,
-    /Private widget bytes/u,
-  );
+  const shared = `/shared/chats/${authority.profileId}/${destination.id}`;
   const listed = await ok(await call("recipient", `${shared}/artifacts`, {}));
   assert.deepEqual(
-    listed.artifacts.map((artifact: { id: string }) => artifact.id),
-    [publicFile.id],
+    listed.artifacts.map((artifact: { id: string }) => artifact.id).toSorted(),
+    [file.id, publicFile.id, widgetArtifact.id].toSorted(),
   );
-  const legacy = await ok(await call("recipient", `${shared}/artifacts`));
-  assert.equal(legacy.artifacts.length, 1);
-  for (const route of [
-    `artifacts/${file.id}`,
-    `artifacts/${file.id}/download`,
-    `artifacts/${widgetArtifact.id}/widget`,
-    `widgets/${widget.id}`,
-  ]) {
-    assert.equal((await call("recipient", `${shared}/${route}`, {})).status, 404);
-  }
-  const { artifact: currentWidget } = await ok(
-    await call("owner", `/artifacts/${widgetArtifact.id}`, {}),
+  assert.equal(
+    await (await call("recipient", `${shared}/artifacts/${file.id}/download`, {})).text(),
+    "Marked file bytes",
   );
-  assert.equal((await link(destination.id, currentWidget, "detach")).status, 404);
-  const ordinary = await chats.create(authority);
-  assert.equal((await link(ordinary.id, currentWidget)).status, 404);
-  const { chat: freshSummary } = await ok(await call("owner", `/chats/${fresh.id}`));
-  await ok(
-    await call("owner", `/chats/${fresh.id}`, {
-      method: "DELETE",
-      headers: { "if-match": freshSummary.version },
+  await ok(await call("recipient", `${shared}/artifacts/${widgetArtifact.id}/widget`, {}));
+
+  const fresh = await chats.create(authority);
+  markPrivate(fresh.id);
+  const { artifact: freshFile } = await ok(await create(fresh.id, "Fresh marked bytes"));
+  const { artifact: reused } = await ok(await link(destination.id, freshFile));
+  assert.deepEqual(reused.chatIds.toSorted(), [destination.id, fresh.id].toSorted());
+  const { artifact: updated } = await ok(
+    await action(fresh.id, {
+      action: "update",
+      id: publicFile.id,
+      expectedVersion: publicFile.version,
+      encoding: "utf8",
+      content: "Updated from a marked chat",
     }),
-    200,
-  );
-  const { artifact: retained } = await ok(await call("owner", `/artifacts/${updated.id}`, {}));
-  assert.deepEqual(retained.chatIds, []);
-  assert.equal((await link(destination.id, retained)).status, 404);
-  assert.equal(
-    await (await call("recipient", `${shared}/artifacts/${publicFile.id}/download`, {})).text(),
-    "Public file bytes",
-  );
-  const other = await chats.create({ profileId: id("recipient"), assertCurrent() {} });
-  const { artifact: otherFile } = await ok(
-    await create(other.id, "Other member bytes", "recipient"),
   );
   assert.equal(
-    await (await call("recipient", `/artifacts/${otherFile.id}/download`, {})).text(),
-    "Other member bytes",
+    await (await call("recipient", `${shared}/artifacts/${updated.id}/download`, {})).text(),
+    "Updated from a marked chat",
   );
 });
 
@@ -6956,7 +6861,7 @@ void test("shared recipients see which tools ran but not the owner's step detail
     ...connectorRows,
   ]);
 });
-void test("the revocable reports grant reads all members' reports and the owner's private chat", async (t) => {
+void test("the revocable reports grant reads all members' reports and the owner's chat", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const reportReader = () =>
@@ -7000,7 +6905,6 @@ void test("the revocable reports grant reads all members' reports and the owner'
     recordProtectedUsage(stateDir, {
       profileId: memberProfileId,
       runId: turnId,
-      chatId,
       model: "sparky/synthetic",
       messages: 1,
       tokens: 1,
@@ -7063,12 +6967,8 @@ void test("the revocable reports grant reads all members' reports and the owner'
   const seeded = await seed(profileId);
   const foreign = await seed(id("owner"), `${"x".repeat(125)} ${token}`);
   assert.ok(seeded.kind === "created" && foreign.kind === "created");
-  // The private marker can outlive an older, otherwise-retained report.
   const db = new DatabaseSync(databasePath);
   try {
-    db.prepare(
-      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-    ).run(profileId, chatId);
     // Member removal keeps aggregate rows, but clears their chat association.
     db.prepare(
       "UPDATE protected_feedback_runs SET chat_id = NULL, response_id = NULL WHERE id = ?",
@@ -7322,7 +7222,6 @@ void test("the reports grant returns only the member chat prefix they attached",
   const healthFixture = {
     profileId,
     runId,
-    chatId,
     model: "sparky/synthetic",
     messages: 1,
     tokens: 1,
@@ -7582,16 +7481,13 @@ void test("the reports grant returns only the member chat prefix they attached",
   assert.deepEqual(await health(runId), requestHealth);
   assert.equal((await call("recipient", `/chats/${chatId}/turn-diagnostics`)).status, 404);
 });
-void test("exact private markers hide retained reports and telemetry without rewriting Usage", async (t) => {
+void test("legacy private markers no longer hide reports, telemetry, health or Usage", async (t) => {
   const { token, digest } = issueProtectedReportReader(subjects.admin, "d".repeat(32) + ".access");
   const { call, ok, id, stateDir, databasePath, seedJournal } = await createSharingFixture(
     t,
     async (turn) => {
-      if (turn.input.text === "Synthetic private provider failure") {
+      if (turn.input.text === "Synthetic marked provider failure") {
         throw new ProtectedError(504, "provider_timeout", "Synthetic provider timeout");
-      }
-      if (turn.input.text === "Synthetic private fallback") {
-        turn.answeringModel?.({ provider: "sparky", id: "synthetic" }, "rate_limit");
       }
     },
     undefined,
@@ -7609,81 +7505,6 @@ void test("exact private markers hide retained reports and telemetry without rew
   await seedJournal("owner", chatId, "Synthetic question", "Synthetic answer");
   const owned = await ok(await call("owner", `/chats/${chatId}`));
   const responseId: string = owned.chat.messages.at(-1).id;
-  const submissionId = randomUUID();
-  const seed = (member: "owner" | "recipient", description: string) =>
-    submitProtectedFeedbackReport(stateDir, {
-      profileId: id(member),
-      memberLabel: "Synthetic member",
-      chatId,
-      responseId,
-      submissionId,
-      category: "other",
-      description,
-      now: member === "owner" ? now - 1 : now,
-      storageOverheadBytes: 0,
-    });
-  const hidden = await seed("owner", "Synthetic hidden description");
-  const visible = await seed("recipient", "Synthetic unrelated description");
-  assert.ok(hidden.kind === "created" && visible.kind === "created");
-  const run = (member: "owner" | "recipient", createdAt: number, withTelemetry = true) => {
-    const runId = randomUUID();
-    const profileId = id(member);
-    return recordProtectedUsage(stateDir, {
-      runId,
-      profileId,
-      chatId,
-      model: "sparky/synthetic",
-      messages: 1,
-      tokens: 10,
-      failed: false,
-      now: createdAt,
-      ...(withTelemetry
-        ? {
-            telemetry: {
-              id: runId,
-              profileId,
-              memberLabel: "Synthetic member",
-              createdAt,
-              origin: "chat",
-              agentId: "grogu",
-              status: "complete",
-              chatId,
-              responseId,
-              errorCode: null,
-              reasoningSummaryChars: null,
-              admissionMs: null,
-              providerStartMs: null,
-              firstOutputMs: null,
-              firstVisibleMs: null,
-              completionMs: 1,
-              files: [],
-              requests: [
-                {
-                  requestId: randomUUID(),
-                  provider: "sparky",
-                  model: "synthetic",
-                  outcome: "complete",
-                  usageSource: "provider",
-                  wallDurationMs: 1,
-                  inputTokens: 7,
-                  outputTokens: 3,
-                  cacheReadTokens: null,
-                  cacheWriteTokens: null,
-                  reasoningTokens: null,
-                },
-              ],
-              storageOverheadBytes: 0,
-            },
-          }
-        : {}),
-    });
-  };
-  await run("owner", now - 1);
-  await run("recipient", now);
-  const oldUsage = await listProtectedUsage(stateDir, id("owner"), now);
-  const retained = await readProtectedFeedbackStorageUsage(stateDir, 0, () => {});
-
-  // Synthetic predecessor rows only: production reservations issue fresh IDs.
   const db = new DatabaseSync(databasePath);
   try {
     db.prepare(
@@ -7692,141 +7513,116 @@ void test("exact private markers hide retained reports and telemetry without rew
   } finally {
     db.close();
   }
+  const seed = (member: "owner" | "recipient", description: string) =>
+    submitProtectedFeedbackReport(stateDir, {
+      profileId: id(member),
+      memberLabel: "Synthetic member",
+      chatId,
+      responseId,
+      submissionId: randomUUID(),
+      category: "other",
+      description,
+      now: member === "owner" ? now - 1 : now,
+      storageOverheadBytes: 0,
+    });
+  const marked = await seed("owner", "Synthetic marked description");
+  const other = await seed("recipient", "Synthetic unrelated description");
+  assert.ok(marked.kind === "created" && other.kind === "created");
+  const run = async (member: "owner" | "recipient", createdAt: number) => {
+    const runId = randomUUID();
+    const profileId = id(member);
+    await recordProtectedUsage(stateDir, {
+      runId,
+      profileId,
+      model: "sparky/synthetic",
+      messages: 1,
+      tokens: 10,
+      failed: false,
+      now: createdAt,
+      telemetry: {
+        id: runId,
+        profileId,
+        memberLabel: "Synthetic member",
+        createdAt,
+        origin: "chat",
+        agentId: "grogu",
+        status: "complete",
+        chatId,
+        responseId,
+        errorCode: null,
+        reasoningSummaryChars: null,
+        admissionMs: null,
+        providerStartMs: null,
+        firstOutputMs: null,
+        firstVisibleMs: null,
+        completionMs: 1,
+        files: [],
+        requests: [
+          {
+            requestId: randomUUID(),
+            provider: "sparky",
+            model: "synthetic",
+            outcome: "complete",
+            usageSource: "provider",
+            wallDurationMs: 1,
+            inputTokens: 7,
+            outputTokens: 3,
+            cacheReadTokens: null,
+            cacheWriteTokens: null,
+            reasoningTokens: null,
+          },
+        ],
+        storageOverheadBytes: 0,
+      },
+    });
+    return runId;
+  };
+  const ownerRunId = await run("owner", now - 1);
+  await run("recipient", now);
+  const usage = await listProtectedUsage(stateDir, id("owner"), now);
+  assert.ok(JSON.stringify(usage).includes("sparky/synthetic"), JSON.stringify(usage));
 
   const reader = { headers: { Authorization: `Bearer ${token}` } };
   const reports = "/admin/reports";
-  const grant = "/report-reader/reports";
+  const both = [marked.report.id, other.report.id].toSorted();
   const list = await ok(await call("admin", reports, {}));
-  assert.deepEqual(
-    list.reports.map((report: { id: string }) => report.id),
-    [visible.report.id],
+  assert.deepEqual(list.reports.map((report: { id: string }) => report.id).toSorted(), both);
+  await ok(await call("admin", `${reports}/${marked.report.id}`, {}));
+  await ok(await call("admin", `${reports}/${marked.report.id}/chat`, {}));
+  const scoped = await ok(await call("development", "/report-reader/reports", reader));
+  assert.deepEqual(scoped.reports.map((report: { id: string }) => report.id).toSorted(), both);
+  await ok(
+    await call("admin", `${reports}/${marked.report.id}`, {
+      method: "PATCH",
+      body: { status: "reviewed" },
+    }),
   );
-  assert.equal(list.openCount, 1);
-  assert.equal((await call("admin", `${reports}/${hidden.report.id}`, {})).status, 404);
-  const cursor = Buffer.from(`${now}:${visible.report.id}`).toString("base64url");
-  const next = await ok(await call("admin", `${reports}?status=all&cursor=${cursor}`, {}));
-  assert.deepEqual(next.reports, []);
-  assert.equal(next.openCount, 1);
-  assert.equal(next.nextCursor, null);
-  assert.equal((await call("admin", `${reports}/${hidden.report.id}/chat`, {})).status, 404);
-  assert.equal(
-    (
-      await call("admin", `${reports}/${hidden.report.id}`, {
-        method: "PATCH",
-        body: { status: "reviewed" },
-      })
-    ).status,
-    404,
-  );
-  const scoped = await ok(await call("development", grant, reader));
-  assert.deepEqual(
-    scoped.reports.map((report: { id: string }) => report.id),
-    [visible.report.id],
-  );
-  assert.equal(scoped.openCount, 1);
-  const grantedUsage = await ok(
+  const granted = await ok(
     await call("development", `/report-reader/telemetry?chatId=${chatId}`, reader),
   );
   assert.deepEqual(
-    grantedUsage.runs.map((row: { personId: string }) => row.personId),
-    [id("recipient")],
+    granted.runs.map((row: { personId: string }) => row.personId).toSorted(),
+    [id("owner"), id("recipient")].toSorted(),
   );
-  const replay = {
-    method: "POST",
-    body: {
-      submissionId,
-      category: "other",
-      description: "Synthetic retry",
-      includeEvidence: true,
-    },
-  };
-  const memberRoute = `/chats/${chatId}/responses/${responseId}/reports`;
-  const feedback = await ok(await call("owner", `/chats/${chatId}/feedback`, {}));
-  assert.deepEqual(feedback.feedback, [{ responseId, rating: "down", reportId: hidden.report.id }]);
-  assert.equal((await ok(await call("owner", memberRoute, replay))).report.id, hidden.report.id);
-  const chatPath = `/chats/${chatId}`;
-  const diagnosticsPath = `${chatPath}/turn-diagnostics`;
-  const readTurnIssue = async () => await ok(await call("owner", chatPath, {}));
-  const sendPrivateTurn = (text: string) =>
-    call("owner", `${chatPath}/turns`, {
-      method: "POST",
-      body: { text, provider: "sparky", model: "synthetic" },
-    });
-  const initial = await readTurnIssue();
-  assert.equal(initial.latestTurnIssue, null);
-  const assistantCount = initial.chat.messages.filter(
-    (message: ProtectedMessage) => message.role === "assistant",
-  ).length;
-  for (const [text, expected] of [
-    ["Synthetic private provider failure", "failed"],
-    ["Synthetic private fallback", "degraded"],
-  ] as const) {
-    const reply = await sendPrivateTurn(text);
-    assert.equal(reply.status, 200);
-    await reply.text();
-    const { chat: currentChat, latestTurnIssue } = await readTurnIssue();
-    const details: unknown = await ok(await call("owner", diagnosticsPath));
-    assert.ok(Value.Check(ProtectedChatTurnDiagnosticsResponseSchema, details));
-    assert.equal(details.diagnostics.length, 1);
-    assert.equal(details.diagnostics[0]?.outcome, expected);
-    assert.deepEqual(latestTurnIssue, { runId: details.diagnostics[0]?.runId, outcome: expected });
-    assert.equal((await call("recipient", diagnosticsPath)).status, 404);
-    if (expected === "failed") {
-      assert.equal(
-        currentChat.messages.filter((message: ProtectedMessage) => message.role === "assistant")
-          .length,
-        assistantCount,
-      );
-    }
-  }
-  const timingLines = t.mock.method(console, "info");
-  const turn = await sendPrivateTurn("Synthetic private question");
-  assert.match(await turn.text(), /"type":"done"/u);
-  assert.equal((await readTurnIssue()).latestTurnIssue, null);
-  assert.deepEqual(await ok(await call("owner", diagnosticsPath)), { diagnostics: [] });
-  const timing = timingLines.mock.calls
-    .filter((line) => line.arguments[0] === "[protected-turn-timing]")
-    .map((line) => line.arguments[1]);
-  assert.equal(timing.length, 1);
-  const [record] = timing;
-  assert.equal(typeof record, "string");
-  assert.equal(typeof JSON.parse(record).admissionMs, "number");
-  for (const privateValue of ["Synthetic private question", chatId, id("owner")]) {
-    assert.ok(!record.includes(privateValue));
-  }
-  timingLines.mock.restore();
-  assert.deepEqual(await run("owner", now), []);
-  assert.deepEqual(await run("owner", now, false), []);
-  assert.deepEqual(await listProtectedUsage(stateDir, id("owner"), now), oldUsage);
-  assert.deepEqual(await readProtectedFeedbackStorageUsage(stateDir, 0, () => {}), retained);
-  const legacy = await listProtectedTelemetry(stateDir, { now, days: 7 });
-  assert.equal(legacy.totals.runs, 1);
-  assert.equal(legacy.totals.reports, 1);
-  const extended = await listProtectedTelemetry(stateDir, {
-    now,
-    days: "all",
-    includeRequestCoverage: true,
-  });
-  assert.equal(extended.totals.runs, 1);
-  assert.equal(extended.totals.reports, 1);
-  assert.ok("providerRequests" in extended);
-  assert.equal(extended.providerRequests.total, 1);
-  assert.equal(extended.providerRequests.sinceAt, now);
-  const page = await readProtectedTelemetryPage(stateDir, { now, days: "all" });
-  assert.deepEqual(
-    page.runs.map((row) => row.personId),
-    [id("recipient")],
-  );
+  const health = await ok(await call("admin", `/admin/health?requestId=${ownerRunId}`));
+  assert.equal(health.runId, ownerRunId);
 
-  const current = await ok(await call("owner", `/chats/${chatId}`));
-  await ok(
-    await call("owner", `/chats/${chatId}`, {
-      method: "DELETE",
-      headers: { "if-match": current.chat.version },
-    }),
-    200,
-  );
-  assert.equal((await ok(await call("owner", memberRoute, replay))).report.id, hidden.report.id);
+  const reply = await call("owner", `/chats/${chatId}/turns`, {
+    method: "POST",
+    body: { text: "Synthetic marked provider failure", provider: "sparky", model: "synthetic" },
+  });
+  assert.equal(reply.status, 200);
+  await reply.text();
+  const details: unknown = await ok(await call("owner", `/chats/${chatId}/turn-diagnostics`));
+  assert.ok(Value.Check(ProtectedChatTurnDiagnosticsResponseSchema, details));
+  assert.equal(details.diagnostics[0]?.outcome, "failed");
+  const page = await readProtectedTelemetryPage(stateDir, { now: Date.now(), days: "all" });
+  const failed = page.runs.find((row) => row.id === details.diagnostics[0]?.runId);
+  assert.equal(failed?.personId, id("owner"));
+  assert.equal(failed?.errorCode, "provider_timeout");
+  const totals = await listProtectedTelemetry(stateDir, { now: Date.now(), days: 7 });
+  assert.equal(totals.totals.runs, 3);
+  assert.equal(totals.totals.reports, 2);
 });
 
 void test("report lists and descriptions hold the exact chat through HTTP cancellation", async (t) => {
@@ -8158,7 +7954,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
   }
 });
 
-void test("retiring the legacy Main marker makes saved automation reports visible for review", async (t) => {
+void test("retiring the legacy Main marker removes the leftover row without hiding reports", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const { call, ok, stateDir, id, chats, seedJournal, appendJournalPost, databasePath } =
@@ -8339,11 +8135,7 @@ void test("retiring the legacy Main marker makes saved automation reports visibl
     const route = `/admin/reports/${response.report.id}`;
     assert.equal(response.feedback.reportId, response.report.id);
     if (alertRunId === runId) {
-      assert.equal((await call("admin", route, {})).status, 404);
-      assert.equal(
-        (await ok(await call("admin", "/admin/reports?status=all", {}))).reports.length,
-        0,
-      );
+      await ok(await call("admin", route, {}));
       for (const [apply, status] of [
         [false, "present"],
         [true, "removed"],
@@ -8440,28 +8232,11 @@ void test("retiring the legacy Main marker makes saved automation reports visibl
   assert.deepEqual(runChatDetail.report.automation, { automationId, runId });
   assert.equal(runChatDetail.automationRun.run.id, runId);
 
-  const db = new DatabaseSync(databasePath);
-  try {
-    db.prepare(
-      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-    ).run(profileId, runChatId);
-  } finally {
-    db.close();
-  }
   const reader = "/report-reader/reports";
   const target = `${reader}/${submitted.report.id}`;
   const headers = { Authorization: `Bearer ${token}` };
   const openBefore = (await ok(await call("development", reader, { headers }))).openCount;
   assert.equal((await ok(await call("development", target, { headers }))).report.status, "open");
-  assert.equal(
-    (
-      await call("admin", `/admin/reports/${submitted.report.id}`, {
-        method: "PATCH",
-        body: { status: "reviewed" },
-      })
-    ).status,
-    404,
-  );
   assert.deepEqual(
     await ok(
       await call("development", target, { method: "PATCH", headers, body: { status: "reviewed" } }),

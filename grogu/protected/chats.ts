@@ -1619,6 +1619,8 @@ export function createProtectedChats(options: {
             noteReplyRepeat?: (
               facts: NonNullable<SdkJournalProjection["replyRepeatEvidence"]>,
             ) => void;
+            /** Turn timing for each serial publish step. */
+            mark?: (step: "journalCheckpointRead" | "journalStaged" | "journalVerified") => void;
             attachments?: ProtectedMessage["attachments"];
             modelImages?: readonly AdmittedJournalImageInput[];
             reply?: Pick<
@@ -1669,11 +1671,13 @@ export function createProtectedChats(options: {
                   expected: checkpoint,
                 },
               );
+              expected.mark?.("journalCheckpointRead");
             }
             let replyRepeatEvidence: SdkJournalProjection["replyRepeatEvidence"];
             const verify: NonNullable<
               Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]
             > = async (records) => {
+              expected.mark?.("journalStaged");
               const continuationId = expected.continuation?.replyEventId;
               const identities = new Map(previous?.importedIdentities);
               const continuation: SdkJournalImportedMessage | undefined = continuationId
@@ -1748,6 +1752,7 @@ export function createProtectedChats(options: {
               }
               await authority.revalidate();
               await expected.continuation?.authority.revalidate();
+              expected.mark?.("journalVerified");
               replyRepeatEvidence = projected.replyRepeatEvidence;
               return [
                 ...(previous?.importedIdentities ?? []),

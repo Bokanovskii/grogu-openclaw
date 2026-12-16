@@ -2245,6 +2245,27 @@ export function createProtectedChats(options: {
         item.runId === runId ? (item.creationIntents ?? []) : [],
       );
     },
+    async retireLegacyMainPrivacyMarker(
+      authority: ProtectedChatAuthority & { revalidate(): Promise<void> },
+      apply: boolean,
+    ) {
+      const chatId = protectedConversationId(authority.profileId, "main");
+      const entry = await readEntry(authority, chatId);
+      if (!isExactProtectedMainChat(entry, authority.profileId) || entry.archivedAt !== undefined) {
+        return missing();
+      }
+      await authority.revalidate();
+      if (!apply) {
+        return { chatId, status: (await isOwnerPrivate(authority, chatId)) ? "present" : "absent" };
+      }
+      const removed = await runProtectedSharing(
+        options.stateDir,
+        "protectedSharing.retireLegacyMainPrivacyMarker",
+        { ownerProfileId: authority.profileId, chatId },
+        authority.assertCurrent,
+      );
+      return { chatId, status: removed ? "removed" : "absent" };
+    },
     async inspectMainAlertJournal(authority: ProtectedChatAuthority) {
       const chatId = protectedConversationId(authority.profileId, "main");
       const entry = await readEntry(authority, chatId).catch((error: unknown) => {

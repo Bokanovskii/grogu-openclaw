@@ -2,6 +2,9 @@ import Darwin
 import Foundation
 import Virtualization
 
+try checkNativeReplyIsolation()
+if CommandLine.arguments.last == "native-replies" { exit(0) }
+
 let rootCheck = RootCheckConsole()
 precondition(rootCheck.consume(Data("not GROGU_ROOT_CHECK:ERROR_FS\n".utf8)) == nil)
 precondition(rootCheck.consume(Data("GROGU_ROOT_CHECK:ERROR_FS extra content\n".utf8)) == nil)
@@ -592,6 +595,66 @@ let checkpointReply: [String: Any] = [
   "version": workerVersion, "op": "native.exchange", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
 ]
+func checkNativeReplyIsolation() throws {
+  let requestID = "11111111-1111-4111-8111-111111111111"
+  let workspaceID = "22222222-2222-4222-8222-222222222222"
+  let jobID = "33333333-3333-4333-8333-333333333333"
+  let binding: [String: Any] = [
+    "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID,
+  ]
+  let request = try ControlRequest(json(binding.merging(["frame": NSNull()]) { _, new in new }))
+  let response = binding.merging(["admitted": true]) { _, new in new }
+  let eventKinds = [
+    "ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
+    "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "compaction",
+    "futureEvent",
+  ]
+  let receiptFrames: [[String: Any]] = [
+    ["type": "parked", "turnId": jobID],
+    ["type": "parkSkipped", "turnId": jobID],
+    ["type": "resumeMiss"],
+    ["type": "githubToolsUnavailable"],
+    ["type": "prepareFailed", "phase": "session"],
+    ["type": "historyImported", "turnId": jobID],
+    ["type": "historyTruncated", "turnId": jobID, "eventsRemoved": 1],
+    ["type": "historyCompacted", "turnId": jobID],
+    ["type": "historyForked", "turnId": jobID, "sdkSessionId": requestID],
+    ["type": "firstMessageSaved", "turnId": jobID, "messageId": requestID, "futureField": 1],
+    ["type": "journalOpenFailed", "phase": "resume", "reason": "journal_state"],
+    ["type": "workspaceFileChunk", "turnId": jobID, "callId": requestID, "offset": 0, "refusal": true],
+    ["type": "continuationReady", "turnId": jobID],
+  ]
+  var sockets: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+  defer { for fd in sockets { close(fd) } }
+  let client = try FramedSocket(sockets[1], seconds: 1)
+  func exchangeReply(_ response: [String: Any]) throws -> [String: Any] {
+    let responseBytes = try json(response)
+    let outcome = request.exchangeWithGuest(
+      write: { _ in }, read: { responseBytes }, toClient: sockets[0], bootGeneration: requestID
+    ) { _ in }
+    guard case .settled(delivered: true) = outcome else {
+      fatalError("A bound native event interrupted the worker.")
+    }
+    return try privateJSONObject(client.readFrame())
+  }
+  let progressFrames: [[String: Any]] = eventKinds.map {
+    ["type": $0, "turnId": jobID, "status": "running"]
+  }
+  for frame in progressFrames + receiptFrames {
+    let delivered = try exchangeReply(response.merging(["frame": frame]) { _, new in new })
+    let forwarded = delivered["frame"] as? [String: Any]
+    precondition(NSDictionary(dictionary: frame).isEqual(to: forwarded ?? [:]),
+      "A valid native event was not forwarded.")
+  }
+  let invalid = response.merging([
+    "frame": ["type": "firstMessageSaved", "turnId": jobID],
+  ]) { _, new in new }
+  let refusal = try exchangeReply(invalid)
+  precondition(refusal["error"] as? String == "invalid-native-reply")
+  precondition(refusal["jobId"] as? String == jobID && refusal["workspaceId"] as? String == workspaceID)
+}
 let checkpointFrame = ["type": "firstMessageSaved", "turnId": jobID, "messageId": requestID]
 try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
   "frame": checkpointFrame,

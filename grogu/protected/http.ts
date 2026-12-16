@@ -591,6 +591,7 @@ type ProtectedTurnCompletion = {
   runId: string;
   outcome: "complete" | "failed" | "interrupted";
   errorCode: string | null;
+  failureReason?: NonNullable<ProtectedTurnDiagnostics["issue"]>["reason"];
   providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
   sdkJournalGeneration?: string;
@@ -5719,6 +5720,8 @@ export function createProtectedHttp(options: {
             errorCode,
             responseId,
             ...(outcome === "complete" && sdkJournalGeneration && { sdkJournalGeneration }),
+            ...(outcome === "failed" &&
+              diagnostics?.issue && { failureReason: diagnostics.issue.reason }),
             ...(outcome === "failed" && providerFailure && { providerFailure }),
           };
         };
@@ -7533,6 +7536,7 @@ export function createProtectedHttp(options: {
         let invokedTurn = false;
         let runChatId: string | null = null;
         let completedTurn = false;
+        let failureReason: ProtectedTurnCompletion["failureReason"];
         let providerFailure: ProtectedTurnCompletion["providerFailure"];
         let scheduledReadFailure:
           | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
@@ -7721,6 +7725,7 @@ export function createProtectedHttp(options: {
             if (turn.errorCode === releaseInterruption.code) {
               throw releaseInterruption;
             }
+            failureReason = turn.failureReason;
             providerFailure = turn.providerFailure;
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
@@ -7978,6 +7983,15 @@ export function createProtectedHttp(options: {
                 : started
                   ? (providerErrorCode ?? "turn_failed")
                   : "interrupted");
+          const retryAtMinimum =
+            managed &&
+            trigger === "scheduled" &&
+            !skipped &&
+            !completedTurn &&
+            !scheduledReadFailure &&
+            (stoppedForRelease ||
+              (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
+                "worker_unavailable");
           const command = {
             kind: "finish" as const,
             profileId: member.profileId,
@@ -7987,9 +8001,7 @@ export function createProtectedHttp(options: {
             outcome: {
               status: skipped ? ("skipped" as const) : ("failed" as const),
               errorCode,
-              ...(stoppedForRelease && managed && trigger === "scheduled"
-                ? { retryAfterRelease: true as const }
-                : {}),
+              ...(retryAtMinimum && { retryAtMinimum: true as const }),
               ...(!skipped &&
                 started &&
                 !completedTurn &&

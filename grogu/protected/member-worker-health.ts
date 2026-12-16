@@ -1,5 +1,11 @@
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
-import { MemberWorkerFailure } from "./member-worker-contract.js";
+import {
+  MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
+  MemberWorkerFailure,
+  MemberWorkerTransportFailure,
+  memberWorkerAdmissionCode,
+} from "./member-worker-contract.js";
 
 export type ProtectedWorkerOutageReason = "filesystem-unavailable" | "runtime-unavailable";
 
@@ -14,10 +20,29 @@ export function startProtectedWorkerHealth(
   let unavailableSince: number | undefined;
   let alerted = false;
   let filesystemAlerted = false;
+  let lastReason: string | undefined;
+  const record = (reason: string, elapsedMs?: number) => {
+    if (reason !== lastReason) {
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "protected-worker-readiness",
+          at: new Date().toISOString(),
+          reason,
+          elapsedMs,
+        })}\n`,
+      );
+      lastReason = reason;
+    }
+  };
 
   const sample = async () => {
+    const startedAt = now();
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
-    const result = await racePromiseWithAbortSignal(() => probe(signal), signal).then(
+    const result = await racePromiseWithAbortSignal(
+      () => probe(signal),
+      signal,
+      (aborted) => aborted.reason,
+    ).then(
       () => ({ ready: true }) as const,
       (error: unknown) => ({ ready: false, error }) as const,
     );
@@ -26,6 +51,10 @@ export function startProtectedWorkerHealth(
     }
     const sampledAt = now();
     if (result.ready) {
+      if (lastReason) {
+        record("recovered", sampledAt - startedAt);
+        lastReason = undefined;
+      }
       readyUntil = sampledAt + 15_000;
       unavailableSince = undefined;
       alerted = false;
@@ -33,6 +62,18 @@ export function startProtectedWorkerHealth(
     } else {
       readyUntil = -Infinity;
       unavailableSince ??= sampledAt;
+      const error = result.error;
+      const reason =
+        error === signal.reason && signal.aborted
+          ? "probe-timeout"
+          : error instanceof MemberWorkerTransportFailure
+            ? error.transportReason
+            : error instanceof MemberWorkerControlTimeout
+              ? `control-${error.controlPhase}-timeout`
+              : error instanceof MemberWorkerConnectionLost
+                ? "connection-lost"
+                : memberWorkerAdmissionCode(error);
+      record(reason, sampledAt - startedAt);
       if (
         result.error instanceof MemberWorkerFailure &&
         result.error.reason === "filesystem-unavailable"
@@ -52,7 +93,18 @@ export function startProtectedWorkerHealth(
   };
   void sample();
   return {
-    ready: () => !lifetime.signal.aborted && now() < readyUntil,
+    ready() {
+      if (lifetime.signal.aborted) {
+        return false;
+      }
+      if (now() < readyUntil) {
+        return true;
+      }
+      if (readyUntil !== -Infinity) {
+        record("sample-expired");
+      }
+      return false;
+    },
     stop() {
       lifetime.abort();
       clearTimeout(next);

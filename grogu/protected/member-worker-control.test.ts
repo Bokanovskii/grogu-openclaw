@@ -13,8 +13,67 @@ import {
   MemberWorkerFailure,
   parseMemberWorkerJournalRead,
   parseMemberWorkerResponse,
+  parseNativeSessionExchange,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
+
+test("native session replies ignore unknown events without discarding compaction progress", (t) => {
+  const binding = {
+    version: MEMBER_WORKER_VERSION,
+    op: "native.exchange",
+    requestId: "00000000-0000-4000-8000-000000000003",
+    workspaceId: "00000000-0000-4000-8000-000000000004",
+    jobId: "00000000-0000-4000-8000-000000000005",
+  } as const;
+  const request = { ...binding, frame: null };
+  const compaction = { type: "compaction", turnId: binding.jobId, status: "running" };
+  assert.deepEqual(
+    parseNativeSessionExchange(
+      request,
+      { ...binding, admitted: true, frame: { ...compaction, futureProgress: 42 } },
+      binding.jobId,
+    ),
+    { admitted: true, frame: compaction },
+  );
+  const logged: string[] = [];
+  const capture = t.mock.method(process.stderr, "write", (line: string) => {
+    logged.push(line);
+    return true;
+  });
+  const future = { type: "future-private-event", text: "private-future-content" };
+  try {
+    assert.deepEqual(
+      parseNativeSessionExchange(
+        request,
+        { ...binding, admitted: true, frame: future },
+        binding.jobId,
+      ),
+      { admitted: true, frame: null },
+    );
+  } finally {
+    capture.mock.restore();
+  }
+  assert.match(logged.join(""), /"reason":"unknown-event-kind"/u);
+  assert.doesNotMatch(logged.join(""), /future-private-event|private-future-content/u);
+  for (const [frame, turnId] of [
+    [{ ...compaction, status: "invalid" }, binding.jobId],
+    [{ type: "ready", turnId: binding.jobId }, null],
+  ] as const) {
+    assert.throws(
+      () => parseNativeSessionExchange(request, { ...binding, admitted: true, frame }, turnId),
+      { reason: "invalid-native-reply", operation: "native.exchange" },
+    );
+  }
+  assert.throws(
+    () =>
+      parseNativeSessionExchange(
+        request,
+        { ...binding, error: "invalid-native-reply" },
+        binding.jobId,
+      ),
+    { reason: "invalid-native-reply", operation: "native.exchange" },
+  );
+});
 
 test("journal reads authenticate the response envelope and require exact canonical chunks", () => {
   const chunk = MEMBER_WORKER_CHUNK_BYTES;

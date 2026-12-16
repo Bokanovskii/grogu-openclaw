@@ -759,18 +759,53 @@ const nativeEvent = Type.Union([
 ]);
 export type NativeSessionEvent = Static<typeof nativeEvent>;
 
+const nativeEventKinds = new Set<string>(
+  nativeEvent.anyOf.map(({ properties }) => properties.type.const),
+);
+
 export function parseNativeSessionExchange(
   operation: Extract<MemberWorkerRequest, { op: "native.exchange" }>,
   value: unknown,
   turnId: string | null,
 ): { admitted: boolean; frame: NativeSessionEvent | null } {
-  const { admitted, frame } = parseMemberWorkerResponse(
+  const { admitted, frame: rawFrame } = parseMemberWorkerResponse(
     operation,
-    { admitted: Type.Boolean(), frame: Type.Union([nativeEvent, Type.Null()]) },
+    { admitted: Type.Boolean(), frame: Type.Unknown() },
     value,
   );
   if (
+    admitted &&
+    typeof rawFrame === "object" &&
+    rawFrame !== null &&
+    "type" in rawFrame &&
+    typeof rawFrame.type === "string" &&
+    rawFrame.type.length > 0 &&
+    !nativeEventKinds.has(rawFrame.type)
+  ) {
+    process.stderr.write(
+      `${JSON.stringify({
+        event: "protected-native-session-reply",
+        reason: "unknown-event-kind",
+        at: new Date().toISOString(),
+      })}\n`,
+    );
+    return { admitted, frame: null };
+  }
+  // Ignore additive fields, but keep the known event schema and turn binding strict.
+  const frame =
+    rawFrame === null || Value.Check(nativeEvent, rawFrame)
+      ? rawFrame
+      : Value.Clean(nativeEvent, rawFrame);
+  if (frame !== null && !Value.Check(nativeEvent, frame)) {
+    throw new MemberWorkerFailure("invalid-native-reply", operation.op);
+  }
+  if (
     (!admitted && (operation.frame !== null || frame !== null)) ||
+    (frame &&
+      rawFrame &&
+      typeof rawFrame === "object" &&
+      "turnId" in rawFrame &&
+      !("turnId" in frame)) ||
     (frame && ("turnId" in frame ? frame.turnId !== turnId : turnId !== null)) ||
     (frame?.type === "activity" &&
       frame.nativeFetchFailureCode !== undefined &&
@@ -786,7 +821,7 @@ export function parseNativeSessionExchange(
         frame.sdkTurnOrder.at(-1)?.events.at(-1)?.kind !==
           (frame.type === "complete" ? "final" : "no-final")))
   ) {
-    throw new MemberWorkerFailure("invalid-request");
+    throw new MemberWorkerFailure("invalid-native-reply", operation.op);
   }
   return { admitted, frame };
 }
@@ -1095,7 +1130,10 @@ export function parseMemberWorkerResponse<T extends TProperties>(
       !Value.Check(
         Type.Object(
           {
-            error: ProtectedWorkerRefusalSchema,
+            error:
+              operation.op === "native.exchange"
+                ? Type.Union([ProtectedWorkerRefusalSchema, Type.Literal("invalid-native-reply")])
+                : ProtectedWorkerRefusalSchema,
             ...(operation.op === "native.start" &&
               result.error === "execution-failed" && {
                 termination: Type.Optional(ProtectedWorkerTerminationSchema),

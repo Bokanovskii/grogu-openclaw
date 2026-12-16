@@ -226,7 +226,10 @@ exit, or a relay connection close does not retire the worker.
 
 The protected service notifies the owner once when worker readiness fails for
 three minutes. A successful readiness check resets the alert. A failed
-filesystem check still notifies the owner immediately.
+filesystem check still notifies the owner immediately. The runtime logs
+`protected-worker-readiness` when a sample first fails, when its reason changes,
+when a successful sample expires, and when readiness returns. These entries do
+not include chat or request content.
 
 After the native worker admits a guest, it requests a clean stop if it sees a
 guest generation mismatch followed by the guest cold-start deadline. The next

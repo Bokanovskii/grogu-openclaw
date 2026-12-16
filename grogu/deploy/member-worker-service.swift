@@ -320,6 +320,8 @@ func nativeDirectMembers(_ group: gid_t) -> [String] {
 }
 
 struct ControlRequest {
+  private struct InvalidNativeSessionReply: Error {}
+
   enum GuestExchange {
     case settled(delivered: Bool)
     case refuseClient
@@ -801,15 +803,21 @@ struct ControlRequest {
     _ bytes: Data, toClient client: Int32, seconds: UInt64 = 5, bootGeneration: String? = nil,
     onValidated: (Bool) throws -> Void = { _ in }
   ) throws -> Bool {
-    let accepted = try validateResponse(bytes)
-    let reply: Data
+    let accepted: Bool
+    var reply = bytes
+    do {
+      accepted = try validateResponse(bytes)
+    } catch is InvalidNativeSessionReply {
+      workerLog.error("Refused a malformed native session event (invalid-native-reply).")
+      reply = try JSONSerialization.data(
+        withJSONObject: refusal("invalid-native-reply"), options: [.sortedKeys])
+      accepted = false
+    }
     if includeBootGeneration && accepted {
       try require(canonicalUUID(bootGeneration), "Authenticated boot generation is absent.")
-      var result = try privateJSONObject(bytes)
+      var result = try privateJSONObject(reply)
       result["bootGeneration"] = bootGeneration
       reply = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
-    } else {
-      reply = bytes
     }
     try require(
       !reply.isEmpty && reply.count <= frameLimit, "Private reply exceeds its frame limit.")
@@ -982,30 +990,24 @@ struct ControlRequest {
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
       case "native.exchange":
         keys.formUnion(["admitted", "frame"])
-        let admitted = try boolean(result["admitted"])
-        if !(result["frame"] is NSNull) {
+        try require(Set(result.keys) == keys, "Unexpected guest response fields.")
+        do {
+          let admitted = try boolean(result["admitted"])
+          if result["frame"] is NSNull { return true }
           guard admitted, let frame = result["frame"] as? [String: Any],
-            let type = frame["type"] as? String,
-            ["ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
-              "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "parked", "parkSkipped",
-              "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
-              "historyTruncated", "historyCompacted", "historyForked", "firstMessageSaved", "journalOpenFailed",
-              "workspaceFileChunk", "continuationReady"].contains(type)
-          else { throw WorkerError.refused("Invalid native session reply.") }
+            let type = frame["type"] as? String, !type.isEmpty
+          else { throw InvalidNativeSessionReply() }
+          // Only custody receipts need extra bridge checks. The host runtime owns
+          // the event catalog and ignores unknown events without using their data.
           if type == "continuationReady" {
-            let continuationKeys: Set<String> = ["type", "turnId"]
-            let keys = Set(frame.keys)
-            try require((keys == continuationKeys || keys == continuationKeys.union(["failure"])) &&
-              canonicalUUID(frame["turnId"]),
+            try require(canonicalUUID(frame["turnId"]),
               "Invalid native reply continuation receipt.")
             if let value = frame["failure"] {
               guard let failure = value as? [String: Any] else {
                 throw WorkerError.refused("Invalid native continuation failure.")
               }
               let failureKeys: Set<String> = ["reason", "status"]
-              let allowedFailureKeys = failureKeys.union(["timeoutMs", "sparkyExchangeInFlight"])
               try require(failureKeys.isSubset(of: Set(failure.keys)) &&
-                Set(failure.keys).isSubset(of: allowedFailureKeys) &&
                 ["timeout", "stall", "stream_disconnected"].contains(failure["reason"] as? String ?? ""),
                 "Invalid native continuation failure.")
               if !(failure["status"] is NSNull) {
@@ -1024,51 +1026,39 @@ struct ControlRequest {
               "Invalid native continuation reply binding.")
           }
           if type == "workspaceFileChunk" {
-            let binding: Set<String> = ["type", "turnId", "callId", "offset"]
             try require(canonicalUUID(frame["turnId"]) && nativeCallID(frame["callId"]),
               "Invalid native workspace file receipt binding.")
             _ = try boundedInteger(frame["offset"], maximum: 8 * 1024 * 1024 - 1)
             if let refusal = frame["refusal"] {
-              try require(Set(frame.keys) == binding.union(["refusal"]) && boolean(refusal),
+              try require(frame["data"] == nil && frame["totalBytes"] == nil && boolean(refusal),
                 "Invalid native workspace file refusal.")
             } else {
-              try require(Set(frame.keys) == binding.union(["data", "totalBytes"]),
-                "Invalid native workspace file receipt.")
               _ = try boundedInteger(frame["totalBytes"], maximum: 8 * 1024 * 1024)
               _ = try chunk(frame["data"])
             }
           }
           if type == "parked" || type == "parkSkipped" {
-            try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
+            try require(canonicalUUID(frame["turnId"]),
               "Invalid native idle retention receipt.")
           }
           if type == "firstMessageSaved" {
             try require(
-              Set(frame.keys) == ["type", "turnId", "messageId"]
-                && canonicalUUID(frame["turnId"]) && canonicalUUID(frame["messageId"]),
+              canonicalUUID(frame["turnId"]) && canonicalUUID(frame["messageId"]),
               "Invalid native first-message save receipt.")
           }
           if type == "historyImported" || type == "historyTruncated" || type == "historyCompacted"
               || type == "historyForked" {
-            var fields: Set<String> = ["type", "turnId"]
             if type == "historyTruncated" {
-              fields.insert("eventsRemoved")
               _ = try boundedInteger(frame["eventsRemoved"], maximum: Int.max, minimum: 1)
             }
             if type == "historyForked" {
-              fields.insert("sdkSessionId")
               try require(canonicalUUID(frame["sdkSessionId"]), "Invalid native journal fork ID.")
             }
-            try require(Set(frame.keys) == fields && canonicalUUID(frame["turnId"]),
+            try require(canonicalUUID(frame["turnId"]),
               "Invalid native journal mutation receipt.")
           }
-          if type == "resumeMiss" {
-            try require(Set(frame.keys) == ["type"], "Invalid native SDK cache miss.")
-          }
           if type == "journalOpenFailed" {
-            let metadata: Set<String> = ["errorClass", "rpcCode", "sdkCode", "httpStatus"]
-            try require(Set(frame.keys).subtracting(metadata) == ["type", "phase", "reason"]
-              && ["create", "resume"].contains(frame["phase"] as? String ?? "")
+            try require(["create", "resume"].contains(frame["phase"] as? String ?? "")
               && ["provider_registry", "github_identity", "model_admission", "journal_state", "unexpected"]
                 .contains(frame["reason"] as? String ?? ""), "Invalid native SDK journal open refusal.")
             if let errorClass = frame["errorClass"] {
@@ -1087,14 +1077,12 @@ struct ControlRequest {
               _ = try boundedInteger(httpStatus, maximum: 599, minimum: 100)
             }
           }
-          if type == "githubToolsUnavailable" {
-            try require(Set(frame.keys) == ["type"], "Invalid native GitHub tool admission failure.")
-          }
           if type == "prepareFailed" {
-            try require(Set(frame.keys) == ["type", "phase"]
-              && ["session", "model-catalog", "github-catalog", "github-auth", "github-tools"]
+            try require(["session", "model-catalog", "github-catalog", "github-auth", "github-tools"]
                 .contains(frame["phase"] as? String ?? ""), "Invalid native SDK preparation failure.")
           }
+        } catch {
+          throw InvalidNativeSessionReply()
         }
       case "orchestration.exchange":
         if let event = result["event"] as? [String: Any] {

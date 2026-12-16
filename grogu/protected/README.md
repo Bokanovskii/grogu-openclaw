@@ -3510,9 +3510,10 @@ Only a scheduled run can propose its next delay. The scheduler clamps the delay
 to the owner's bounds after the run succeeds. A missing proposal uses the
 fallback interval. Failures use the longer of the fallback and native retry
 backoff, within the same bounds. Restart restores the accepted time for the
-current revision. If an Alcove update interrupts scheduled Research, the run
-history names the update. The next check uses the minimum delay and only runs
-if topics still need work. Run now does not change the scheduled time. A paced owner record returns
+current revision. If an Alcove update interrupts scheduled Research or the
+worker is unavailable, the run history records the cause. The next check uses
+the minimum delay and only runs if topics still need work. Run now does not
+change the scheduled time. A paced owner record returns
 `nextCheckReason` (`model`, `fallback`, or `backoff`) alongside an armed `nextCheckAt`.
 Run history, results, and public records do not expose pacing decisions.
 An automation's private run history can include `providerFailure` on a failed

@@ -117,11 +117,7 @@ export function resolveFinishedAutomationCheck(
   const version = String(revision);
   const previous = readProtectedAutomationCheck(chat);
   const consecutiveFailures = previous?.version === version ? previous.consecutiveFailures : 0;
-  if (
-    command.outcome.status === "failed" &&
-    command.outcome.errorCode === "interrupted" &&
-    command.outcome.retryAfterRelease
-  ) {
+  if (command.outcome.status === "failed" && command.outcome.retryAtMinimum) {
     return {
       version,
       atMs: command.now + definition.pacing.minMs,

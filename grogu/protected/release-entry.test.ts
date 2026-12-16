@@ -101,9 +101,9 @@ void test(
       {
         fetch: respond(transport.register),
         chatDisclosures: {
-          async closeTrackedAdmission(exact, signal) {
+          async closeTrackedAdmission(exact, signal, mode) {
             await beforeLocal?.(signal);
-            const result = await local.closeTrackedAdmission(exact, signal);
+            const result = await local.closeTrackedAdmission(exact, signal, mode);
             localClosed.resolve();
             return result;
           },
@@ -193,7 +193,7 @@ void test(
     };
     const acquire = (use: Parameters<typeof app.withClosedAdmission>[2], signal = t.signal) => {
       localClosed = createDeferredCore();
-      const result = app.withClosedAdmission(target, signal, use);
+      const result = app.withClosedAdmission(target, signal, use, "refuse_active_writes");
       return { localClosed: localClosed.promise, result };
     };
     const close = async () => {
@@ -204,8 +204,11 @@ void test(
     const oldExport = await get("/export");
     assert.equal(local.hasActive(target), false);
     assert.deepEqual(
-      await app.withClosedAdmission(target, t.signal, async () =>
-        assert.fail("A publicly delivering export must refuse the close."),
+      await app.withClosedAdmission(
+        target,
+        t.signal,
+        async () => assert.fail("A publicly delivering export must refuse the close."),
+        "refuse_active_writes",
       ),
       { status: "exporting" },
     );
@@ -284,8 +287,11 @@ void test(
       t.signal,
     );
     await assert.rejects(
-      foreign.withClosedAdmission(target, t.signal, async () =>
-        assert.fail("A different runtime generation cannot become ready."),
+      foreign.withClosedAdmission(
+        target,
+        t.signal,
+        async () => assert.fail("A different runtime generation cannot become ready."),
+        "refuse_active_writes",
       ),
     );
 
@@ -293,23 +299,29 @@ void test(
     const disconnect = acquire(async ({ signal, assertCurrent }) => {
       holding.resolve();
       await waitForAbortSignal(signal);
-      assert.throws(() => assertCurrent(target), /lost or refused/u);
+      assert.throws(() => assertCurrent(target), { status: 503, code: "unavailable" });
     });
-    const disconnected = assert.rejects(disconnect.result, /lost or refused/u);
+    const disconnected = assert.rejects(disconnect.result, { status: 503, code: "unavailable" });
     await holding.promise;
     await close();
     await disconnected;
     running = await startEntry(false);
     await assert.rejects(
-      app.withClosedAdmission(target, t.signal, async () =>
-        assert.fail("A legacy entry cannot confirm closure."),
+      app.withClosedAdmission(
+        target,
+        t.signal,
+        async () => assert.fail("A legacy entry cannot confirm closure."),
+        "refuse_active_writes",
       ),
     );
     assert.equal(await (await get("/exact")).text(), "synthetic delivery");
     await close();
     running = await startEntry();
-    await app.withClosedAdmission(target, t.signal, async ({ assertCurrent }) =>
-      assertCurrent(target),
+    await app.withClosedAdmission(
+      target,
+      t.signal,
+      async ({ assertCurrent }) => assertCurrent(target),
+      "refuse_active_writes",
     );
     assert.throws(() => assertFirstLease(target));
   },

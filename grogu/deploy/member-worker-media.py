@@ -80,8 +80,8 @@ OWNER_SERVICE_RELAY_SOURCE = (
     },
 )
 OWNER_SERVICE_OCI = (
-    "sha256:b456eadf2e3f87a1df687ec23d6e7667ac96d5b78ea95cef1c1ab821aa202845",
-    "6868ccae9b99bc5cf6e9d41dcf230a4f79e867c08f29eb596cad66fcaca8e678",
+    "sha256:8fa5b95a4f8e533966348b193b864d40733fc2d1f7f46c3968eac4688ebbfbbc",
+    "dce46303d76dd91a68faf9fd12acc3b3a17f7571bc5fcdee450b8745e4a2186d",
 )
 
 

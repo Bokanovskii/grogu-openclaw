@@ -1313,7 +1313,13 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "scheduled-research-invalid-check",
                     name: "research_topics",
-                    arguments: { action: "record_check", id: "synthetic-topic" },
+                    arguments: {
+                      action: "record_check",
+                      id: "synthetic-topic",
+                      expectedRevision: 1,
+                      operationId: "synthetic-check",
+                      observation: "x".repeat(1_001),
+                    },
                   },
                 };
               }
@@ -1321,7 +1327,11 @@ async function prepareNativeTurns(
                 frame?.type === "toolResult" &&
                 frame.callId === "scheduled-research-invalid-check"
               ) {
-                assert.match(frame.text, /Missing: expectedRevision, operationId/u);
+                assert.match(
+                  frame.text,
+                  /Use one nonblank observation string of at most 1000 characters, or omit it/u,
+                );
+                assert.doesNotMatch(frame.text, /x{100}/u);
                 scheduledResearchTurn = frame.turnId;
                 return {
                   ...base,

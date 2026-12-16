@@ -730,7 +730,7 @@ describe("research_topics v2", () => {
     const cases: [unknown, string][] = [
       [
         { action: "update", id: "socks", ...flattened },
-        `Invalid research_topics update arguments. Missing: updates. Unknown: id, title, brief, why, notes, priority, purpose, origin, and 1 more. Allowed: updates.`,
+        `Invalid research_topics update arguments. Missing: updates. Unknown: id, title, brief, why, notes, priority, purpose, origin, and 1 more. Allowed: updates. Send {updates: [{id, expectedRevision, changes: {...}}]}. Put each topic's changed fields inside changes.`,
       ],
       [
         {

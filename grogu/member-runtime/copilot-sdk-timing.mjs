@@ -162,6 +162,8 @@ export async function createNativeSdkTiming(scratch) {
         firstMessageContinuationMs,
         firstPublicDeltaMs,
         firstPublicTextMs,
+        imageCompactionStartedMs,
+        imageCompactionSettledMs,
         turnWindow = false,
         awaitRequestSpans = false,
       } = {},
@@ -195,6 +197,19 @@ export async function createNativeSdkTiming(scratch) {
       })) {
         if (at >= sdkSendMs && at - windowStart <= maxSdkTimingMs) {
           boundary[name] = at - windowStart;
+        }
+      }
+      // Image compaction runs before the SDK send starts.
+      if (
+        imageCompactionStartedMs >= sendMs &&
+        imageCompactionStartedMs - windowStart <= maxSdkTimingMs
+      ) {
+        boundary.imageCompactionStartedMs = imageCompactionStartedMs - windowStart;
+        if (
+          imageCompactionSettledMs >= imageCompactionStartedMs &&
+          imageCompactionSettledMs - windowStart <= maxSdkTimingMs
+        ) {
+          boundary.imageCompactionSettledMs = imageCompactionSettledMs - windowStart;
         }
       }
       const noSpans = turnWindow ? { status: "boundaries", ...boundary, spans: [] } : unavailable;

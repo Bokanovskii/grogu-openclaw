@@ -2035,7 +2035,7 @@ test("Luna completes a managed notification decision and Main post after Sparky 
 test("Luna can decline a managed notification after Sparky truncation without posting", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: false }));
 
-async function captureLunaResponses(t, answer, calls = []) {
+async function captureLunaResponses(t, answer, calls = [], { onSession } = {}) {
   const lunaRequests = [];
   const capi = createServer(async (req, res) => {
     if (req.method === "GET") {
@@ -2151,6 +2151,7 @@ async function captureLunaResponses(t, answer, calls = []) {
       const installed = await routeCredentials({ type: "token", token });
       assert.equal(installed.success, true);
     }
+    onSession?.(session);
     return session;
   };
   const create = CopilotClient.prototype.createSession;
@@ -2235,6 +2236,103 @@ test("native image-only turns ask the Copilot provider to describe the attached 
       ),
     );
   }
+});
+
+test("a near-limit image turn compacts history before the image reaches Copilot", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-image-compact-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const model = "gpt-6-luna";
+  const compactions = [];
+  const requests = await captureLunaResponses(t, "Synthetic reply.", [], {
+    onSession(session) {
+      // Report the SDK's context as 90% full so only the image turn compacts first.
+      t.mock.method(session.rpc.model, "list", async () => ({
+        list: [{ id: model, capabilities: { limits: { max_prompt_tokens: 1000 } } }],
+      }));
+      t.mock.method(session.rpc.metadata, "recomputeContextTokens", async () => ({
+        totalTokens: 900,
+        messagesTokenCount: 800,
+        systemTokenCount: 100,
+      }));
+      // The fixture cannot serve SDK capability discovery, so compaction itself is simulated.
+      t.mock.method(session.rpc.history, "compact", async () => {
+        compactions.push(requests.length);
+        return {
+          success: true,
+          tokensRemoved: 700,
+          messagesRemoved: 2,
+          summaryContent: "Summary.",
+        };
+      });
+    },
+  });
+  const image =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=";
+  const scratch = await mkdtemp(join(tmpdir(), "native-image-compact-timing-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+    timingScratch: scratch,
+  });
+  void worker.catch(() => {});
+  send({
+    type: "open",
+    sessionId: randomUUID(),
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
+    sparky: null,
+  });
+  const ready = await receive();
+  assert.equal(ready.type, "ready", JSON.stringify(ready));
+  let lastTiming;
+  for (const withImage of [false, true]) {
+    const turnId = randomUUID();
+    if (withImage) {
+      send({ type: "imageChunk", turnId, mimeType: "image/png", last: true, data: image });
+    }
+    send({
+      type: "turn",
+      turnId,
+      clientTurnId: randomUUID(),
+      model,
+      prompt: withImage ? "" : "Tell me about Stevens Pass.",
+      ...(withImage && { imageCount: 1 }),
+      ...(!withImage && { commitFirstMessage: true }),
+      tools: [],
+    });
+    for (;;) {
+      const event = await receive();
+      if (event.type === "firstMessageSaved") {
+        send({ type: "firstMessageCommitted", turnId, messageId: event.messageId });
+      }
+      if (event.type === "sdkTiming") {
+        lastTiming = event.report;
+      }
+      assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      if (event.type === "complete") {
+        break;
+      }
+    }
+    if (!withImage) {
+      assert.deepEqual(compactions, [], "A text turn must not compact early.");
+    }
+  }
+  send({ type: "close" });
+  await worker;
+  const textRequests = 1;
+  assert.deepEqual(compactions, [textRequests]);
+  const user = requests.at(-1).input.findLast(({ role }) => role === "user");
+  assert.ok(
+    user.content.some(
+      ({ type, image_url }) =>
+        type === "input_image" && image_url === `data:image/png;base64,${image}`,
+    ),
+    "The image must reach Copilot after compaction.",
+  );
+  assert.ok(
+    lastTiming.imageCompactionStartedMs <= lastTiming.imageCompactionSettledMs,
+    JSON.stringify(lastTiming),
+  );
 });
 
 async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify } = {}) {

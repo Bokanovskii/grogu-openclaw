@@ -406,6 +406,39 @@ async function withDisposableCopilotSession({ directory, model, baseUrl, tools }
   }
 }
 
+// Near its limit, the SDK compacts before the request and folds the new message, with its
+// images, into a text summary. Compacting first keeps the image message whole.
+const imageCompactionRatio = 0.7;
+
+async function compactBeforeImageTurn(session, modelId, signal, onPhase) {
+  let usage;
+  try {
+    const [{ list }, { totalTokens }] = await Promise.all([
+      session.rpc.model.list(),
+      session.rpc.metadata.recomputeContextTokens({ modelId }),
+    ]);
+    const limits = list.find((model) => model?.id === modelId)?.capabilities?.limits;
+    const limit = limits?.max_prompt_tokens ?? limits?.max_context_window_tokens;
+    usage = Number.isFinite(totalTokens) && limit > 0 ? totalTokens / limit : undefined;
+  } catch {
+    usage = undefined;
+  }
+  signal.throwIfAborted();
+  if (!(usage >= imageCompactionRatio)) {
+    return;
+  }
+  onPhase?.("started");
+  try {
+    const result = await session.rpc.history.compact({ trigger: "manual" });
+    if (result?.success) {
+      onPhase?.("settled");
+    }
+  } catch {
+    // The SDK still compacts on its own; the turn must not fail here.
+  }
+  signal.throwIfAborted();
+}
+
 async function sendTurn(
   session,
   {
@@ -1732,6 +1765,20 @@ export async function createNativeCopilotSession({
         }
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
+        if (
+          !turn.resumeFirstMessage &&
+          !turn.finishWithCurrentHistory &&
+          turn.attachments?.some(
+            ({ type, mimeType }) => type === "blob" && mimeType?.startsWith("image/"),
+          )
+        ) {
+          await compactBeforeImageTurn(
+            session,
+            model ?? initialModel,
+            signal,
+            turn.onImageCompaction,
+          );
+        }
         let observedDispatch = false;
         const reply = await sendTurn(session, {
           ...turn,

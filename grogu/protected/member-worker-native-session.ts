@@ -1074,7 +1074,7 @@ export async function openMemberWorkerNativeSession(options: {
                     );
                   }
                 }
-                if (next.value.phase === "end" || next.value.phase === "idle") {
+                if (next.value.phase !== "status" && next.value.phase !== "data") {
                   sparkyOutput = undefined;
                   sparkyStreaming = false;
                 } else if (next.value.phase === "data") {

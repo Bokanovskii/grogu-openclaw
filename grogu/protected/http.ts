@@ -5134,7 +5134,8 @@ export function createProtectedHttp(options: {
                         reason === "rate_limit" ||
                         reason === "server_error" ||
                         reason === "overloaded" ||
-                        reason === "timeout"
+                        reason === "timeout" ||
+                        reason === "stream_disconnected"
                       ) {
                         fallbackReason = reason;
                       }

@@ -640,6 +640,15 @@ try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
 _ = try nativeExchange([
   "type": "sparkyResponse", "turnId": jobID, "requestId": requestID, "phase": "idle",
 ])
+_ = try nativeExchange([
+  "type": "sparkyResponse", "turnId": jobID, "requestId": requestID, "phase": "disconnect",
+])
+try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
+  "frame": [
+    "type": "continuationReady", "turnId": jobID,
+    "failure": ["reason": "stream_disconnected", "status": NSNull()],
+  ],
+]) { _, new in new }))
 try finish.validateResponse(json(checkpointReply.merging([
   "frame": [
     "type": "complete", "turnId": jobID, "text": "Synthetic answer.",

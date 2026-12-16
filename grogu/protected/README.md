@@ -76,6 +76,13 @@ fallback account still has permission. The saved reply identifies Luna as the
 answering model, Sparky as the requested model, and `no_response` as the fallback
 reason.
 
+If Sparky's response stream disconnects mid-response, the relay ends that
+response as a disconnect instead of failing the turn. When no visible answer was
+streamed and no tool or script is unsettled, Luna continues in the same SDK
+session the same way, with `stream_disconnected` as the fallback reason and the
+summary "Sparky's connection dropped mid-response; continued on GPT-6 Luna."
+Otherwise the turn fails with the `stream_disconnected` provider reason.
+
 If a native Copilot turn returns no final answer after all tools finish, it
 gets one chance to finish the saved turn. This covers chats, Main, side chats,
 and automations. It uses the same model and account, with tools disabled.

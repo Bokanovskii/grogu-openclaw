@@ -238,6 +238,13 @@ export function providerTurnIssue(
       return { phase: "sdk_session", reason, summary: "The model returned no response.", ...http };
     case "stream_error":
       return { phase: "stream", reason, summary: "The response stream failed.", ...http };
+    case "stream_disconnected":
+      return {
+        phase: "stream",
+        reason,
+        summary: "The model's connection dropped mid-response.",
+        ...http,
+      };
     case "disk_full":
       return { phase: "worker", reason, summary: "The worker ran out of disk space.", ...http };
     default:
@@ -327,8 +334,6 @@ export function turnErrorIssue(
       return providerTurnIssue({ reason: "plan_limit", status: null });
     case "chat_too_long":
       return providerTurnIssue({ reason: "context_window", status: null });
-    case "provider_stream_disconnected":
-      return { phase: "stream", reason: "stream_error", summary: error.message };
     case "operation_failed":
       if (phase === "stream") {
         return {

@@ -2029,6 +2029,9 @@ test("a stalled Sparky turn hands its settled tool result to Luna without replay
 test("an idle Sparky relay hands its settled tool result to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true, { stall: "relay" }));
 
+test("a mid-stream Sparky disconnect hands its settled tool result to Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, true, { stall: "disconnect" }));
+
 test("Luna completes a managed notification decision and Main post after Sparky truncation", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: true }));
 
@@ -2535,7 +2538,18 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
         if (stall === "sdk") {
           t.mock.timers.tick(300_000);
         }
-        send({ ...frame, phase: "idle" });
+        if (stall === "disconnect") {
+          const partial = `data: ${JSON.stringify({
+            id: "fixture-partial",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "fixture",
+            choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "Partial" } }],
+          })}\n\n`;
+          send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+          send({ ...frame, phase: "data", data: Buffer.from(partial).toString("base64") });
+        }
+        send({ ...frame, phase: stall === "disconnect" ? "disconnect" : "idle" });
         continue;
       }
       const wire =
@@ -2568,12 +2582,17 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
     } else if (event.type === "continuationReady") {
       assert.equal(toolCalls, withTool ? 1 : 0);
       if (stall) {
-        assert.deepEqual(event.failure, {
-          reason: "timeout",
-          status: null,
-          timeoutMs: 300_000,
-          ...(stall === "sdk" && { sparkyExchangeInFlight: true }),
-        });
+        assert.deepEqual(
+          event.failure,
+          stall === "disconnect"
+            ? { reason: "stream_disconnected", status: null }
+            : {
+                reason: "timeout",
+                status: null,
+                timeoutMs: 300_000,
+                ...(stall === "sdk" && { sparkyExchangeInFlight: true }),
+              },
+        );
       }
       send({
         type: "continueSettledTurn",

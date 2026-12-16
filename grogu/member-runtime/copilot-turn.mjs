@@ -464,7 +464,7 @@ async function sendTurn(
     replayEmptySparkyResponse,
     recoverSparkyTurn,
     sparkyExchangeInFlight,
-    sparkyRelayIdle,
+    sparkyRelayStopped,
   },
 ) {
   signal.throwIfAborted();
@@ -532,18 +532,26 @@ async function sendTurn(
       (error) => ({ ok: false, error }),
     );
   };
-  const expireIdle = (relayExpired = false) => {
+  const expireIdle = (relayStop) => {
     if (!stalled || idleFailure) {
       return;
     }
-    idleFailure = new NativeCopilotRequestFailure(
-      "timeout",
-      null,
-      false,
-      new Error("The Copilot session stopped making progress."),
-      5 * 60_000,
-    );
-    if (!relayExpired) {
+    idleFailure =
+      relayStop === "disconnect"
+        ? new NativeCopilotRequestFailure(
+            "stream_disconnected",
+            null,
+            false,
+            new Error("Sparky's connection dropped mid-response."),
+          )
+        : new NativeCopilotRequestFailure(
+            "timeout",
+            null,
+            false,
+            new Error("The Copilot session stopped making progress."),
+            5 * 60_000,
+          );
+    if (!relayStop) {
       idleFailure.sparkyExchangeInFlight = sparkyExchangeInFlight?.();
     }
     idleInterruptedTool = activeTools.size > 0;
@@ -730,7 +738,9 @@ async function sendTurn(
     }
   });
   const cancellation = addAbortListener(signal, stop);
-  const relayExpiry = sparkyRelayIdle && addAbortListener(sparkyRelayIdle, () => expireIdle(true));
+  const relayExpiry =
+    sparkyRelayStopped &&
+    addAbortListener(sparkyRelayStopped, () => expireIdle(sparkyRelayStopped.reason));
   refreshIdle();
   // The pinned SDK chunks long waits. Infinity leaves turn expiry to the idle watchdog.
   if (!commitFirstMessage) {
@@ -805,7 +815,7 @@ async function sendTurn(
     if (
       recoverSparkyTurn &&
       failure instanceof NativeCopilotRequestFailure &&
-      (failure.reason === "timeout" || failure.reason === "stall") &&
+      ["timeout", "stall", "stream_disconnected"].includes(failure.reason) &&
       !idleInterruptedTool &&
       !assistantStream?.finish()?.trim()
     ) {

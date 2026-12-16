@@ -234,9 +234,14 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal, conti
       } else if (frame.phase === "data" && response.headersSent) {
         const chunk = Buffer.from(frame.data, "base64");
         await write(active.rewrite ? active.rewrite(chunk) : chunk);
-      } else if (frame.phase === "idle" || (frame.phase === "end" && response.headersSent)) {
-        if (frame.phase === "idle") {
-          getTurn()?.sparkyRelayIdle?.abort();
+      } else if (
+        frame.phase === "idle" ||
+        frame.phase === "disconnect" ||
+        (frame.phase === "end" && response.headersSent)
+      ) {
+        if (frame.phase !== "end") {
+          // Stop the turn before the SDK sees the dropped socket and retries the request.
+          getTurn()?.sparkyRelayStopped?.abort(frame.phase);
           response.destroy();
         } else if (active.rewrite) {
           await write(active.rewrite());

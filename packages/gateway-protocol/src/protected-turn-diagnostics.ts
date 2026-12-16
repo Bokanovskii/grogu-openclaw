@@ -212,6 +212,7 @@ export const ProtectedTurnIssueSchema = node({
     Type.Literal("worker_unavailable"),
     Type.Literal("sdk_error"),
     Type.Literal("stream_error"),
+    Type.Literal("stream_disconnected"),
     Type.Literal("no_response"),
     Type.Literal("disk_full"),
     Type.Literal("save_failed"),

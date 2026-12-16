@@ -975,6 +975,8 @@ class FramingTest(unittest.TestCase):
         exchange = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                            frame=frame)
         self.assertEqual(protocol.validate_request(exchange), exchange)
+        disconnect = {**exchange, "frame": {**frame, "phase": "disconnect"}}
+        self.assertEqual(protocol.validate_request(disconnect), disconnect)
         for invalid in ({**frame, "turnId": "invalid"}, {**frame, "requestId": "invalid"},
                         {**frame, "data": "e30="}, {**frame, "status": 504}):
             with self.assertRaises(protocol.Refused):

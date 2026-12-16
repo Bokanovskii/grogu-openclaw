@@ -1636,7 +1636,7 @@ export async function runNativeCopilotSocket(
         throw new Error("Invalid native session turn.");
       }
       const accepted = {
-        sparkyRelayIdle: sparkyTurn ? new AbortController() : undefined,
+        sparkyRelayStopped: sparkyTurn ? new AbortController() : undefined,
         id: frame.turnId,
         calls: new Map(),
         slotWaiters: new Map(),
@@ -1852,7 +1852,7 @@ export async function runNativeCopilotSocket(
             ...(sparkyTurn &&
               sparky && {
                 sparkyExchangeInFlight: () => sparky.inFlight(accepted.id),
-                sparkyRelayIdle: accepted.sparkyRelayIdle.signal,
+                sparkyRelayStopped: accepted.sparkyRelayStopped.signal,
               }),
             ...(frame.commitFirstMessage && {
               async onFirstMessage(messageId, signal) {

@@ -1,8 +1,8 @@
 """Keep GroguBot host storage clean. Run the scheduled driver as root.
 
 Leases are the custody record. Scratch and run media are removed as soon as
-no process holds their lease. Release media is kept only for the live,
-predecessor and candidate commits named by the installed release manifests.
+no process holds their lease. Legacy release media is kept for live and
+predecessor pins, a bounded candidate registration, and running proofs.
 """
 
 import errno
@@ -28,6 +28,8 @@ GIB = 1024**3
 CLEANUP_FLOOR = 34 * GIB
 BUILD_FLOOR = 33_564_160 * 1024
 PRUNE_RETRY = 3600
+RELEASE_MEDIA_GRACE = 3600
+CANDIDATE_MEDIA_TTL = 6 * 3600
 STATE = ".grogu-scratch-settled"
 LEASE = ".grogu-scratch-lease"
 MEDIA_LEASE = ".grogu-media-lease"
@@ -55,11 +57,11 @@ PROTECTED = Path("/Users/groguProtected")
 RELEASE_ROLES = (
     ("live", PROTECTED / "service"),
     ("predecessor", PROTECTED / "releases/previous"),
-    ("candidate", PROTECTED / "releases/candidate"),
 )
 RELEASE_COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 MEDIA_PINS = "grogu/deploy/member-worker-media.py"
-KEEP_LIST = PROTECTED / "release-media.json"
+CANDIDATE_REGISTRATION = "candidate-media.json"
+CANDIDATE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
 CACHE_TOOLS = (
     ("node-v26.12.1/bin/node",
@@ -265,31 +267,59 @@ def release_commits():
     return commits
 
 
-def release_keep_list():
-    """Read the release-owned keep list: a JSON list of full commits and nothing else.
+def valid_release_commits(commits):
+    return all(isinstance(commit, str) and RELEASE_COMMIT.fullmatch(commit) for commit in commits)
 
-    The release writes it before it builds media and rewrites it after cutover.
-    Returns (commits, None) or ([], reason) when it is missing or malformed.
-    """
+
+def register_candidate_media(operation, commits):
+    if not CANDIDATE_ID.fullmatch(operation) or not valid_release_commits(commits):
+        raise ValueError("Candidate registration requires a release ID and full lowercase source commits.")
+    ensure_root_state()
+    with release_lock(True) as acquired:
+        if not acquired:
+            raise ValueError("Protected release lock is held; retry after the current operation.")
+        now = int(time.time())
+        if os.path.lexists(ROOT_STATE / CANDIDATE_REGISTRATION):
+            current, _, error = candidate_registration(now)
+            if error:
+                raise ValueError(f"Candidate registration must be inspected before replacing it: {error}")
+            if current is not None and current != operation:
+                raise ValueError(f"Candidate media is registered to {current}; let its release settle first.")
+        named = sorted(set(commits))
+        expires = now + CANDIDATE_MEDIA_TTL if named else now
+        save({"operation": operation, "commits": named, "expiresAt": expires}, CANDIDATE_REGISTRATION)
+    print(f"Registered {len(named)} candidate media commits for {operation} until {expires}.", flush=True)
+
+
+def candidate_registration(now):
+    """Keep only the release owner's current, time-bounded registration."""
     try:
-        fd = os.open(KEEP_LIST, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(ROOT_STATE / CANDIDATE_REGISTRATION,
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return [], "missing"
+        return None, [], "missing: initialize with register-candidate-media after reviewing release references"
     except OSError as error:
-        return [], f"unreadable: {error.strerror}"
+        return None, [], f"unreadable: {error.strerror}"
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return [], "not a regular file"
+            return None, [], "not a regular file"
         with os.fdopen(os.dup(fd), "rb") as handle:
-            listed = json.loads(handle.read(1 << 20))
+            registration = json.loads(handle.read(1 << 20))
     except (OSError, ValueError) as error:
-        return [], f"malformed: {error}"
+        return None, [], f"malformed: {error}"
     finally:
         os.close(fd)
-    if (not isinstance(listed, list)
-            or not all(isinstance(c, str) and re.fullmatch(r"[0-9a-f]{40}", c) for c in listed)):
-        return [], "malformed: expected a list of full commits"
-    return sorted(set(listed)), None
+    if (not isinstance(registration, dict)
+            or not isinstance(operation := registration.get("operation"), str)
+            or not CANDIDATE_ID.fullmatch(operation)
+            or type(expires := registration.get("expiresAt")) is not int
+            or not 0 < expires <= now + CANDIDATE_MEDIA_TTL
+            or not isinstance(commits := registration.get("commits"), list)
+            or not valid_release_commits(commits)):
+        return None, [], "malformed: expected a release ID, full commits, and a bounded expiration"
+    if expires <= now or not commits:
+        return None, [], None
+    return operation, sorted(set(commits)), None
 
 
 def media_held(path):
@@ -308,12 +338,12 @@ def retire_media(apply, retiring):
     result = {"removed": [], "kept": [], "failures": [], "unmanaged": []}
     commits = release_commits()
     result["releases"] = commits
-    held, keep_error = release_keep_list()
+    now = time.time()
+    _, held, keep_error = candidate_registration(now)
     if keep_error:
-        result["failures"].append(entry("release-media.json", keep_error))
-    else:
-        commits = {**commits, "release-media.json": held}
-        result["releases"] = commits
+        result["failures"].append(entry(CANDIDATE_REGISTRATION, keep_error))
+    elif held:
+        commits["registered candidate"] = held
     device = HOST_DB.stat().st_dev
     for path in sorted(HOST_DB.iterdir()):
         name = path.name
@@ -339,9 +369,12 @@ def retire_media(apply, retiring):
                     result["kept"].append(entry(name, f"{'+'.join(roles)} release media"))
                     continue
                 if keep_error:
-                    result["kept"].append(entry(name, "release keep list unavailable"))
+                    result["kept"].append(entry(name, "candidate registration unavailable"))
                     continue
-                reason = "release media outside the live, predecessor and candidate releases"
+                if now - original.st_mtime < RELEASE_MEDIA_GRACE:
+                    result["kept"].append(entry(name, "release media grace period"))
+                    continue
+                reason = "release media outside live, predecessor and registered candidate releases"
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 if not os.path.samestat(original, os.fstat(fd)):
@@ -477,13 +510,13 @@ def publish(record):
               file=sys.stderr, flush=True)
 
 
-def save(receipt):
-    staging = ROOT_STATE / "state.next"
+def save(receipt, filename="state.json"):
+    staging = ROOT_STATE / Path(filename).with_suffix(".next")
     with staging.open("w") as output:
         json.dump(receipt, output)
         output.flush()
         os.fsync(output.fileno())
-    staging.replace(ROOT_STATE / "state.json")
+    staging.replace(ROOT_STATE / filename)
     sync_directory(ROOT_STATE)
 
 
@@ -604,6 +637,15 @@ def operator_account(operator):
     return user
 
 
+def ensure_root_state():
+    ROOT_STATE.mkdir(mode=0o700, exist_ok=True)
+    if ROOT_STATE.is_symlink() or not ROOT_STATE.is_dir():
+        raise ValueError("Invalid cleanup state directory.")
+    info = ROOT_STATE.stat()
+    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("Cleanup state must be root-owned and private.")
+
+
 def driver(operator, mode):
     user = operator_account(operator)
     if mode == "preview":
@@ -612,12 +654,7 @@ def driver(operator, mode):
         print("GroguBot cache tool hashes match.", flush=True)
         print(json.dumps(cleanup(user, False), indent=2, sort_keys=True), flush=True)
         return
-    ROOT_STATE.mkdir(mode=0o700, exist_ok=True)
-    if ROOT_STATE.is_symlink() or not ROOT_STATE.is_dir():
-        raise ValueError("Invalid cleanup state directory.")
-    info = ROOT_STATE.stat()
-    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
-        raise ValueError("Cleanup state must be root-owned and private.")
+    ensure_root_state()
     script = str(Path(__file__).resolve())
     with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=mode == "release"):
         record = cleanup(user, True)
@@ -813,6 +850,8 @@ def main(args):
     if len(args) == 2 and args[0] in ("apply", "preview", "release") and root:
         signal.signal(signal.SIGTERM, terminate)
         driver(args[1], args[0])
+    elif len(args) >= 2 and args[0] == "register-candidate-media" and root:
+        register_candidate_media(args[1], args[2:])
     elif len(args) > 2 and args[0] == "media" and root:
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, terminate)
@@ -847,7 +886,8 @@ def main(args):
                          revision=args[2] if release else None)
         raise SystemExit(code if code >= 0 else 128 - code)
     else:
-        raise SystemExit("Use apply|preview|release with the operator account as root.")
+        raise SystemExit("Use apply|preview|release with the operator account as root, "
+                         "or register-candidate-media RELEASE_ID [FULL_COMMIT ...].")
 
 
 def terminate(signum, _frame):

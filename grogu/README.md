@@ -661,8 +661,9 @@ the profile's recovery directory need a separate, reviewed one-time cleanup.
 
 The host job is separate from the personal Gateway's cleanup job. It runs
 every five minutes and at 03:15 local time. Each run removes finished scratch
-and proof media at once. There is no age wait. Leases are the custody record:
-the job removes a directory only when no process holds its lease.
+and leased run media without an age wait. Leases are the custody record:
+the job removes a directory only when no process holds its lease. Legacy
+release media has a one-hour grace period.
 
 The job sends one owner push below 30 GiB and another below 20 GiB. Each
 threshold stays claimed until free space returns to 30 GiB. The job does not
@@ -720,30 +721,38 @@ enclosing release operation: keep them until it settles, then remove the
 exact copies or keep them in that operation's leased media. Do not create
 new proof roots or backups alongside the managed directories.
 
-The job keeps release media for every commit that an installed release names:
-`/Users/groguProtected/service` (live), `releases/previous` (predecessor), and
-`releases/candidate`. A release names its host commit in `grogu-release.json`
+The job keeps release media for every commit that the live and predecessor
+releases name: `/Users/groguProtected/service` and `releases/previous`.
+A release names its host commit in `grogu-release.json`
 and its guest, relay and seal commits in the worker media pins it ships
 (`grogu/deploy/member-worker-media.py`). Host-only releases move the host commit
 but not the guest, so the job reads every full commit from both files.
 
-The release owns one more keep source, `/Users/groguProtected/release-media.json`:
-a JSON list of full commits and nothing else, for example
-`["26d780445949c5e447099cf3cb0f7b5523ec05ba"]`. The release writes it before it
-builds any media and rewrites it after cutover, so a sealed candidate and its
-readiness witness stay protected across every release step. Keep it outside
-`releases/`: the entry rejects unknown files there, and prepare owns
-`releases/candidate`. If `release-media.json` is
-missing or malformed, the job removes no release media, keeps finishing run
-media, and records the reason as a failure.
+Before building a candidate, the release owner registers the full commits
+whose media the operation still needs, including its readiness witness:
+
+```sh
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  register-candidate-media RELEASE_ID FULL_CANDIDATE_COMMIT FULL_WITNESS_COMMIT
+```
+
+Use a unique `RELEASE_ID` for each release operation. Registration expires
+after six hours. Renew it before expiry if the operation is still active, or
+run the command with the same release ID and no commits after settlement. A
+different release cannot replace an unexpired registration. An abandoned
+`releases/candidate` does not keep media on its own. On upgrade, the release
+owner must initialize the registration using the new helper with only verified
+in-flight references, or a new release ID with no commits if none exist. Do not copy the historical
+`/Users/groguProtected/release-media.json` list wholesale. Until initialization,
+or if the new registration is unreadable, cleanup records a failure and keeps
+legacy release media, but still finishes disposable run media.
 
 The job also keeps any media whose `.grogu-media-lease` a running process holds.
 Commit-keyed media from older proofs (`ai.grogu.matched-*`,
 `ai.grogu.aiare-timeout-*`, `ai.grogu.aiare-browser-source-*`,
-`ai.grogu.member-worker-cap-*`) outside that set is removed when no process has
-it open. This includes the historical `-clock-diag-measurement` and
-`-clock-pause-measurement` variants. Release owns removing superseded entries
-from `release-media.json` under the release lock; cleanup never edits it.
+`ai.grogu.member-worker-cap-*`) outside that set is removed after one hour when
+no process has it open. This includes the historical `-clock-diag-measurement`
+and `-clock-pause-measurement` variants.
 The live worker disk (`ai.grogu.member-worker`) and payload are always
 kept. Other names are reported as unmanaged and left alone. If the live manifest
 is missing or invalid, the job removes no release media and records a failure.

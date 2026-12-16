@@ -340,6 +340,26 @@ function describeNativeSendError(error: unknown) {
   };
 }
 
+/**
+ * After a complete reply, worker settlement cannot change the answer, and the broker makes the
+ * next open wait for it. Only failed or partial turns must wait before reporting.
+ */
+export async function retireNativeSession(
+  session: { close(): Promise<void> },
+  replyComplete: boolean,
+  onSettled: () => void,
+) {
+  const closing = session.close().then(onSettled);
+  if (!replyComplete) {
+    return closing;
+  }
+  closing.catch((error: unknown) => {
+    process.stderr.write(
+      `Protected native session cleanup after a complete reply failed (${publicError(error).code}).\n`,
+    );
+  });
+}
+
 /** Names the declared top-level field that failed validation, within the requested action's branch. */
 export function invalidToolArgumentField(parameters: TSchema, input: unknown) {
   const branch = actionBranch(parameters, input);
@@ -1977,7 +1997,7 @@ export async function runNativeProtectedTurn(options: {
     }
     throw error;
   });
-  let result: Awaited<ReturnType<NativeSession["send"]>>;
+  let result: Awaited<ReturnType<NativeSession["send"]>> | undefined;
   try {
     if (selection.accountGrantId) {
       turn.checkDelegatedModel?.(
@@ -2185,11 +2205,12 @@ export async function runNativeProtectedTurn(options: {
         pluginOffered: travelLoaderOffered,
       }),
     );
-    await primary.session.close();
-    turn.markStep("nativeSessionClosed");
+    await retireNativeSession(primary.session, result?.type === "complete", () =>
+      turn.markStep("nativeSessionClosed"),
+    );
   }
   const reply = result;
-  if (reply.type !== "complete") {
+  if (reply?.type !== "complete") {
     throw new Error("Unexpected native worker retirement.");
   }
   await turn.revalidate();

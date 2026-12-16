@@ -111,7 +111,7 @@ function launch(name, command, args, onLine = () => {}) {
   const child = spawn(command, args, {
     cwd: values.host,
     env,
-    stdio: name === "worker" ? ["ignore", "pipe", "pipe", leaseFd] : ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", name === "worker" ? "pipe" : "ignore", leaseFd],
   });
   const exited = once(child, "close").then(([code]) => code);
   children.push({ name, child, exited });

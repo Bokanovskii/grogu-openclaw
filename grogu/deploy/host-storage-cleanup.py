@@ -28,13 +28,15 @@ GIB = 1024**3
 CLEANUP_FLOOR = 34 * GIB
 BUILD_FLOOR = 33_564_160 * 1024
 PRUNE_RETRY = 3600
-RELEASE_MEDIA_GRACE = 3600
+LEGACY_GRACE = 3600
 CANDIDATE_MEDIA_TTL = 6 * 3600
 STATE = ".grogu-scratch-settled"
 LEASE = ".grogu-scratch-lease"
 MEDIA_LEASE = ".grogu-media-lease"
 MANAGED = ".grogu-release-scratch"
+QUALIFICATION_USER = "groguQualification"
 LEGACY_SDK_SCRATCH = "member-sdk-image-d5a6274b"
+LEGACY_WM_SCRATCH = "grogu-wm-096e4cf1"
 QUARANTINE = ".grogu-scratch-quarantine-"
 LEGACY_QUARANTINE = ".grogu-legacy-sdk-quarantine-"
 P0_KINDS = ("p0-builder", "p0-overlay", "p0-qualify")
@@ -117,7 +119,7 @@ def remove_tree(path, original, hold_parent, *, legacy=False):
         hold.rmdir()
         raise ValueError("Tree changed during handoff.")
     if legacy and media_held(moved):
-        raise ValueError("Legacy SDK scratch became open; kept in private quarantine.")
+        raise ValueError("Legacy scratch became open; kept in private quarantine.")
     shutil.rmtree(hold)
     return size
 
@@ -371,7 +373,7 @@ def retire_media(apply, retiring):
                 if keep_error:
                     result["kept"].append(entry(name, "candidate registration unavailable"))
                     continue
-                if now - original.st_mtime < RELEASE_MEDIA_GRACE:
+                if now - original.st_mtime < LEGACY_GRACE:
                     result["kept"].append(entry(name, "release media grace period"))
                     continue
                 reason = "release media outside live, predecessor and registered candidate releases"
@@ -415,7 +417,7 @@ def retire_state(apply, retiring):
             if stat.S_ISDIR(original.st_mode):
                 if (path.name.startswith(LEGACY_QUARANTINE) and (path / "tree").exists()
                         and media_held(path / "tree")):
-                    raise ValueError("Legacy SDK scratch is still open in private quarantine.")
+                    raise ValueError("Legacy scratch is still open in private quarantine.")
                 size = remove_tree(path, original, retiring) if apply else tree_bytes(path, device)
             else:
                 size = original.st_blocks * 512
@@ -430,26 +432,50 @@ def retire_state(apply, retiring):
     return result
 
 
-def retire_legacy_sdk_scratch(user, apply, retiring, record):
+def retire_legacy_scratch(user, apply, retiring, record, name):
     home = Path(user.pw_dir)
-    path = home / LEGACY_SDK_SCRATCH
-    label = f"~/{LEGACY_SDK_SCRATCH}"
+    path = home / name
+    label = f"~/{name}"
+    kind = "window-manager proof" if name == LEGACY_WM_SCRATCH else "SDK scratch"
     try:
         original = path.lstat()
         if (home.resolve(strict=True) != home or not stat.S_ISDIR(original.st_mode)
                 or original.st_uid != user.pw_uid or stat.S_IMODE(original.st_mode) != 0o700
                 or original.st_dev != home.stat().st_dev or original.st_dev != retiring.parent.stat().st_dev):
-            raise ValueError("Expected private legacy SDK scratch on the host data volume.")
+            raise ValueError("Expected private legacy scratch on the host data volume.")
+        if name == LEGACY_WM_SCRATCH:
+            for marker in ("qualification.tar", "wm-proof.py"):
+                try:
+                    info = (path / marker).lstat()
+                except FileNotFoundError:
+                    info = None
+                if (info is None or not stat.S_ISREG(info.st_mode) or info.st_uid != user.pw_uid):
+                    record["kept"].append(entry(label, "does not match the retired window-manager proof"))
+                    return
+            if time.time() - original.st_mtime < LEGACY_GRACE:
+                record["kept"].append(entry(label, "legacy window-manager proof grace period"))
+                return
         if media_held(path):
-            record["kept"].append(entry(label, "legacy SDK scratch is open"))
+            record["kept"].append(entry(label, f"legacy {kind} is open"))
             return
         size = (remove_tree(path, original, retiring, legacy=True) if apply
                 else tree_bytes(path, original.st_dev))
-        record["removed"].append(entry(label, "retired legacy SDK scratch", size))
+        record["removed"].append(entry(label, f"retired legacy {kind}", size))
     except FileNotFoundError:
         return
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         record["failures"].append(entry(label, str(error)))
+
+
+def sweep_account(user, label, apply, record):
+    try:
+        scratch = json.loads(as_user(user, [sys.executable, "-I", "-S",
+                                            str(Path(__file__).resolve()), "sweep",
+                                            "apply" if apply else "preview"], timeout=900))
+        for key in ("removed", "kept", "failures"):
+            record[key] += [{**item, "path": f"{label}/{item['path']}"} for item in scratch[key]]
+    except (subprocess.SubprocessError, OSError, ValueError) as error:
+        record["failures"].append(entry(label, f"scratch sweep failed: {error}"))
 
 
 def cleanup(user, apply):
@@ -461,15 +487,17 @@ def cleanup(user, apply):
         if not acquired:
             record["deferred"] = "protected release lock is held"
         else:
+            sweep_account(user, f"~/{MANAGED}", apply, record)
+            qualification_label = f"~{QUALIFICATION_USER}/{MANAGED}"
             try:
-                scratch = json.loads(as_user(user, [sys.executable, "-I", "-S",
-                                                    str(Path(__file__).resolve()), "sweep",
-                                                    "apply" if apply else "preview"], timeout=900))
-                for key in ("removed", "kept", "failures"):
-                    record[key] += [{**item, "path": f"~/{MANAGED}/{item['path']}"}
-                                    for item in scratch[key]]
-            except (subprocess.SubprocessError, OSError, ValueError) as error:
-                record["failures"].append(entry(f"~/{MANAGED}", f"scratch sweep failed: {error}"))
+                qualification = operator_account(QUALIFICATION_USER)
+            except KeyError:
+                pass  # The qualification account is optional on hosts that do not run proofs.
+            except (OSError, ValueError) as error:
+                record["failures"].append(entry(qualification_label, str(error)))
+            else:
+                if qualification.pw_dir != user.pw_dir:
+                    sweep_account(qualification, qualification_label, apply, record)
             retiring = ROOT_STATE / "retiring"
             if apply:
                 retiring.mkdir(mode=0o700, exist_ok=True)
@@ -483,7 +511,8 @@ def cleanup(user, apply):
                     record[key] += media[key]
             except (OSError, ValueError) as error:
                 record["failures"].append(entry("release media", f"not retired: {error}"))
-            retire_legacy_sdk_scratch(user, apply, retiring, record)
+            for name in (LEGACY_SDK_SCRATCH, LEGACY_WM_SCRATCH):
+                retire_legacy_scratch(user, apply, retiring, record, name)
     record["logicalBytes"] = sum(item.get("bytes", 0) for item in record["removed"])
     record["freeAfter"] = shutil.disk_usage(home).free
     # APFS clones share blocks, so removed sizes can far exceed the space actually returned.

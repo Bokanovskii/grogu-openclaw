@@ -1057,8 +1057,8 @@ six-cell Send driver. Signal completion with `gate/stop`. Capture the bounded
 JSON that the lane prints to standard output in the private operator receipt.
 Do not accept the arm unless the lane exits successfully and reports
 `diskRemoved`. A failed live health check stops the disposable worker and
-fails the arm. The native worker holds the scratch lease until it exits, even
-if its controller cannot confirm shutdown.
+fails the arm. The warm host and native worker each hold the scratch lease
+until they exit, even if their controller cannot confirm shutdown.
 
 Native media can advertise `sdkCache: true` in `readiness.native`. Only a
 checksum-pinned runtime image with the cache support label enables it. Older

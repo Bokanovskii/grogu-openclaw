@@ -253,12 +253,17 @@ const browserFailureLabels = {
   "target-missing": "Target not found",
   "page-crashed": "Browser page crashed",
   "network-error": "Browser network request failed",
-  unknown: "Error not reported",
+  unknown: "Browser step failed",
 } satisfies Record<NativeBrowserFailure["error"], string>;
 
 export function nativeBrowserFailureReason(error: NativeBrowserFailure["error"]): string {
   return browserFailureLabels[error];
 }
+
+const timeoutFailures = new Set<NativeBrowserFailure["error"]>([
+  "input-timeout",
+  "navigation-timeout",
+]);
 
 const browserStageWork = {
   open: "starting the browser",
@@ -281,14 +286,20 @@ function browserFailureText(failure: NativeBrowserFailure, durationMs?: number) 
         unknown: "Page unknown",
       }[failure.pageState];
   const waited = failure.timeoutMs ?? durationMs;
+  const label = nativeBrowserFailureReason(failure.error);
   // The reason label stays first so saved rows map back to their reason.
+  // Only timeouts name a duration: a crash during a navigation did not hit its limit.
   const reason =
     failure.error === "timeout"
-      ? `${nativeBrowserFailureReason(failure.error)}${waited === undefined ? "" : ` after ${formatSingleUnitDuration(waited, true)}`} while ${browserStageWork[failure.stage]}`
-      : failure.timeoutMs === undefined
-        ? nativeBrowserFailureReason(failure.error)
-        : `${nativeBrowserFailureReason(failure.error)} after ${formatSingleUnitDuration(failure.timeoutMs, true)}`;
-  return [reason, page].filter(Boolean).join(" · ").slice(0, 300);
+      ? `${label}${waited === undefined ? "" : ` after ${formatSingleUnitDuration(waited, true)}`} while ${browserStageWork[failure.stage]}`
+      : timeoutFailures.has(failure.error) && failure.timeoutMs !== undefined
+        ? `${label} after ${formatSingleUnitDuration(failure.timeoutMs, true)}`
+        : failure.error === "unknown"
+          ? `${label} while ${browserStageWork[failure.stage]}`
+          : label;
+  // An unclassified failure shows the redacted browser message so it still has a reason.
+  const message = failure.error === "unknown" ? detailText(failure.errorMessage, 160) : undefined;
+  return [reason, message, page].filter(Boolean).join(" · ").slice(0, 300);
 }
 
 export function activityFailureReason(
@@ -304,9 +315,10 @@ export function activityFailureReason(
   if (tool && isNativeBrowserTool(tool) && detail?.target) {
     // Saved browser rows carry the fixed display label plus optional page context.
     const [label = ""] = detail.target.split(" · ", 1);
-    const reason = Object.entries(browserFailureLabels).find(
-      ([, text]) => label === text || label.startsWith(`${text} `),
-    )?.[0];
+    const reason = [
+      ...Object.entries(browserFailureLabels),
+      ["unknown", "Error not reported"],
+    ].find(([, text]) => label === text || label.startsWith(`${text} `))?.[0];
     if (reason) {
       return reason;
     }

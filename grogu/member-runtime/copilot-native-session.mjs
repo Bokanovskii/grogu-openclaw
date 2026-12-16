@@ -639,7 +639,9 @@ function browserFailureCode(text) {
     return "no-page";
   }
   if (
-    /target page, context or browser has been closed|browser (?:has been|was) closed/iu.test(text)
+    /target page, context or browser has been closed|browser (?:has been|was) closed|MCP error -32000: Connection closed/iu.test(
+      text,
+    )
   ) {
     return "closed";
   }

@@ -7,7 +7,10 @@ import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
 import { sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
-export const nativeBrowserTimeouts = { action: 5000, navigation: 10000 };
+// Playwright needs a bound to hand the tab back: with none, a page that never reaches
+// DOMContentLoaded blocks every later step until the SDK's MCP request timeout. 60 s is
+// Playwright's own default and leaves a 1-CPU guest room for slow script-heavy pages.
+export const nativeBrowserTimeouts = { action: 5000, navigation: 60_000 };
 const nativeBrowserNavigationTool = /^(?:alcove_browser-)?browser_navigate(?:_back)?$/u;
 const nativeBrowserTools = [
   "click",

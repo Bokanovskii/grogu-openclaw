@@ -81,7 +81,38 @@ void test("native browser failures read as plain sentences that keep their reaso
     "browser_click · Navigation timed out after 5 seconds",
   );
   assert.equal(activityFailureReason(limited.tool, limited.detail), "navigation-timeout");
+  const crashed = projectNativeToolActivity("browser_navigate", "nav", "failed", undefined, {
+    stage: "navigate",
+    error: "page-crashed",
+    pageState: "requested",
+    timeoutMs: 60_000,
+    origin: "https://www.stevenspass.com",
+  });
+  assert.equal(
+    crashed?.detail?.target,
+    "Browser page crashed · Opening: https://www.stevenspass.com",
+  );
+  const unclassified = projectNativeToolActivity("browser_navigate", "odd", "failed", undefined, {
+    stage: "navigate",
+    error: "unknown",
+    errorClass: "Error",
+    errorMessage: "Error: MCP error -32603: frame was detached",
+    pageState: "requested",
+    timeoutMs: 60_000,
+    origin: "https://www.stevenspass.com",
+  });
+  assert.equal(
+    unclassified?.detail?.target,
+    "Browser step failed while loading the page · Error: MCP error -32603: frame was detached · Opening: https://www.stevenspass.com",
+  );
+  assert.equal(activityFailureReason(unclassified.tool, unclassified.detail), "unknown");
   // Rows saved before the sentence wording still map to their reason.
+  assert.equal(
+    activityFailureReason("browser_navigate", {
+      target: "Error not reported · 10s limit · Last nav: https://a.test",
+    }),
+    "unknown",
+  );
   assert.equal(
     activityFailureReason("browser_click", {
       target: "Timed out · 5s limit · Last nav: https://a.test",

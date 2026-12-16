@@ -1978,8 +1978,8 @@ async function prepareNativeTurns(
           ["Searching the web", "Web search", "done"],
           ["browser_click · Log in button", "browser_click · Log in button", "running"],
           [
-            "browser_click · Navigation timed out · 5s limit · Last nav: https://example.com",
-            "browser_click · Navigation timed out · 5s limit",
+            "browser_click · Navigation timed out after 5 seconds · Last page: https://example.com",
+            "browser_click · Navigation timed out after 5 seconds",
             "failed",
           ],
           ["Fetching a source", "Web page", "running"],
@@ -1993,7 +1993,7 @@ async function prepareNativeTurns(
             event.tool?.startsWith("browser_click") &&
             event.status === "failed",
         )?.detail?.target,
-        "Navigation timed out · 5s limit · Last nav: https://example.com",
+        "Navigation timed out after 5 seconds · Last page: https://example.com",
       );
     }
     assert.ok(timedChatId);
@@ -2068,13 +2068,13 @@ async function prepareNativeTurns(
         reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
         [
           ["Web search", "done"],
-          ["browser_click · Navigation timed out · 5s limit", "failed"],
+          ["browser_click · Navigation timed out after 5 seconds", "failed"],
           ["Web page", "failed"],
         ],
       );
       assert.equal(
         reply.activity.find(({ id }: { id: string }) => id === "synthetic-browser")?.detail?.target,
-        "Navigation timed out · 5s limit · Last nav: https://example.com",
+        "Navigation timed out after 5 seconds · Last page: https://example.com",
       );
     }
     const reportSource = await fixture.chats.readReportChatSource(

@@ -13,6 +13,7 @@ import {
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import {
+  activityFailureReason,
   activityForOwner,
   activityToolName,
   applyActivityDurations,
@@ -21,6 +22,7 @@ import {
   projectActivity,
   projectFileOutcome,
   projectNativeBrowserActivity,
+  projectNativeToolActivity,
   projectScriptActivity,
   projectToolInput,
   projectToolOutcome,
@@ -42,6 +44,50 @@ void test("native browser targets are redacted before retention and clipped for 
   assert.match(row.label, /^browser_click · .+…$/u);
   assert.ok(row.label.length <= 64);
   assert.equal(row.detail, undefined);
+});
+
+void test("native browser failures read as plain sentences that keep their reason", () => {
+  const timedOut = projectNativeToolActivity(
+    "browser_evaluate",
+    "evaluate",
+    "failed",
+    undefined,
+    {
+      stage: "evaluate",
+      error: "timeout",
+      pageState: "navigated",
+      origin: "https://www.snow-forecast.com",
+    },
+    180_008,
+  );
+  assert.equal(
+    timedOut?.detail?.target,
+    "Timed out after 3 minutes while running a script on the page · Last page: https://www.snow-forecast.com",
+  );
+  assert.equal(activityFailureReason(timedOut.tool, timedOut.detail), "timeout");
+  const limited = projectNativeToolActivity("browser_click", "click", "failed", undefined, {
+    stage: "click",
+    error: "navigation-timeout",
+    pageState: "navigated",
+    timeoutMs: 5000,
+    origin: "https://a.test",
+  });
+  assert.equal(
+    limited?.detail?.target,
+    "Navigation timed out after 5 seconds · Last page: https://a.test",
+  );
+  assert.equal(
+    activityForOwner(limited).tool,
+    "browser_click · Navigation timed out after 5 seconds",
+  );
+  assert.equal(activityFailureReason(limited.tool, limited.detail), "navigation-timeout");
+  // Rows saved before the sentence wording still map to their reason.
+  assert.equal(
+    activityFailureReason("browser_click", {
+      target: "Timed out · 5s limit · Last nav: https://a.test",
+    }),
+    "timeout",
+  );
 });
 
 void test("allowed member tools have a specific activity label and category", () => {

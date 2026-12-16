@@ -207,7 +207,7 @@ jobs:
           pnpm test test/scripts/grogu-upstream.test.ts test/scripts/grogu-upstream-pr.test.ts
           test/scripts/grogu-bootstrap.test.ts test/scripts/grogu-policy.test.ts
           test/scripts/grogu-research-topics.test.ts
-          test/scripts/grogu-research-delivery.test.ts
+          test/scripts/grogu-research-delivery.test.ts test/scripts/grogu-test-shard.test.ts
           test/grogu-coordination.test.ts
           test/scripts/grogu-operator.test.ts test/scripts/grogu-release.test.ts test/scripts/grogu-storage.test.ts test/scripts/grogu-workflows.test.ts
           src/infra/update-recovery-capture-retirement.test.ts src/flows/doctor-health.legacy-update.test.ts
@@ -229,18 +229,89 @@ jobs:
         run: |
           df -h /
           du -sh node_modules .artifacts 2>/dev/null || true
-  # The single required check: it passes only when every offline shard passes.
+  # sharing-http needs the plugin SDK and gateway protocol builds. Build them once and share
+  # every ignored build output, as a tar that keeps dist-runtime's symlinks.
+  offline-build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "26.12.1"
+      - uses: ./.github/actions/setup-ripgrep
+      - name: Install the source-pinned package manager and dependencies
+        run: |
+          npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
+          pnpm install --frozen-lockfile
+      - name: Build the plugin SDK and gateway protocol
+        run: |
+          pnpm build:plugin-sdk:strict-smoke
+          pnpm --dir packages/gateway-protocol build
+          git ls-files -z --others --ignored --exclude-standard --directory \
+            | grep -zv -e node_modules -e '^\.artifacts/' \
+            | tar --null -T - -cf "$RUNNER_TEMP/offline-build.tar"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: offline-build
+          path: ${{ runner.temp }}/offline-build.tar
+          retention-days: 1
+  # The core Send and Research HTTP contract. GROGU_TEST_SHARD splits its tests by position;
+  # test/scripts/grogu-test-shard.test.ts requires a job for every shard index.
+  offline-sharing-http:
+    name: offline (sharing-http ${{ matrix.test-shard }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: offline-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        test-shard: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "26.12.1"
+      - uses: ./.github/actions/setup-ripgrep
+      - name: Install the source-pinned package manager and dependencies
+        run: |
+          npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
+          pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: offline-build
+          path: ${{ runner.temp }}
+      - name: Restore the shared build
+        run: tar -xf "$RUNNER_TEMP/offline-build.tar"
+      - name: Protected sharing HTTP contract
+        env:
+          GROGU_TEST_SHARD: ${{ matrix.test-shard }}
+        run: |
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
+            --test-concurrency=1 --test-timeout=300000 \
+            grogu/protected/sharing-http.test.ts
+  # The single required check: it passes only when every offline job passes.
   offline:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: offline-shard
+    needs: [offline-shard, offline-build, offline-sharing-http]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every offline shard
         env:
-          SHARDS_RESULT: ${{ needs.offline-shard.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          if [[ "$SHARDS_RESULT" != "success" ]]; then
-            echo "::error::offline shards finished with result: $SHARDS_RESULT"
-            exit 1
-          fi
+          for result in $RESULTS; do
+            if [[ "$result" != "success" ]]; then
+              echo "::error::offline jobs finished with results: $RESULTS"
+              exit 1
+            fi
+          done

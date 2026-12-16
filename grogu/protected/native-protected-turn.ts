@@ -1916,6 +1916,7 @@ export async function runNativeProtectedTurn(options: {
         answer,
         continuation,
         noteReplyRepeat: turn.noteReplyRepeat,
+        mark: turn.markStep,
         attachments: turn.input.attachments?.map(({ metadata }) => metadata),
         modelImages,
         reply: {

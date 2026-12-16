@@ -20,6 +20,9 @@ const headers = {
 const asset = /^assets\/(?:[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:js|css)|[A-Za-z0-9_-]+\.woff2)$/u;
 const publicAsset =
   /^request-access\/assets\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:js|css|woff2|png)$/u;
+// Hashed asset names change with their content, so the browser and the Cloudflare edge may keep them.
+// The shell, sw.js, the manifest and icons keep stable names and must stay no-store.
+const immutable = "public, max-age=31536000, immutable";
 const standalone = new Set([
   "sw.js",
   "manifest.webmanifest",
@@ -69,7 +72,12 @@ export async function createProtectedStaticClient(root: Root) {
     try {
       const bytes = await root.readBytes(name, readOptions);
       return new Response(request.method === "HEAD" ? null : Uint8Array.from(bytes), {
-        headers: { ...headers, "content-type": type, "content-length": String(bytes.length) },
+        headers: {
+          ...headers,
+          ...(asset.test(name) || publicAsset.test(name) ? { "cache-control": immutable } : {}),
+          "content-type": type,
+          "content-length": String(bytes.length),
+        },
       });
     } catch (error) {
       if (error instanceof FsSafeError) {

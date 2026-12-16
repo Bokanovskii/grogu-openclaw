@@ -542,8 +542,11 @@ class Job:
                                   chat_workspace=chat_workspace)
             if self.native_session:
                 args[args.index("--network=none")] = f"--network={self.engine.native_network}"
-                # Xvfb uses /tmp for its X11 socket and display lock.
-                args.append("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777")
+                # Xvfb keeps its X11 socket here, and Playwright's --disable-dev-shm-usage puts
+                # Chromium's shared memory under TMPDIR. Software compositing needs about 4 MiB
+                # per 1280x800 frame, so script-heavy pages crashed in the old 8 MiB mount.
+                # tmpfs pages are charged to this Job's memory cgroup only when used.
+                args.append("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777")
                 if chat_workspace is not None:
                     args += ["--env=HOME=/run/grogu-native-home", "--env=TMPDIR=/tmp",
                              "--env=GROGU_NATIVE_CHAT_WORKSPACE=1",

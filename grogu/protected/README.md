@@ -810,7 +810,13 @@ member's startup recovery finishes. Member startup does not block chat.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.
 
-`GET /healthz` uses the same readiness check. The runtime samples the guest without
+`GET /healthz` uses the same readiness check. For each HTTP 503, the entry or
+runtime writes a `protected-readiness-503` record with a UTC timestamp, source,
+and reason. For `worker-unavailable` at the entry, use the corresponding runtime
+record to find the worker refusal. Neither the record nor the response includes
+request content or member identifiers.
+
+The runtime samples the guest without
 waiting for a health request. Each sample has a five-second limit, and the
 runtime waits ten seconds before the next sample. The runtime logs one alert
 when failed samples span at least 30 seconds, then waits for recovery before

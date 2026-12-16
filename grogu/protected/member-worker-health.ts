@@ -92,19 +92,22 @@ export function startProtectedWorkerHealth(
     next = setTimeout(() => void sample(), result.ready ? 10_000 : 2_000).unref();
   };
   void sample();
+  const unavailableReason = () => {
+    if (lifetime.signal.aborted) {
+      return "probe-stopped";
+    }
+    if (now() < readyUntil) {
+      return undefined;
+    }
+    if (readyUntil !== -Infinity) {
+      record("sample-expired");
+      return "sample-expired";
+    }
+    return lastReason ?? "probe-pending";
+  };
   return {
-    ready() {
-      if (lifetime.signal.aborted) {
-        return false;
-      }
-      if (now() < readyUntil) {
-        return true;
-      }
-      if (readyUntil !== -Infinity) {
-        record("sample-expired");
-      }
-      return false;
-    },
+    unavailableReason,
+    ready: () => unavailableReason() === undefined,
     stop() {
       lifetime.abort();
       clearTimeout(next);

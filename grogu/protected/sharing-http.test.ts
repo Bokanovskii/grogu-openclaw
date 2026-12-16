@@ -3897,6 +3897,17 @@ void test("protected chat persists a reply before member automation startup", as
   );
   const globalRecovery = Promise.withResolvers<void>();
   const startMembers = Promise.withResolvers<void>();
+  const readinessReasons: string[] = [];
+  const stderr = process.stderr.write.bind(process.stderr);
+  t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
+    if (String(args[0]).startsWith('{"event":"protected-readiness-503"')) {
+      const { source, reason } = JSON.parse(String(args[0]));
+      assert.equal(source, "runtime");
+      readinessReasons.push(reason);
+      return true;
+    }
+    return stderr(...args);
+  });
   const health = () => app.fetch(new Request("https://alcove.example/healthz"));
   const status = async () =>
     (await app.fetch(new Request("https://alcove.example/api/protected/v1/service-status"))).json();
@@ -3919,6 +3930,7 @@ void test("protected chat persists a reply before member automation startup", as
       setImmediate(resolve);
     });
     assert.equal((await health()).status, 200);
+    assert.deepEqual(readinessReasons, ["listener-not-ready", "probe-pending"]);
     assert.deepEqual(await status(), { status: "ready" });
     await ok(await call("owner", "/me", {}));
     assert.equal(

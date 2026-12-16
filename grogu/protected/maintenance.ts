@@ -9,6 +9,17 @@ export const protectedListenerReadyHeader = "x-grogu-listener-ready";
 export const protectedSeatsAeroCallbackPath =
   "/api/protected/v1/personal-connections/seats-aero/callback";
 
+export function recordProtectedReadinessRefusal(source: "entry" | "runtime", reason: string) {
+  process.stderr.write(
+    `${JSON.stringify({
+      event: "protected-readiness-503",
+      at: new Date().toISOString(),
+      source,
+      reason,
+    })}\n`,
+  );
+}
+
 export function isProtectedUserMutation(request: Request, pathname: string) {
   return (
     !["GET", "HEAD"].includes(request.method) ||

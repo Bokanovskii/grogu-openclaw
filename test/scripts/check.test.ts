@@ -1,7 +1,8 @@
 // Check tests cover check script behavior.
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { main, PREFLIGHT_CHECKS, runCommand } from "../../scripts/check.mts";
+import { CHECK_STAGES, main, PREFLIGHT_CHECKS, runCommand } from "../../scripts/check.mts";
 
 describe("scripts/check", () => {
   function runCheck(...args: string[]) {
@@ -126,5 +127,40 @@ describe("scripts/check", () => {
       name: "script TypeScript erasability",
       args: ["check:script-erasability"],
     });
+  });
+  async function stageCalls(args: string[]) {
+    const calls: string[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await main(args, async (command) => {
+        calls.push(command.name);
+        return { durationMs: 0, name: command.name, status: 0 };
+      });
+      return { calls, exitCode: process.exitCode };
+    } finally {
+      error.mockRestore();
+      process.exitCode = undefined;
+    }
+  }
+
+  it("runs only the selected stages", async () => {
+    const { calls } = await stageCalls(["--stage", "typecheck tests", "--stage", "lint"]);
+
+    expect(calls).toEqual(["typecheck scripts", "typecheck test root", "lint", "format"]);
+  });
+
+  it("rejects an unknown stage before running checks", async () => {
+    const { calls, exitCode } = await stageCalls(["--stage", "typecheck"]);
+
+    expect(exitCode).toBe(2);
+    expect(calls).toEqual([]);
+  });
+
+  it("runs every check stage in some offline CI shard", () => {
+    const workflow = readFileSync(".github/workflows/grogu-ci.yml", "utf8");
+
+    for (const stage of CHECK_STAGES) {
+      expect(workflow).toContain(`--stage "${stage}"`);
+    }
   });
 });

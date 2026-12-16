@@ -1067,6 +1067,95 @@ void test("a release drain saves the interruption and waits for admitted automat
   }
 });
 
+void test("Research checks unfinished topics after an update without waiting for normal backoff", async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const factory = memberResearchFactory();
+  let researchTurns = 0;
+  const { app, call, ok, restart, id, stateDir } = await createSharingFixture(
+    t,
+    async (turn) => {
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      if (!turn.automationContextAccess) {
+        await tool.execute("intake", { action: "add", id: "unfinished", title: "Synthetic topic" });
+        return;
+      }
+      const { details } = await tool.execute("check", { action: "due", limit: 1 });
+      assert.ok(isRecord(details) && Array.isArray(details.topics));
+      assert.equal(details.topics[0]?.id, "unfinished");
+      if (++researchTurns === 1) {
+        entered.resolve();
+        await new Promise<never>((_, reject) => {
+          turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
+        });
+      }
+      turn.decideNotification?.(false);
+    },
+    undefined,
+    { assertStorageHostCurrent() {}, maxFileBytes: 64_000 },
+  );
+  const automationId = managedResearchId(id("owner"));
+  const item = `/automations/${automationId}`;
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automationId}`) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.initializeStorageMeasurement();
+  await app.startAutomations(() => {});
+  await ok(await call("owner", "/conversations/main"));
+  await connectSyntheticCopilot(stateDir, id("owner"));
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const intake = await call("owner", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Save a synthetic Research topic." },
+  });
+  assert.equal(intake.status, 200);
+  assert.doesNotMatch(await intake.text(), /"type":"error"/u);
+  assert.ok(scheduled && "atMs" in scheduled);
+  const execution = scheduled.run();
+  await Promise.race([
+    entered.promise,
+    Promise.resolve(execution).then(() => assert.fail("Research did not start.")),
+  ]);
+  await app.drainUserRequests(undefined, "release");
+  await execution;
+  await restart();
+
+  const history: unknown = await ok(await call("owner", `${item}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  const interrupted = history.runs[0];
+  assert.equal(interrupted?.status, "failed");
+  assert.equal(
+    interrupted.diagnostics?.issue?.summary,
+    "Stopped by an Alcove update before the automation could finish.",
+  );
+  assert.ok(interrupted.finishedAtMs !== null);
+  assert.ok(scheduled && "atMs" in scheduled);
+  assert.equal(scheduled.atMs, interrupted.finishedAtMs + 60_000);
+  await scheduled.run();
+  const recovered: unknown = await ok(await call("owner", `${item}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, recovered));
+  assert.deepEqual(
+    recovered.runs.map(({ status }) => status),
+    ["succeeded", "failed"],
+  );
+  assert.equal(researchTurns, 2);
+});
+
 void test("a failed scheduled turn records its normal failure with a source write still pending", async (t) => {
   const ordinaryWrite = createDeferredCore<void>();
   let failOrdinaryTurn = true;

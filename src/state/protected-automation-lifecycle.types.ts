@@ -148,6 +148,7 @@ export type ProtectedAutomationLifecycleCommand = {
             status: "failed" | "skipped";
             errorCode: ProtectedAutomationRunError;
             providerFailure?: ProtectedProviderFailure;
+            retryAfterRelease?: true;
           };
     }
   | {

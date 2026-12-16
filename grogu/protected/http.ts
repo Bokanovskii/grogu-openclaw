@@ -7987,6 +7987,9 @@ export function createProtectedHttp(options: {
             outcome: {
               status: skipped ? ("skipped" as const) : ("failed" as const),
               errorCode,
+              ...(stoppedForRelease && managed && trigger === "scheduled"
+                ? { retryAfterRelease: true as const }
+                : {}),
               ...(!skipped &&
                 started &&
                 !completedTurn &&

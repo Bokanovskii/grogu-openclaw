@@ -116,11 +116,24 @@ export function resolveFinishedAutomationCheck(
   }
   const version = String(revision);
   const previous = readProtectedAutomationCheck(chat);
+  const consecutiveFailures = previous?.version === version ? previous.consecutiveFailures : 0;
+  if (
+    command.outcome.status === "failed" &&
+    command.outcome.errorCode === "interrupted" &&
+    command.outcome.retryAfterRelease
+  ) {
+    return {
+      version,
+      atMs: command.now + definition.pacing.minMs,
+      reason: "fallback",
+      consecutiveFailures,
+    };
+  }
   return resolveProtectedAutomationCheck(
     { version, pacing: definition.pacing, schedule: definition.schedule },
     command.now,
     command.outcome.status === "succeeded" ? command.outcome : { status: "failed" },
-    previous?.version === version ? previous.consecutiveFailures : 0,
+    consecutiveFailures,
   );
 }
 

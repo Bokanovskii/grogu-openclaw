@@ -47,7 +47,8 @@ export function startProtectedWorkerHealth(
         reportOutage("runtime-unavailable");
       }
     }
-    next = setTimeout(() => void sample(), 10_000).unref();
+    // An unready worker blocks every send, so recheck it sooner to clear the outage quickly.
+    next = setTimeout(() => void sample(), result.ready ? 10_000 : 2_000).unref();
   };
   void sample();
   return {

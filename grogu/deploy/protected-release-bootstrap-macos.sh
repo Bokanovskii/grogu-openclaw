@@ -3,11 +3,13 @@ set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-# Native entry changes are separate from ordinary releases.
+# Native entry changes use this owner even when called from backend preflight.
 [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] && [ "$(id -u)" -eq 0 ] || exit 77
 upgrade=0
 legacy=0
-if [ "${1-}" = --upgrade-entry ]; then
+sync=0
+if [ "${1-}" = --upgrade-entry ] || [ "${1-}" = --sync-entry ]; then
+  if [ "$1" = --sync-entry ]; then sync=1; fi
   upgrade=1
   shift
 elif [ "${1-}" = --install-legacy-recovery ]; then
@@ -219,8 +221,11 @@ case "${1-}" in
   frontend|backend)
     [ "$#" -eq 3 ] || exit 64
     kind="$1"
-    prepared prepare "$kind" "$2" "$3"
-    [ "$kind" = backend ] || exit 0
+    if [ "$kind" = frontend ]; then
+      prepared prepare frontend "$2" "$3"
+      exit 0
+    fi
+    prepared prepare-checked backend "$2" "$3"
     prepared begin
     "$HELPERS/$LABEL-control" stop runtime
     if ! prepared activate; then
@@ -283,7 +288,7 @@ esac
 SCRIPT
 if [ "$upgrade" -eq 1 ]; then
   /bin/sh -n "$stage/release"
-  /usr/bin/python3 -I -S - "$@" "$legacy" <<'ENTRY_UPGRADE' &
+  /usr/bin/python3 -I -S - "$@" "$legacy" "$sync" <<'ENTRY_UPGRADE' &
 import ctypes
 import hashlib
 import json
@@ -304,7 +309,7 @@ label = "ai.grogu.protected"
 stage = helpers / f".{label}.entry-upgrade"
 installed = home / "entry"
 candidate = stage / "candidate"
-operator, archive, transport, source, old_entry, old_release, new_entry, new_release, legacy = sys.argv[1:]
+operator, archive, transport, source, old_entry, old_release, new_entry, new_release, legacy, sync = sys.argv[1:]
 legacy = legacy == "1"
 old = {"entry.mjs": old_entry, "release.mjs": old_release}
 new = {"entry.mjs": new_entry, "release.mjs": new_release}
@@ -376,6 +381,12 @@ def exchange():
     if swap(-2, os.fsencode(installed), -2, os.fsencode(candidate), 2) != 0:
         raise OSError(ctypes.get_errno(), "Atomic entry bundle exchange failed.")
 
+def publish_release_wrapper():
+    wrapper = stage / "release"
+    wrapper.chmod(0o755)
+    os.chown(wrapper, 0, 0)
+    os.replace(wrapper, helpers / f"{label}-release")
+
 try:
     if not re.fullmatch("[a-f0-9]{40}", source) or any(
         not re.fullmatch("[a-f0-9]{64}", sha) for sha in [transport, *old.values(), *new.values()]
@@ -403,6 +414,7 @@ try:
                 "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",
                 "88a9b6562a37799a5a158d7dc66a5a6439c3f8e29945def3f01e3c617864560d",
                 "dddec3a0c4e39f7fc359bc7ef6f639eccc35fa9c0a63c37a3ffd77d96597016e",  # Pre-timing publisher.
+                "785fd783990dd0970d05383ea02cf027eaddb60b43fa12c5970b762381492be5",  # Pre-entry-pin publisher.
             }
         ):
             raise ValueError("Installed entry helpers differ from reviewed predecessors.")
@@ -472,24 +484,40 @@ try:
         native_started = True
         os.replace(candidate / "release.mjs", installed / "release.mjs")
         pair(installed, new)
-        (stage / "release").chmod(0o755)
-        os.chown(stage / "release", 0, 0)
-        os.replace(stage / "release", helpers / f"{label}-release")
+        publish_release_wrapper()
         shutil.rmtree(stage)
         print(json.dumps({"status": "legacy-recovery-installed", "sourceCommit": source,
                           "transportSha256": transport, "entrySha256": new_entry,
                           "releaseSha256": new_release}))
         sys.exit(0)
+    # Do not let an entry-only release replace the verifier used by a waiting backend release.
+    run([
+        "/usr/bin/sudo", "-n", "-u", "groguProtected", "/usr/bin/env", "-i",
+        f"HOME={home}", "PATH=/usr/bin:/bin",
+        str(home / "runtime/node/bin/node"), str(candidate / "release.mjs"), "entry-pin-check",
+    ])
     run([str(helpers / f"{label}-control"), "status", "runtime"])
     if not entry_loaded():
         raise ValueError("The installed entry is not loaded. Its native owner must settle it first.")
+    if sync == "1":
+        banner = rb"\A// grogu-entry-source: [a-f0-9]{40}\n"
+        pair(installed, old)
+        if all(
+            re.sub(banner, b"", (installed / name).read_bytes()) == re.sub(banner, b"", contents[name])
+            for name in new
+        ):
+            if digest(stage / "release") != digest(helpers / f"{label}-release"):
+                native_started = True
+                publish_release_wrapper()
+            shutil.rmtree(stage)
+            print(json.dumps({"status": "unchanged", "entrySha256": old_entry,
+                              "releaseSha256": old_release}))
+            sys.exit(0)
     # Publish the refusal guard before any entry replacement; it survives a reboot's /var/run cleanup.
-    (stage / "release").chmod(0o755)
     if installed.parent.stat().st_dev != stage.stat().st_dev:
         raise ValueError("Entry upgrade requires an atomic bundle exchange on the same volume.")
-    os.chown(stage / "release", 0, 0)
-    os.replace(stage / "release", helpers / f"{label}-release")
     native_started = True
+    publish_release_wrapper()
     stop_entry()
     stopped = True
     pair(installed, old)

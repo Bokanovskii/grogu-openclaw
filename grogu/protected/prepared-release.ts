@@ -65,6 +65,18 @@ async function regular(file: string) {
   }
 }
 
+async function entryCodeDigest(file: string) {
+  await regular(file);
+  const contents = await readFile(file);
+  const newline = contents.indexOf(0x0a);
+  const codeOffset =
+    newline !== -1 &&
+    /^\/\/ grogu-entry-source: [a-f0-9]{40}$/u.test(contents.toString("utf8", 0, newline))
+      ? newline + 1
+      : 0;
+  return createHash("sha256").update(contents.subarray(codeOffset)).digest("hex");
+}
+
 export async function extractProtectedRelease(
   archive: string,
   destination: string,
@@ -121,6 +133,7 @@ export async function extractProtectedRelease(
         "Artifact source revision or release kind differs from the reviewed release.",
       );
     }
+    return manifest;
   } catch (error) {
     await rm(destination, { recursive: true });
     throw error;
@@ -462,7 +475,7 @@ export function createProtectedPreparedRelease(home: string) {
         throw new Error("Legacy forward recovery requires a separately qualified successor.");
       }
       await createProtectedLegacyRecovery(home).quarantine(failedSource, failedSha256, predecessor);
-      await this.prepare("backend", sourceCommit, sha256, input);
+      await this.prepare("backend", sourceCommit, sha256, input, { legacyRecovery: true });
       // The failed installed code cannot admit current state. Only the qualified successor runs
       // release-check, using the existing state/key paths and its migration owner.
       await check("legacy-forward", candidate);
@@ -479,6 +492,7 @@ export function createProtectedPreparedRelease(home: string) {
       sourceCommit: string,
       sha256: string,
       input: NodeJS.ReadableStream,
+      options?: { legacyRecovery: true },
     ) {
       const archive = path.join(releases, "candidate.tar");
       await mkdir(releases, { recursive: true, mode: 0o700 });
@@ -510,13 +524,41 @@ export function createProtectedPreparedRelease(home: string) {
       });
       try {
         await pipeline(input, output);
-        await extractProtectedRelease(archive, candidate, { kind, sourceCommit, sha256 });
+        const manifest = await extractProtectedRelease(archive, candidate, {
+          kind,
+          sourceCommit,
+          sha256,
+        });
         ownsCandidate = true;
         if (kind === "frontend") {
           await publishProtectedClient(candidate, path.join(home, "client"));
           await rm(candidate, { recursive: true });
           await rm(archive);
           return;
+        }
+        if (!options?.legacyRecovery) {
+          // Both native activation paths hold the deployment lock here, unlike operator preflight.
+          const pins = "entry" in manifest ? manifest.entry : undefined;
+          if (
+            typeof pins !== "object" ||
+            pins === null ||
+            !("entrySha256" in pins) ||
+            typeof pins.entrySha256 !== "string" ||
+            !digestPattern.test(pins.entrySha256) ||
+            !("releaseSha256" in pins) ||
+            typeof pins.releaseSha256 !== "string" ||
+            !digestPattern.test(pins.releaseSha256)
+          ) {
+            throw new Error("Backend archive requires reviewed entry code digests.");
+          }
+          if (
+            (await entryCodeDigest(path.join(home, "entry/entry.mjs"))) !== pins.entrySha256 ||
+            (await entryCodeDigest(path.join(home, "entry/release.mjs"))) !== pins.releaseSha256
+          ) {
+            throw new Error(
+              "Installed entry pair differs from the backend archive. Synchronize entry before retrying.",
+            );
+          }
         }
         for (const file of [
           "grogu/protected/main.ts",

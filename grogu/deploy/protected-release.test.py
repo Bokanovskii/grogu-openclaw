@@ -85,7 +85,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 f'ROOT="{root}"\n'
                 'action="$2"\n'
                 'printf "%s\\n" "$action" >> "$ROOT/events"\n'
-                'case "$action" in prepare|legacy-forward) cat > "$ROOT/input";; esac\n'
+                'case "$action" in prepare|prepare-checked|legacy-forward) cat > "$ROOT/input";; esac\n'
                 f'if [ "$action" = ready ] && [ "{failure}" != "" ] && [ ! -f "$ROOT/readiness-failed" ]; then\n'
                 '  touch "$ROOT/readiness-failed"; exit 1\nfi\n'
                 f'if [ "$action" = recover ] && [ "{failure}" = incompatible ]; then exit 1; fi\n'
@@ -231,7 +231,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
     def test_backend_prepares_online_before_drain_and_native_stop(self):
         status, stderr, events, running = self.run_release()
         self.assertEqual(status, 0, stderr)
-        self.assertEqual(events, ["prepare", "begin", "control:stop", "activate", "control:start", "ready"])
+        self.assertEqual(events, ["prepare-checked", "begin", "control:stop", "activate", "control:start", "ready"])
         self.assert_runtime_start_timing(stderr)
         self.assertTrue(running)
 
@@ -378,6 +378,7 @@ class EntryUpgradeFixture:
         self.node.write_text(
             "#!/bin/sh\n"
             f'echo "node:$2" >> "{self.events}"\n'
+            f'if [ "$2" = entry-pin-check ] && [ "{fault}" = pre-pin-caller ]; then exit 1; fi\n'
             f'if [ "$2" = ready ] && [ "{fault}" = ready ] && [ ! -f "{root}/failed" ]; then\n'
             f' touch "{root}/failed"; exit 1\nfi\n'
             f'if [ "$2" = ready ] && [ "{fault}" = owner-interrupt ]; then\n'
@@ -431,8 +432,7 @@ class EntryUpgradeFixture:
             .replace('helpers = Path("/Library/PrivilegedHelperTools")', f'helpers = Path("{self.helpers}")')
             .replace('(0, 0, 0o755)', '(os.getuid(), os.getgid(), 0o755)')
             .replace('(0, 0, 0o644)', '(os.getuid(), os.getgid(), 0o644)')
-            .replace('os.chown(stage / "release", 0, 0)',
-                     'os.chown(stage / "release", os.getuid(), os.getgid())')
+            .replace("os.chown(wrapper, 0, 0)", "os.chown(wrapper, os.getuid(), os.getgid())")
             .replace("d548f30ff825394a3beb467c5dbb22b9efbca9e0a4d542bfe71318fbaf069f9b",
                      self.sha(control.read_bytes()))
         )
@@ -541,6 +541,42 @@ class EntryUpgradeFixture:
 
 
 class EntryUpgradeTest(unittest.TestCase):
+    def test_refuses_a_pre_pin_entry_while_runtime_is_still_available(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = EntryUpgradeFixture(Path(temporary), fault="pre-pin-caller")
+            result = fixture.run()
+            self.assertNotEqual(result.returncode, 0)
+            fixture.assert_pair(self, fixture.old)
+            self.assertTrue(fixture.loaded.exists())
+            self.assertNotIn("entry:bootout", fixture.events.read_text())
+            self.assertFalse(fixture.stage.exists())
+
+    def test_release_sync_does_not_restart_entry_for_source_banner_only_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = EntryUpgradeFixture(Path(temporary))
+            for name in fixture.new:
+                fixture.old[name] = (
+                    f"// grogu-entry-source: {'b' * 40}\n".encode() + fixture.old[name]
+                )
+                (fixture.home / "entry" / name).write_bytes(fixture.old[name])
+                fixture.new[name] = fixture.new[name].split(b"\n", 1)[0] + b"\n" + (
+                    fixture.old[name].split(b"\n", 1)[1]
+                )
+            fixture.arguments[4:8] = [
+                fixture.sha(data) for pair in (fixture.old, fixture.new) for data in pair.values()
+            ]
+            fixture.package()
+            result = subprocess.run(
+                ["/bin/bash", str(fixture.script), "--sync-entry", *fixture.arguments],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout.splitlines()[-1])["status"], "unchanged")
+            fixture.assert_pair(self, fixture.old)
+            self.assertNotIn("entry:bootout", fixture.events.read_text())
+            self.assertFalse(fixture.stage.exists())
+            self.assertFalse((fixture.root / "lock").exists())
+
     def test_legacy_installer_preserves_loaded_entry_and_installs_only_recovery_caller(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = EntryUpgradeFixture(Path(temporary), legacy_recovery=True)
@@ -588,7 +624,10 @@ class EntryUpgradeTest(unittest.TestCase):
             fixture = EntryUpgradeFixture(Path(temporary))
             untouched = fixture.home / "member-state"
             untouched.write_bytes(b"synthetic private state")
-            result = fixture.run()
+            result = subprocess.run(
+                ["/bin/bash", str(fixture.script), "--sync-entry", *fixture.arguments],
+                capture_output=True, text=True, check=False,
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
             fixture.assert_pair(self, fixture.new)
             self.assertEqual((fixture.home / "entry").stat().st_mode & 0o777, 0o755)
@@ -729,9 +768,20 @@ class BackendPreflightTest(unittest.TestCase):
             repo.mkdir()
             guard = repo / "grogu/deploy/protected-backend-preflight.sh"
             guard.parent.mkdir(parents=True)
-            guard.write_bytes(Path(__file__).with_name(guard.name).read_bytes())
             bin_dir = root / "bin"
             bin_dir.mkdir()
+            sudo = bin_dir / "sudo"
+            sudo.write_text(
+                "#!/bin/sh\n"
+                '[ "$1" = /bin/bash ] && [ "$3" = --sync-entry ] && '
+                '[ "$7" = "$CANDIDATE" ] && [ "$#" -eq 11 ] || exit 99\n'
+                '[ "$GUARD_OUTCOME" != entry-failure ] || exit 74\n'
+                'printf "entry synced\\n" > "$ENTRY_EVENT"\n'
+            )
+            sudo.chmod(0o700)
+            guard.write_text(
+                Path(__file__).with_name(guard.name).read_text().replace("/usr/bin/sudo", str(sudo))
+            )
             node = bin_dir / "node"
             # Each guard passes every selector it names; member-scripts exercises failures.
             node.write_text(
@@ -768,12 +818,18 @@ class BackendPreflightTest(unittest.TestCase):
             candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo,
                                                 env=env, text=True).strip()
             activation = root / "activated"
-            for outcome in ("failure", "empty", "wrong-sha", "pass"):
+            entry_event = root / "entry-synced"
+            for outcome in ("failure", "empty", "wrong-sha", "missing-entry", "entry-failure", "pass"):
                 with self.subTest(outcome=outcome):
+                    entry_args = [] if outcome == "missing-entry" else [
+                        "--sync-entry", "operator", "/private/stage/entry.tar", *["b" * 64] * 5,
+                    ]
                     result = subprocess.run(
                         ["/bin/bash", str(guard), "0" * 40 if outcome == "wrong-sha" else candidate,
-                         "--", "/bin/sh", "-c", 'cat > "$1"', "sh", str(activation)],
-                        env={**env, "GUARD_OUTCOME": outcome}, input="archive\n",
+                         *entry_args, "--", "/bin/sh", "-c",
+                         'cat "$ENTRY_EVENT" && cat > "$1"', "sh", str(activation)],
+                        env={**env, "GUARD_OUTCOME": outcome, "CANDIDATE": candidate,
+                             "ENTRY_EVENT": str(entry_event)}, input="archive\n",
                         capture_output=True, text=True, check=False,
                     )
                     if outcome == "pass":
@@ -782,6 +838,7 @@ class BackendPreflightTest(unittest.TestCase):
                     else:
                         self.assertNotEqual(result.returncode, 0)
                         self.assertFalse(activation.exists())
+                        self.assertFalse(entry_event.exists())
 
 
 if __name__ == "__main__":

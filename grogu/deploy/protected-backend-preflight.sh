@@ -2,8 +2,8 @@
 set -euo pipefail
 
 if [[ ! ${1-} =~ ^[0-9a-f]{40}$ ]] ||
-  { [[ $# -gt 1 ]] && [[ $# -lt 3 || $2 != -- ]]; }; then
-  echo "Usage: bash grogu/deploy/protected-backend-preflight.sh COMMIT [-- DEPLOY_COMMAND ARG ...]" >&2
+  { [[ $# -gt 1 ]] && [[ $# -lt 11 || $2 != --sync-entry || ${10} != -- ]]; }; then
+  echo "Usage: bash grogu/deploy/protected-backend-preflight.sh COMMIT [--sync-entry OPERATOR ENTRY_ARCHIVE ARCHIVE_SHA OLD_ENTRY_SHA OLD_RELEASE_SHA ENTRY_SHA RELEASE_SHA -- DEPLOY_COMMAND ARG ...]" >&2
   exit 64
 fi
 candidate=$1
@@ -64,6 +64,9 @@ require_candidate
 require_candidate
 printf 'Backend preflight passed for %s.\n' "$candidate" >&2
 if [[ $# -gt 0 ]]; then
-  shift
+  /usr/bin/sudo /bin/bash "$checkout/grogu/deploy/protected-release-bootstrap-macos.sh" \
+    --sync-entry "$2" "$3" "$4" "$candidate" "$5" "$6" "$7" "$8" </dev/null
+  shift 9
+  require_candidate
   exec "$@"
 fi

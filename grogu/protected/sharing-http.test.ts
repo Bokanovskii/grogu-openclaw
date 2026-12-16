@@ -454,22 +454,12 @@ void test("native first-turn HTTP preserves the input only after journal admissi
       assert.fail("This fixture does not steer turns.");
     },
   });
-  const send = (text: string, requestId: string) =>
-    call("admin", "/first-turns", {
-      method: "POST",
-      body: {
-        provider: "sparky",
-        text,
-        requestId,
-        attachments: [
-          {
-            name: "note.txt",
-            mimeType: "text/plain",
-            data: Buffer.from("Synthetic note").toString("base64"),
-          },
-        ],
-      },
-    });
+  const send = (text: string, requestId: string) => {
+    const form = new FormData();
+    form.set("turn", JSON.stringify({ provider: "sparky", text, requestId }));
+    form.append("file", new File(["Synthetic note"], "note.txt", { type: "text/plain" }));
+    return call("admin", "/first-turns", { method: "POST", body: form });
+  };
   const rejected = randomUUID();
   const failed = await send("Fail before admission", rejected);
   assert.equal(failed.status, 200);

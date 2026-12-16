@@ -131,7 +131,7 @@ void test("native browser failures read as plain sentences that keep their reaso
   });
   assert.equal(
     unclassified?.detail?.target,
-    "Browser step failed while loading the page · Error: MCP error -32603: frame was detached · Opening: https://www.stevenspass.com",
+    "Browser step failed while loading the page · Opening: https://www.stevenspass.com",
   );
   assert.equal(activityFailureReason(unclassified.tool, unclassified.detail), "unknown");
   // Rows saved before the sentence wording still map to their reason.

@@ -2023,12 +2023,15 @@ keep a bounded code and do not retain the post text or destination. An
 unexpected failure records `post_outcome_unconfirmed`; it is not evidence that
 the write is safe to repeat. If the SDK rejects an invocation before the host
 sees its mode, the receipt retains the SDK's validation reason instead.
-Native SDK `web_fetch` failures retain a fixed cause code with a plain message
-in owner request health, plus the HTTP status when the SDK reports it.
-Recognized causes include URL permission denial, blocked network addresses,
-redirect limits, and response size limits. Unrecognized failures are marked
-unclassified; the receipt never copies the SDK's raw error message, the
-requested URL, or the response body.
+Native SDK `web_fetch` and Playwright failures show a fixed reason in Health's
+Tools list and failure groups. Fetch reasons include DNS, TLS, timeout,
+HTTP status, permission denial, blocked addresses, redirect limits, and size
+limits. When the SDK does not identify a fetch cause, Health distinguishes an
+opaque error from a failure with no reported error. Browser reasons distinguish
+Playwright backend timeouts, MCP request timeouts and closed connections,
+navigation timeouts, page crashes, and network errors. New browser and fetch
+receipts keep bounded diagnostic fields, never raw SDK errors, requested URLs,
+page content, or response bodies.
 When the SDK cannot find a shell session for `read_bash`, the
 receipt records `shell_session_gone` without retaining the shell ID or error text.
 If a model request fails without a specific error code, its owner diagnostic

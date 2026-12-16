@@ -23,6 +23,8 @@ export const NativeFetchFailureCodeSchema = Type.Enum([
   "redirect",
   "body_too_large",
   "unclassified",
+  "sdk_error_without_cause",
+  "sdk_error_not_reported",
 ]);
 
 const toolFailureFields = {
@@ -162,6 +164,7 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
       Type.Literal("TypeError"),
       Type.Literal("TimeoutError"),
       Type.Literal("AbortError"),
+      Type.Literal("McpError"),
       Type.Literal("other"),
     ]),
   ),
@@ -178,6 +181,11 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
     Type.Literal("page-unresponsive"),
     Type.Literal("browser-restarted"),
     Type.Literal("network-error"),
+    Type.Literal("backend-timeout"),
+    Type.Literal("mcp-timeout"),
+    Type.Literal("mcp-transport-closed"),
+    Type.Literal("mcp-error"),
+    Type.Literal("sdk-error-not-reported"),
     Type.Literal("unknown"),
   ]),
   durationMs: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),

@@ -134,6 +134,9 @@ export function buildHealthDetail({ runs, requests, lifecycle = [] }: Telemetry,
             redirect: "The fetch exceeded its redirect limit.",
             body_too_large: "The response body exceeded the fetch size limit.",
             unclassified: "The SDK reported a fetch failure without a recognized cause.",
+            sdk_error_without_cause:
+              "The SDK reported a fetch error without an identifiable cause.",
+            sdk_error_not_reported: "The SDK reported the fetch failed but supplied no error.",
           }[code];
           return Object.assign({}, call, { nativeFetchFailureMessage: message });
         }),

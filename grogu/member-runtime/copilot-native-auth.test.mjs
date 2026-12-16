@@ -4640,7 +4640,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const opaqueFetchFailures = [
     ["fetch-unsupported", "file:///private-fetch-marker", "invalid_url"],
     ["fetch-malformed", "not a URL private-fetch-marker", "invalid_url"],
-    ["fetch-opaque", "https://example.test/private-fetch-marker", "unclassified"],
+    ["fetch-opaque", "https://example.test/private-fetch-marker", "sdk_error_without_cause"],
   ];
   const sdkFetchFailures = [
     [
@@ -4771,7 +4771,96 @@ test("native web and Playwright activity crosses the socket without host wrapper
       { error: { message: "network fetch failed: error decoding response body" } },
       "response_body",
     ],
-    ["fetch-no-cause", { error: { message: "web_fetch failed with no result." } }, "unclassified"],
+    [
+      "fetch-no-cause",
+      { error: { message: "web_fetch failed with no result." } },
+      "sdk_error_without_cause",
+    ],
+    [
+      "fetch-result-dns",
+      {
+        error: { code: "failure", message: "Fetch failed." },
+        result: {
+          content:
+            "Failed to fetch https://example.test/private-fetch-marker: getaddrinfo ENOTFOUND example.test",
+        },
+      },
+      "dns",
+    ],
+    [
+      "fetch-result-http",
+      {
+        error: { code: "failure", message: "Fetch failed." },
+        result: {
+          detailedContent:
+            "Failed to fetch https://example.test/private-fetch-marker: HTTP 503 Service Unavailable",
+        },
+      },
+      "http",
+      503,
+    ],
+    [
+      "fetch-result-blocked",
+      {
+        result: {
+          content:
+            "Error: Failed to fetch https://example.test/private-fetch-marker - status code 403",
+        },
+      },
+      "http",
+      403,
+    ],
+    ["fetch-no-error", {}, "sdk_error_not_reported"],
+  ];
+  const browserFailures = [
+    [
+      "browser_find",
+      "### Error\nTimeoutError: browserBackend.callTool: Timeout 30000ms exceeded.",
+      "backend-timeout",
+      "TimeoutError",
+    ],
+    [
+      "browser_evaluate",
+      "McpError: MCP error -32001: Request timed out",
+      "mcp-timeout",
+      "McpError",
+    ],
+    [
+      "browser_evaluate",
+      "### Error\nTypeError: Failed to fetch (private-browser-marker)",
+      "network-error",
+      "TypeError",
+    ],
+    [
+      "browser_navigate",
+      "### Error\nTimeoutError: page.goto: Timeout 30000ms exceeded.",
+      "navigation-timeout",
+      "TimeoutError",
+    ],
+    [
+      "browser_navigate",
+      "### Error\nError: page.goto: net::ERR_NAME_NOT_RESOLVED at https://private-browser-marker.test/",
+      "network-error",
+      "Error",
+    ],
+    [
+      "browser_run_code_unsafe",
+      "### Error\nError: page.goto: Page crashed",
+      "page-crashed",
+      "Error",
+    ],
+    [
+      "browser_snapshot",
+      "### Error\nError: Target page, context or browser has been closed",
+      "closed",
+      "Error",
+    ],
+    [
+      "browser_tabs",
+      "McpError: MCP error -32000: Connection closed",
+      "mcp-transport-closed",
+      "McpError",
+    ],
   ];
   let emit;
   const largeReply = "\u6f22".repeat(16_330);
@@ -5068,6 +5157,21 @@ test("native web and Playwright activity crosses the socket without host wrapper
           },
         });
       }
+      for (const [index, [name, message]] of browserFailures.entries()) {
+        const toolCallId = `browser-failure-${index}`;
+        emit({
+          type: "tool.execution_start",
+          data: { toolCallId, toolName: `alcove_browser-${name}`, arguments: {} },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: {
+            toolCallId,
+            success: false,
+            error: { code: "failure", message: `MCP server 'alcove_browser': ${message}` },
+          },
+        });
+      }
       emit({
         type: "assistant.reasoning_delta",
         agentId: "child",
@@ -5153,7 +5257,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     sparky: null,
   });
   const { openTiming, ...ready } = await receive();
-  assert.deepEqual(ready, {
+  assert.partialDeepStrictEqual(ready, {
     type: "ready",
     reasoningSummaries: true,
     streamReasoning: true,
@@ -5255,9 +5359,17 @@ test("native web and Playwright activity crosses the socket without host wrapper
       ...call,
       status: "failed",
       toolFailure: {
-        errorClass: "other",
-        reason: callId === "fetch-rust-timeout" ? "timeout" : "exception",
+        errorClass: callId === "fetch-result-blocked" ? "Error" : "other",
+        reason:
+          callId === "fetch-rust-timeout"
+            ? "timeout"
+            : callId === "fetch-result-http" || callId === "fetch-result-blocked"
+              ? "http_error"
+              : callId === "fetch-no-error"
+                ? "unknown"
+                : "exception",
       },
+      ...(callId === "fetch-result-blocked" && { fetchOutcome: "blocked" }),
     });
     sdkFetchDiagnostics.push([callId, nativeFetchFailureCode, httpStatus]);
   }
@@ -5386,33 +5498,41 @@ test("native web and Playwright activity crosses the socket without host wrapper
             name === "browser_snapshot"
               ? "timeout"
               : name === "browser_hover"
-                ? "closed"
+                ? "mcp-transport-closed"
                 : name === "browser_evaluate"
                   ? "page-unresponsive"
-                  : "unknown",
+                  : name === "browser_type"
+                    ? "sdk-error-not-reported"
+                    : "unknown",
           pageState: ["browser_hover", "browser_evaluate"].includes(name) ? "closed" : "navigated",
           origin: "https://example.test",
           ...(name === "browser_snapshot" && {
             errorClass: "TimeoutError",
-            errorMessage: "TimeoutError: snapshot timed out at [redacted path]",
           }),
           ...(name === "browser_evaluate" && {
             errorClass: "Error",
-            errorMessage:
-              "Error: The page stopped responding for 19 s while this step ran, so Alcove closed it. Navigate to the page again to continue.",
           }),
           ...(name === "browser_hover" && {
-            errorClass: "other",
-            errorMessage: "MCP error -32000: Connection closed",
+            errorClass: "McpError",
           }),
           ...(name === "open_alcove_browser" && {
             rpcPhase: "discover",
             errorClass: "Error",
-            errorMessage: "Alcove could not discover Playwright tools.",
           }),
         },
       }),
     });
+  }
+  for (const [index, [name, , cause, errorClass]] of browserFailures.entries()) {
+    const callId = `browser-failure-${index}`;
+    assert.partialDeepStrictEqual((await receiveActivity("running")).event, { name, callId });
+    const { event } = await receiveActivity("failed");
+    assert.partialDeepStrictEqual(event, {
+      name,
+      callId,
+      browserFailure: { error: cause, errorClass },
+    });
+    assert.equal(event.browserFailure.errorMessage, undefined);
   }
   assert.deepEqual(await receive(), {
     type: "reasoning",

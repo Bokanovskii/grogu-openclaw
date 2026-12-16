@@ -42,8 +42,8 @@ const nativeBrowserTools = [
 const nativeImageTool = "image_generation";
 const nativeGithubServer = "github-mcp-server";
 const nativeGithubSearchToolset = "web_search";
-const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
-const nativeFetchNotFound = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 404\b/u;
+const nativeFetchHttpError =
+  /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code ([45]\d\d)\b/u;
 const nativeFetchJavaScriptOnly =
   /^(?:You need to|Please) enable JavaScript to (?:run this app|view this (?:page|site))\.?$/iu;
 const nativeFetchBlockedGuidance = {
@@ -58,21 +58,22 @@ export function classifyNativeFetchText(text) {
   if (typeof text !== "string") {
     return;
   }
-  if (nativeFetchBlocked.test(text)) {
-    return "blocked";
-  }
-  if (nativeFetchNotFound.test(text)) {
-    return "not_found";
+  const status = nativeFetchHttpError.exec(text)?.[1];
+  if (status) {
+    return {
+      httpStatus: Number(status),
+      outcome: status === "403" ? "blocked" : status === "404" ? "not_found" : undefined,
+    };
   }
   const trimmed = text.trim();
   if (!trimmed) {
-    return "empty";
+    return { outcome: "empty" };
   }
   if (nativeFetchJavaScriptOnly.test(trimmed)) {
-    return "javascript_shell";
+    return { outcome: "javascript_shell" };
   }
   if (text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")) {
-    return "raw_html";
+    return { outcome: "raw_html" };
   }
 }
 const nativeAssistantToolFilter = [
@@ -1129,7 +1130,7 @@ export async function createNativeCopilotSession({
               if (toolName !== "web_fetch") {
                 return;
               }
-              const outcome = classifyNativeFetchText(toolResult.textResultForLlm);
+              const outcome = classifyNativeFetchText(toolResult.textResultForLlm)?.outcome;
               if (outcome === "blocked") {
                 return nativeFetchBlockedGuidance;
               }

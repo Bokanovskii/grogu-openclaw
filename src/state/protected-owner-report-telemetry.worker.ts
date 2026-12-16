@@ -5,6 +5,7 @@ import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
 import type { ProtectedAutomationLifecycleDatabase } from "./protected-automation-lifecycle.types.js";
+import { describeDeletedChatDiagnostics } from "./protected-feedback-chat.js";
 import {
   ensureProtectedFeedbackSchema,
   parseProtectedTurnDiagnostics,
@@ -231,7 +232,10 @@ export function readProtectedOwnerReportTelemetry(
             owned: ownsRun,
           },
         }),
-        ...(diagnostics && { diagnostics }),
+        ...(diagnostics && {
+          diagnostics:
+            row.chat_id === null ? describeDeletedChatDiagnostics(diagnostics) : diagnostics,
+        }),
         ...(toolCalls && { toolCalls }),
         ...(workerFailure && { workerFailure }),
         ...(!workerFailure && ownsRun && row.chat_id && row.error_diagnostic

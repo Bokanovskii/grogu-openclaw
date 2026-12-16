@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import {
   isProtectedTurnDiagnostics,
+  type ProtectedTurnDiagnostics,
   type ProtectedTurnIssue,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -42,6 +43,8 @@ export const protectedFeedbackRunStorageColumns = [
 ] as const;
 
 export const deletedChatIssueSummary = "Details were removed with the deleted chat.";
+// Stored diagnostics require a nonempty summary, and deletion must never grow the row.
+const deletedChatSummaryMarker = "-";
 
 function parseKept<T>(raw: string | null, check: (value: unknown) => value is T): T | undefined {
   if (raw === null) {
@@ -66,7 +69,30 @@ function contentFreeBrowserFailure<T extends { browserFailure?: { errorMessage?:
 }
 
 function contentFreeIssue(issue: ProtectedTurnIssue): ProtectedTurnIssue {
-  return contentFreeBrowserFailure({ ...issue, summary: deletedChatIssueSummary });
+  return contentFreeBrowserFailure({ ...issue, summary: deletedChatSummaryMarker });
+}
+
+function mapDiagnosticIssues(
+  diagnostics: ProtectedTurnDiagnostics,
+  map: (issue: ProtectedTurnIssue) => ProtectedTurnIssue,
+): ProtectedTurnDiagnostics {
+  return {
+    ...diagnostics,
+    issue: map(diagnostics.issue),
+    attempts: diagnostics.attempts.map((attempt) =>
+      attempt.issue ? { ...attempt, issue: map(attempt.issue) } : attempt,
+    ),
+  };
+}
+
+export function describeDeletedChatDiagnostics(
+  diagnostics: ProtectedTurnDiagnostics,
+): ProtectedTurnDiagnostics {
+  return mapDiagnosticIssues(diagnostics, (issue) =>
+    issue.summary === deletedChatSummaryMarker
+      ? { ...issue, summary: deletedChatIssueSummary }
+      : issue,
+  );
 }
 
 function contentFreeToolCall({ hostFailureDetail, ...call }: ProtectedToolCall): ProtectedToolCall {
@@ -95,16 +121,7 @@ export function deletedChatRunEvidence(row: {
     files_json: "[]",
     error_diagnostic: null,
     diagnostics_json: diagnostics
-      ? JSON.stringify({
-          ...diagnostics,
-          issue: contentFreeIssue(diagnostics.issue),
-          attempts: diagnostics.attempts.map((attempt) => {
-            if (attempt.issue) {
-              attempt.issue = contentFreeIssue(attempt.issue);
-            }
-            return attempt;
-          }),
-        })
+      ? JSON.stringify(mapDiagnosticIssues(diagnostics, contentFreeIssue))
       : null,
     tool_calls_json: tools
       ? JSON.stringify({ ...tools, calls: tools.calls.map(contentFreeToolCall) })

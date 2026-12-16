@@ -555,7 +555,29 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
     durationMs: 9,
     errorMessage: `Timed out on ${secret}`,
   } as const;
-  const record = async (chatId: string) => {
+  const fetchTools: ProtectedToolEvidence = {
+    calls: [
+      {
+        tool: "web_fetch",
+        operation: "web_fetch",
+        status: "failed",
+        durationMs: 9,
+        failure: "tool_error",
+        httpStatus: 404,
+        nativeFetchFailureCode: "http",
+        toolFailure: { stage: "sdk", errorClass: "other", reason: "error_result" },
+      },
+      {
+        tool: "web_fetch",
+        operation: "web_fetch",
+        status: "done",
+        durationMs: 2,
+        httpStatus: 200,
+      },
+    ],
+    truncated: false,
+  };
+  const record = async (chatId: string, fetchFailure = false) => {
     const runId = randomUUID();
     const requestId = randomUUID();
     const now = Date.now();
@@ -565,7 +587,7 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
       model: "synthetic",
       messages: 2,
       tokens: 1,
-      failed: true,
+      failed: !fetchFailure,
       now,
       telemetry: {
         id: runId,
@@ -575,74 +597,80 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
         memberLabel: "Synthetic member",
         createdAt: now,
         agentId: "grogu",
-        status: "failed",
+        status: fetchFailure ? "complete" : "failed",
         chatId,
         responseId: randomUUID(),
         errorCode: "tool_error",
-        errorDiagnostic: `failed on ${secret}`,
+        ...(!fetchFailure && { errorDiagnostic: `failed on ${secret}` }),
         diagnostics: {
           runId,
-          outcome: "failed",
+          outcome: fetchFailure ? "degraded" : "failed",
           durationMs: 9,
           issue: {
             phase: "tool",
             reason: "tool_error",
-            summary: `Failed on ${secret}`,
-            toolName: "browser_evaluate",
-            browserFailure,
+            ...(fetchFailure
+              ? { summary: "SDK web_fetch returned HTTP 404 status.", toolName: "web_fetch" }
+              : { summary: `Failed on ${secret}`, toolName: "browser_evaluate", browserFailure }),
           },
           attempts: [
             {
               provider: "sparky",
               model: "synthetic",
               durationMs: 9,
-              issue: { phase: "tool", reason: "tool_error", summary: secret, browserFailure },
+              ...(!fetchFailure && {
+                issue: { phase: "tool", reason: "tool_error", summary: secret, browserFailure },
+              }),
             },
           ],
         },
-        toolCalls: {
-          calls: [
-            {
-              tool: "browser_evaluate",
-              operation: "browser_evaluate",
-              status: "failed",
-              durationMs: 9,
-              failure: "tool_error",
-              browserFailure,
-              toolFailure: { stage: "sdk", errorClass: "other", reason: "exception" },
+        toolCalls: fetchFailure
+          ? fetchTools
+          : {
+              calls: [
+                {
+                  tool: "browser_evaluate",
+                  operation: "browser_evaluate",
+                  status: "failed",
+                  durationMs: 9,
+                  failure: "tool_error",
+                  browserFailure,
+                  toolFailure: { stage: "sdk", errorClass: "other", reason: "exception" },
+                },
+                {
+                  tool: "sessions_history",
+                  operation: "sessions_history",
+                  status: "failed",
+                  durationMs: 2,
+                  failure: "tool_error",
+                  hostFailureDetail: `textCursor ${secret}`,
+                  toolFailure: {
+                    stage: "host",
+                    errorClass: "ToolInputError",
+                    reason: "invalid_arguments",
+                  },
+                },
+                {
+                  tool: "recent_messages",
+                  operation: "recent_messages",
+                  status: "failed",
+                  durationMs: 2,
+                  failure: "tool_error",
+                  hostFailureDetail: "database-locked",
+                  toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
+                },
+              ],
+              truncated: false,
             },
-            {
-              tool: "sessions_history",
-              operation: "sessions_history",
-              status: "failed",
-              durationMs: 2,
-              failure: "tool_error",
-              hostFailureDetail: `textCursor ${secret}`,
-              toolFailure: {
-                stage: "host",
-                errorClass: "ToolInputError",
-                reason: "invalid_arguments",
-              },
-            },
-            {
-              tool: "recent_messages",
-              operation: "recent_messages",
-              status: "failed",
-              durationMs: 2,
-              failure: "tool_error",
-              hostFailureDetail: "database-locked",
-              toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
-            },
-          ],
-          truncated: false,
-        },
         reasoningSummaryChars: null,
         admissionMs: null,
         providerStartMs: null,
         firstOutputMs: null,
         firstVisibleMs: null,
         completionMs: 9,
-        files: [{ id: "synthetic-file", name: "Secret.txt", size: 12, origin: "produced" }],
+        files: fetchFailure
+          ? []
+          : [{ id: "synthetic-file", name: "Secret.txt", size: 12, origin: "produced" }],
         requests: [],
         storageOverheadBytes: 0,
       },
@@ -675,6 +703,24 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
       ["browser_evaluate", undefined],
       ["sessions_history", undefined],
       ["recent_messages", "database-locked"],
+    ],
+  );
+  const fetchChatId = randomUUID();
+  const fetch = await record(fetchChatId, true);
+  const fetchHealth = buildHealthDetail(fetch.telemetry, fetch.requestId);
+  assert.equal(fetchHealth?.runId, fetch.runId);
+  assert.equal(fetchHealth?.status, "complete");
+  assert.equal(fetchHealth?.diagnostics?.issue.summary, deletedChatIssueSummary);
+  assert.equal(JSON.stringify(fetch.telemetry).includes(fetchChatId), false);
+  assert.deepEqual(
+    fetchHealth?.toolReceipts?.calls.map(({ status, httpStatus, nativeFetchFailureCode }) => [
+      status,
+      httpStatus,
+      nativeFetchFailureCode,
+    ]),
+    [
+      ["failed", 404, "http"],
+      ["done", 200, undefined],
     ],
   );
 });

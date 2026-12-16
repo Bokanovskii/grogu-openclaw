@@ -410,6 +410,9 @@ class FramingTest(unittest.TestCase):
                   patch.object(engine_module, "set_browser_task_budget")):
                 args = container()
                 self.assertIn("--workdir=/work", args)
+                self.assertIn("--env=TMPDIR=/tmp", args)
+                self.assertIn("--pids-limit=1024", args)
+                self.assertIn("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777", args)
                 self.assertEqual([arg for arg in args if ",target=/work" in arg],
                                  [f"type=bind,source={chat},target=/work,bind-recursive=disabled"])
                 chat.rmdir()

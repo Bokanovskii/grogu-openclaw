@@ -1223,7 +1223,7 @@ else:
                 ("grogu-relay-ordinary", False, False, "64", "64"),
                 ("grogu-proof-default", False, False, "64", "64"),
                 ("grogu-proof-capacity", True, False, "128", "32"),
-                ("grogu-proof-browser", False, True, "256", "64"),
+                ("grogu-proof-browser", False, True, "1024", "64"),
             ):
                 group = resources.create_leaf(name, capacity_trial=trial, browser=browser)
                 self.assertEqual((group / "pids.max").read_text(), tasks)

@@ -260,7 +260,7 @@ It repeats only transport/isolation and image-content/Chromium checks after a br
 Its report records `operation: "sandbox"` and does not claim a new resource campaign.
 Use it to reuse valid resource evidence rather than repeat OOM, fork, I/O, and timeout jobs.
 Both operations run the fixed Chromium content smoke under the existing trusted
-256-task browser budget. Ordinary proof jobs stay at 64 tasks; the separate
+1024-task browser budget. Ordinary proof jobs stay at 64 tasks; the separate
 `capacity` diagnostic keeps its fixed 128-task policy.
 
 Trusted control operations have an explicit maximum of 1200 seconds.
@@ -324,15 +324,18 @@ This wiring preserves both existing policy byte sets and does not prove Chromium
 Without this artifact, the existing relay campaign runs unchanged.
 Other operations, including `service`, reject the option.
 
-Trusted browser Jobs use a bounded 256-task budget, including the charged staging helper and Docker child.
+Trusted browser Jobs use a bounded 1024-task budget, including the charged staging helper and Docker child.
 Ordinary Bash, Python, and Node jobs keep 64 tasks. All jobs keep zero swap, private 64 MiB shared memory, and the 60-second deadline.
 Only the existing trusted browser binding selects the higher budget, for both staged member-browser admission and the fixed MCP proof.
-The workspace starts at 64 tasks, borrows 256 only at browser launch, and restores 64 after complete child and input settlement, before another Job can be admitted.
+The workspace starts at 64 tasks, borrows 1024 only at browser launch, and restores 64 after complete child and input settlement, before another Job can be admitted.
 Controller writes require the creation owner's root-owned directory/file custody and current Job authority; failed writes or restoration disable admission and retain unsettled custody when necessary.
 No aggregate PID ceiling is changed: this bootstrap configures no finite ancestor PID ceiling, while CPU, memory, swap, I/O, workspace count, and concurrency controls remain unchanged.
 The initial 128-task browser proof recorded a same-Job PID-controller rejection at its task ceiling, but did not prove Chromium's namespace and seccomp sandbox.
 That rejection does not establish a particular EAGAIN or the entire sandbox-failure cause.
-The 256-task value is the next bounded diagnostic budget, not measured production headroom; sandbox and MCP success checks remain strict.
+The earlier 256-task budget crashed or hung real script-heavy pages in member chats.
+Measured locally, Chromium alone used 315 threads on stevenspass.com and 623 on snow-forecast.com, before the Copilot runtime, MCP server, and Xvfb.
+The 1024-task value covers those pages with headroom while still bounding runaway forks; sandbox and MCP success checks remain strict.
+Native chat sessions also mount a 1 GiB `/tmp` tmpfs because Playwright's `--disable-dev-shm-usage` places Chromium shared memory under `TMPDIR`; the old 8 MiB mount fit about two software-composited frames.
 This proof uses that browser Job with its private proxy and a guest-contained controlled HTTP fixture.
 Fixture policy and host identity are synthetic.
 This result cannot establish production host policy, private native routing, or public egress.
@@ -472,7 +475,7 @@ Both aggregate and per-job controls must exist before the guest accepts a job.
 | VM                     | Two vCPUs, elastic service memory, fixed 8 GiB disk with host reservation, no snapshots |
 | Aggregate job cgroup   | One CPU, zero swap                                                                      |
 | Ordinary script job    | One CPU, 64 tasks (processes and threads), 256 MiB private scratch                      |
-| Trusted browser job    | Same CPU and scratch limits, 256 tasks through the trusted browser binding              |
+| Trusted browser job    | Same CPU and scratch limits, 1024 tasks through the trusted browser binding             |
 | Execution and output   | 60 seconds, 64 KiB returned text                                                        |
 | Admission              | One active job per member, two across the worker, at most one browser job               |
 | Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                                |

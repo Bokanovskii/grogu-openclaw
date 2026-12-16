@@ -27,7 +27,9 @@ SCRATCH_BYTES = 256 * 1024**2
 MEMBER_FILES_TAG = "grogu-member-files"
 MEMBER_FILES_MOUNT = Path("/mnt/grogu-member-files")
 TEXT_BYTES = 64 * 1024
-BROWSER_TASKS = 256
+# Counts threads. Real pages measured 315 (stevenspass.com) and 623 (snow-forecast.com)
+# Chromium threads before the runtime's own; 256 crashed or hung those pages.
+BROWSER_TASKS = 1024
 
 
 class TaskBudgetRefused(ValueError):

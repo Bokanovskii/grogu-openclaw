@@ -134,7 +134,7 @@ void test("model health reports Sparky fallbacks, timeouts, reasons, and timelin
 void test("model health leaves existing summary fields unchanged", () => {
   const { models, ...summary } = summarizeHealth(telemetry, { from, to });
   assert.ok(models);
-  assert.deepEqual(Object.keys(summary), ["sampledRuns", "truncated", "groups"]);
+  assert.deepEqual(Object.keys(summary), ["sampledRuns", "truncated", "groups", "warm"]);
   assert.equal(summary.sampledRuns, 3);
   assert.equal(summary.truncated, false);
   const sparkyGroup = summary.groups.find(
@@ -154,4 +154,99 @@ void test("model health leaves existing summary fields unchanged", () => {
     provider: "sparky",
     model: "qwen3.8-flash-next",
   });
+});
+
+void test("chat health reports each Send's warm outcome share and Send-to-provider latency", () => {
+  const chat = (id: string, landmarks: Record<string, number> | undefined, admissionMs: number) =>
+    run(id, from + hour, {
+      provider: "github-copilot",
+      model: "claude-haiku-5.5",
+      admissionMs,
+      providerStartMs: 100,
+      health: { requestId: id, feature: "main", tools: [], landmarks },
+    });
+  const fresh = { admission_newSessionEntryMs: 4, nativeHotLookupStarted: 10 };
+  const reopened = { nativeHotLookupStarted: 10 };
+  const { warm } = summarizeHealth(
+    {
+      runs: [
+        chat("claimed", { ...fresh, nativeHotLeaseReady: 11, nativeHotClaimed: 12 }, 50),
+        chat("joined", { ...reopened, nativeHotLookupPending: 11, nativeHotClaimed: 900 }, 900),
+        chat(
+          "capacity",
+          { ...reopened, nativeHotMissNoLease: 11, nativeHotMissNoLeaseCapacity: 11 },
+          1_200,
+        ),
+        chat("mismatch", { ...reopened, nativeHotMissBindingMismatch: 11 }, 1_100),
+        chat("unrecorded", reopened, 1_300),
+        chat("ineligible", undefined, 2_000),
+      ],
+      requests: [],
+      nextCursor: null,
+      lifecycle: [],
+    } as unknown as Telemetry,
+    { from, to },
+  );
+  const group = { feature: "main", provider: "github-copilot", model: "claude-haiku-5.5" };
+  const byOutcome = (a: { outcome: string }, b: { outcome: string }) =>
+    a.outcome.localeCompare(b.outcome);
+  assert.deepEqual(
+    warm.toSorted(byOutcome),
+    [
+      {
+        ...group,
+        fresh: true,
+        outcome: "claimed",
+        count: 1,
+        share: 1,
+        sendToProviderP50Ms: 150,
+        sendToProviderP95Ms: 150,
+      },
+      {
+        ...group,
+        fresh: false,
+        outcome: "joined",
+        count: 1,
+        share: 0.2,
+        sendToProviderP50Ms: 1_000,
+        sendToProviderP95Ms: 1_000,
+      },
+      {
+        ...group,
+        fresh: false,
+        outcome: "cold:NoLeaseCapacity",
+        count: 1,
+        share: 0.2,
+        sendToProviderP50Ms: 1_300,
+        sendToProviderP95Ms: 1_300,
+      },
+      {
+        ...group,
+        fresh: false,
+        outcome: "cold:BindingMismatch",
+        count: 1,
+        share: 0.2,
+        sendToProviderP50Ms: 1_200,
+        sendToProviderP95Ms: 1_200,
+      },
+      {
+        ...group,
+        fresh: false,
+        outcome: "cold:Unrecorded",
+        count: 1,
+        share: 0.2,
+        sendToProviderP50Ms: 1_400,
+        sendToProviderP95Ms: 1_400,
+      },
+      {
+        ...group,
+        fresh: false,
+        outcome: "none",
+        count: 1,
+        share: 0.2,
+        sendToProviderP50Ms: 2_100,
+        sendToProviderP95Ms: 2_100,
+      },
+    ].toSorted(byOutcome),
+  );
 });

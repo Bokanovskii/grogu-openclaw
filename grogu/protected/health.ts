@@ -186,6 +186,20 @@ type Bucket = {
   examples: Map<string, string>;
 };
 
+// Most specific miss mark wins, e.g. nativeHotMissNoLeaseCapacity over nativeHotMissNoLease.
+function warmOutcome(landmarks: Record<string, number> | undefined) {
+  if (landmarks?.nativeHotLookupStarted === undefined) {
+    return "none";
+  }
+  if (landmarks.nativeHotClaimed !== undefined) {
+    return landmarks.nativeHotLookupPending === undefined ? "claimed" : "joined";
+  }
+  const miss = Object.keys(landmarks)
+    .filter((mark) => mark.startsWith("nativeHotMiss"))
+    .toSorted((a, b) => b.length - a.length)[0];
+  return miss ? `cold:${miss.slice("nativeHotMiss".length)}` : "cold:Unrecorded";
+}
+
 function percentiles(values: number[]) {
   const sorted = values.toSorted((a, b) => a - b);
   return [0.5, 0.95].map((quantile) => sorted[Math.ceil(sorted.length * quantile) - 1] ?? null);
@@ -196,6 +210,19 @@ export function summarizeHealth(
   { from, to }: { from: number; to: number },
 ) {
   const buckets = new Map<string, Bucket>();
+  const warm = new Map<
+    string,
+    {
+      feature: string;
+      fresh: boolean;
+      provider: string | null;
+      model: string | null;
+      outcome: string;
+      count: number;
+      sendToProvider: number[];
+    }
+  >();
+  const warmTotals = new Map<string, number>();
   const models = new Map<string, ModelHealth>();
   const width = (to - from) / timelineBuckets;
   const modelHealth = ({ provider, model }: { provider: string | null; model: string | null }) => {
@@ -287,8 +314,30 @@ export function summarizeHealth(
     if (!run.health) {
       continue;
     }
-    const { feature, requestId, tools } = run.health;
+    const { feature, requestId, tools, landmarks } = run.health;
     const issue = run.diagnostics?.issue;
+    if (
+      landmarks?.nativeHotLookupStarted !== undefined ||
+      feature === "main" ||
+      feature === "side-chat"
+    ) {
+      const group = {
+        feature,
+        fresh: landmarks?.admission_newSessionEntryMs !== undefined,
+        provider: run.provider,
+        model: run.model,
+      };
+      const outcome = warmOutcome(landmarks);
+      const totalKey = JSON.stringify(group);
+      const key = JSON.stringify([group, outcome]);
+      const send = warm.get(key) ?? { ...group, outcome, count: 0, sendToProvider: [] };
+      warm.set(key, send);
+      warmTotals.set(totalKey, (warmTotals.get(totalKey) ?? 0) + 1);
+      send.count++;
+      if (run.admissionMs !== null && run.providerStartMs !== null) {
+        send.sendToProvider.push(run.admissionMs + run.providerStartMs);
+      }
+    }
     add(
       { feature },
       run.id,
@@ -406,6 +455,15 @@ export function summarizeHealth(
         source,
         failure,
       );
+    }),
+    warm: [...warm.values()].map(({ sendToProvider, ...entry }) => {
+      const [p50Ms, p95Ms] = percentiles(sendToProvider);
+      const { feature, fresh, provider, model } = entry;
+      return Object.assign(entry, {
+        share: entry.count / warmTotals.get(JSON.stringify({ feature, fresh, provider, model }))!,
+        sendToProviderP50Ms: p50Ms,
+        sendToProviderP95Ms: p95Ms,
+      });
     }),
     models: [...models.values()]
       .toSorted((a, b) => b.requests - a.requests)

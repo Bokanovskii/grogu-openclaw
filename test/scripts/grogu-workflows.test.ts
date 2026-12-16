@@ -28,13 +28,14 @@ describe("upstream automation quarantine", () => {
     expect(workflow).toContain("Control UI i18n verify");
     expect(workflow).toContain("type-aware Oxlint/tsgolint");
     expect(workflow).toContain("Stylelint");
-    expect(workflow).toContain("REQUIRED LOCAL gate");
+    expect(workflow).toContain("Use full `pnpm check` for broad changes");
     expect(workflow).not.toContain("continue-on-error");
-    const freeDisk = workflow.indexOf("- name: Free runner disk");
-    const checkout = workflow.indexOf("- uses: actions/checkout@");
+    const offline = workflow.slice(workflow.indexOf("\n  offline:\n"));
+    const freeDisk = offline.indexOf("- name: Free runner disk");
+    const checkout = offline.indexOf("- uses: actions/checkout@");
     expect(freeDisk).toBeGreaterThan(-1);
     expect(checkout).toBeGreaterThan(freeDisk);
-    expect(workflow).toMatch(/- name: Report runner disk\n\s+if: always\(\)/u);
+    expect(offline).toMatch(/- name: Report runner disk\n\s+if: always\(\)/u);
   });
 
   it("rejects newly introduced upstream workflows and preserves them outside the executable directory", async () => {

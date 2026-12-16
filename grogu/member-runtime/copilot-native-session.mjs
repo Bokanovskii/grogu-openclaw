@@ -1745,6 +1745,8 @@ export async function runNativeCopilotSocket(
       let firstMessageContinuationMs;
       let firstPublicDeltaMs;
       let firstPublicTextMs;
+      let imageCompactionStartedMs;
+      let imageCompactionSettledMs;
       let failureTiming;
       const markPublicDelta = (text, answer = false) => {
         if (
@@ -1768,6 +1770,8 @@ export async function runNativeCopilotSocket(
         firstMessageContinuationMs,
         firstPublicDeltaMs,
         firstPublicTextMs,
+        imageCompactionStartedMs,
+        imageCompactionSettledMs,
       });
       const readTurnTiming = (awaitRequestSpans = false) =>
         lifetime.signal.aborted
@@ -1965,6 +1969,13 @@ export async function runNativeCopilotSocket(
                 }
               },
               onFirstMessageSave: () => (firstMessageSaveStartedMs = sdkTiming.startSend()),
+              onImageCompaction(phase) {
+                if (phase === "started") {
+                  imageCompactionStartedMs = sdkTiming.startSend();
+                } else {
+                  imageCompactionSettledMs = sdkTiming.startSend();
+                }
+              },
               onContinuation() {
                 // A journal-only save does not start inference.
                 firstMessageContinuationMs = sdkTiming.startSend();

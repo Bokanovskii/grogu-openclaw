@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
+import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import { root } from "../../src/infra/fs-safe.js";
 import { chatSdkJournalDirectory } from "./chat-files.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import type { StoredSdkJournal } from "./sdk-journal-snapshot.js";
@@ -22,6 +29,11 @@ function memoryFiles() {
       async create(name: string, data: string | Buffer) {
         assert.equal(stored.has(name), false);
         stored.set(name, Buffer.from(data));
+      },
+      async sync(names: string[]) {
+        for (const name of names) {
+          assert.ok(stored.has(name), `missing ${name}`);
+        }
       },
       async read(name: string) {
         const data = stored.get(name);
@@ -128,4 +140,61 @@ test("stored journal chunks stay within the per-file limit in whole worker chunk
     sdkJournalStoredChunkBytes(10 * SDK_JOURNAL_STORED_CHUNK_BYTES),
     SDK_JOURNAL_STORED_CHUNK_BYTES,
   );
+});
+
+test("publishing a large journal to real files never fsyncs on the event loop", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "sdk-journal-fsync-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const files = await createAuthorizedUserFiles({
+    usersRoot: await root(directory),
+    profileId: "member",
+    assertCurrent,
+    maxBytes: null,
+  });
+  const chatId = randomUUID();
+  const leaseId = randomUUID();
+  const fsyncSync = t.mock.method(fs, "fsyncSync");
+  let worstLoopGapMs = 0;
+  let last = performance.now();
+  const ticker = setInterval(() => {
+    const now = performance.now();
+    worstLoopGapMs = Math.max(worstLoopGapMs, now - last);
+    last = now;
+  }, 1);
+  let journal: StoredSdkJournal;
+  try {
+    journal = await publishSdkJournalSnapshot({
+      files,
+      lease: {
+        leaseId,
+        profileId: "member",
+        chatId,
+        lifecycleRevision: randomUUID(),
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+        expected: null,
+      },
+      manifest: { leaseId, sdkSessionId: randomUUID(), files: manifestFiles },
+      source: {
+        assertCurrent,
+        async read(name, offset, limit) {
+          const raw = name === "events.jsonl" ? events : workspace;
+          const data = raw.subarray(offset, offset + limit);
+          return { data, totalBytes: raw.length, eof: offset + data.length === raw.length };
+        },
+      },
+      async commit(_next, acknowledge) {
+        acknowledge();
+      },
+      maxFileBytes: null,
+      retainForRecovery: (_generation, error) => assert.fail(String(error)),
+    });
+  } finally {
+    clearInterval(ticker);
+  }
+  assert.equal(fsyncSync.mock.callCount(), 0);
+  assert.ok(worstLoopGapMs < 250, `event loop stalled for ${worstLoopGapMs} ms`);
+  const read = openCommittedSdkJournal({ chatId, journal, files });
+  assert.deepEqual(await readAll(read, events.length), events);
 });

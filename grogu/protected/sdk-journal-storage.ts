@@ -73,7 +73,7 @@ export async function publishSdkJournalSnapshot(options: {
   manifest: unknown;
   importedIdentities?: StoredSdkJournal["importedIdentities"];
   source: SnapshotSource;
-  files: Pick<AuthorizedUserFiles, "assertCurrent" | "create" | "read" | "remove">;
+  files: Pick<AuthorizedUserFiles, "assertCurrent" | "create" | "read" | "remove" | "sync">;
   /** The per-file limit enforced by files.create, when the deployment sets one. */
   maxFileBytes: number | null;
   verify?: VerifyJournal;
@@ -98,6 +98,7 @@ export async function publishSdkJournalSnapshot(options: {
   let stagingStarted = false;
   let committing = false;
   let committed = false;
+  const staged: string[] = [];
   try {
     for (const file of manifest.files) {
       let index = 0;
@@ -113,9 +114,14 @@ export async function publishSdkJournalSnapshot(options: {
         pending = [];
         pendingBytes = 0;
         stagingStarted = true;
-        await files.create(`${directory}/${file.name}/${index++}`, data);
+        const name = `${directory}/${file.name}/${index++}`;
+        staged.push(name);
+        // Durability comes from one async flush below; a synchronous fsync per
+        // file would stall every member's requests on the shared event loop.
+        await files.create(name, data, { durable: false });
       });
     }
+    await files.sync(staged);
 
     if (options.verify) {
       source.assertCurrent();

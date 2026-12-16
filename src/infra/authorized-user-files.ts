@@ -23,7 +23,10 @@ export type AuthorizedUserFiles = {
   stat(name: string): Promise<Awaited<ReturnType<FsRoot["stat"]>> & { storedSize: number }>;
   storedSize(plaintextBytes: number): number;
   mkdir(name: string): Promise<void>;
-  create(name: string, data: string | Buffer): Promise<void>;
+  /** Pass `durable: false` to defer fsync to {@link AuthorizedUserFiles.sync}. */
+  create(name: string, data: string | Buffer, options?: { durable?: boolean }): Promise<void>;
+  /** Flush files and their parent directories with async fsync, off the event loop. */
+  sync(names: string[]): Promise<void>;
   write(name: string, data: string | Buffer): Promise<void>;
   move(from: string, to: string): Promise<void>;
   remove(name: string): Promise<void>;
@@ -38,6 +41,29 @@ export type UserFileScope = {
   /** Opaque server-owned profile, chat, and grant binding. */
   cacheKey: string;
 };
+
+async function syncPath(target: string, kind: "file" | "directory"): Promise<void> {
+  const flags =
+    fs.constants.O_RDONLY |
+    fs.constants.O_NOFOLLOW |
+    (kind === "directory" ? fs.constants.O_DIRECTORY : 0);
+  const handle = await fs.promises.open(target, flags);
+  try {
+    const stat = await handle.stat();
+    if (kind === "file" ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()) {
+      throw new FsSafeError("path-alias", "File links are not available.");
+    }
+    try {
+      await handle.sync();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") {
+        throw error;
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+}
 
 function relativeName(name: string, allowRoot = false): string {
   if (allowRoot && name === "") {
@@ -178,14 +204,31 @@ async function createAuthorizedUserFilesOwner(options: {
       }),
     storedSize,
     mkdir: (name) => run(() => root.mkdir(relativeName(name), { private: true })),
-    create: (name, data) =>
+    create: (name, data, createOptions) =>
       run(() =>
         root.create(relativeName(name), boundedData(data), {
           atomic: true,
           private: true,
           mkdir: true,
+          ...(createOptions?.durable === false && { durable: false }),
         }),
       ),
+    sync: (names) =>
+      run(async () => {
+        const directories = new Set<string>();
+        for (const name of names) {
+          await syncPath(path.join(expectedPath, relativeName(name)), "file");
+          for (let parent = path.posix.dirname(name); ; parent = path.posix.dirname(parent)) {
+            directories.add(parent === "." ? "" : parent);
+            if (parent === ".") {
+              break;
+            }
+          }
+        }
+        for (const directory of [...directories].toSorted((a, b) => b.length - a.length)) {
+          await syncPath(path.join(expectedPath, directory), "directory");
+        }
+      }),
     write: (name, data) =>
       run(() => root.write(relativeName(name), boundedData(data), { mkdir: true })),
     move: (from, to) => run(() => root.move(relativeName(from), relativeName(to))),

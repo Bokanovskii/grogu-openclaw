@@ -139,7 +139,7 @@ class HostStorageCleanup(unittest.TestCase):
         (path / "disk.img").write_bytes(b"x" * 4096)
         os.utime(path, (1, 1))
 
-    def retire(self, db, state, retiring, roles, apply=True, held=(),
+    def retire(self, db, state, retiring, roles, apply=True, held=None,
                keep='{"operation": "fixture", "expiresAt": 1, "commits": []}'):
         registration = state / cleanup.CANDIDATE_REGISTRATION
         if keep is None:
@@ -148,12 +148,13 @@ class HostStorageCleanup(unittest.TestCase):
             registration.write_text(keep)
         with (patch.object(cleanup, "HOST_DB", db), patch.object(cleanup, "ROOT_STATE", state),
               patch.object(cleanup, "RELEASE_ROLES", roles),
-              patch.object(cleanup, "media_held", side_effect=lambda path: path.name in held)):
+              patch.object(cleanup, "media_held", side_effect=held, return_value=False)):
             return cleanup.retire_media(apply, retiring)
 
     def test_release_media_retention_follows_the_installed_manifests(self):
         db, state, retiring, roles = self.media_fixture("a" * 40, "b" * 40)
-        result = self.retire(db, state, retiring, roles, held={f"ai.grogu.aiare-timeout-{'d' * 8}"})
+        result = self.retire(db, state, retiring, roles,
+                             held=lambda path: path.name == f"ai.grogu.aiare-timeout-{'d' * 8}")
         self.assertEqual(result["releases"], {"live": ["a" * 40], "predecessor": ["b" * 40]})
         self.assertEqual({item["path"] for item in result["removed"]},
                          {f"ai.grogu.matched-{'c' * 8}-measurement"})
@@ -325,6 +326,38 @@ class HostStorageCleanup(unittest.TestCase):
         for path in [live, candidate, listed, active, *unknown, backup]:
             self.assertTrue(path.exists(), path.name)
         self.assertIn(cleanup.entry(active.name, "lease held by a running proof"), result["kept"])
+
+    def test_one_off_maintenance_builds_require_matching_manifest_and_released_custody(self):
+        db, state, retiring, roles = self.media_fixture("a" * 40, "b" * 40)
+        closed, registered, open_build, unverified, opened_at_handoff = [
+            db / f"ai.grogu.legacy-once-{prefix * 8}" for prefix in "ef124"
+        ]
+        recovery = db / "ai.grogu.member-worker-payload.example-reverse"
+        builds = (closed, registered, open_build, unverified, opened_at_handoff, recovery)
+        for path, prefix in zip(builds, "ef1343"):
+            self.old_media(path)
+            (path / "grogu-release.json").write_text(json.dumps({
+                "kind": "backend", "sourceCommit": prefix * 40,
+            }))
+            os.utime(path, (1, 1))
+        marker = "open-at-handoff"
+        (opened_at_handoff / marker).touch()
+        os.utime(opened_at_handoff, (1, 1))
+
+        def held(path):
+            return (path == open_build
+                    or (path != opened_at_handoff and (path / marker).exists()))
+
+        keep = json.dumps({"operation": "maintenance", "expiresAt": int(time.time()) + 600,
+                           "commits": ["f" * 40]})
+        result = self.retire(db, state, retiring, roles, held=held, keep=keep)
+        self.assertIn(closed.name, {item["path"] for item in result["removed"]})
+        self.assertEqual({item["path"] for item in result["failures"]},
+                         {unverified.name, opened_at_handoff.name})
+        self.assertEqual(len(list(retiring.rglob(marker))), 1)
+        self.assertFalse(closed.exists())
+        for path in (registered, open_build, unverified, recovery):
+            self.assertTrue(path.exists(), path.name)
 
     def test_run_media_registration_is_atomic_with_cleanup(self):
         db, state, _, _ = self.media_fixture("a" * 40)

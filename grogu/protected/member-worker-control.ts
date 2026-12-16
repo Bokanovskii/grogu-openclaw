@@ -25,6 +25,8 @@ const endpointDirectory = "/private/var/db/ai.grogu.member-worker-socket";
 const launchdEndpoint = `${endpointDirectory}/control.sock`;
 const workerGroup = 498;
 const frameLimit = 96 * 1024;
+// WorkerControls admits four sockets; keep one available for the serialized health sampler.
+const workControlSlots = 3;
 const phaseMilliseconds = 5000;
 const responseMilliseconds = 3 * phaseMilliseconds;
 const legacyControlRefusal = Type.Object(
@@ -221,8 +223,16 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   let active = 0;
-  let activeWarm = 0;
+  const queue = new Set<symbol>();
   let released = Promise.withResolvers<void>();
+  const wakeQueue = () => {
+    released.resolve();
+    released = Promise.withResolvers<void>();
+  };
+  const releaseWorkSlot = () => {
+    active--;
+    wakeQueue();
+  };
   async function supports(
     op: "readiness.networkless" | "readiness.orchestration",
     assertCurrent: () => void,
@@ -300,43 +310,37 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         );
       }
       const closing = request.op === "workspace.close";
-      const background = healthProbe || warmLease?.background === true;
-      if (background && !closing && active >= 3) {
-        const error = new MemberWorkerFailure("capacity");
-        reportFailure(error);
-        throw error;
-      }
-      if (active >= 4 && (closing || (!background && activeWarm > 0))) {
-        // Live work waits behind speculative traffic; closing releases workspace capacity.
-        const deadline = AbortSignal.timeout(phaseMilliseconds);
-        const waiting = signal ? AbortSignal.any([signal, deadline]) : deadline;
-        try {
-          for (;;) {
-            await racePromiseWithAbortSignal(
-              released.promise,
-              waiting,
-              (aborted) => aborted.reason,
-            );
-            admitted();
-            if (active < 4) {
-              break;
-            }
-          }
-        } catch (error) {
-          if (error === deadline.reason) {
-            throw refuse(
-              "control-budget-timeout",
-              "Timed out waiting for the script worker control budget.",
-            );
-          }
+      // The serialized health sampler checks the endpoint, not work admission.
+      if (!healthProbe) {
+        if (warmLease?.background && !closing && (active >= workControlSlots - 1 || queue.size)) {
+          const error = new MemberWorkerFailure("capacity");
+          reportFailure(error);
           throw error;
         }
+        if (active >= workControlSlots || queue.size) {
+          const ticket = Symbol("worker control request");
+          queue.add(ticket);
+          try {
+            for (;;) {
+              if (active < workControlSlots && queue.values().next().value === ticket) {
+                break;
+              }
+              const availability = released.promise;
+              await (signal
+                ? racePromiseWithAbortSignal(availability, signal, (aborted) => aborted.reason)
+                : availability);
+              admitted();
+            }
+          } finally {
+            queue.delete(ticket);
+            if (active < workControlSlots) {
+              wakeQueue();
+            }
+          }
+        }
+        active++;
       }
-      if (active >= 4) {
-        throw refuse("control-budget-full", "The script worker control budget is full.");
-      }
-      active++;
-      activeWarm += Number(background);
+      let socketOwnsSlot = false;
       try {
         const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint, refuse);
         admitted();
@@ -349,6 +353,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         body.copy(frame, 4);
         const reply = await new Promise<unknown>((resolve, reject) => {
           const socket = createConnection({ path: endpoint });
+          if (!healthProbe) {
+            socketOwnsSlot = true;
+            socket.once("close", releaseWorkSlot);
+          }
           let timer = setTimeout(
             () => fail(new MemberWorkerControlTimeout("connect")),
             phaseMilliseconds,
@@ -357,6 +365,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
           let headerBytes = 0;
           let response: Buffer | undefined;
           let responseBytes = 0;
+          let dispatched = false;
           let finished = false;
           function fail(error: unknown) {
             if (finished) {
@@ -365,6 +374,14 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
             finished = true;
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);
+            if (!healthProbe && dispatched && !socket.destroyed && !socket.readableEnded) {
+              // Cancellation cannot free a native slot until the guest settles the request.
+              response = undefined;
+              timer = setTimeout(() => socket.destroy(), responseMilliseconds).unref();
+              socket.once("close", () => clearTimeout(timer));
+              reject(error);
+              return;
+            }
             if (socket.closed) {
               reject(error);
             } else {
@@ -414,6 +431,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
               );
               admitted();
               onDispatch?.();
+              dispatched = true;
               socket.write(frame, (error) => {
                 try {
                   if (error) {
@@ -435,6 +453,9 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
             })().catch(fail);
           });
           socket.on("data", (chunk: Buffer) => {
+            if (finished) {
+              return;
+            }
             try {
               admitted();
               let offset = 0;
@@ -464,6 +485,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
             }
           });
           socket.once("end", () => {
+            if (finished) {
+              socket.destroy();
+              return;
+            }
             try {
               admitted();
               if (!response || responseBytes !== response.length) {
@@ -524,10 +549,9 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         reportFailure(error);
         throw error;
       } finally {
-        active--;
-        activeWarm -= Number(background);
-        released.resolve();
-        released = Promise.withResolvers<void>();
+        if (!healthProbe && !socketOwnsSlot) {
+          releaseWorkSlot();
+        }
       }
     },
   };

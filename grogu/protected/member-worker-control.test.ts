@@ -16,6 +16,8 @@ import {
   parseNativeSessionExchange,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
+import { startProtectedWorkerHealth } from "./member-worker-health.js";
+import { createProtectedReleaseEntry } from "./release-entry.js";
 
 test("native session replies ignore unknown events without discarding compaction progress", (t) => {
   const binding = {
@@ -134,6 +136,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   const endpoint = "/private/var/db/ai.grogu.member-worker-socket/control.sock";
   const endpointDirectory = "/private/var/db/ai.grogu.member-worker-socket";
   const sockets = new Set<net.Socket>();
+  const clientSockets = new Set<net.Socket>();
   let response = Buffer.from('{"ready":true}');
   let claimedSize: number | undefined;
   let writes = 0;
@@ -143,6 +146,23 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   let abortOnConnect: AbortController | undefined;
   let holdReply = false;
   const heldReplies: net.Socket[] = [];
+  const settleHeldReplies = async () => {
+    const closed = Promise.all(
+      Array.from(
+        clientSockets,
+        (socket) =>
+          new Promise<void>((resolve) => {
+            socket.once("close", () => resolve());
+          }),
+      ),
+    );
+    for (const socket of heldReplies) {
+      if (!socket.writableEnded) {
+        socket.end();
+      }
+    }
+    await closed;
+  };
   let replyArrived: (() => void) | undefined;
   let inodeOffset = 0;
   let reply: ((request: MemberWorkerRequest) => object) | undefined;
@@ -151,6 +171,10 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   let databaseMode = 0o40755;
   let socketDirectoryMode = 0o40731;
   const server = net.createServer((socket) => {
+    if (sockets.size === 4) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
     socket.once("data", (frame: Buffer) => {
@@ -242,7 +266,10 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
           inodeOffset = 1;
         }
         abortOnConnect?.abort(new Error("Job network grant revoked."));
-        return originalConnect({ path });
+        const socket = originalConnect({ path });
+        clientSockets.add(socket);
+        socket.once("close", () => clientSockets.delete(socket));
+        return socket;
       },
     },
   });
@@ -380,6 +407,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   await replyGate;
   inFlight.abort(new Error("Active job control revoked."));
   await assert.rejects(held, /Active job control revoked/u);
+  await settleHeldReplies();
   const busy = new AbortController();
   const foreground = Array.from({ length: 3 }, () =>
     control.exchange(warmRequest, assertCurrent, busy.signal),
@@ -392,22 +420,21 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       }),
       (error) => error instanceof MemberWorkerFailure && error.reason === "capacity",
     );
-    holdReply = false;
-    await control.exchange(warmRequest, assertCurrent);
   } finally {
     busy.abort();
     await Promise.allSettled(foreground);
+    await settleHeldReplies();
   }
   heldReplies.length = 0;
   holdReply = true;
   const allDispatched = Promise.withResolvers<void>();
   replyArrived = () => {
-    if (heldReplies.length === 4) {
+    if (heldReplies.length === 3) {
       allDispatched.resolve();
     }
   };
   const overlapping = new AbortController();
-  const exchanges = Array.from({ length: 4 }, (_, index) =>
+  const exchanges = Array.from({ length: 3 }, (_, index) =>
     control.exchange(
       warmRequest,
       assertCurrent,
@@ -433,33 +460,95 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   } finally {
     overlapping.abort();
     await Promise.allSettled(exchanges);
+    await settleHeldReplies();
   }
-  await t.test("workspace cleanup waits for fully occupied foreground control slots", async () => {
+  await t.test("full control load keeps health ready and queues new work", async () => {
     heldReplies.length = 0;
     holdReply = true;
+    const firstDispatched = Promise.withResolvers<void>();
     const dispatched = Promise.withResolvers<void>();
     replyArrived = () => {
-      if (heldReplies.length === 4) {
+      firstDispatched.resolve();
+      if (heldReplies.length === 3) {
         dispatched.resolve();
       }
     };
     const lifetime = new AbortController();
-    const active = Array.from({ length: 4 }, () =>
-      control.exchange(warmRequest, assertCurrent, lifetime.signal),
+    const cancelled = new AbortController();
+    const abandoned = control.exchange(
+      warmRequest,
+      assertCurrent,
+      AbortSignal.any([lifetime.signal, cancelled.signal]),
     );
+    const active = [abandoned];
     try {
+      await firstDispatched.promise;
+      const [abandonedSocket] = clientSockets;
+      assert.ok(abandonedSocket);
+      active.push(
+        control.exchange(warmRequest, assertCurrent, lifetime.signal),
+        control.exchange(warmRequest, assertCurrent, lifetime.signal),
+      );
       await dispatched.promise;
-      const beforeClose = writes;
-      await assert.rejects(control.exchange(warmRequest, assertCurrent), {
-        transportReason: "control-budget-full",
-      });
+      const cancellation = assert.rejects(abandoned, /Dispatched work was abandoned/u);
+      cancelled.abort(new Error("Dispatched work was abandoned."));
+      await cancellation;
+      assert.equal(abandonedSocket.destroyed, false);
+      holdReply = false;
+      reply = (request) => ({ ...request, ready: true });
+      const sampled = Promise.withResolvers<void>();
+      let clockReads = 0;
+      const health = startProtectedWorkerHealth(
+        async (signal) => {
+          const receipt = await control.exchange(warmRequest, assertCurrent, signal, undefined, {
+            healthProbe: true,
+          });
+          assert.deepEqual(receipt, { ...warmRequest, ready: true });
+        },
+        () => assert.fail("Capacity must not raise a worker outage."),
+        () => {
+          if (++clockReads === 2) {
+            sampled.resolve();
+          }
+          return 0;
+        },
+      );
+      try {
+        await sampled.promise;
+        const origin = "https://synthetic.example";
+        const entry = createProtectedReleaseEntry({
+          origin,
+          runtimeUrl: "http://127.0.0.1:19791",
+          fetch: async () => {
+            const ready = health.ready();
+            return Response.json({ ready }, { status: ready ? 200 : 503 });
+          },
+        });
+        assert.equal((await entry.fetch(new Request(`${origin}/healthz`))).status, 200);
+      } finally {
+        health.stop();
+      }
+
+      const open: MemberWorkerRequest = {
+        version: MEMBER_WORKER_VERSION,
+        requestId: "00000000-0000-4000-8000-000000000006",
+        workspaceId: "00000000-0000-4000-8000-000000000004",
+        memberKey: "00000000-0000-4000-8000-000000000007",
+        op: "workspace.open",
+      };
+      reply = (request) =>
+        request.op === "workspace.open"
+          ? { ...request, opened: true }
+          : { ...request, closing: true, settled: true };
+      const beforeQueue = writes;
+      const opening = control.exchange(open, assertCurrent, lifetime.signal);
+      active.push(opening);
       const close: MemberWorkerRequest = {
         version: MEMBER_WORKER_VERSION,
         requestId: "00000000-0000-4000-8000-000000000003",
         workspaceId: "00000000-0000-4000-8000-000000000004",
         op: "workspace.close",
       };
-      reply = (request) => ({ ...request, closing: true, settled: true });
       const closures = Promise.all([
         control.exchange(close, assertCurrent, lifetime.signal),
         control.exchange(
@@ -470,19 +559,24 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
           { id: leaseId, background: true },
         ),
       ]);
-      assert.equal(writes, beforeClose);
-      holdReply = false;
+      assert.equal(writes, beforeQueue);
       heldReplies[0]?.end();
+      assert.deepEqual(await opening, { ...open, opened: true });
       assert.deepEqual(
         (await closures).map((receipt) =>
           typeof receipt === "object" && receipt && "settled" in receipt ? receipt.settled : null,
         ),
         [true, true],
       );
-      assert.equal(writes, beforeClose + 2);
+      assert.equal(writes, beforeQueue + 3);
+      assert.deepEqual(
+        requests.slice(-3).map((request) => request.op),
+        ["workspace.open", "workspace.close", "workspace.close"],
+      );
     } finally {
       lifetime.abort();
       await Promise.allSettled(active);
+      await settleHeldReplies();
       reply = undefined;
       response = Buffer.from('{"ready":true}');
     }

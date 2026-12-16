@@ -103,6 +103,7 @@ import {
 import {
   createManagedResearchOwner,
   type ManagedResearchCadence,
+  managedPersonalConnectionsDefinition,
   managedPersonalConnectionsId,
   managedResearchId,
   managedResearchRequestId,
@@ -3215,9 +3216,16 @@ void test("owner-test /me does not reconcile Research", async (t) => {
 void test("scheduled Personal Connections keeps its notification decision and stages only a useful alert", async (t) => {
   let notify = false;
   const pending: unknown[] = [];
+  const prompts: string[] = [];
+  // A record admitted before an objective change keeps its saved copy; runs must use the host's.
+  const { draft } = managedPersonalConnectionsDefinition;
+  const current = { instructions: draft.instructions, whenToNotify: draft.whenToNotify };
+  Object.assign(draft, { instructions: "Stale saved objective.", whenToNotify: "Stale intent." });
+  t.after(() => Object.assign(draft, current));
   const { app, call, id, ok } = await createSharingFixture(
     t,
     async (turn) => {
+      prompts.push(turn.input.text);
       pending.push(turn.pendingAutomationReply?.());
       assert.ok(turn.decideNotification);
       turn.decideNotification(notify);
@@ -3265,6 +3273,12 @@ void test("scheduled Personal Connections keeps its notification decision and st
     await scheduled.run();
   }
   assert.deepEqual(pending, ["decide", undefined, "decide", "post", undefined]);
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.ok(prompt.includes(current.instructions));
+    assert.ok(prompt.includes(`Notification intent: ${current.whenToNotify}`));
+    assert.doesNotMatch(prompt, /Stale/u);
+  }
   const history: unknown = await ok(
     await call("admin", `/automations/${automationId}/run-history`),
   );

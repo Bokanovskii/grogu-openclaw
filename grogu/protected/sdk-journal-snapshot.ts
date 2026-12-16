@@ -64,6 +64,8 @@ const manifestSchema = Type.Object(
 export type SdkJournalSnapshotManifest = Static<typeof manifestSchema>;
 export type StoredSdkJournal = SdkJournalGeneration &
   Pick<SdkJournalSnapshotManifest, "files"> & {
+    /** Bytes per stored file; absent on generations stored one worker chunk per file. */
+    chunkBytes?: number;
     importedIdentities?: readonly (readonly [string, SdkJournalImportedMessage])[];
   };
 type JournalName = Static<typeof journalFile>["name"];

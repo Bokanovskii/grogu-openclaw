@@ -670,6 +670,7 @@ void test("Main replaces journal generations without accumulating quota while re
     const leaseId = randomUUID();
     return publishSdkJournalSnapshot({
       files: target,
+      maxFileBytes: null,
       lease: {
         leaseId,
         profileId,

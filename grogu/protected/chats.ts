@@ -639,7 +639,7 @@ export function createProtectedChats(options: {
       chatId: string;
       worker: SdkJournalWorkerFence;
       readWorkerFence(): SdkJournalWorkerFence;
-      files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove">;
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove" | "sync">;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
       preparedLeaseId?: string;
       firstEntry?: SessionEntry;
@@ -757,6 +757,7 @@ export function createProtectedChats(options: {
             read: readFile,
           },
           files,
+          maxFileBytes: options.maxFileBytes,
           commit: async (next, acknowledge) => {
             await commitSdkJournal(
               authority,

@@ -1789,7 +1789,19 @@ export async function runNativeProtectedTurn(options: {
           } as const
         )[hot.outcome],
       );
-      if (hot.outcome === "no-lease" && hot.reason) {
+      if (hot.outcome === "binding-mismatch") {
+        turn.markStep(
+          (
+            {
+              "other-chat": "nativeHotMissBindingMismatchOtherChat",
+              binding: "nativeHotMissBindingMismatchBinding",
+              github: "nativeHotMissBindingMismatchGithub",
+              trace: "nativeHotMissBindingMismatchTrace",
+              model: "nativeHotMissBindingMismatchModel",
+            } as const
+          )[hot.mismatch],
+        );
+      } else {
         if (hot.workerFailure) {
           turn.recordWarmWorkerFailure?.(hot.workerFailure);
         }
@@ -1802,6 +1814,10 @@ export async function runNativeProtectedTurn(options: {
               "not-ready": "nativeHotMissNoLeaseNotReady",
               "start-failed": "nativeHotMissNoLeaseStartFailed",
               "after-claim": "nativeHotMissNoLeaseAfterClaim",
+              expired: "nativeHotMissNoLeaseExpired",
+              revoked: "nativeHotMissNoLeaseRevoked",
+              replaced: "nativeHotMissNoLeaseReplaced",
+              "not-requested": "nativeHotMissNoLeaseNotRequested",
             } as const
           )[hot.reason],
         );

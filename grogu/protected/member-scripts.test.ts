@@ -495,7 +495,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   );
   assert.deepEqual(
     await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, randomUUID()),
-    { outcome: "binding-mismatch" },
+    { outcome: "binding-mismatch", mismatch: "other-chat" },
   );
   assert.equal(emptyJobs.size, 1);
   finishEmptyOpen.resolve();
@@ -1333,6 +1333,7 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   await setImmediate();
   assert.deepEqual(await broker.takeReadyHot(scope, "other-binding", opening.model, github), {
     outcome: "no-lease",
+    reason: "replaced",
   });
   assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
     outcome: "no-lease",
@@ -1543,6 +1544,84 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
       await afterRefusal.session.close();
     }
   }
+});
+
+test("every cold Send names the last outcome of its warm slot, however old", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const advance = (ms: number) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+  };
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  let refuseWarmOpen = false;
+  const { broker } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, warmAdmission: true, memoryAdmission: true };
+      case "workspace.open":
+        if (request.priority === "warm" && refuseWarmOpen) {
+          throw new MemberWorkerFailure("capacity", request.op);
+        }
+        return { opened: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.claim":
+        return { claimed: true };
+      case "native.exchange":
+        return {
+          admitted: true,
+          frame:
+            request.frame?.type === "open"
+              ? { type: "ready", ...(request.frame.prepareSdk && { prepareSdk: true }) }
+              : null,
+        };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  const take = (binding = "binding") => broker.takeReadyHot(scope, binding, "fixture", github);
+  const settle = async () => {
+    for (let index = 0; index < 10; index++) {
+      await setImmediate();
+    }
+  };
+
+  assert.deepEqual(await take(), { outcome: "no-lease", reason: "not-requested" });
+  broker.requestHot(scope, "binding", "fixture", github);
+  await settle();
+  const first = await take();
+  assert.equal(first.outcome, "ready");
+  // The handoff refill is refused for capacity; the next Send arrives long after.
+  refuseWarmOpen = true;
+  assert.equal(await first.session.claim(scope), true);
+  await settle();
+  await first.session.close();
+  await settle();
+  now += 5 * 60_000;
+  assert.deepEqual(await take(), { outcome: "no-lease", reason: "capacity" });
+  assert.deepEqual(await take("other-binding"), { outcome: "no-lease", reason: "replaced" });
+
+  refuseWarmOpen = false;
+  broker.requestHot(scope, "binding", "fixture", github);
+  await settle();
+  advance(10 * 60_000);
+  await settle();
+  assert.deepEqual(await take(), { outcome: "no-lease", reason: "expired" });
+
+  broker.requestHot(scope, "binding", "fixture", github);
+  await settle();
+  assert.deepEqual(await broker.takeReadyHot(scope, "binding", "sparky/other", github), {
+    outcome: "binding-mismatch",
+    mismatch: "model",
+  });
+  assert.deepEqual(await take("other-binding"), {
+    outcome: "binding-mismatch",
+    mismatch: "binding",
+  });
 });
 
 test("a revoked warm browser does not block a current browser or admit a revoked Send", async (t) => {

@@ -101,7 +101,6 @@ jobs:
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=300000 \
             grogu/protected/owner-copilot-chat.test.ts
-  # The offline job runs only for private repositories, so its test list does not run here.
   # The Research ledger contract runs on every pull request.
   research-topics:
     if: github.event_name == 'pull_request'
@@ -121,7 +120,7 @@ jobs:
       - name: Research topics ledger and tool contract
         run: pnpm test test/scripts/grogu-research-topics.test.ts
   offline:
-    if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -169,8 +168,12 @@ jobs:
       # Focused pull requests use pnpm check:changed and tests for the touched contract.
       # Use full `pnpm check` for broad changes: dependencies, toolchain, shared config or
       # tooling, or changes in several areas.
+      # Ratchets block growth against the commit this change starts from, as local `pnpm check`
+      # does with its merge-base. The fork's debt since upstream stays grandfathered.
       - name: Run offline source checks without the lint stage on the free private runner
-        run: pnpm check --skip-lint --base "$(node -p "require('./grogu/upstream.json').commit")"
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: pnpm check --skip-lint --base "${PR_BASE_SHA:-$(git rev-parse HEAD^)}"
       - name: Guard prepared native chat Send
         env:
           CANDIDATE_SHA: ${{ inputs.target_sha || github.sha }}

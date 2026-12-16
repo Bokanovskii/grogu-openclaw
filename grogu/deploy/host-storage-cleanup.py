@@ -420,7 +420,8 @@ def retire_media(apply, retiring):
                     if media_held(path):
                         result["kept"].append(entry(name, "open in a running process"))
                         continue
-                    size = remove_tree(path, original, retiring) if apply else tree_bytes(path, device)
+                    size = (remove_tree(path, original, retiring, legacy=maintenance is not None)
+                            if apply else tree_bytes(path, device))
                 result["removed"].append(entry(name, reason, size))
             finally:
                 os.close(fd)

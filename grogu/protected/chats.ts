@@ -757,6 +757,7 @@ export function createProtectedChats(options: {
             read: readFile,
           },
           files,
+          maxFileBytes: options.maxFileBytes,
           commit: async (next, acknowledge) => {
             await commitSdkJournal(
               authority,

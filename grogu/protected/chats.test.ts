@@ -444,6 +444,7 @@ test("publishes an SDK journal only under the current chat and worker lease", as
           throw new Error("Lost reply after commit.");
         }
       },
+      maxFileBytes: 64_000,
       retainForRecovery: (generation) => {
         assert.ok(loseAcknowledgedReply);
         assert.notEqual(generation.generation, expected?.generation);

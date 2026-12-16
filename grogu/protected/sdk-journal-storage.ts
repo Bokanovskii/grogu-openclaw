@@ -17,6 +17,30 @@ import {
 } from "./sdk-journal-snapshot.js";
 
 type SnapshotSource = Parameters<typeof stageSdkJournalSnapshotFile>[1];
+
+/**
+ * Each stored file costs a synchronous fsync on the host event loop, so new generations group
+ * worker chunks into larger files. Generations without chunkBytes use one file per worker chunk.
+ */
+export const SDK_JOURNAL_STORED_CHUNK_BYTES = MEMBER_WORKER_CHUNK_BYTES * 32;
+
+function storedChunkBytes(journal: Pick<StoredSdkJournal, "chunkBytes">) {
+  const bytes = journal.chunkBytes ?? MEMBER_WORKER_CHUNK_BYTES;
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes % MEMBER_WORKER_CHUNK_BYTES !== 0) {
+    throw new Error("The committed SDK journal has an invalid chunk size.");
+  }
+  return bytes;
+}
+
+/** Keeps stored chunks within the deployment's per-file limit, in whole worker chunks. */
+export function sdkJournalStoredChunkBytes(maxFileBytes: number | null) {
+  if (maxFileBytes === null) {
+    return SDK_JOURNAL_STORED_CHUNK_BYTES;
+  }
+  const whole = Math.floor(maxFileBytes / MEMBER_WORKER_CHUNK_BYTES) * MEMBER_WORKER_CHUNK_BYTES;
+  return Math.min(SDK_JOURNAL_STORED_CHUNK_BYTES, Math.max(MEMBER_WORKER_CHUNK_BYTES, whole));
+}
+
 type JournalName = SdkJournalSnapshotManifest["files"][number]["name"];
 type VerifyJournal = (
   records: AsyncIterable<SdkJournalRecord>,
@@ -50,11 +74,14 @@ export async function publishSdkJournalSnapshot(options: {
   importedIdentities?: StoredSdkJournal["importedIdentities"];
   source: SnapshotSource;
   files: Pick<AuthorizedUserFiles, "assertCurrent" | "create" | "read" | "remove">;
+  /** The per-file limit enforced by files.create, when the deployment sets one. */
+  maxFileBytes: number | null;
   verify?: VerifyJournal;
   commit: (next: StoredSdkJournal, acknowledge: () => void) => Promise<void>;
   retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
 }): Promise<StoredSdkJournal> {
   const { lease, source, files } = options;
+  const chunkBytes = sdkJournalStoredChunkBytes(options.maxFileBytes);
   source.assertCurrent();
   const manifest = parseSdkJournalSnapshot(options.manifest, {
     leaseId: lease.leaseId,
@@ -64,6 +91,7 @@ export async function publishSdkJournalSnapshot(options: {
     generation: randomUUID(),
     sdkSessionId: manifest.sdkSessionId,
     files: manifest.files,
+    chunkBytes,
     ...(options.importedIdentities && { importedIdentities: options.importedIdentities }),
   };
   const directory = journalDirectory(lease.chatId, next.generation);
@@ -73,9 +101,19 @@ export async function publishSdkJournalSnapshot(options: {
   try {
     for (const file of manifest.files) {
       let index = 0;
-      await stageSdkJournalSnapshotFile(file, source, async (chunk) => {
+      let pending: Uint8Array[] = [];
+      let pendingBytes = 0;
+      await stageSdkJournalSnapshotFile(file, source, async (chunk, _offset, eof) => {
+        pending.push(chunk);
+        pendingBytes += chunk.byteLength;
+        if (pendingBytes < chunkBytes && !eof) {
+          return;
+        }
+        const data = Buffer.concat(pending, pendingBytes);
+        pending = [];
+        pendingBytes = 0;
         stagingStarted = true;
-        await files.create(`${directory}/${file.name}/${index++}`, Buffer.from(chunk));
+        await files.create(`${directory}/${file.name}/${index++}`, data);
       });
     }
 
@@ -127,6 +165,9 @@ export function openCommittedSdkJournal(options: {
 }) {
   const { files, journal } = options;
   const directory = journalDirectory(options.chatId, journal.generation);
+  const storedBytes = storedChunkBytes(journal);
+  // Sequential worker reads fall inside one stored chunk until it is exhausted.
+  let cached: { name: JournalName; index: number; bytes: Buffer } | undefined;
   return async (name: JournalName, offset: number, limit: number) => {
     files.assertCurrent();
     const file = journal.files.find((entry) => entry.name === name);
@@ -143,14 +184,18 @@ export function openCommittedSdkJournal(options: {
     ) {
       throw new Error("Invalid SDK journal snapshot chunk request.");
     }
-    const bytes = await files.read(
-      `${directory}/${file.name}/${offset / MEMBER_WORKER_CHUNK_BYTES}`,
-    );
-    files.assertCurrent();
-    if (bytes.byteLength !== chunkSize) {
-      throw new Error("Stored SDK journal chunk does not match its manifest.");
+    const index = Math.floor(offset / storedBytes);
+    if (cached?.name !== file.name || cached.index !== index) {
+      const bytes = await files.read(`${directory}/${file.name}/${index}`);
+      files.assertCurrent();
+      if (bytes.byteLength !== Math.min(storedBytes, file.bytes - index * storedBytes)) {
+        throw new Error("Stored SDK journal chunk does not match its manifest.");
+      }
+      cached = { name: file.name, index, bytes };
     }
-    return { data: bytes, totalBytes: file.bytes, eof: offset + chunkSize === file.bytes };
+    const start = offset - index * storedBytes;
+    const data = cached.bytes.subarray(start, start + chunkSize);
+    return { data, totalBytes: file.bytes, eof: offset + chunkSize === file.bytes };
   };
 }
 

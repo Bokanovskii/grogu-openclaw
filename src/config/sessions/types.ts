@@ -556,6 +556,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
       sdkSessionId: string;
       lifecycleRevision: string;
       files: { name: "events.jsonl" | "workspace.yaml"; bytes: number; sha256: string }[];
+      chunkBytes?: number;
       importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
     };
     /** Protected side chat: the owner's main chat it was forked from; one level only. */

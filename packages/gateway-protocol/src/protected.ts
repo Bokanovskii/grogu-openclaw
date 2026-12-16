@@ -25,6 +25,8 @@ import {
   ProtectedThinkLevelSchema,
   ProtectedProviderSchema,
   ProtectedCredentialSchema,
+  ProtectedModelContextSizesSchema,
+  ProtectedModelThinkingSchema,
   ProtectedReplyPostSchema,
 } from "./protected-fields.js";
 import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
@@ -305,32 +307,8 @@ export const ProtectedModelSchema = node({
   attachments: Type.Optional(ProtectedModelAttachmentsSchema),
   vendor: Type.Optional(Type.String()),
   contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
-  contextSizes: Type.Optional(
-    node({
-      options: Type.Array(Type.Integer({ minimum: 1 }), {
-        minItems: 2,
-        maxItems: 2,
-        uniqueItems: true,
-      }),
-      default: Type.Integer({ minimum: 1 }),
-      longContextSurcharge: Type.Boolean(),
-    }),
-  ),
-  thinking: Type.Optional(
-    node({
-      levels: Type.Array(ProtectedThinkLevelSchema),
-      default: ProtectedThinkLevelSchema,
-      nativeChoices: Type.Optional(
-        Type.Array(
-          node({
-            level: ProtectedThinkLevelSchema,
-            aliases: Type.Array(ProtectedThinkLevelSchema),
-          }),
-        ),
-      ),
-      orchestrationLevels: Type.Optional(Type.Array(ProtectedThinkLevelSchema)),
-    }),
-  ),
+  contextSizes: Type.Optional(ProtectedModelContextSizesSchema),
+  thinking: Type.Optional(ProtectedModelThinkingSchema),
 });
 export const ProtectedModelsSchema = node({ models: Type.Array(ProtectedModelSchema) });
 export const ProtectedProfileIconSchema = Type.Union([

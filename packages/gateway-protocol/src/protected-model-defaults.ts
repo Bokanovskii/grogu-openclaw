@@ -5,6 +5,8 @@ import { ProtectedAutomationModelSchema } from "./protected-automation.js";
 import {
   id,
   node,
+  ProtectedModelContextSizesSchema,
+  ProtectedModelThinkingSchema,
   ProtectedProviderSchema,
   ProtectedThinkLevelSchema,
 } from "./protected-fields.js";
@@ -18,6 +20,9 @@ export const ProtectedSharedChatModelSchema = node({
   ...ProtectedSharedCopilotModelRefSchema.properties,
   label: Type.String(),
   attachments: Type.Optional(ProtectedModelAttachmentsSchema),
+  // Reasoning and context size choices from the shared account's catalog. Older saved defaults omit them.
+  thinking: Type.Optional(ProtectedModelThinkingSchema),
+  contextSizes: Type.Optional(ProtectedModelContextSizesSchema),
 });
 export type ProtectedSharedChatModel = Static<typeof ProtectedSharedChatModelSchema>;
 export const isProtectedSharedChatModel = (value: unknown): value is ProtectedSharedChatModel =>

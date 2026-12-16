@@ -3009,6 +3009,7 @@ async function prepareNativeTurns(
     assert.equal(sharedStatus.defaultModel.id, copilotModel);
     assert.equal(sharedStatus.defaultModel.label, copilotModel);
     assert.ok(sharedStatus.defaultModel.attachments);
+    assert.ok(sharedStatus.defaultModel.thinking?.levels.length);
     assert.equal(sharedStatus.enabled, false);
     const defaults = await ok(await call("second", "/account/model-defaults"));
     assert.deepEqual(defaults, {

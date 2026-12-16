@@ -108,6 +108,7 @@ import {
   managedResearchRequestId,
 } from "./managed-research.js";
 import { openProtectedMemberFilesRoot } from "./member-files.js";
+import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
@@ -1069,7 +1070,7 @@ void test("a release drain saves the interruption and waits for admitted automat
   }
 });
 
-void test("Research checks unfinished topics after an update without waiting for normal backoff", async (t) => {
+void test("Research checks unfinished topics after a release or worker outage without normal backoff", async (t) => {
   const entered = Promise.withResolvers<void>();
   const factory = memberResearchFactory();
   let researchTurns = 0;
@@ -1095,6 +1096,9 @@ void test("Research checks unfinished topics after an update without waiting for
         await new Promise<never>((_, reject) => {
           turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
         });
+      }
+      if (researchTurns === 2) {
+        throw new MemberWorkerFailure("capacity", "native.exchange");
       }
       turn.decideNotification?.(false);
     },
@@ -1149,13 +1153,23 @@ void test("Research checks unfinished topics after an update without waiting for
   assert.ok(scheduled && "atMs" in scheduled);
   assert.equal(scheduled.atMs, interrupted.finishedAtMs + 60_000);
   await scheduled.run();
+  await restart();
+  const afterOutage: unknown = await ok(await call("owner", `${item}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, afterOutage));
+  const workerFailure = afterOutage.runs[0];
+  assert.equal(workerFailure?.status, "failed");
+  assert.equal(workerFailure.diagnostics?.issue?.reason, "worker_unavailable");
+  assert.ok(workerFailure.finishedAtMs !== null);
+  assert.ok(scheduled && "atMs" in scheduled);
+  assert.equal(scheduled.atMs, workerFailure.finishedAtMs + 60_000);
+  await scheduled.run();
   const recovered: unknown = await ok(await call("owner", `${item}/run-history`));
   assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, recovered));
   assert.deepEqual(
     recovered.runs.map(({ status }) => status),
-    ["succeeded", "failed"],
+    ["succeeded", "failed", "failed"],
   );
-  assert.equal(researchTurns, 2);
+  assert.equal(researchTurns, 3);
 });
 
 void test("a failed scheduled turn records its normal failure with a source write still pending", async (t) => {

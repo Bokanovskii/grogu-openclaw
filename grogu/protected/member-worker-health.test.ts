@@ -69,10 +69,15 @@ void test("worker health reports recovery within seconds of an unready sample", 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let clock = 0;
   let guestReady = false;
+  const logs: string[] = [];
+  t.mock.method(process.stderr, "write", (line: string) => {
+    logs.push(line);
+    return true;
+  });
   const health = startProtectedWorkerHealth(
     async () => {
       if (!guestReady) {
-        throw new Error("Synthetic worker unavailable.");
+        throw new MemberWorkerFailure("not-ready", "readiness");
       }
     },
     () => {},
@@ -81,9 +86,19 @@ void test("worker health reports recovery within seconds of an unready sample", 
   t.after(health.stop);
   await setImmediate();
   assert.equal(health.ready(), false);
+  clock += 2_000;
+  t.mock.timers.tick(2_000);
+  await setImmediate();
   guestReady = true;
   clock += 2_000;
   t.mock.timers.tick(2_000);
   await setImmediate();
   assert.equal(health.ready(), true);
+  clock += 15_000;
+  assert.equal(health.ready(), false);
+  assert.equal(health.ready(), false);
+  assert.deepEqual(
+    logs.map((line) => JSON.parse(line).reason),
+    ["not-ready", "recovered", "sample-expired"],
+  );
 });

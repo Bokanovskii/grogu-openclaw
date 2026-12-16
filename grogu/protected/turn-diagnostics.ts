@@ -288,6 +288,13 @@ export function turnErrorIssue(
     case "native_tool_duplicate":
       return { phase: "tool", reason: "tool_error", summary: error.message };
     case "script_worker_failed":
+      if (error instanceof MemberWorkerFailure && error.reason === "invalid-native-reply") {
+        return {
+          phase: "sdk_session",
+          reason: "sdk_error",
+          summary: "The private worker returned an invalid session reply.",
+        };
+      }
       return error instanceof MemberWorkerFailure &&
         ["capacity", "not-ready"].includes(error.reason)
         ? { phase: "worker", reason: "worker_unavailable", summary: "No private worker was ready." }

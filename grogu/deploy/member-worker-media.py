@@ -31,6 +31,11 @@ PINS = {
 }
 OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
 LIMIT = 2 * 1024**3
+PROTECTED_HOST_MARKERS = (
+    Path("/Library/LaunchDaemons/ai.grogu.protected.runtime.plist"),
+    Path("/Library/LaunchDaemons/ai.grogu.member-worker.plist"),
+    Path("/private/var/db/ai.grogu.member-worker"),
+)
 BROWSER_PROOF_BYTES = 32910
 BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
 RELAY_SOURCE_REVISION = "7e5be083fae124fabd0c41922b9fa8a8bd8b1722"
@@ -83,6 +88,15 @@ OWNER_SERVICE_OCI = (
     "sha256:dedede04da8c3bef5a8b2a47a5dd3a40a25308ff7409dc7a84c9bfdbec72303c",
     "61c269c9bb88a66e32df4348996ef2f381f30b2ad851bf5452dfa9fcc4ecfeb1",
 )
+
+
+def require_qualification_host():
+    for marker in PROTECTED_HOST_MARKERS:
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError(f"Protected service custody exists at {marker}. Qualify on a separate Mac.")
 
 
 def digest(path):

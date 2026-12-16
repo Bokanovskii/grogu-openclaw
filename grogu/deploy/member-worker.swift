@@ -26,6 +26,23 @@ func require(_ condition: Bool, _ message: String) throws {
   guard condition else { throw WorkerError.refused(message) }
 }
 
+#if !MEMBER_WORKER_SERVICE
+  // The host drivers check first, including when using an older signed launcher.
+  func requireQualificationHost() throws {
+    for path in [
+      "/Library/LaunchDaemons/ai.grogu.protected.runtime.plist",
+      "/Library/LaunchDaemons/ai.grogu.member-worker.plist",
+      "/private/var/db/ai.grogu.member-worker",
+    ] {
+      var info = stat()
+      if lstat(path, &info) == 0 {
+        throw WorkerError.refused("Protected service custody exists at \(path). Qualify on a separate Mac.")
+      }
+      try require(errno == ENOENT, "Could not verify protected service custody at \(path).")
+    }
+  }
+#endif
+
 func inspectPrivate(_ url: URL, directory: Bool) throws {
   var info = stat()
   try require(lstat(url.path, &info) == 0, "A staging input is unavailable.")
@@ -698,6 +715,7 @@ func exchangeHealth(fd: Int32) -> Bool {
             CommandLine.arguments[1].hasPrefix("/") && getuid() != 0
               && VZVirtualMachine.isSupported,
             "Use an arm64 operator host with Apple Virtualization, without sudo.")
+          try requireQualificationHost()
           try inspectPrivate(stage, directory: true)
           try require(
             stage.resolvingSymlinksInPath() == stage.standardizedFileURL,

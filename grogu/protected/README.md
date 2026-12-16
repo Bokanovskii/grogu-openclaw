@@ -6530,17 +6530,14 @@ state. It records the run error code and timestamps, plus available provider
 reason, HTTP status, and up to four attempt outcomes. Do not export the raw run
 or diagnostic summaries, model IDs, or message text.
 
-Before cutover, Release can prove the exact candidate host and guest against the
-owner's real accounts without touching production storage. Run it on Grogubot as
-the protected service user, from the reviewed candidate host checkout (with its
-client build), using the same pinned worker inputs that the retained proof uses:
-
-```sh
-node grogu/deploy/candidate-proof-lane.mjs --host /reviewed/host \
-  --inputs /reviewed/inputs --pin INPUTS_SHA256 [--port 19889] [--samples 6] \
-  --evidence /private/new-candidate-receipt.jsonl \
-  [--gmail-query 'in:inbox newer_than:30d']
-```
+The same-host real-account proof is suspended. Disposable worker launches are
+refused on a Mac with a protected installation, even when the service is
+stopped. Use a separate Mac for guest and retained-disk qualification. That is
+not a substitute for the real-account check: the existing lane depends on the
+installed runtime's private socket and credentials. Do not copy those
+credentials or expose the socket to run the lane off-host. If the real-account
+check is required for a release, it remains blocked until there is an approved
+replacement.
 
 Keep the new evidence file outside disposable state, in an operator-private
 directory. The proof appends and flushes exact-run Health evidence before
@@ -6557,7 +6554,7 @@ operator receipt before the managed media lease ends. Keep a settled fixture
 when its expected evidence is missing; a rejected request that never started
 should instead record its refusal and the absence of a run.
 
-The script:
+The suspended script performed these checks:
 
 1. Creates a disposable private home with a fresh storage key, runs `maintain.ts
 init` and `provision-storage-key`, and admits only the production owner

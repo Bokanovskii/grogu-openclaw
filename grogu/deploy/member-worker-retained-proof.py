@@ -25,6 +25,10 @@ from urllib.parse import quote
 import uuid
 
 
+spec = importlib.util.spec_from_file_location("media", Path(__file__).with_name("member-worker-media.py"))
+media = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(media)
+
 VERSION = "member-worker-private-v1"
 MEDIA = {
     "kernel": 128 * 1024**2, "initrd": 256 * 1024**2,
@@ -786,6 +790,7 @@ def stop_boot(child):
 
 def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_identity=None,
              host_send=None):
+    media.require_qualification_host()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(ENDPOINT)
         listener.listen(4)
@@ -828,6 +833,7 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
 def admit_stage(stage):
     require(sys.platform == "darwin" and os.getuid() != 0 and os.getuid() == os.geteuid()
             and stage.is_absolute() and stage.resolve() == stage, "Use a private native proof stage.")
+    media.require_qualification_host()
     private(stage, stat.S_IFDIR, 0o700)
     os.umask(0o077)
     os.chdir(stage)
@@ -950,7 +956,9 @@ if __name__ == "__main__":
             "--owner-copilot-native": "native",
             "--native-member-files": "member-files",
         }
-        if len(sys.argv) == 10 and sys.argv[4] == "--native-measurement-pair":
+        if sys.argv[1:] == ["--check-host"]:
+            media.require_qualification_host()
+        elif len(sys.argv) == 10 and sys.argv[4] == "--native-measurement-pair":
             require(all(re.fullmatch(r"[1-9][0-9]{0,19}", part) for part in sys.argv[7:]),
                     "Pass the reviewed device, inode and size of the retained disk.")
             native_measurement_pair(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],

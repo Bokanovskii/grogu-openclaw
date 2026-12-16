@@ -32,7 +32,9 @@ macOS also needs memory for the launcher, virtualization, filesystem cache, and 
 
 ## Boot the offline prototype
 
-Run this procedure as the operator on an arm64 Mac with Swift Command Line Tools.
+Run this procedure as the operator on a separate arm64 Mac with Swift Command Line
+Tools, without the protected service or member worker installed. This applies to
+all prototype boot and control modes, even if the production service is stopped.
 Use a reviewed source checkout and a new absolute directory under an operator-owned parent.
 The parent cannot be writable by other users or contain symbolic links.
 Do not use service configuration, member files, or secrets as staging inputs.
@@ -205,7 +207,9 @@ Use the maintained [runtime driver](../deploy/member-worker-runtime.py) only aft
 Use a fresh stage with exactly its eight prepared inputs and no previous output or `run/`.
 The native hash must come from independent admission of the signed launcher.
 Do not derive approval from a hash of an unreviewed binary.
-Both protected health endpoints on ports `19789` and `19790` must return 200.
+Build on a separate Mac without the protected service or member worker installed.
+Do not run the builder on a production Mac, even if the service is stopped.
+The builder checks for the installed service or worker before launching the VM.
 Available host capacity must hold the fixed 8 GiB disk and the bounded 2 GiB export.
 
 ```sh
@@ -231,7 +235,7 @@ The 60-second member deadline and 600-second relay campaign do not change.
 The guest imports the newly built OCI and checks its non-root package inventory before export.
 The driver never imports or executes an image on the host.
 Success requires native exit zero, a successful bounded runtime report, and a matching exported archive hash.
-`runtime-build-report.json` records bounded diagnostics, health, timing, child resources, and any refusal.
+`runtime-build-report.json` records bounded diagnostics, timing, child resources, and any build refusal.
 Child resource measurements are not complete guest CPU accounting.
 An unconfirmed stop records its native PID and preserves `run/` for inspection.
 Inspect a failed result instead of replaying it.

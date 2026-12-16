@@ -11,7 +11,6 @@ import stat
 import subprocess
 import sys
 import time
-import urllib.request
 
 spec = importlib.util.spec_from_file_location("media", Path(__file__).with_name("member-worker-media.py"))
 media = importlib.util.module_from_spec(spec)
@@ -34,13 +33,9 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def health():
-    return {url: urllib.request.urlopen(url, timeout=5).status for url in
-            ("http://127.0.0.1:19789/healthz", "http://127.0.0.1:19790/ready")}
-
-
 def preflight(stage, native_sha):
     require(sys.platform == "darwin" and os.getuid() != 0, "Use the operator Mac without sudo.")
+    media.require_qualification_host()
     require(stage.is_absolute() and stage.resolve() == stage, "Use a canonical absolute stage.")
     media.private(stage, directory=True)
     require({path.name for path in stage.iterdir()} == INPUTS,
@@ -81,19 +76,18 @@ def guest_report(stage):
 
 
 def run(stage, native_sha):
-    before_health = health()
-    require(all(value == 200 for value in before_health.values()), "Protected health is not 200.")
     preflight(stage, native_sha)
     started = time.monotonic()
     before_usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     result = {"scope": "one operator runtime build; no production adoption",
-              "ok": False, "nativeSHA256": native_sha, "beforeHealth": before_health,
+              "ok": False, "nativeSHA256": native_sha,
               "nativeSeconds": NATIVE_SECONDS, "outerSeconds": OUTER_SECONDS,
               "stopSeconds": STOP_SECONDS, "nativeExit": None, "guestReport": None}
     process = None
     output, errors = b"", b""
     interrupted = []
     previous = {}
+    media.require_qualification_host()
     try:
         process = subprocess.Popen(
             [str(stage / "member-worker"), str(stage), str(NATIVE_SECONDS), "--control", "runtime"],
@@ -155,15 +149,6 @@ def run(stage, native_sha):
         result["hostChildUserCPUSeconds"] = usage.ru_utime - before_usage.ru_utime
         result["hostChildSystemCPUSeconds"] = usage.ru_stime - before_usage.ru_stime
         result["hostAttribution"] = "Child measurements are not complete guest CPU accounting."
-        try:
-            result["afterHealth"] = health()
-            if not all(value == 200 for value in result["afterHealth"].values()):
-                result["ok"] = False
-                result["error"] = "Protected health after the build is not 200."
-        except OSError as error:
-            result["ok"] = False
-            result["afterHealthError"] = str(error)
-            result["error"] = "Protected health after the build is unavailable."
         body = (json.dumps(result, sort_keys=True) + "\n").encode()
         require(len(body) <= 128 * 1024, "Operator result exceeds its byte bound.")
         fd = os.open(stage / RESULT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

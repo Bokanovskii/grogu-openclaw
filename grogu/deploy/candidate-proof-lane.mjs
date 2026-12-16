@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Candidate proof lane: boots an exact candidate host and guest on Grogubot beside production,
-// with disposable state and the owner's real accounts, then proves real requests. See
-// grogu/protected/README.md#candidate-proof-lane. Run as groguProtected; prints one JSON receipt.
-import { spawn } from "node:child_process";
+// The same-host real-account proof is suspended; the worker refuses to boot on
+// a host with a protected installation. See grogu/protected/README.md#candidate-proof-lane.
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -11,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
 import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
@@ -53,6 +53,22 @@ if (
 
 const host = values.host;
 const productionHome = values["production-home"];
+const qualification = spawnSync(
+  "/usr/bin/python3",
+  [
+    "-B",
+    "-I",
+    fileURLToPath(new URL("./member-worker-retained-proof.py", import.meta.url)),
+    "--check-host",
+  ],
+  { stdio: "inherit" },
+);
+if (qualification.status !== 0) {
+  process.stderr.write(
+    `Candidate host admission failed${qualification.error ? `: ${qualification.error.message}` : "."}\n`,
+  );
+  process.exit(1);
+}
 const token = `alcove_loopback_owner_${randomBytes(32).toString("base64url")}`;
 const digest = createHash("sha256").update(`alcove-loopback-owner-v1\0${token}`).digest("hex");
 const origin = "https://chat.bokanovski.com";

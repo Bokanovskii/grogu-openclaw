@@ -34,9 +34,9 @@ class RuntimeDriverTests(unittest.TestCase):
         self.platform = patch.object(runtime.sys, "platform", "darwin")
         self.platform.start()
         self.addCleanup(self.platform.stop)
-        self.network = patch.object(runtime, "health", return_value={"synthetic-health": 200})
-        self.network.start()
-        self.addCleanup(self.network.stop)
+        patcher = patch.object(runtime.media, "PROTECTED_HOST_MARKERS", (self.stage / "not-installed",))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.capacity = patch.object(runtime.os, "statvfs",
                                      return_value=Mock(f_bavail=16 * 1024**3, f_frsize=1))
         self.capacity.start()
@@ -80,6 +80,20 @@ class RuntimeDriverTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertTrue((self.stage / "run").exists())
         self.assertFalse((self.stage / "runtime-build-report.json").exists())
+
+    def test_installed_service_refuses_before_launch_even_when_stopped(self):
+        with tempfile.TemporaryDirectory() as installed:
+            marker = Path(installed) / "ai.grogu.member-worker.plist"
+            marker.touch()
+            with (
+                patch.object(runtime.media, "PROTECTED_HOST_MARKERS", (marker,)),
+                patch.object(runtime.subprocess, "Popen",
+                             side_effect=AssertionError("Started a VM on an installed service host")) as launch,
+            ):
+                with self.assertRaisesRegex(ValueError, "separate Mac"):
+                    runtime.run(self.stage, self.pin)
+            launch.assert_not_called()
+        self.assertEqual({entry.name for entry in self.stage.iterdir()}, runtime.INPUTS)
 
     def test_guest_failure_retains_report_and_native_diagnostics(self):
         self.process.returncode = 65
@@ -148,13 +162,6 @@ class RuntimeDriverTests(unittest.TestCase):
         self.assertEqual(result["interruptedSignals"], [signal.SIGINT])
         self.process.send_signal.assert_called_once_with(signal.SIGINT)
         self.assertEqual(handlers[signal.SIGINT], signal.SIG_DFL)
-
-    def test_post_build_health_failure_is_recorded_not_success(self):
-        self.process.communicate.side_effect = lambda **_: self.publish()
-        with patch.object(runtime, "health", side_effect=[{"health": 200}, {"health": 503}]):
-            result, _ = self.run_driver()
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["afterHealth"], {"health": 503})
 
 
 if __name__ == "__main__":

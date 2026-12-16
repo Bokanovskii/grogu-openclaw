@@ -973,6 +973,11 @@ Use non-writable, ACL-free ancestors, root-owned mode `0750` input directories,
 mode `0440` input files, and a mode `0550` launcher. Grant read access only to
 the approved proof group. Keep the inputs unchanged until both boots settle.
 
+Run disposable qualification on a separate Mac without the protected service
+or member worker installed. The retained-disk driver refuses a production host
+even when the service is stopped. Do not invoke the diagnostic launcher directly
+to bypass this check.
+
 ```sh
 bash grogu/deploy/member-worker-build.sh "$stage" --retained-proof
 /usr/bin/python3 -B -I grogu/deploy/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
@@ -1015,16 +1020,15 @@ Before installation, make sure that `nativeHostSend.realHostSend` and `diskRemov
 are `true`. Match the receipt's host commit, backend archive hash, and worker media
 seal to the planned release. A readiness receipt or a Python-built request is not enough.
 
-For the candidate proof lane, append `--serve` instead. After the replacement
-guest is ready, the proof prints `{"candidateWorker": "ready", "endpoint": ...}`
-and keeps the guest up for a separate candidate host on that private socket.
+On the separate qualification Mac, `--serve` exposes the disposable guest to
+a candidate host. After the replacement guest is ready, the proof prints
+`{"candidateWorker": "ready", "endpoint": ...}` and keeps the guest up on that
+private socket.
 Run it as the same user as that host: the host admits only a socket and stage
 directory that its own user owns with no group or other access. Stop it with
 SIGTERM. It then removes the disposable disk and prints a `candidateServe`
-receipt with `diskRemoved: true`. Use
-[grogu/deploy/candidate-proof-lane.mjs](../deploy/candidate-proof-lane.mjs)
-rather than running this mode by hand; see
-[Candidate proof lane](README.md#candidate-proof-lane).
+receipt with `diskRemoved: true`. The [same-host real-account proof lane](README.md#candidate-proof-lane)
+is suspended; this mode does not replace that proof.
 
 Native media can advertise `sdkCache: true` in `readiness.native`. Only a
 checksum-pinned runtime image with the cache support label enables it. Older

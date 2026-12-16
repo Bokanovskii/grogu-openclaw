@@ -283,6 +283,17 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "ready timing was invalid"):
             retained_proof.native_ready_timings(current)
 
+    def test_retained_proof_refuses_installed_worker_before_opening_control_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            installed = stage / "installed-worker"
+            installed.mkdir()
+            with (patch.object(retained_proof.media, "PROTECTED_HOST_MARKERS", (installed,)),
+                  patch.object(retained_proof.socket, "socket") as socket_open):
+                with self.assertRaisesRegex(ValueError, "separate Mac"):
+                    retained_proof.run_boot(stage, stage / "worker", "old")
+            socket_open.assert_not_called()
+
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
     def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
         original = Path.cwd()

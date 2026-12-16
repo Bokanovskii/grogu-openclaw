@@ -459,12 +459,9 @@ export async function* exchangeNativeSparkyResponse(
           signal.throwIfAborted();
           idle.throwIfAborted();
           if (error instanceof TypeError) {
+            // End the relayed response as a disconnect so the guest can continue the turn.
             disconnected = true;
-            throw new ProtectedError(
-              502,
-              "provider_stream_disconnected",
-              "The connection to Sparky stopped before the response finished.",
-            );
+            return { done: true, value: undefined } as const;
           }
           throw error;
         }
@@ -491,7 +488,7 @@ export async function* exchangeNativeSparkyResponse(
         }
       }
       idle.throwIfAborted();
-      reachedEof = status === 200 && !signal.aborted;
+      reachedEof = !disconnected && status === 200 && !signal.aborted;
     }
   } catch (error) {
     signal.throwIfAborted();
@@ -537,7 +534,7 @@ export async function* exchangeNativeSparkyResponse(
       await response.body?.cancel();
     }
   }
-  yield { ...envelope, phase: idleExpired ? "idle" : "end" };
+  yield { ...envelope, phase: idleExpired ? "idle" : disconnected ? "disconnect" : "end" };
 }
 
 export function appendNativeSparkyRequest(

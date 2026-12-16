@@ -759,6 +759,8 @@ export async function runNativeProtectedTurn(options: {
       sparkyReachedOutputLimit
     ) {
       issue.summary = "Sparky reached its response limit without giving a final answer.";
+    } else if (selection.provider === "sparky" && failureReason === "stream_disconnected") {
+      issue.summary = "Sparky's connection dropped mid-response.";
     }
     if (!turn.signal.aborted) {
       turn.nativeErrorDiagnostic?.(
@@ -1885,7 +1887,9 @@ export async function runNativeProtectedTurn(options: {
         continuation && answering !== selected
           ? reason === "timeout" || reason === "stall"
             ? "timeout"
-            : "no_response"
+            : reason === "stream_disconnected"
+              ? reason
+              : "no_response"
           : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
             ? reason
             : undefined;
@@ -2012,11 +2016,12 @@ export async function runNativeProtectedTurn(options: {
     started = performance.now();
     turn.markTiming("providerRequestStartMs");
     let fallback = turn.input.fallback;
+    let fallbackIssue: ReturnType<typeof recordFailure> | undefined;
     const resolveFallback = async (
       failure: NativeWorkerRequestFailure["failure"],
       continueFromJournal?: boolean,
     ) => {
-      recordFailure(failure);
+      fallbackIssue = recordFailure(failure);
       return (
         fallback ?? (await turn.prepareNativeFallback?.(turn.signal, failure, continueFromJournal))
       );
@@ -2103,6 +2108,11 @@ export async function runNativeProtectedTurn(options: {
                   },
                 },
                 onStart() {
+                  if (failure.reason === "stream_disconnected" && fallbackIssue) {
+                    // The recorded attempt issue becomes the run's degraded issue when it settles.
+                    fallbackIssue.summary =
+                      "Sparky's connection dropped mid-response; continued on GPT-6 Luna.";
+                  }
                   acceptFallback(target);
                   selection = target;
                   reason = failure.reason;

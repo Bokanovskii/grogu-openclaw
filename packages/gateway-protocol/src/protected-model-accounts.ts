@@ -118,6 +118,7 @@ export const ProtectedModelFallbackReasonSchema = Type.Union([
   Type.Literal("server_error"),
   Type.Literal("overloaded"),
   Type.Literal("timeout"),
+  Type.Literal("stream_disconnected"),
   Type.Literal("no_response"),
 ]);
 export type ProtectedAnsweringModel = Static<typeof ProtectedAnsweringModelSchema>;

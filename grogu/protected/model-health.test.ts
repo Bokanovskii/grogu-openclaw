@@ -19,7 +19,6 @@ import {
 import { readSparkyRequestOutcomes } from "./reply-repeat-evidence.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
-import { turnErrorIssue } from "./turn-diagnostics.js";
 import { recordProtectedUsage } from "./usage-store.js";
 
 void test("Sparky reports usage for a reasoning-only response with no final answer", async (t) => {
@@ -139,16 +138,7 @@ for (const disconnected of [false, true]) {
     assert.equal((await frames.next()).value?.phase, "data");
     if (disconnected) {
       upstream.error(new TypeError("synthetic-private-transport"));
-      await assert.rejects(frames.next(), (error: unknown) => {
-        assert.ok(error instanceof ProtectedError);
-        assert.equal(error.code, "provider_stream_disconnected");
-        assert.deepEqual(turnErrorIssue(error, "stream"), {
-          phase: "stream",
-          reason: "stream_error",
-          summary: "The connection to Sparky stopped before the response finished.",
-        });
-        return true;
-      });
+      assert.equal((await frames.next()).value?.phase, "disconnect");
     } else {
       upstream.close();
       assert.equal((await frames.next()).value?.phase, "end");

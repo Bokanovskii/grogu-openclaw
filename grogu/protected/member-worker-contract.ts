@@ -191,7 +191,7 @@ export type NativeSessionFrame =
           retryAfter?: string;
         }
       | { phase: "data"; data: string }
-      | { phase: "end" | "idle" }
+      | { phase: "end" | "idle" | "disconnect" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
   | { type: "workspaceFileRead"; turnId: string; callId: string; offset: number }
@@ -451,7 +451,11 @@ const nativeEvent = Type.Union([
         Type.Object(
           {
             ...nativeProviderFailure,
-            reason: Type.Union([Type.Literal("timeout"), Type.Literal("stall")]),
+            reason: Type.Union([
+              Type.Literal("timeout"),
+              Type.Literal("stall"),
+              Type.Literal("stream_disconnected"),
+            ]),
           },
           { additionalProperties: false },
         ),

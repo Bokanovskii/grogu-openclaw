@@ -604,7 +604,7 @@ struct ControlRequest {
           case "data":
             keys.insert("data")
             try require(try !chunk(frame["data"]).isEmpty, "Empty native Sparky response chunk.")
-          case "end", "idle": break
+          case "end", "idle", "disconnect": break
           default: throw WorkerError.refused("Invalid native Sparky response phase.")
           }
         }
@@ -1006,7 +1006,7 @@ struct ControlRequest {
               let allowedFailureKeys = failureKeys.union(["timeoutMs", "sparkyExchangeInFlight"])
               try require(failureKeys.isSubset(of: Set(failure.keys)) &&
                 Set(failure.keys).isSubset(of: allowedFailureKeys) &&
-                ["timeout", "stall"].contains(failure["reason"] as? String ?? ""),
+                ["timeout", "stall", "stream_disconnected"].contains(failure["reason"] as? String ?? ""),
                 "Invalid native continuation failure.")
               if !(failure["status"] is NSNull) {
                 _ = try boundedInteger(failure["status"], maximum: 599, minimum: 100)

@@ -57,6 +57,7 @@ export const ProtectedProviderFailureReasonSchema = Type.Union([
   Type.Literal("http_error"),
   Type.Literal("sdk_error"),
   Type.Literal("stream_error"),
+  Type.Literal("stream_disconnected"),
   Type.Literal("no_response"),
   Type.Literal("disk_full"),
   Type.Literal("unclassified"),

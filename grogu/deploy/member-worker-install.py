@@ -46,11 +46,11 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "4f96f877ee37e476233e06315e2fc48886a6dad832d6666a8bcdabe5df56feb1",
+    "worker": "1d5c0fccfcbb569b016e1d2030c0d5a5e9789d0d106cb33bdf6fab2829c487fd",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "686f9e1b2794d3a043b2734c42245f094f673a4a8fde04de0d0ab8c3bca16a1a",
-    "control.iso": "9d762a3d29db8f7464cd4fe7bb2ac1c2702d255b871d3aa425b82440262effbb",
+    "seed.iso": "4389a292ee7c6f9967c5bad046a45b21e1007f56a37fb219d5e1da583579fbc6",
+    "control.iso": "705eed2a0a6df8acc6d05999ba5f4d74a24caee4affd0c748e7e52ed2a049eae",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 # Install the guest runtime with the paired protected host.

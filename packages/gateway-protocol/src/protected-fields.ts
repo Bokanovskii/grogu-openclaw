@@ -31,6 +31,28 @@ export const ProtectedThinkLevelSchema = Type.Enum([
   "max",
   "ultra",
 ]);
+export const ProtectedModelContextSizesSchema = node({
+  options: Type.Array(Type.Integer({ minimum: 1 }), {
+    minItems: 2,
+    maxItems: 2,
+    uniqueItems: true,
+  }),
+  default: Type.Integer({ minimum: 1 }),
+  longContextSurcharge: Type.Boolean(),
+});
+export const ProtectedModelThinkingSchema = node({
+  levels: Type.Array(ProtectedThinkLevelSchema),
+  default: ProtectedThinkLevelSchema,
+  nativeChoices: Type.Optional(
+    Type.Array(
+      node({
+        level: ProtectedThinkLevelSchema,
+        aliases: Type.Array(ProtectedThinkLevelSchema),
+      }),
+    ),
+  ),
+  orchestrationLevels: Type.Optional(Type.Array(ProtectedThinkLevelSchema)),
+});
 export const ProtectedServiceStatusSchema = node({
   status: Type.Union([
     Type.Literal("ready"),

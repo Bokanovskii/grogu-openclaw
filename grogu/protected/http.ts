@@ -1487,6 +1487,18 @@ export function createProtectedHttp(options: {
     defaultChatModelFallback;
   let fallbackReplacementLabel: string | undefined;
   let sharedChatModel: ProtectedSharedChatModel | null = null;
+  // Members choose reasoning and context size for the shared model from the shared account's catalog.
+  const sharedChatModelFrom = (
+    ref: Pick<ProtectedSharedChatModel, "provider" | "id">,
+    { label, attachments, thinking, contextSizes }: ProtectedModel,
+  ): ProtectedSharedChatModel => ({
+    provider: ref.provider,
+    id: ref.id,
+    label,
+    ...(attachments && { attachments }),
+    ...(thinking && { thinking }),
+    ...(contextSizes && { contextSizes }),
+  });
   let sparkyHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   const fallbackStatus = (includeSharedDefault: boolean): ProtectedChatModelFallbackStatus => ({
     ...fallbackSettings,
@@ -3175,10 +3187,10 @@ export function createProtectedHttp(options: {
     authority: Parameters<typeof modelAccounts.prepare>[0],
     modelId: string | undefined,
   ) => {
-    const selection = sharedChatModel;
     const assertCurrent = () => {
       authority.assertCurrent();
-      if (!selection || selection !== sharedChatModel || selection.id !== modelId) {
+      // Compared by id: filling in catalog details at startup keeps the same model current.
+      if (!modelId || sharedChatModel?.id !== modelId) {
         throw new ProtectedError(
           403,
           "model_account_grant_unavailable",
@@ -10195,7 +10207,9 @@ export function createProtectedHttp(options: {
                 assertCurrent,
                 revalidate,
               });
-              const models = await fetchServerCopilotModels(request.signal, account);
+              const models = await fetchServerCopilotModels(request.signal, account, {
+                includeContextSizes: true,
+              });
               const selected = models.find(
                 (candidate) => candidate.model.id === settings.defaultModel?.id,
               );
@@ -10207,8 +10221,7 @@ export function createProtectedHttp(options: {
                 );
               }
               await account.revalidateOwnSelection();
-              const { label, attachments } = selected.model;
-              model = { ...settings.defaultModel, label, ...(attachments && { attachments }) };
+              model = sharedChatModelFrom(settings.defaultModel, selected.model);
             }
             await revalidate();
             const saved = await setCanonicalUserPreferences(
@@ -15967,12 +15980,20 @@ export function createProtectedHttp(options: {
                 },
                 revalidate: () => revalidateCopilotTestAdmission(owner),
               });
-              const models = await fetchServerCopilotModels(signal, account);
+              const models = await fetchServerCopilotModels(signal, account, {
+                includeContextSizes: true,
+              });
               await account.revalidateOwnSelection();
               account.assertCurrent();
               if (fallbackSettings === settings) {
                 fallbackReplacementLabel = models.find(({ model }) => model.id === replacement?.id)
                   ?.model.label;
+              }
+              // Defaults saved before reasoning and context sizes were recorded get them from the current catalog.
+              const stored = sharedChatModel;
+              const current = stored && models.find(({ model }) => model.id === stored.id)?.model;
+              if (stored && current) {
+                sharedChatModel = sharedChatModelFrom(stored, current);
               }
             })().catch((error: unknown) => {
               if (!shutdown.signal.aborted) {

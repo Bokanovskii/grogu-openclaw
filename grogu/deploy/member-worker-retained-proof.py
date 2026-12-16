@@ -77,7 +77,7 @@ def digest(path, limit, mode=0o440):
     return hasher.hexdigest()
 
 
-def admit(inputs, expected, sealed_worker_media=False):
+def admit(inputs, expected, sealed_worker_media=False, serve=False):
     require(inputs.is_absolute() and inputs.resolve() == inputs,
             "The reviewed inputs must use a canonical root-owned path.")
     spec = importlib.util.spec_from_file_location(
@@ -128,8 +128,13 @@ def admit(inputs, expected, sealed_worker_media=False):
                     f"Reviewed {phase} artifact differs: {name}.")
             no_acl(root / name)
     initrd = (pins["old"]["initrd"], pins["next"]["initrd"])
-    if (sealed_worker_media and installer.MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST
-            and all(pins["old"][name] == pins["next"][name] for name in MEDIA)):
+    same_boot_media = all(pins["old"][name] == pins["next"][name] for name in MEDIA)
+    if (serve and same_boot_media and pins["old"] == installer.MEDIA_REPLACEMENT_FROM_PINS
+            and pins["next"] == installer.payload_pins(pins["old"])):
+        # Compare the serving predecessor against itself on a disposable disk.
+        pass
+    elif (sealed_worker_media and installer.MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST
+            and same_boot_media):
         previous, target, changed = installer.media_replacement_contract()
         require(changed == {"worker"} and previous == pins["old"]
                 and installer.payload_pins(target) == pins["next"]
@@ -925,7 +930,8 @@ def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pi
 
 def main(stage, inputs, pin, native_mode=None, host_send=None):
     admit_stage(stage)
-    launcher, _ = admit(inputs, pin, sealed_worker_media=host_send is not None)
+    launcher, _ = admit(inputs, pin, sealed_worker_media=host_send is not None,
+                        serve=host_send == SERVE)
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)

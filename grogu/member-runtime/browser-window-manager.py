@@ -111,12 +111,19 @@ def launch(args):
         manager.stdout.close()
 
 
+def pinned_server(argv):
+    here = Path(__file__).resolve().parent
+    cli = str(here / "node_modules/@playwright/mcp/cli.js")
+    watchdog = str(here / "browser-mcp-watchdog.mjs")
+    # The page watchdog proxies the pinned server: node watchdog node cli.
+    return (len(argv) >= 4 and argv[0] == argv[2] and Path(argv[0]).is_absolute()
+            and Path(argv[0]).name == "node" and argv[1] == watchdog and argv[3] == cli)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["manage"]:
         manage()
     else:
-        cli = str(Path(__file__).resolve().parent / "node_modules/@playwright/mcp/cli.js")
-        if (len(sys.argv) < 3 or not Path(sys.argv[1]).is_absolute()
-                or Path(sys.argv[1]).name != "node" or sys.argv[2] != cli):
+        if not pinned_server(sys.argv[1:]):
             sys.exit("Only the pinned Playwright MCP server can use the private window manager.")
         sys.exit(launch(sys.argv[1:]))

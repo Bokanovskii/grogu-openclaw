@@ -109,6 +109,12 @@ temporary and is not shared between jobs.
 The native wrapper starts a minimal, non-compositing X11 window manager before
 MCP startup so Chromium receives frames. It reaps both processes when either
 exits. Chromium's sandbox and Playwright actionability checks are unchanged.
+A page watchdog (`browser-mcp-watchdog.mjs`) proxies the Playwright MCP server.
+After a page step has run for 15 s, the watchdog checks whether the page still
+answers a trivial script within 3 s. It closes a page that does not answer, so
+the stuck step fails with "The page stopped responding" and the next navigation
+works. A slow page that still answers keeps running, with no time limit.
+Navigation keeps Playwright's 60 s limit.
 
 For the disposable headed renderer matrix, use
 `grogu/deploy/member-worker-renderer-proof-seed.py` as the unprivileged

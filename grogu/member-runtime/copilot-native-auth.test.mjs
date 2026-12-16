@@ -4768,6 +4768,8 @@ test("native web and Playwright activity crosses the socket without host wrapper
         ["browser_snapshot", { filename: "private file name" }],
         ["open_alcove_browser", {}],
         ["browser_hover", {}],
+        ["browser_navigate", { url: "https://example.test/lifts" }],
+        ["browser_evaluate", { function: "() => 1" }],
       ].entries()) {
         const callId = `${name}-${index}`;
         emit({
@@ -4791,7 +4793,14 @@ test("native web and Playwright activity crosses the socket without host wrapper
               "browser_snapshot",
               "open_alcove_browser",
               "browser_hover",
+              "browser_evaluate",
             ].includes(name),
+            ...(name === "browser_evaluate" && {
+              result: {
+                content:
+                  "### Error\nError: The page stopped responding for 19 s while this step ran, so Alcove closed it. Navigate to the page again to continue.",
+              },
+            }),
             // The MCP client reports a dead Playwright server this way.
             ...(name === "browser_hover" && {
               error: { message: "MCP error -32000: Connection closed" },
@@ -5089,6 +5098,8 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ["browser_snapshot", undefined],
     ["open_alcove_browser", undefined],
     ["browser_hover", undefined],
+    ["browser_navigate", "example.test"],
+    ["browser_evaluate", undefined],
   ].entries()) {
     const browser = { type: "activity", turnId, callId: `${name}-${index}`, name };
     assert.deepEqual((await receiveActivity("running")).event, {
@@ -5101,6 +5112,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
       "browser_snapshot",
       "open_alcove_browser",
       "browser_hover",
+      "browser_evaluate",
     ].includes(name);
     assert.deepEqual((await receiveActivity(failed ? "failed" : "done")).event, {
       ...browser,
@@ -5112,18 +5124,27 @@ test("native web and Playwright activity crosses the socket without host wrapper
               ? "open"
               : name === "browser_snapshot"
                 ? "snapshot"
-                : "action",
+                : name === "browser_evaluate"
+                  ? "evaluate"
+                  : "action",
           error:
             name === "browser_snapshot"
               ? "timeout"
               : name === "browser_hover"
                 ? "closed"
-                : "unknown",
-          pageState: name === "browser_hover" ? "closed" : "navigated",
+                : name === "browser_evaluate"
+                  ? "page-unresponsive"
+                  : "unknown",
+          pageState: ["browser_hover", "browser_evaluate"].includes(name) ? "closed" : "navigated",
           origin: "https://example.test",
           ...(name === "browser_snapshot" && {
             errorClass: "TimeoutError",
             errorMessage: "TimeoutError: snapshot timed out at [redacted path]",
+          }),
+          ...(name === "browser_evaluate" && {
+            errorClass: "Error",
+            errorMessage:
+              "Error: The page stopped responding for 19 s while this step ran, so Alcove closed it. Navigate to the page again to continue.",
           }),
           ...(name === "browser_hover" && {
             errorClass: "other",
@@ -5347,6 +5368,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       const node = browser.args.indexOf(process.execPath);
       assert.equal(browser.command, "/usr/bin/xvfb-run");
       assert.ok(browser.args[node - 1].endsWith("/browser-window-manager.py"));
+      assert.ok(browser.args[node + 1].endsWith("/browser-mcp-watchdog.mjs"));
       if (process.platform !== "linux") {
         // The macOS fixture exercises MCP dispatch, not the guest's X11 display.
         browser.command = process.execPath;

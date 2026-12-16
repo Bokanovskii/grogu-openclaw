@@ -173,6 +173,7 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
     Type.Literal("navigation-in-progress"),
     Type.Literal("target-missing"),
     Type.Literal("page-crashed"),
+    Type.Literal("page-unresponsive"),
     Type.Literal("network-error"),
     Type.Literal("unknown"),
   ]),

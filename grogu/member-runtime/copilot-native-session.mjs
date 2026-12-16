@@ -638,6 +638,10 @@ function browserFailureCode(text) {
   if (text.includes("No open pages available.")) {
     return "no-page";
   }
+  // The watchdog closes a hung page and replaces the stuck call's "closed" error.
+  if (text.includes("The page stopped responding for ")) {
+    return "page-unresponsive";
+  }
   if (
     /target page, context or browser has been closed|browser (?:has been|was) closed|MCP error -32000: Connection closed/iu.test(
       text,
@@ -906,7 +910,7 @@ function observeTools(
           credentials,
           1024,
         ).message;
-      if (error === "no-page" || error === "closed") {
+      if (error === "no-page" || error === "closed" || error === "page-unresponsive") {
         navigation = undefined;
       }
       const httpStatus =
@@ -971,7 +975,7 @@ function observeTools(
             pageState:
               error === "no-page"
                 ? "no-page"
-                : error === "closed"
+                : error === "closed" || error === "page-unresponsive"
                   ? "closed"
                   : browserCall.pageState,
           },

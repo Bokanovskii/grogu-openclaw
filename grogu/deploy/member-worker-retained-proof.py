@@ -77,6 +77,31 @@ def digest(path, limit, mode=0o440):
     return hasher.hexdigest()
 
 
+def admit_media_pair(pins, installer, sealed_worker_media, serve):
+    initrd = (pins["old"]["initrd"], pins["next"]["initrd"])
+    same_boot_media = all(pins["old"][name] == pins["next"][name] for name in MEDIA)
+    if (sealed_worker_media and pins["old"] == installer.PRODUCTION_PINS
+            and pins["next"] == installer.payload_pins(pins["old"])):
+        # A host-only release tests the exact serving guest without a retired payload.
+        return
+    if (serve and same_boot_media and pins["old"] == installer.MEDIA_REPLACEMENT_FROM_PINS
+            and pins["next"] == installer.payload_pins(pins["old"])):
+        # Compare the serving predecessor against itself on a disposable disk.
+        return
+    if sealed_worker_media and installer.MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST and same_boot_media:
+        previous, target, changed = installer.media_replacement_contract()
+        require(changed == {"worker"} and previous == pins["old"]
+                and installer.payload_pins(target) == pins["next"]
+                and previous["worker"] == installer.MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
+                "Native-only proof inputs must match the exact reviewed paired transition.")
+        return
+    require(pins["old"]["kernel"] == pins["next"]["kernel"]
+            and (initrd[0] == initrd[1] or initrd == installer.ROOT_CHECK_INITRD_TRANSITION)
+            and pins["old"]["seed.iso"] != pins["next"]["seed.iso"]
+            and pins["old"]["control.iso"] != pins["next"]["control.iso"],
+            "The proof must change both media and keep the admitted boot inputs or initrd transition.")
+
+
 def admit(inputs, expected, sealed_worker_media=False, serve=False):
     require(inputs.is_absolute() and inputs.resolve() == inputs,
             "The reviewed inputs must use a canonical root-owned path.")
@@ -127,25 +152,7 @@ def admit(inputs, expected, sealed_worker_media=False, serve=False):
             require(digest(root / name, limit) == pins[phase][name],
                     f"Reviewed {phase} artifact differs: {name}.")
             no_acl(root / name)
-    initrd = (pins["old"]["initrd"], pins["next"]["initrd"])
-    same_boot_media = all(pins["old"][name] == pins["next"][name] for name in MEDIA)
-    if (serve and same_boot_media and pins["old"] == installer.MEDIA_REPLACEMENT_FROM_PINS
-            and pins["next"] == installer.payload_pins(pins["old"])):
-        # Compare the serving predecessor against itself on a disposable disk.
-        pass
-    elif (sealed_worker_media and installer.MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST
-            and same_boot_media):
-        previous, target, changed = installer.media_replacement_contract()
-        require(changed == {"worker"} and previous == pins["old"]
-                and installer.payload_pins(target) == pins["next"]
-                and previous["worker"] == installer.MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
-                "Native-only proof inputs must match the exact reviewed paired transition.")
-    else:
-        require(pins["old"]["kernel"] == pins["next"]["kernel"]
-                and (initrd[0] == initrd[1] or initrd == installer.ROOT_CHECK_INITRD_TRANSITION)
-                and pins["old"]["seed.iso"] != pins["next"]["seed.iso"]
-                and pins["old"]["control.iso"] != pins["next"]["control.iso"],
-                "The proof must change both media and keep the admitted boot inputs or initrd transition.")
+    admit_media_pair(pins, installer, sealed_worker_media, serve)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(launcher)], check=True,
                    timeout=15)
     return launcher, pins

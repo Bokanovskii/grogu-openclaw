@@ -292,6 +292,22 @@ class BootstrapTests(unittest.TestCase):
                 retained_proof.run_boot(Path("/unused/stage"), Path("/unused/worker"), "old")
         socket_open.assert_not_called()
 
+    def test_retained_host_proof_admits_only_reviewed_same_guest_media(self):
+        installer = load("member-worker-install")
+        installed = installer.PRODUCTION_PINS
+        matching = {"old": dict(installed), "next": installer.payload_pins(installed)}
+        for serve in (False, True):
+            with self.subTest(serve=serve):
+                retained_proof.admit_media_pair(matching, installer, True, serve)
+        arbitrary = {**installed, "worker": "1" * 64}
+        with self.assertRaises(RuntimeError):
+            retained_proof.admit_media_pair(
+                {"old": arbitrary, "next": installer.payload_pins(arbitrary)},
+                installer, True, True,
+            )
+        with self.assertRaises(RuntimeError):
+            retained_proof.admit_media_pair(matching, installer, False, False)
+
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
     def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
         original = Path.cwd()

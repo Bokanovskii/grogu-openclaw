@@ -64,3 +64,26 @@ void test("worker health samples independently of reads and alerts once per sust
   assert.equal(samples, samplesBeforeStop);
   assert.equal(health.ready(), false);
 });
+
+void test("worker health reports recovery within seconds of an unready sample", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  let guestReady = false;
+  const health = startProtectedWorkerHealth(
+    async () => {
+      if (!guestReady) {
+        throw new Error("Synthetic worker unavailable.");
+      }
+    },
+    () => {},
+    () => clock,
+  );
+  t.after(health.stop);
+  await setImmediate();
+  assert.equal(health.ready(), false);
+  guestReady = true;
+  clock += 2_000;
+  t.mock.timers.tick(2_000);
+  await setImmediate();
+  assert.equal(health.ready(), true);
+});

@@ -1741,6 +1741,7 @@ export async function runNativeCopilotSocket(
       pendingImages = undefined;
       turn = accepted;
       const sendMs = sdkTiming?.startSend();
+      let compacting = false;
       let sdkSendMs;
       let sdkSendStartMs;
       let firstMessageSaveStartedMs;
@@ -1996,6 +1997,12 @@ export async function runNativeCopilotSocket(
             },
             onUsage: (usage) =>
               writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
+            onCompaction(status) {
+              if ((status === "running") !== compacting) {
+                compacting = status === "running";
+                writeFrame(socket, { type: "compaction", turnId: accepted.id, status });
+              }
+            },
             onOrderEvent: recordOrder,
             onOrderContinuation: startContinuationOrder,
             onEvent(event) {

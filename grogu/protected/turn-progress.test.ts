@@ -5,7 +5,7 @@ import {
   type ProtectedTurnProgressEvent,
 } from "@openclaw/gateway-protocol/protected";
 import { Value } from "typebox/value";
-import { createTurnProgress } from "./turn-progress.js";
+import { createNativeCompactionProgress, createTurnProgress } from "./turn-progress.js";
 
 function harness() {
   let clock = 0;
@@ -118,4 +118,42 @@ void test("memory saving and compaction are shown, and closing cancels a pending
     { type: "progress", phase: "responding" },
   ]);
   assert.ok(events.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
+});
+
+void test("native SDK compaction is named while silent and timed once it settles", () => {
+  let clock = 1_000;
+  const events: ProtectedTurnProgressEvent[] = [];
+  const marks: [string, number | undefined][] = [];
+  const notes: [string, number][] = [];
+  const compaction = createNativeCompactionProgress({
+    progress: (event) => events.push(event),
+    markStep: (step, at) => marks.push([step, at]),
+    noteTiming: (name, value) => notes.push([name, value]),
+    now: () => clock,
+  });
+  compaction("done", true);
+  compaction("running", true);
+  compaction("running", true);
+  clock += 193_000;
+  compaction("done", true);
+  compaction("running", false);
+  clock += 2_000;
+  compaction("done", false);
+  assert.deepEqual(
+    events.map((event) => event.phase),
+    ["compacting", "responding"],
+  );
+  for (const event of events) {
+    assert.ok(Value.Check(ProtectedTurnEventSchema, event));
+  }
+  assert.deepEqual(marks, [
+    ["sdkCompactionStarted", 1_000],
+    ["sdkCompactionSettled", 194_000],
+    ["sdkCompactionStarted", 194_000],
+    ["sdkCompactionSettled", 196_000],
+  ]);
+  assert.deepEqual(notes, [
+    ["sdkCompactionMs", 193_000],
+    ["sdkCompactionMs", 195_000],
+  ]);
 });

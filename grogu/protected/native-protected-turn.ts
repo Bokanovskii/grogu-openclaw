@@ -506,6 +506,7 @@ function visibleTool(
   target?: string,
   browserFailure?: NativeBrowserFailure,
   httpStatus?: number,
+  durationMs?: number,
 ) {
   return projectNativeToolActivity(
     name,
@@ -513,6 +514,7 @@ function visibleTool(
     status,
     { target, status: httpStatus },
     browserFailure,
+    durationMs,
   );
 }
 
@@ -1392,6 +1394,7 @@ export async function runNativeProtectedTurn(options: {
           target,
           event.browserFailure,
           event.httpStatus,
+          event.durationMs,
         );
       if (activity) {
         if (activityOrder.size < 128 && !activityOrder.has(activity.id)) {

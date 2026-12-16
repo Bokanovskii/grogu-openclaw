@@ -12,6 +12,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { isAutoLinkedMarkdownLink } from "../../packages/markdown-core/src/ir-spans.js";
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
+import { formatSingleUnitDuration } from "../../src/infra/format-time/format-duration-internal.js";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { NativeBrowserFailureSchema, type NativeBrowserFailure } from "./member-worker-contract.js";
@@ -184,6 +185,7 @@ export function projectNativeToolActivity(
   status: ProtectedActivity["status"],
   args?: unknown,
   browserFailure?: unknown,
+  durationMs?: number,
 ): ProtectedActivity | undefined {
   const browser = projectNativeBrowserActivity(
     name,
@@ -192,7 +194,8 @@ export function projectNativeToolActivity(
     isRecord(args) ? args.target : undefined,
   );
   if (browser) {
-    browser.detail = projectNativeBrowserFailure(name, browserFailure) ?? browser.detail;
+    browser.detail =
+      projectNativeBrowserFailure(name, browserFailure, durationMs) ?? browser.detail;
     return browser;
   }
   const activity = projectActivity(name, toolCallId, status);
@@ -257,9 +260,19 @@ export function nativeBrowserFailureReason(error: NativeBrowserFailure["error"])
   return browserFailureLabels[error];
 }
 
-function browserFailureText(failure: NativeBrowserFailure) {
+const browserStageWork = {
+  open: "starting the browser",
+  navigate: "loading the page",
+  wait: "waiting on the page",
+  click: "clicking on the page",
+  snapshot: "reading the page",
+  evaluate: "running a script on the page",
+  action: "working on the page",
+} satisfies Record<NativeBrowserFailure["stage"], string>;
+
+function browserFailureText(failure: NativeBrowserFailure, durationMs?: number) {
   const page = failure.origin
-    ? `${failure.pageState === "requested" ? "To" : "Last nav"}: ${failure.origin}`
+    ? `${failure.pageState === "requested" ? "Opening" : "Last page"}: ${failure.origin}`
     : {
         requested: "Requested page",
         navigated: "Navigated",
@@ -267,14 +280,15 @@ function browserFailureText(failure: NativeBrowserFailure) {
         closed: undefined,
         unknown: "Page unknown",
       }[failure.pageState];
-  return [
-    nativeBrowserFailureReason(failure.error),
-    failure.timeoutMs === undefined ? undefined : `${failure.timeoutMs / 1000}s limit`,
-    page,
-  ]
-    .filter(Boolean)
-    .join(" · ")
-    .slice(0, 300);
+  const waited = failure.timeoutMs ?? durationMs;
+  // The reason label stays first so saved rows map back to their reason.
+  const reason =
+    failure.error === "timeout"
+      ? `${nativeBrowserFailureReason(failure.error)}${waited === undefined ? "" : ` after ${formatSingleUnitDuration(waited, true)}`} while ${browserStageWork[failure.stage]}`
+      : failure.timeoutMs === undefined
+        ? nativeBrowserFailureReason(failure.error)
+        : `${nativeBrowserFailureReason(failure.error)} after ${formatSingleUnitDuration(failure.timeoutMs, true)}`;
+  return [reason, page].filter(Boolean).join(" · ").slice(0, 300);
 }
 
 export function activityFailureReason(
@@ -289,8 +303,10 @@ export function activityFailureReason(
   }
   if (tool && isNativeBrowserTool(tool) && detail?.target) {
     // Saved browser rows carry the fixed display label plus optional page context.
-    const label = detail.target.split(" · ", 1)[0];
-    const reason = Object.entries(browserFailureLabels).find(([, text]) => text === label)?.[0];
+    const [label = ""] = detail.target.split(" · ", 1);
+    const reason = Object.entries(browserFailureLabels).find(
+      ([, text]) => label === text || label.startsWith(`${text} `),
+    )?.[0];
     if (reason) {
       return reason;
     }
@@ -298,13 +314,13 @@ export function activityFailureReason(
   return "not-reported";
 }
 
-export function projectNativeBrowserFailure(name: unknown, value: unknown) {
+export function projectNativeBrowserFailure(name: unknown, value: unknown, durationMs?: number) {
   if (
     typeof name === "string" &&
     isNativeBrowserTool(name) &&
     Value.Check(NativeBrowserFailureSchema, value)
   ) {
-    return { target: browserFailureText(value) };
+    return { target: browserFailureText(value, durationMs) };
   }
   return undefined;
 }
@@ -340,7 +356,7 @@ export function activityForOwner(activity: ProtectedActivity): ProtectedActivity
   // Existing clients use `tool` as the row text when it is present.
   const full = `${tool} · ${target}`;
   if (activity.status === "failed") {
-    const short = full.length <= 64 ? full : [tool, ...target.split(" · ").slice(0, 2)].join(" · ");
+    const short = full.length <= 64 ? full : `${tool} · ${target.split(" · ", 1)[0]}`;
     return {
       ...activity,
       label: full.length <= 200 ? full : short,

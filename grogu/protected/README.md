@@ -3301,7 +3301,11 @@ If one member lacks space for Main or Research storage, admission remains pendin
 for that member. The shared scheduler still serves other eligible members.
 The same reconciliation provisions Personal Connections for the owner while the
 host serves the owner's personal connections. It runs host-owned instructions
-with member context. `GET /automations` lists both with `managed: true`.
+with member context. Each managed run uses the host's current instructions and
+notification intent, not the copy saved when the record was admitted, so
+objective changes reach existing records without a migration. Personal
+Connections skips the member's own sent messages and routine account notices,
+and closes a topic when mail shows its goal is done. `GET /automations` lists both with `managed: true`.
 Members may pause either one and change its model, thinking, context size, or
 quiet hours. They may also run Personal Connections now. Other definition changes,
 deletion, and publication return 409 `research_managed`.

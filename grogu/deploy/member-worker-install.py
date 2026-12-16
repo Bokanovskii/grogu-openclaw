@@ -49,8 +49,8 @@ PRODUCTION_PINS = {
     "worker": "29e866f5b2298736cc5f4426f059d03f7fcf2734e220027cb2bea33ebf370da7",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "85b74271a9fcbfea3c39b9e64436df198bc09845a4940e541ffea92a37404264",
-    "control.iso": "eebe87eaefeedf2ecfbec1c90c405549b2ea7f2be2d667cb5b96d41a4e76a598",
+    "seed.iso": "3597eb8c01dfba89fd49bed4c147ecf5080d32b166763aa590db8f9030a4b37b",
+    "control.iso": "d9552ba55fabfd913dcc259b2a1a0cca96853af90aa1e167094b5626555205cf",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 # Replace guest media with the paired protected host.

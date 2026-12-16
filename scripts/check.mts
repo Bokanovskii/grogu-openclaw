@@ -1,6 +1,6 @@
 // Runs the repository check lanes selected by CLI arguments.
 import { performance } from "node:perf_hooks";
-import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
+import { booleanFlag, parseFlagArgs, stringFlag, stringListFlag } from "./lib/arg-utils.mts";
 import { printTimingSummary } from "./lib/check-timing-summary.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 
@@ -43,9 +43,17 @@ export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "package patch guard", args: ["deps:patches:check"] },
 ];
 
+export const CHECK_STAGES = [
+  "preflight guards",
+  "typecheck prod",
+  "typecheck tests",
+  "lint",
+  "policy guards",
+] as const;
+
 export function usage() {
   return [
-    "Usage: node --import tsx scripts/check.mts [--base <ref>] [--timed] [--include-architecture] [--include-test-types] [--skip-lint]",
+    "Usage: node --import tsx scripts/check.mts [--base <ref>] [--timed] [--include-architecture] [--include-test-types] [--skip-lint] [--stage <name>...]",
     "",
     "Runs the local check graph: guard preflights, typecheck, lint, and policy guards.",
     "",
@@ -56,6 +64,8 @@ export function usage() {
     "  --include-test-types    Typecheck production and test sources.",
     "  --skip-lint             Skip pnpm lint: Control UI i18n verification, type-aware Oxlint,",
     "                          and Stylelint. Format and every other gate still run.",
+    `  --stage <name>          Run only this stage; repeatable. Stages: ${CHECK_STAGES.join(", ")}.`,
+    "                          CI shards the check graph by stage.",
     "  -h, --help              Show this help.",
   ].join("\n");
 }
@@ -69,6 +79,7 @@ function parseCheckArgs(argv: string[]) {
       includeArchitecture: false,
       includeTestTypes: false,
       skipLint: false,
+      stages: [] as string[],
       timed: false,
     },
     [
@@ -77,6 +88,7 @@ function parseCheckArgs(argv: string[]) {
       booleanFlag("--include-architecture", "includeArchitecture", true, { repeatable: true }),
       booleanFlag("--include-test-types", "includeTestTypes", true, { repeatable: true }),
       booleanFlag("--skip-lint", "skipLint", true, { repeatable: true }),
+      stringListFlag("--stage", "stages"),
       booleanFlag("--help", "help", true, { repeatable: true }),
       booleanFlag("-h", "help", true, { repeatable: true }),
     ],
@@ -98,6 +110,14 @@ export async function main(
     args = parseCheckArgs(argv);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 2;
+    return;
+  }
+  const unknownStage = args.stages.find(
+    (stage) => !(CHECK_STAGES as readonly string[]).includes(stage),
+  );
+  if (unknownStage !== undefined) {
+    console.error(`unknown stage: ${unknownStage}\n\n${usage()}`);
     process.exitCode = 2;
     return;
   }
@@ -146,12 +166,18 @@ export async function main(
       ),
     },
     {
-      name: "typecheck",
+      name: "typecheck prod",
       parallel: false,
       commands: args.includeTestTypes
         ? [{ name: "typecheck all", args: ["tsgo:all"] }]
+        : [{ name: "typecheck prod", args: ["tsgo:prod"] }],
+    },
+    {
+      name: "typecheck tests",
+      parallel: false,
+      commands: args.includeTestTypes
+        ? []
         : [
-            { name: "typecheck prod", args: ["tsgo:prod"] },
             { name: "typecheck scripts", args: ["tsgo:scripts"] },
             { name: "typecheck test root", args: ["tsgo:test:root"] },
           ],
@@ -169,7 +195,10 @@ export async function main(
       parallel: true,
       commands: tailChecks,
     },
-  ];
+  ].filter(
+    (stage) =>
+      stage.commands.length > 0 && (args.stages.length === 0 || args.stages.includes(stage.name)),
+  );
 
   const timings = [];
   let exitCode = 0;

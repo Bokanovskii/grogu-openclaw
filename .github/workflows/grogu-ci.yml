@@ -119,10 +119,26 @@ jobs:
           pnpm install --frozen-lockfile
       - name: Research topics ledger and tool contract
         run: pnpm test test/scripts/grogu-research-topics.test.ts
-  offline:
+  # The offline gate runs as parallel shards so the slowest finishes in about ten minutes.
+  # Each `pnpm check` stage runs in exactly one shard (test/scripts/check.test.ts enforces it).
+  offline-shard:
+    name: offline (${{ matrix.shard }})
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ratchets compare against the merge base, so only the guards shard needs full history.
+          - shard: guards
+            fetch-depth: 0
+          - shard: types-prod
+            fetch-depth: 1
+          - shard: types-tests
+            fetch-depth: 1
+          - shard: tests
+            fetch-depth: 1
     steps:
       - name: Admit exact dispatch target
         if: github.event_name == 'workflow_dispatch' && inputs.target_sha != ''
@@ -138,17 +154,10 @@ jobs:
             echo "::error::target_sha must match the workflow event commit"
             exit 1
           fi
-      # The free private runner exhausted disk after checkout, install, and offline checks.
-      # Drop preinstalled toolchains this job never uses before repository work consumes space.
-      - name: Free runner disk
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.target_sha || github.sha }}
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.fetch-depth }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -158,11 +167,6 @@ jobs:
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
-      - name: Require isolated workflows and explicit maintenance types
-        run: |
-          node --import ./scripts/tsx.mjs --input-type=module -e "import { assertWorkflowIsolation } from './grogu/workflows.ts'; await assertWorkflowIsolation(process.cwd());"
-          node scripts/run-tsgo.mjs -p grogu/tsconfig.json --noEmit
-          node scripts/run-tsgo.mjs -p grogu/plugins/research-topics/tsconfig.json --noEmit
       # pnpm lint (Control UI i18n verify, type-aware Oxlint/tsgolint, Stylelint) is skipped here:
       # tsgolint peaks near 6.5 GB RSS on a ~7.7 GB runner and repeatedly killed hosted attempts.
       # Focused pull requests use pnpm check:changed and tests for the touched contract.
@@ -170,18 +174,35 @@ jobs:
       # tooling, or changes in several areas.
       # Ratchets block growth against the commit this change starts from, as local `pnpm check`
       # does with its merge-base. The fork's debt since upstream stays grandfathered.
-      - name: Run offline source checks without the lint stage on the free private runner
+      - name: Run offline guards, format and policy checks
+        if: matrix.shard == 'guards'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: pnpm check --skip-lint --base "${PR_BASE_SHA:-$(git rev-parse HEAD^)}"
+        run: >-
+          pnpm check --skip-lint --base "${PR_BASE_SHA:-$(git rev-parse HEAD^)}"
+          --stage "preflight guards" --stage "lint" --stage "policy guards"
       - name: Guard prepared native chat Send
+        if: matrix.shard == 'guards'
         env:
           CANDIDATE_SHA: ${{ inputs.target_sha || github.sha }}
         run: |
           # Optional dependencies carry the native Copilot SDK runtime the prompt-parity guard runs.
           npm ci --prefix grogu/member-runtime --ignore-scripts
           bash grogu/deploy/protected-backend-preflight.sh "$CANDIDATE_SHA"
+      - name: Require isolated workflows and explicit maintenance types
+        if: matrix.shard == 'types-prod'
+        run: |
+          node --import ./scripts/tsx.mjs --input-type=module -e "import { assertWorkflowIsolation } from './grogu/workflows.ts'; await assertWorkflowIsolation(process.cwd());"
+          node scripts/run-tsgo.mjs -p grogu/tsconfig.json --noEmit
+          node scripts/run-tsgo.mjs -p grogu/plugins/research-topics/tsconfig.json --noEmit
+      - name: Typecheck production sources
+        if: matrix.shard == 'types-prod'
+        run: pnpm check --skip-lint --stage "typecheck prod"
+      - name: Typecheck scripts and test sources
+        if: matrix.shard == 'types-tests'
+        run: pnpm check --skip-lint --stage "typecheck tests"
       - name: Prove the downstream boundaries without providers or live services
+        if: matrix.shard == 'tests'
         run: >-
           pnpm test test/scripts/grogu-upstream.test.ts test/scripts/grogu-upstream-pr.test.ts
           test/scripts/grogu-bootstrap.test.ts test/scripts/grogu-policy.test.ts
@@ -208,3 +229,18 @@ jobs:
         run: |
           df -h /
           du -sh node_modules .artifacts 2>/dev/null || true
+  # The single required check: it passes only when every offline shard passes.
+  offline:
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: offline-shard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every offline shard
+        env:
+          SHARDS_RESULT: ${{ needs.offline-shard.result }}
+        run: |
+          if [[ "$SHARDS_RESULT" != "success" ]]; then
+            echo "::error::offline shards finished with result: $SHARDS_RESULT"
+            exit 1
+          fi

@@ -23,19 +23,18 @@ describe("upstream automation quarantine", () => {
       path.join(process.cwd(), ".github/workflows/grogu-ci.yml"),
       "utf8",
     );
-    expect(workflow).toContain("Run offline source checks without the lint stage");
+    expect(workflow).toContain("Run offline guards, format and policy checks");
     expect(workflow).toContain("pnpm check --skip-lint --base");
     expect(workflow).toContain("Control UI i18n verify");
     expect(workflow).toContain("type-aware Oxlint/tsgolint");
     expect(workflow).toContain("Stylelint");
     expect(workflow).toContain("Use full `pnpm check` for broad changes");
     expect(workflow).not.toContain("continue-on-error");
+    const shards = workflow.slice(workflow.indexOf("\n  offline-shard:\n"));
+    expect(shards).toMatch(/- name: Report runner disk\n\s+if: always\(\)/u);
     const offline = workflow.slice(workflow.indexOf("\n  offline:\n"));
-    const freeDisk = offline.indexOf("- name: Free runner disk");
-    const checkout = offline.indexOf("- uses: actions/checkout@");
-    expect(freeDisk).toBeGreaterThan(-1);
-    expect(checkout).toBeGreaterThan(freeDisk);
-    expect(offline).toMatch(/- name: Report runner disk\n\s+if: always\(\)/u);
+    expect(offline).toContain("needs: offline-shard");
+    expect(offline).toContain('if [[ "$SHARDS_RESULT" != "success" ]]; then');
   });
 
   it("rejects newly introduced upstream workflows and preserves them outside the executable directory", async () => {

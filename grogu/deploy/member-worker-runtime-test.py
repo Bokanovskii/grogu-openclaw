@@ -3,10 +3,12 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -19,8 +21,8 @@ class RuntimeDriverTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.stage = Path(self.temporary.name).resolve()
-        self.stage.chmod(0o700)
+        self.stage = Path(self.temporary.name).resolve() / "native"
+        self.stage.mkdir(mode=0o700)
         for name in runtime.INPUTS:
             path = self.stage / name
             path.write_bytes(b"synthetic prepared input")
@@ -34,9 +36,25 @@ class RuntimeDriverTests(unittest.TestCase):
         self.platform = patch.object(runtime.sys, "platform", "darwin")
         self.platform.start()
         self.addCleanup(self.platform.stop)
-        patcher = patch.object(runtime.media, "PROTECTED_HOST_MARKERS", (self.stage / "not-installed",))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.network = patch.object(runtime.qualification.http.client, "HTTPConnection")
+        self.health_connection = self.network.start().return_value
+        self.health_connection.getresponse.return_value.status = 200
+        self.addCleanup(self.network.stop)
+        principal = patch.object(runtime.qualification.pwd, "getpwuid",
+                                 return_value=Mock(pw_name="groguQualification"))
+        principal.start()
+        self.addCleanup(principal.stop)
+        groups = patch.object(runtime.qualification.grp, "getgrnam",
+                             side_effect=lambda name: Mock(gr_gid={"wheel": 0, "admin": 80}[name]))
+        groups.start()
+        self.addCleanup(groups.stop)
+        memberships = patch.object(runtime.qualification.os, "getgroups", return_value=[61])
+        memberships.start()
+        self.addCleanup(memberships.stop)
+        directory_memberships = patch.object(runtime.qualification.os, "getgrouplist",
+                                           return_value=[61])
+        directory_memberships.start()
+        self.addCleanup(directory_memberships.stop)
         self.capacity = patch.object(runtime.os, "statvfs",
                                      return_value=Mock(f_bavail=16 * 1024**3, f_frsize=1))
         self.capacity.start()
@@ -65,7 +83,6 @@ class RuntimeDriverTests(unittest.TestCase):
         self.assertEqual(result["artifact"]["sha256"], hashlib.sha256(b"synthetic OCI export").hexdigest())
         self.assertEqual(launch.call_args.args[0],
                          [str(self.stage / "member-worker"), str(self.stage), "1200", "--control", "runtime"])
-        self.process.communicate.assert_called_once_with(timeout=1220)
         receipt = self.stage / "runtime-build-report.json"
         self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(receipt.read_bytes()), result)
@@ -80,20 +97,6 @@ class RuntimeDriverTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertTrue((self.stage / "run").exists())
         self.assertFalse((self.stage / "runtime-build-report.json").exists())
-
-    def test_installed_service_refuses_before_launch_even_when_stopped(self):
-        with tempfile.TemporaryDirectory() as installed:
-            marker = Path(installed) / "ai.grogu.member-worker.plist"
-            marker.touch()
-            with (
-                patch.object(runtime.media, "PROTECTED_HOST_MARKERS", (marker,)),
-                patch.object(runtime.subprocess, "Popen",
-                             side_effect=AssertionError("Started a VM on an installed service host")) as launch,
-            ):
-                with self.assertRaisesRegex(ValueError, "separate Mac"):
-                    runtime.run(self.stage, self.pin)
-            launch.assert_not_called()
-        self.assertEqual({entry.name for entry in self.stage.iterdir()}, runtime.INPUTS)
 
     def test_guest_failure_retains_report_and_native_diagnostics(self):
         self.process.returncode = 65
@@ -136,13 +139,14 @@ class RuntimeDriverTests(unittest.TestCase):
             raise subprocess.TimeoutExpired("native", 1220, output=b"partial", stderr=b"held")
         self.process.returncode = None
         self.process.communicate.side_effect = communicate
-        result, _ = self.run_driver()
+        with patch.object(runtime, "OUTER_SECONDS", 0):
+            result, _ = self.run_driver()
         self.assertFalse(result["ok"])
         self.assertTrue(result["nativeStillRunning"])
         self.assertFalse(result["runRemoved"])
         self.assertEqual(result["nativePID"], 123)
         self.process.send_signal.assert_called_once_with(signal.SIGTERM)
-        self.assertEqual([call.kwargs["timeout"] for call in self.process.communicate.call_args_list], [1220, 15])
+        self.assertEqual([call.kwargs["timeout"] for call in self.process.communicate.call_args_list], [0, 15])
         self.process.kill.assert_not_called()
         self.assertTrue((self.stage / "run").exists())
 
@@ -162,6 +166,72 @@ class RuntimeDriverTests(unittest.TestCase):
         self.assertEqual(result["interruptedSignals"], [signal.SIGINT])
         self.process.send_signal.assert_called_once_with(signal.SIGINT)
         self.assertEqual(handlers[signal.SIGINT], signal.SIG_DFL)
+
+    def test_unhealthy_live_service_refuses_without_launch(self):
+        self.health_connection.getresponse.return_value.status = 503
+        with patch.object(runtime.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(ValueError, "Live /healthz returned HTTP 503"):
+                runtime.run(self.stage, self.pin)
+        launch.assert_not_called()
+        self.assertFalse((self.stage / "run").exists())
+
+    def test_service_and_deployment_accounts_cannot_launch_qualification(self):
+        for name in ("groguProtected", "groguMemberWorker", "deployment-operator"):
+            with (self.subTest(name=name),
+                  patch.object(runtime.qualification.pwd, "getpwuid", return_value=Mock(pw_name=name)),
+                  patch.object(runtime.subprocess, "Popen") as launch):
+                with self.assertRaisesRegex(ValueError, "dedicated groguQualification account"):
+                    runtime.run(self.stage, self.pin)
+                launch.assert_not_called()
+        self.health_connection.request.assert_not_called()
+
+    def test_elevated_qualification_account_refuses_without_launch(self):
+        with (patch.object(runtime.qualification.os, "getgroups", return_value=[61, 80]),
+              patch.object(runtime.subprocess, "Popen") as launch):
+            with self.assertRaisesRegex(ValueError, "must not have admin or wheel"):
+                runtime.run(self.stage, self.pin)
+        launch.assert_not_called()
+        self.health_connection.request.assert_not_called()
+
+    def test_native_build_inherits_scratch_custody_and_refuses_without_it(self):
+        lease = self.stage.parent
+        lock = lease / ".grogu-scratch-lease"
+        lock.touch(mode=0o600)
+        with patch.dict(os.environ, {"GROGU_STAGE": str(lease)}):
+            with patch.object(runtime.subprocess, "Popen") as launch:
+                with self.assertRaisesRegex(ValueError, "did not inherit its active scratch lease"):
+                    runtime.run(self.stage, self.pin)
+                launch.assert_not_called()
+            with lock.open("rb") as descriptor:
+                self.process.communicate.side_effect = lambda **_: self.publish()
+                result, launch = self.run_driver()
+                self.assertTrue(result["ok"])
+                self.assertEqual(launch.call_args.kwargs["pass_fds"], (descriptor.fileno(),))
+
+    def test_health_loss_stops_only_owned_candidate_and_refuses_export(self):
+        candidate_stopped = threading.Event()
+
+        def signal_candidate(_number):
+            candidate_stopped.set()
+
+        def communicate(**_):
+            self.health_connection.getresponse.return_value.status = 503
+            self.assertTrue(candidate_stopped.wait(2), "Qualification did not signal the child")
+            return self.publish()
+
+        self.process.send_signal.side_effect = signal_candidate
+        self.process.communicate.side_effect = communicate
+        with (patch.object(runtime.qualification, "INTERVAL_SECONDS", 0.01),
+              patch.object(runtime.os, "kill", side_effect=AssertionError("signaled an unowned PID"))):
+            result, launch = self.run_driver()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["liveHealthFailure"], "Live /healthz returned HTTP 503.")
+        self.assertNotIn("artifact", result)
+        self.process.send_signal.assert_called_once_with(signal.SIGTERM)
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0][0], str(self.stage / "member-worker"))
+        for request in self.health_connection.request.call_args_list:
+            self.assertEqual(request.args, ("GET", "/healthz"))
 
 
 if __name__ == "__main__":

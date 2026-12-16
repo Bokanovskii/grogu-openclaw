@@ -50,7 +50,6 @@ enum RetainedWorkerProof {
         && args[2].hasPrefix("/") && getuid() != 0
         && getuid() == geteuid() && VZVirtualMachine.isSupported,
         "Use an absolute private proof stage on a native unprivileged arm64 host.")
-      try requireQualificationHost()
       let stage = URL(fileURLWithPath: args[1], isDirectory: true)
       try require(stage.resolvingSymlinksInPath() == stage.standardizedFileURL,
         "The proof stage must not traverse symlinks.")

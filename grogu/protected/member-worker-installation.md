@@ -973,15 +973,15 @@ Use non-writable, ACL-free ancestors, root-owned mode `0750` input directories,
 mode `0440` input files, and a mode `0550` launcher. Grant read access only to
 the approved proof group. Keep the inputs unchanged until both boots settle.
 
-Run disposable qualification on a separate Mac without the protected service
-or member worker installed. The retained-disk driver refuses a production host
-even when the service is stopped. Do not invoke the diagnostic launcher directly
-to bypass this check.
-
 ```sh
 bash grogu/deploy/member-worker-build.sh "$stage" --retained-proof
 /usr/bin/python3 -B -I grogu/deploy/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
 ```
+
+On Grogubot, the retained-disk driver checks live `/healthz` before each
+disposable boot and once per second while that boot runs. An unhealthy response
+stops that child, not the installed worker. Do not bypass the driver with a
+direct diagnostic launch on the live host.
 
 The diagnostic boots the old media without a NIC and requires native network
 readiness on the replacement boot. It uses the real boot protocol with a private
@@ -1020,15 +1020,35 @@ Before installation, make sure that `nativeHostSend.realHostSend` and `diskRemov
 are `true`. Match the receipt's host commit, backend archive hash, and worker media
 seal to the planned release. A readiness receipt or a Python-built request is not enough.
 
-On the separate qualification Mac, `--serve` exposes the disposable guest to
-a candidate host. After the replacement guest is ready, the proof prints
-`{"candidateWorker": "ready", "endpoint": ...}` and keeps the guest up on that
-private socket.
+For the candidate proof lane, append `--serve` instead. After the replacement
+guest is ready, the proof prints `{"candidateWorker": "ready", "endpoint": ...}`
+and keeps the guest up for a separate candidate host on that private socket.
 Run it as the same user as that host: the host admits only a socket and stage
 directory that its own user owns with no group or other access. Stop it with
 SIGTERM. It then removes the disposable disk and prints a `candidateServe`
-receipt with `diskRemoved: true`. The [same-host real-account proof lane](README.md#candidate-proof-lane)
-is suspended; this mode does not replace that proof.
+receipt with `diskRemoved: true`. Real-account
+[release proof](README.md#candidate-proof-lane) is separate and runs through
+the public origin after cutover, not through this socket.
+
+Use `member-worker-warm-lane.mjs` for each pre-cutover timing arm on Grogubot.
+Run it as `groguQualification` in a native `stage proof` lease. Put the exact
+host and sealed guest inputs inside the lease, and make `gate/` private.
+The host owner supplies `owner-binding.json` with only the Access issuer,
+audience, owner subject, and private repository sentinel. Supply only the owner's
+authorized Copilot delegation credential as `home/secrets/copilot-requests-pat`
+in the private lease, with mode `0400`. Never grant access to the live secret
+directory, configuration, or control socket. The lane removes the handoff
+file when it settles. If the lane is interrupted, the host owner must make
+sure that the file is gone before retaining any evidence.
+
+The lane starts a separate host on loopback port `19889` and owns its private
+worker socket and guest disk. Wait for `laneReady` before starting the existing
+six-cell Send driver. Signal completion with `gate/stop`. Capture the bounded
+JSON that the lane prints to standard output in the private operator receipt.
+Do not accept the arm unless the lane exits successfully and reports
+`diskRemoved`. A failed live health check stops the disposable worker and
+fails the arm. The native worker holds the scratch lease until it exits, even
+if its controller cannot confirm shutdown.
 
 Native media can advertise `sdkCache: true` in `readiness.native`. Only a
 checksum-pinned runtime image with the cache support label enables it. Older

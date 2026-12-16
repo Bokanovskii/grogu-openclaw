@@ -32,9 +32,7 @@ macOS also needs memory for the launcher, virtualization, filesystem cache, and 
 
 ## Boot the offline prototype
 
-Run this procedure as the operator on a separate arm64 Mac with Swift Command Line
-Tools, without the protected service or member worker installed. This applies to
-all prototype boot and control modes, even if the production service is stopped.
+Run this procedure as the operator on an arm64 Mac with Swift Command Line Tools.
 Use a reviewed source checkout and a new absolute directory under an operator-owned parent.
 The parent cannot be writable by other users or contain symbolic links.
 Do not use service configuration, member files, or secrets as staging inputs.
@@ -207,9 +205,21 @@ Use the maintained [runtime driver](../deploy/member-worker-runtime.py) only aft
 Use a fresh stage with exactly its eight prepared inputs and no previous output or `run/`.
 The native hash must come from independent admission of the signed launcher.
 Do not derive approval from a hash of an unreviewed binary.
-Build on a separate Mac without the protected service or member worker installed.
-Do not run the builder on a production Mac, even if the service is stopped.
-The builder checks for the installed service or worker before launching the VM.
+On Grogubot, run the disposable drivers as the dedicated `groguQualification`
+account, not the deployment operator or either installed service account.
+Provision it with a private home, no login credentials, no sudo rules, and no
+admin, wheel, or production group membership. Before launch, the native host owner
+must run `sudo -l -U groguQualification` and confirm that it lists no privileges. From the
+qualification account, confirm it cannot traverse the protected service home,
+write the production worker socket directory, or connect to its control socket.
+Use the native `stage build` or `stage proof` lease as this account, with a
+clean environment. Hand off only the reviewed source, admitted launcher, and
+qualification inputs into the account-owned stage. Never stage production
+writable disks or service configuration.
+Confirm tunnel readiness before qualification. The runtime driver checks live
+`/healthz` before launch, once per second while its child runs, and before
+accepting the build. A failed probe stops only the disposable child and records
+the reason. Reconcile any unconfirmed child exit before trying again.
 Available host capacity must hold the fixed 8 GiB disk and the bounded 2 GiB export.
 
 ```sh
@@ -235,7 +245,8 @@ The 60-second member deadline and 600-second relay campaign do not change.
 The guest imports the newly built OCI and checks its non-root package inventory before export.
 The driver never imports or executes an image on the host.
 Success requires native exit zero, a successful bounded runtime report, and a matching exported archive hash.
-`runtime-build-report.json` records bounded diagnostics, timing, child resources, and any build refusal.
+`runtime-build-report.json` records bounded diagnostics, timing, child resources,
+and any health refusal.
 Child resource measurements are not complete guest CPU accounting.
 An unconfirmed stop records its native PID and preserves `run/` for inspection.
 Inspect a failed result instead of replaying it.

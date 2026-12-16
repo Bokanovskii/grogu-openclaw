@@ -283,16 +283,14 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "ready timing was invalid"):
             retained_proof.native_ready_timings(current)
 
-    def test_retained_proof_refuses_installed_worker_before_opening_control_socket(self):
-        with tempfile.TemporaryDirectory() as directory:
-            stage = Path(directory)
-            installed = stage / "installed-worker"
-            installed.mkdir()
-            with (patch.object(retained_proof.media, "PROTECTED_HOST_MARKERS", (installed,)),
-                  patch.object(retained_proof.socket, "socket") as socket_open):
-                with self.assertRaisesRegex(ValueError, "separate Mac"):
-                    retained_proof.run_boot(stage, stage / "worker", "old")
-            socket_open.assert_not_called()
+    def test_retained_proof_refuses_before_socket_when_live_health_fails(self):
+        with (patch.object(retained_proof.qualification.http.client, "HTTPConnection") as live_http,
+              patch.object(retained_proof.qualification, "require_isolated_operator"),
+              patch.object(retained_proof.socket, "socket") as socket_open):
+            live_http.return_value.getresponse.return_value.status = 503
+            with self.assertRaisesRegex(ValueError, "Live /healthz returned HTTP 503"):
+                retained_proof.run_boot(Path("/unused/stage"), Path("/unused/worker"), "old")
+        socket_open.assert_not_called()
 
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
     def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
@@ -367,6 +365,8 @@ class BootstrapTests(unittest.TestCase):
             with (self.subTest(exit_code=exit_code, marker=marker, probe_failure=probe_failure),
                   tempfile.TemporaryDirectory(dir="/tmp") as directory,
                   patch.object(retained_proof, "ENDPOINT", str(Path(directory) / "control.sock")),
+                  patch.object(retained_proof.qualification, "require_isolated_operator"),
+                  patch.object(retained_proof.qualification, "require_live_health"),
                   patch.object(retained_proof.subprocess, "Popen") as launch,
                   patch.object(retained_proof.select, "select", return_value=([True], [], [])),
                   patch.object(retained_proof, "probe", side_effect=probe_failure, return_value=3),

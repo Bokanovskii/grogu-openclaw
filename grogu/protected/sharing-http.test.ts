@@ -47,6 +47,7 @@ import {
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
+import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
@@ -64,6 +65,7 @@ import {
   listProtectedAdmissions,
   removeProtectedAdmission,
 } from "./admission-store.js";
+import { recordProtectedApiResponse } from "./api-response-outcomes.js";
 import {
   listProtectedMainPosts,
   publishProtectedMainPost,
@@ -7444,10 +7446,36 @@ void test("the reports grant returns only the member chat prefix they attached",
     403,
   );
   assert.equal(deniedPush.error.code, "owner_required");
+  await mkdir(path.join(stateDir, "logs"), { recursive: true });
+  recordProtectedApiResponse(
+    stateDir,
+    "/api/protected/v1/chats/synthetic-private-chat",
+    "DELETE",
+    500,
+    "operation_failed",
+    9,
+  );
+  await fileLogTransport.flush();
   const ownerHealth = await ok(
     await call("admin", "/admin/health", { headers: ownerStorageHeaders }),
   );
   assert.ok(Array.isArray(ownerHealth.groups));
+  assert.deepEqual(ownerHealth.apiResponses.groups, [
+    {
+      method: "DELETE",
+      route: "/api/protected/v1/chats/:chat",
+      status: 500,
+      reason: "operation_failed",
+      count: 1,
+      maxLatencyMs: 9,
+    },
+  ]);
+  const reportHealth = await ok(
+    await call("development", "/report-reader/health", {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.deepEqual(reportHealth.apiResponses, ownerHealth.apiResponses);
   assert.deepEqual(
     await ok(
       await call("admin", `/admin/health?requestId=${healthRequestId}`, {

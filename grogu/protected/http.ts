@@ -193,6 +193,11 @@ import {
 } from "./admission-store.js";
 import { createProtectedAgentCatalog, type ProtectedAgentExtension } from "./agents.js";
 import {
+  protectedApiReasonHeader,
+  protectedApiResponseReason,
+  readProtectedApiResponses,
+} from "./api-response-outcomes.js";
+import {
   listProtectedChatFileCandidates,
   validFilename,
   validGeneratedFilename,
@@ -619,7 +624,12 @@ type MainMessagesSettingsEnable = {
 };
 
 function json(data: unknown, status = 200) {
-  return Response.json(data, { status, headers: commonHeaders });
+  const error = status >= 300 && isRecord(data) ? data.error : undefined;
+  const reason = protectedApiResponseReason(isRecord(error) ? error.code : error);
+  return Response.json(data, {
+    status,
+    headers: reason ? { ...commonHeaders, [protectedApiReasonHeader]: reason } : commonHeaders,
+  });
 }
 function notFound(): never {
   throw new ProtectedError(404, "not_found", "Not found.");
@@ -8578,9 +8588,21 @@ export function createProtectedHttp(options: {
           const detail = buildHealthDetail(current, selection.runId);
           return detail ?? notFound();
         }
+        const apiResponses = await readProtectedApiResponses(
+          options.stateDir,
+          selection.from,
+          selection.to,
+        ).catch((error: unknown) => {
+          process.stderr.write(
+            `Protected API outcome log could not be read (${publicError(error).code}).\n`,
+          );
+          return { unavailable: true };
+        });
+        await checkAccess();
         return {
           ...selection,
           sparkyHealth: sparkyHealth.status(),
+          apiResponses,
           ...summarizeHealth(current, selection),
         };
       };

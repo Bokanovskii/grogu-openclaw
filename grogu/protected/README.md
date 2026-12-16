@@ -4070,6 +4070,17 @@ client's first parsed frame for that boundary. Compare elapsed times unless
 the client and host clocks have a measured offset. Upgrade the stable entry
 before probing through it; a backend-only release does not add the entry mark.
 
+The Health summary includes `apiResponses` for non-2xx app API replies. The
+public entry records forwarded replies once and records its own refusals.
+An installation without an entry records at its public runtime socket.
+The rotating host log stores only the time, method, route template, status,
+reason code, and time to response headers. Unknown routes, methods, and reasons
+use fixed labels. Health groups rows by method, route, status, and reason.
+Counts cover only the requested window in the current log. `oldestRecordedAt`
+names its first retained event. A missing log or any earlier period is not
+evidence of zero failures. Cloudflare edge responses do not reach this log.
+Exact run lookups do not include these counts.
+
 An operator can run `turn-timings REQUEST_ID` to read the restricted
 `sdkErrorDiagnostic` for that run while the chat evidence exists. The command
 does not print this text in its bulk output. Treat this text as private.

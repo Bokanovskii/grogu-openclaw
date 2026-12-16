@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.js";
+import { protectedApiReasonHeader } from "./api-response-outcomes.js";
 import {
   createProtectedChatDisclosures,
   kindDisclosureHeader,
@@ -342,7 +343,11 @@ export function createProtectedReleaseEntry(options: {
           },
           {
             status: 503,
-            headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
+            headers: {
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+              [protectedApiReasonHeader]: "unavailable",
+            },
           },
         );
       }

@@ -39,7 +39,7 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "7733d6c1f8bdd346a7d9aa09361da2fa261537d4bdc971cfc0b7e6052efc1b7b"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "29e866f5b2298736cc5f4426f059d03f7fcf2734e220027cb2bea33ebf370da7"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
@@ -49,14 +49,14 @@ PRODUCTION_PINS = {
     "worker": "29e866f5b2298736cc5f4426f059d03f7fcf2734e220027cb2bea33ebf370da7",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "2ef5835fd3c3254ae76de67dfbf35ce3ee2d19e20cbb64c72d3c3118aeb31d50",
-    "control.iso": "793ed24921a06d710d94998355879339c5fb276dc46be3905fb3c0101b1a5fc2",
+    "seed.iso": "4f36f96faf9237cb5f038f3af067af5c7388bfd45ff823125fd5410fe60a8ddc",
+    "control.iso": "0ee14aa5dc10616d5a2406c4cecb471dd01981f0389aea03c3d34213fdbccc30",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-# Replace the native worker with the paired protected host.
+# Replace guest media with the paired protected host.
 MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
 MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "7733d6c1f8bdd346a7d9aa09361da2fa261537d4bdc971cfc0b7e6052efc1b7b",
+    "worker": "29e866f5b2298736cc5f4426f059d03f7fcf2734e220027cb2bea33ebf370da7",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "seed.iso": "2ef5835fd3c3254ae76de67dfbf35ce3ee2d19e20cbb64c72d3c3118aeb31d50",

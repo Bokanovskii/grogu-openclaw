@@ -36,7 +36,7 @@ function assertIdentity(identity: EphemeralMemoryIdentity) {
 }
 
 serveWorkerTasks<EphemeralMemoryResult>(async (input, channel) => {
-  // The paired manager owns this private task protocol.
+  // SAFETY: the paired manager owns this private task protocol and sends only EphemeralMemoryTask.
   const task = input as EphemeralMemoryTask;
   if (task.kind === "open") {
     if (isMainThread || database || owner) {

@@ -103,6 +103,7 @@ export function protectSessionEntryProjection(entryJson: string): string {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return "{}";
   }
+  // SAFETY: value is a non-null, non-array object, so string keys index it.
   const record = value as Record<string, unknown>;
   const projection: Record<string, unknown> = {};
   for (const field of SESSION_ENTRY_REFERENCE_FIELDS) {

@@ -69,6 +69,7 @@ export function migrateCronReceiptsToProtectedStorageInDatabase(db: DatabaseSync
     throw new Error("Cron receipt encryption migration requires the protected storage key.");
   }
   runSqliteImmediateTransactionSync(db, () => {
+    // SAFETY: PRIVATE_COLUMNS is keyed by PrivateTable, so its own keys are PrivateTable values.
     for (const table of Object.keys(PRIVATE_COLUMNS) as PrivateTable[]) {
       if (!tableExists(db, table)) {
         continue;

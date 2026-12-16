@@ -178,6 +178,7 @@ function parseProducedFiles(value: string): ProtectedProducedFile[] {
   ) {
     throw new Error("Protected turn file references are invalid.");
   }
+  // SAFETY: every element was checked above against the ProtectedProducedFile fields.
   return parsed as ProtectedProducedFile[];
 }
 

@@ -551,6 +551,7 @@ export function migrateProtectedAgentStorageInTransaction(database: DatabaseSync
       if (typeof snapshot.field !== "string" || typeof snapshot.value_json !== "string") {
         throw new Error("Invalid session entry snapshot during protected storage migration.");
       }
+      // SAFETY: entry was checked above to be a non-null, non-array object.
       (entry as Record<string, unknown>)[snapshot.field] = JSON.parse(snapshot.value_json);
     }
     const plaintext = JSON.stringify(entry);

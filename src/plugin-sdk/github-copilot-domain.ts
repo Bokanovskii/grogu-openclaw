@@ -69,6 +69,7 @@ export function parseGithubCopilotBoundToken(
   } catch {
     parsed = undefined;
   }
+  // SAFETY: the value is an object; token and githubDomain stay unknown until checked below.
   const { token, githubDomain } = (parsed && typeof parsed === "object" ? parsed : {}) as Record<
     string,
     unknown

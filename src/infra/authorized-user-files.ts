@@ -56,6 +56,7 @@ async function syncPath(target: string, kind: "file" | "directory"): Promise<voi
     try {
       await handle.sync();
     } catch (error) {
+      // SAFETY: fs handle.sync rejects with Node system errors, which carry an optional code.
       if ((error as NodeJS.ErrnoException).code !== "EPERM") {
         throw error;
       }

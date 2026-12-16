@@ -165,7 +165,6 @@ export function copySessionInputCompletionsForRepair(
       ) {
         throw new Error("Canonical repair found conflicting input completions");
       }
-      // SAFETY: the feature-owned receipt writer persists typed terminal outcomes.
       const existingOutcome = JSON.parse(
         openSessionInputCompletionOutcome(
           destination.db,
@@ -173,7 +172,7 @@ export function copySessionInputCompletionsForRepair(
           existing.idempotency_key,
           existing.outcome_json,
         ),
-      ) as AgentRunTerminalOutcome;
+      ) as AgentRunTerminalOutcome; // SAFETY: the feature-owned receipt writer persists typed terminal outcomes.
       // A Stop is final even though it is not successful. Never replace a final
       // destination receipt with an older/retryable source attempt.
       if (isFinalInputCompletion(existingOutcome)) {
@@ -187,7 +186,7 @@ export function copySessionInputCompletionsForRepair(
           row.idempotency_key,
           row.outcome_json,
         ),
-      ) as AgentRunTerminalOutcome;
+      ) as AgentRunTerminalOutcome; // SAFETY: the feature-owned receipt writer persists typed terminal outcomes.
       if (!isFinalInputCompletion(outcome) && existing.completed_at >= row.completed_at) {
         continue;
       }

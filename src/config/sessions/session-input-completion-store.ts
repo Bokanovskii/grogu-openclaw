@@ -39,13 +39,13 @@ export function readSessionInputCompletion(
   if (!row) {
     return undefined;
   }
-  // SAFETY: only writeSessionInputCompletion writes this feature-owned table with typed terminal outcomes.
   const outcomeJson = openSessionInputCompletionOutcome(
     database.db,
     scope.sessionId,
     scope.idempotencyKey,
     row.outcome_json,
   );
+  // SAFETY: only writeSessionInputCompletion writes this feature-owned table with typed terminal outcomes.
   const outcome = JSON.parse(outcomeJson) as AgentRunTerminalOutcome;
   return { ...row, outcome_json: outcomeJson, outcome };
 }

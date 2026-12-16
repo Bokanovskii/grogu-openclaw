@@ -35,6 +35,7 @@ export function isMemberMemoryBinding(value: unknown): value is MemberMemoryBind
   if (!value || typeof value !== "object") {
     return false;
   }
+  // SAFETY: value is a non-null object; every field read below is checked before use.
   const binding = value as Partial<MemberMemoryBinding>;
   const files = binding.files;
   return (

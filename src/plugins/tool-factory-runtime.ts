@@ -131,6 +131,7 @@ export function inspectPluginTool(
           tool: bindPluginToolCallbacks(
             entry,
             registry,
+            // SAFETY: the checks above require an object with a name, execute function, and parameters object.
             tool as AnyAgentTool,
             assertInvocationCurrent,
             memoryAudience,

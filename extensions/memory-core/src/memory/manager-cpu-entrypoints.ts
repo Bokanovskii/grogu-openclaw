@@ -9,6 +9,7 @@ function memoryWorkerEntrypoint(sourceWorkerName: string, distWorkerName: string
       name: "@openclaw/memory-core",
       distWorkerPath: path.posix.join("src/memory", `${sourceWorkerName}.js`),
     },
+    // SAFETY: widens the undefined literal to the optional root the worker resolver accepts.
     root: undefined as string | undefined,
   };
 }

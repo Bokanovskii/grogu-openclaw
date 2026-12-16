@@ -1184,7 +1184,7 @@ src/agents/agent-tools.params.ts	5
 src/agents/agent-tools.policy.ts	1
 src/agents/agent-tools.read.ts	8
 src/agents/agent-tools.ring-zero-context.ts	1
-src/agents/agent-tools.schema.ts	3
+src/agents/agent-tools.schema.ts	2
 src/agents/ai-transport-runtime-host.ts	9
 src/agents/anthropic-payload-log.ts	2
 src/agents/apply-patch-file-ops.ts	2
@@ -2469,7 +2469,6 @@ src/plugins/session-catalog-history-import.ts	1
 src/plugins/setup-registry.ts	10
 src/plugins/slots.ts	1
 src/plugins/toggle-config.ts	2
-src/plugins/tools.ts	1
 src/plugins/trusted-tool-policy.ts	1
 src/plugins/uninstall-package-config.ts	2
 src/plugins/uninstall-package-plan.ts	1

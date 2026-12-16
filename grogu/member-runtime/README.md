@@ -142,10 +142,12 @@ window-manager arm uses a minimal non-compositing mapping manager, not a
 desktop environment.
 
 Native sessions tell the model to use Playwright for browser actions and to
-inspect the rendered page when fetch returns an empty JavaScript shell. A
-fetched page does not prove that a click happened. If a site denies access,
-the model should name the site and any observed HTTP status, and not infer
-current facts from unrelated sources. The SDK safety sections, tool schemas,
+open the same URL in Playwright when `web_fetch` fails, is refused (such as
+HTTP 403), or returns an empty JavaScript shell, raw HTML, or a page without
+the requested content. A fetched page does not prove that a click happened. If
+the browser also shows a block, human verification, or a sign-in page, the
+model should name the site and any observed HTTP status, not try to get around
+it, and not infer current facts from unrelated sources. The SDK safety sections, tool schemas,
 and permission checks still apply.
 
 When the SDK cannot convert a page to Markdown, it keeps the original HTML.

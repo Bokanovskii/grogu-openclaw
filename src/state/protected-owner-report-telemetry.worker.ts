@@ -218,6 +218,8 @@ export function readProtectedOwnerReportTelemetry(
                 outputBytes,
                 httpStatus,
                 toolFailure,
+                browserFailure,
+                nativeFetchFailureCode,
               }) => ({
                 tool,
                 status,
@@ -226,7 +228,7 @@ export function readProtectedOwnerReportTelemetry(
                 inputBytes,
                 outputBytes,
                 httpStatus,
-                reason: toolFailure?.reason,
+                reason: browserFailure?.cause ?? nativeFetchFailureCode ?? toolFailure?.reason,
               }),
             ),
             owned: ownsRun,

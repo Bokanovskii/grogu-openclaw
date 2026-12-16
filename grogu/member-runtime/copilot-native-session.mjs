@@ -475,10 +475,20 @@ function webActivityOrigin(value) {
   return url && /^https?:\/\/[a-z0-9.:[\]-]{1,240}$/u.test(url.origin) ? url.origin : undefined;
 }
 
-function browserFailureText(data) {
+function browserFailureTexts(data) {
   return [data.error?.message, data.result?.content, data.result?.detailedContent]
-    .filter((value) => typeof value === "string")
-    .map((value) => value.slice(0, 8192));
+    .filter((value) => typeof value === "string" && value.trim())
+    .map((value) => {
+      const text = value
+        .slice(0, 8192)
+        .trim()
+        .replace(/^(?:Error: )?MCP server '[^'\r\n]{1,128}':\s*/u, "");
+      // Playwright appends page snapshots, URLs and event logs after its error section.
+      return text
+        .replace(/^### Error\s+/u, "")
+        .split(/\s+### /u, 1)[0]
+        .trim();
+    });
 }
 
 function sdkToolFailure({ name, nativeShellSession }, parameters, data, credentials, httpStatus) {
@@ -559,78 +569,103 @@ function sdkToolFailure({ name, nativeShellSession }, parameters, data, credenti
   return { errorClass: errorClass ?? "other", reason, ...(field && { field }) };
 }
 
-function nativeFetchFailureCode(data, httpStatus, requestedUrl) {
+function nativeFetchErrorDetails(data) {
+  const bounded = (value) => (typeof value === "string" ? value.slice(0, 8192).trim() : "");
+  const results = [data.result?.content, data.result?.detailedContent]
+    .map(bounded)
+    .filter((text) =>
+      /^(?:Failed to fetch https?:\/\/\S+:\s|web_fetch sandbox proxy failed: |network fetch failed: )/u.test(
+        text,
+      ),
+    );
+  return [bounded(data.error?.message), ...results].map((text) =>
+    text.replace(
+      /^(?:Failed to fetch https?:\/\/\S+?:\s+)?(?:Error: )?(?:web_fetch sandbox proxy failed: )?(?:network fetch failed: )?/u,
+      "",
+    ),
+  );
+}
+
+function nativeFetchHttpStatus(details) {
+  for (const detail of details) {
+    const status =
+      /^(?:HTTP(?: status (?:client|server) error \(|(?: status)?\s+))([45]\d\d)\b/u.exec(
+        detail,
+      )?.[1];
+    if (status) {
+      return Number(status);
+    }
+  }
+}
+
+function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
   if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
     return "http";
   }
-  const error = data.error;
-  const message = typeof error?.message === "string" ? error.message.slice(0, 1024) : "";
-  const code = error?.code;
-  const detail = message.replace(
-    /^(?:Error: )?(?:web_fetch sandbox proxy failed: )?(?:network fetch failed: )?/u,
-    "",
-  );
+  const matches = (pattern) => details.some((detail) => pattern.test(detail));
   if (
-    detail === "Permission to access this URL was denied." ||
-    detail === "Permission to bypass the sandbox network policy for this URL was denied."
+    matches(
+      /^Permission to (?:access this URL|bypass the sandbox network policy for this URL) was denied\.$/u,
+    )
   ) {
     return "permission_denied";
   }
-  if (detail.startsWith("WebFetchBlockedUrlError:")) {
+  if (matches(/^WebFetchBlockedUrlError:/u)) {
     return "blocked_address";
   }
   if (
-    detail.startsWith("WebFetchRedirectError:") ||
-    /^(?:exceeded the redirect limit of \d+|too many redirects)\b/u.test(detail)
+    matches(
+      /^(?:WebFetchRedirectError:|exceeded the redirect limit of \d+\b|too many redirects\b)/u,
+    )
   ) {
     return "redirect";
   }
-  if (/^response body exceeded limit of \d+ bytes\b/u.test(detail)) {
+  if (matches(/^response body exceeded limit of \d+ bytes\b/u)) {
     return "body_too_large";
   }
-  if (code === "ERR_INVALID_URL" || /^(?:(?:TypeError|Error): )?invalid URL\b/iu.test(message)) {
+  if (code === "ERR_INVALID_URL" || matches(/^(?:TypeError: )?invalid URL\b/iu)) {
     return "invalid_url";
   }
   if (
     code === "ENOTFOUND" ||
     code === "EAI_AGAIN" ||
-    /\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN)\b/u.test(message) ||
     // The SDK fetches through Rust reqwest/hyper, which reports causes in these words.
-    /\b(?:dns error|failed to lookup address information)\b/iu.test(message)
+    matches(
+      /\b(?:getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|dns error|failed to lookup address information)\b/iu,
+    )
   ) {
     return "dns";
   }
   if (
     code === "ETIMEDOUT" ||
-    /^(?:TimeoutError:|(?:Error: )?(?:Request|Fetch) timed out\b)/iu.test(message) ||
-    /\boperation timed out\b/u.test(message)
+    matches(/^(?:TimeoutError:|(?:Request|Fetch) timed out\b)|\boperation timed out\b/iu)
   ) {
     return "timeout";
   }
   if (
-    /\b(?:invalid peer certificate|received fatal alert|peer is incompatible|peer misbehaved|certificate verify failed)\b/iu.test(
-      message,
+    matches(
+      /\b(?:invalid peer certificate|received fatal alert|peer is incompatible|peer misbehaved|certificate verify failed)\b/iu,
     )
   ) {
     return "tls";
   }
-  if (/\b(?:error decoding response body|request or response body error)\b/u.test(message)) {
+  if (matches(/\b(?:error decoding response body|request or response body error)\b/u)) {
     return "response_body";
   }
   if (
     code === "ECONNRESET" ||
     code === "ECONNREFUSED" ||
-    /\b(?:ECONNRESET|ECONNREFUSED)\b/u.test(message) ||
-    /\b(?:error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network unreachable|broken pipe)\b/iu.test(
-      message,
+    matches(
+      /\b(?:ECONNRESET|ECONNREFUSED|error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network unreachable|broken pipe)\b/iu,
     )
   ) {
     return "connection";
   }
   if (
     code === "ABORT_ERR" ||
-    message.startsWith("AbortError:") ||
-    detail === "web_fetch sandbox re-resolution failed: session is no longer available"
+    matches(
+      /^(?:AbortError:|web_fetch sandbox re-resolution failed: session is no longer available$)/u,
+    )
   ) {
     return "interrupted";
   }
@@ -644,10 +679,10 @@ function nativeFetchFailureCode(data, httpStatus, requestedUrl) {
   if ([301, 302, 303, 307, 308].includes(httpStatus)) {
     return "redirect";
   }
-  return "unclassified";
+  return details.some(Boolean) || code ? "sdk_error_without_cause" : "sdk_error_not_reported";
 }
 
-function browserFailureCode(text) {
+function browserFailureCode(text, stage) {
   if (text.includes("Navigation is already in progress on the selected tab.")) {
     return "navigation-in-progress";
   }
@@ -662,21 +697,31 @@ function browserFailureCode(text) {
   if (text.includes("The browser stopped responding for ")) {
     return "browser-restarted";
   }
+  if (/\bMCP error -32000: Connection closed\b/iu.test(text)) {
+    return "mcp-transport-closed";
+  }
+  if (/\bMCP error -32001: Request timed out\b/iu.test(text)) {
+    return "mcp-timeout";
+  }
+  if (/\bbrowserBackend\.callTool: Timeout \d+ms exceeded\b/u.test(text)) {
+    return "backend-timeout";
+  }
   if (
-    /target page, context or browser has been closed|browser (?:has been|was) closed|MCP error -32000: Connection closed/iu.test(
-      text,
-    )
+    /target page, context or browser has been closed|browser (?:has been|was) closed/iu.test(text)
   ) {
     return "closed";
   }
   if (/\b(?:page crashed|target crashed|page has crashed)\b/iu.test(text)) {
     return "page-crashed";
   }
-  if (/\bnet::ERR_[A-Z0-9_]+\b/u.test(text)) {
+  if (/\bnet::ERR_[A-Z0-9_]+\b/u.test(text) || /^TypeError:\s+Failed to fetch\b/u.test(text)) {
     return "network-error";
   }
   if (/TimeoutError|timeout[^\n]*exceeded|timed out/iu.test(text)) {
-    if (/waiting for scheduled navigations to finish/iu.test(text)) {
+    if (
+      stage === "navigate" ||
+      /\bpage\.goto:|waiting for scheduled navigations to finish/iu.test(text)
+    ) {
       return "navigation-timeout";
     }
     if (/performing click action/iu.test(text)) {
@@ -696,7 +741,9 @@ function browserFailureCode(text) {
   ) {
     return "target-missing";
   }
-  return "unknown";
+  if (/\bMCP error -\d+:|^McpError:/u.test(text)) {
+    return "mcp-error";
+  }
 }
 
 function browserTimeout(stage, args, timeouts) {
@@ -893,58 +940,53 @@ function observeTools(
       if (success && browserCall?.stage === "navigate") {
         navigation = { origin: browserCall.origin };
       }
-      const failureText = !success && browserCall ? browserFailureText(data) : [];
+      const failureText = !success && browserCall ? browserFailureTexts(data) : [];
       const error =
-        !success && browserCall ? browserFailureCode(failureText.join("\n")) : undefined;
+        !success && browserCall
+          ? (failureText.map((text) => browserFailureCode(text, browserCall.stage)).find(Boolean) ??
+            (failureText.length ? "unknown" : "sdk-error-not-reported"))
+          : undefined;
       const rpcPhase =
         browserCall?.stage === "open"
-          ? browserStartupPhases.get(failureText[0]?.trim().replace(/^Error:\s*/u, ""))
+          ? browserStartupPhases.get(failureText[0]?.replace(/^Error:\s*/u, ""))
           : undefined;
       const errorClass = rpcPhase
         ? "Error"
         : failureText.length
           ? (failureText
-              .map(
-                (text) =>
-                  /^(?:### Error\r?\n\s*)?(?:Error:\s*(?=(?:TimeoutError|AbortError|TypeError):))?(TimeoutError|AbortError|TypeError|Error):/u.exec(
-                    text.trim(),
-                  )?.[1],
+              .map((text) =>
+                /^(?:Error:\s*)?(?:McpError:|MCP error -\d+:)/u.test(text)
+                  ? "McpError"
+                  : /^(?:Error:\s*(?=\w+Error:))?(TimeoutError|AbortError|TypeError|Error):/u.exec(
+                      text,
+                    )?.[1],
               )
               .find(Boolean) ?? "other")
           : undefined;
-      const diagnosticText = error
-        ? (failureText
-            .map((text) => /^### Error\r?\n([\s\S]*?)(?:\r?\n### |$)/u.exec(text)?.[1])
-            .find(Boolean) ??
-          (typeof data.error?.message === "string" ? data.error.message.slice(0, 8192) : ""))
-        : "";
-      const errorMessage =
-        diagnosticText &&
-        providerDiagnostic(
-          diagnosticText
-            .replace(
-              /https?:\/\/[^\s<>"']+/gu,
-              (value) => webActivityOrigin(value) ?? "[redacted URL]",
-            )
-            .replace(/(^|[\s(])(?:[A-Za-z]:[\\/]|\/)[^\s)]+/gu, "$1[redacted path]"),
-          credentials,
-          1024,
-        ).message;
-      if (
+      const browserClosed =
         error === "no-page" ||
         error === "closed" ||
+        error === "mcp-transport-closed" ||
         error === "page-unresponsive" ||
-        error === "browser-restarted"
-      ) {
+        error === "browser-restarted";
+      if (browserClosed) {
         navigation = undefined;
       }
-      const httpStatus =
-        call.nativeFetch || browserCall || !success
-          ? data.toolTelemetry?.metrics?.httpStatusCode
-          : undefined;
-      const fetchOutcome = call.nativeFetch
+      const fetchErrorDetails =
+        call.nativeFetch && !success ? nativeFetchErrorDetails(data) : undefined;
+      const fetchText = call.nativeFetch
         ? classifyNativeFetchText(data.result?.content ?? data.error?.message)
         : undefined;
+      const httpStatus =
+        call.nativeFetch || browserCall || !success
+          ? (data.toolTelemetry?.metrics?.httpStatusCode ??
+            (fetchErrorDetails &&
+              (fetchText?.httpStatus ??
+                classifyNativeFetchText(data.error?.message)?.httpStatus ??
+                classifyNativeFetchText(data.result?.detailedContent)?.httpStatus ??
+                nativeFetchHttpStatus(fetchErrorDetails))))
+          : undefined;
+      const fetchOutcome = fetchText?.outcome;
       if (call.nativeFetch && (httpStatus === 404 || httpStatus === 200)) {
         const page = sourceUrl(call.url);
         if (page && httpStatus === 404) {
@@ -982,10 +1024,14 @@ function observeTools(
             ),
           }),
         ...(fetchOutcome && { fetchOutcome }),
-        ...(call.nativeFetch &&
-          !success && {
-            nativeFetchFailureCode: nativeFetchFailureCode(data, httpStatus, call.url),
-          }),
+        ...(fetchErrorDetails && {
+          nativeFetchFailureCode: nativeFetchFailureCode(
+            data.error?.code,
+            fetchErrorDetails,
+            httpStatus,
+            call.url,
+          ),
+        }),
         durationMs: Math.round(performance.now() - call.started),
         ...(data.result !== undefined && {
           outputBytes: Buffer.byteLength(JSON.stringify(data.result)),
@@ -996,15 +1042,8 @@ function observeTools(
             error,
             ...(rpcPhase && { rpcPhase }),
             ...(errorClass && { errorClass }),
-            ...(errorMessage && { errorMessage }),
             pageState:
-              error === "no-page"
-                ? "no-page"
-                : error === "closed" ||
-                    error === "page-unresponsive" ||
-                    error === "browser-restarted"
-                  ? "closed"
-                  : browserCall.pageState,
+              error === "no-page" ? "no-page" : browserClosed ? "closed" : browserCall.pageState,
           },
         }),
         ...(Number.isInteger(httpStatus) &&

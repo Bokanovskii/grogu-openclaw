@@ -78,6 +78,8 @@ void test("usage survives the report evidence deadline and still counts each run
     ["body_too_large", "The response body exceeded the fetch size limit."],
     ["tls", "The secure connection to the server failed."],
     ["response_body", "The response body could not be read."],
+    ["sdk_error_without_cause", "The SDK reported a fetch error without an identifiable cause."],
+    ["sdk_error_not_reported", "The SDK reported the fetch failed but supplied no error."],
   ] as const;
   const toolCalls = {
     calls: [
@@ -118,6 +120,14 @@ void test("usage survives the report evidence deadline and still counts each run
         failure: "tool_error",
         hostFailureDetail: "database-locked",
         toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
+      },
+      {
+        tool: "browser_evaluate",
+        operation: "browser_evaluate",
+        status: "failed",
+        durationMs: 180_000,
+        failure: "sdk_error",
+        browserFailure: { stage: "evaluate", cause: "mcp-timeout", errorClass: "McpError" },
       },
       ...fetchFailures.map(([nativeFetchFailureCode]) => ({
         tool: "web_fetch",
@@ -184,6 +194,12 @@ void test("usage survives the report evidence deadline and still counts each run
   });
   const receipts = buildHealthDetail(ownerHealth, runId);
   assert.ok(receipts && "toolReceipts" in receipts);
+  assert.deepEqual(
+    receipts.tools
+      ?.filter(({ tool }) => tool === "browser_evaluate" || tool === "web_fetch")
+      .map(({ reason }) => reason),
+    ["mcp-timeout", ...fetchFailures.map(([code]) => code)],
+  );
   assert.deepEqual(
     receipts.toolReceipts?.calls
       .filter(({ tool }) => tool === "web_fetch")

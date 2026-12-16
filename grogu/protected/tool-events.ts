@@ -255,6 +255,11 @@ const browserFailureLabels = {
   "page-unresponsive": "Page stopped responding",
   "browser-restarted": "Browser stopped responding",
   "network-error": "Browser network request failed",
+  "backend-timeout": "Playwright backend timed out",
+  "mcp-timeout": "Browser MCP request timed out",
+  "mcp-transport-closed": "Browser MCP connection closed",
+  "mcp-error": "Browser MCP request failed",
+  "sdk-error-not-reported": "SDK did not report a browser error",
   unknown: "Browser step failed",
 } satisfies Record<NativeBrowserFailure["error"], string>;
 
@@ -303,9 +308,7 @@ function browserFailureText(failure: NativeBrowserFailure, durationMs?: number) 
             : failure.error === "browser-restarted"
               ? `${label} while ${browserStageWork[failure.stage]}, so Alcove restarted it`
               : label;
-  // An unclassified failure shows the redacted browser message so it still has a reason.
-  const message = failure.error === "unknown" ? detailText(failure.errorMessage, 160) : undefined;
-  return [reason, message, page].filter(Boolean).join(" · ").slice(0, 300);
+  return [reason, page].filter(Boolean).join(" · ").slice(0, 300);
 }
 
 export function activityFailureReason(

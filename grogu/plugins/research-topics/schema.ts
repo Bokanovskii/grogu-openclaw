@@ -36,7 +36,11 @@ const sessionRefs = Type.Array(sessionRef, { maxItems: 64 });
 const notesLimit = 2_000;
 export const researchBatchLimit = 20;
 const observationLimit = 1_000;
-const observation = Type.Optional(nonblank(observationLimit));
+const observationGuidance = `Use one nonblank observation string of at most ${observationLimit} characters, or omit it if there is no observation. Do not send null, a list, or an object.`;
+const updateShape = "{updates: [{id, expectedRevision, changes: {...}}]}";
+const observation = Type.Optional(
+  Type.String({ ...nonblank(observationLimit), description: observationGuidance }),
+);
 const scheduling = {
   workState: Type.Optional(workState),
   monitoringReason: Type.Optional(text(1_000)),
@@ -869,6 +873,14 @@ export function describeInvalidRequest(value: unknown, showUnknownNames = true):
     });
     parts.push(`Invalid: ${problems.join("; ")}.`);
   }
+  if (
+    [...invalid.keys()].some((field) => field === "observation" || field.endsWith(".observation"))
+  ) {
+    parts.push(observationGuidance);
+  }
+  if (action === "update" && (missing.includes("updates") || invalid.has("updates"))) {
+    parts.push(`Send ${updateShape}. Put each topic's changed fields inside changes.`);
+  }
   return parts.join(" ");
 }
 
@@ -993,7 +1005,7 @@ const toolIntroduction =
   "Internal shared Research Topics owner; no routine ledger narration to the user. ";
 const sharedEditingDescription =
   "add needs a new stable slug id and title. Set a concise shortTitle of at most 40 characters for new topics. " +
-  `update takes updates: up to ${researchBatchLimit} items of {id, expectedRevision, changes}; each patches only the supplied fields in changes. All items apply together or none do, and an error names the failing item. Batch related updates into one call. ` +
+  `update uses ${updateShape}, with 1 to ${researchBatchLimit} items. Each item patches only the fields inside changes. All items apply together or none do. Batch related updates into one call. ` +
   "notes is a short lookup summary (max 2,000 characters); each write replaces it, so never append history; details and history go in brief. On conflict reread " +
   "and reconcile, never blindly replay. ";
 
@@ -1010,7 +1022,7 @@ const sharedSchedulingDescription = (observationActions: string) =>
   "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
   "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
   "Use the goal's actual natural deadline or a concrete completionRule. Topics Grogu starts close at the earlier of their natural deadline and 14 days after their last new information; give news and one-off events a short expiresAtMs tied to the event, and set expiresAtMs to now when a topic is no longer relevant. An owner topic without either closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
-  `On ${observationActions}, observation is optional nonblank text (one string, at most ${observationLimit} characters). Record what the source checked or found and the next useful step; put update observations inside each item's changes. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
+  `On ${observationActions}: ${observationGuidance} Record what the source checked or found and the next useful step; put update observations inside each item's changes. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
   "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
 
 const sourceBudgetDescription =
@@ -1068,10 +1080,11 @@ export const memberProducerToolDescription =
   lookupDescription +
   "Topics this automation added or updated record its automation id; when your instructions give this automation's id, start with one lookup with that automationId and status active, and review those topics against the new evidence. " +
   `${shortTitleGuidance} ` +
+  sharedEditingDescription +
   "Read, update, check, or request completion for any member topic. Follows are only for coordination. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Use the goal's actual deadline or a concrete completionRule. The member ledger supplies a 14-day inactivity rule when a new goal has neither. Do not invent a deadline. " +
-  `Use observation (one nonblank string, at most ${observationLimit} characters) to record what this run checked, what it found, and when Research might usefully check again. For update, put it inside the item's changes. The host records the automation identity and time. ` +
+  `${observationGuidance} Record what this run checked, what it found, and when Research can usefully check again. For update, put the observation inside the item's changes. The host records the automation identity and time. ` +
   "To record a check, send action, id, current expectedRevision, and a unique operationId. Only set newInformation:true alongside an observation with a new finding. If get shows workState monitoring, send workState monitoring to keep its schedule. Do not send monitoringReason or nextDueAtMs unless changing the schedule. " +
   "Use the shared web tools directly for public search and fetch. " +
   sourceBudgetDescription +

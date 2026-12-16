@@ -42,8 +42,9 @@ deadline, so use the matching plugin for forward recovery. An expired topic
 stays available by ID with its evidence, but no longer takes work or sends a
 completion notice.
 
-Version 4 adds bounded topic observations. Pass `observation` with what the
-source checked or found. The host stamps the source identity and time. Each
+Version 4 adds bounded topic observations. Pass one nonblank `observation`
+string of at most 1,000 characters, or omit it. In an `update`, put it inside
+`updates[].changes`. The host stamps the source identity and time. Each
 topic keeps its eight most recent observations. Research reads the topic,
 not the automation list, when deciding what to check next.
 

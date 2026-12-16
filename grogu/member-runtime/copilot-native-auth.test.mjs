@@ -4767,6 +4767,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
         ],
         ["browser_snapshot", { filename: "private file name" }],
         ["open_alcove_browser", {}],
+        ["browser_hover", {}],
       ].entries()) {
         const callId = `${name}-${index}`;
         emit({
@@ -4785,7 +4786,16 @@ test("native web and Playwright activity crosses the socket without host wrapper
           type: "tool.execution_complete",
           data: {
             toolCallId: callId,
-            success: !["browser_type", "browser_snapshot", "open_alcove_browser"].includes(name),
+            success: ![
+              "browser_type",
+              "browser_snapshot",
+              "open_alcove_browser",
+              "browser_hover",
+            ].includes(name),
+            // The MCP client reports a dead Playwright server this way.
+            ...(name === "browser_hover" && {
+              error: { message: "MCP error -32000: Connection closed" },
+            }),
             ...(name === "browser_snapshot" && {
               result: {
                 content: "### Error\nTimeoutError: snapshot timed out at /private/synthetic-path",
@@ -5078,6 +5088,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ["browser_fill_form", "f2e18"],
     ["browser_snapshot", undefined],
     ["open_alcove_browser", undefined],
+    ["browser_hover", undefined],
   ].entries()) {
     const browser = { type: "activity", turnId, callId: `${name}-${index}`, name };
     assert.deepEqual((await receiveActivity("running")).event, {
@@ -5085,7 +5096,12 @@ test("native web and Playwright activity crosses the socket without host wrapper
       status: "running",
       ...(target && { target }),
     });
-    const failed = ["browser_type", "browser_snapshot", "open_alcove_browser"].includes(name);
+    const failed = [
+      "browser_type",
+      "browser_snapshot",
+      "open_alcove_browser",
+      "browser_hover",
+    ].includes(name);
     assert.deepEqual((await receiveActivity(failed ? "failed" : "done")).event, {
       ...browser,
       status: failed ? "failed" : "done",
@@ -5097,12 +5113,21 @@ test("native web and Playwright activity crosses the socket without host wrapper
               : name === "browser_snapshot"
                 ? "snapshot"
                 : "action",
-          error: name === "browser_snapshot" ? "timeout" : "unknown",
-          pageState: "navigated",
+          error:
+            name === "browser_snapshot"
+              ? "timeout"
+              : name === "browser_hover"
+                ? "closed"
+                : "unknown",
+          pageState: name === "browser_hover" ? "closed" : "navigated",
           origin: "https://example.test",
           ...(name === "browser_snapshot" && {
             errorClass: "TimeoutError",
             errorMessage: "TimeoutError: snapshot timed out at [redacted path]",
+          }),
+          ...(name === "browser_hover" && {
+            errorClass: "other",
+            errorMessage: "MCP error -32000: Connection closed",
           }),
           ...(name === "open_alcove_browser" && {
             rpcPhase: "discover",

@@ -294,7 +294,7 @@ export const NativeBrowserFailureSchema = Type.Object(
       Type.Literal("unknown"),
     ]),
     origin: Type.Optional(Type.String({ pattern: "^https?://[a-z0-9.:\\[\\]-]{1,240}$" })),
-    timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 30_000 })),
+    timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 120_000 })),
   },
   { additionalProperties: false },
 );

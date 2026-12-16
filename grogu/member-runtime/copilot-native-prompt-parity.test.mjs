@@ -143,7 +143,7 @@ const hostTools = [
   description: `Synthetic ${name}.`,
   parameters: { type: "object", properties: { query: { type: "string" } } },
 }));
-const guestTools = ["load_plugin", "open_alcove_browser"];
+const guestTools = ["load_plugin", "open_alcove_browser", "alcove_browser-browser_navigate"];
 const toolName = (tool) => (tool.function ?? tool.custom).name;
 
 test("every model family receives one identical Alcove system prompt and host tool set", async (t) => {

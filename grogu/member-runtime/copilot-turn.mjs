@@ -11,6 +11,7 @@ export const nativeBrowserServer = "alcove_browser";
 // DOMContentLoaded blocks every later step until the SDK's MCP request timeout. 60 s is
 // Playwright's own default and leaves a 1-CPU guest room for slow script-heavy pages.
 export const nativeBrowserTimeouts = { action: 5000, navigation: 60_000 };
+const nativeBrowserNavigate = `${nativeBrowserServer}-browser_navigate`;
 const nativeBrowserNavigationTool = /^(?:alcove_browser-)?browser_navigate(?:_back)?$/u;
 const nativeBrowserTools = [
   "click",
@@ -25,7 +26,6 @@ const nativeBrowserTools = [
   "find",
   "handle_dialog",
   "hover",
-  "navigate",
   "navigate_back",
   "network_request",
   "network_requests",
@@ -255,7 +255,7 @@ const alcoveInstructions = [
   "## Tools and research",
   [
     `- Available plugin skills: ${pluginCatalog}. Load the matching skill before answering or searching the web. Match the member's goal and preceding turns, not whether they named a plugin or connector. Do not claim current availability without a live result.`,
-    "- When available, `web_search` finds current public pages and `web_fetch` reads one. Use the Playwright browser for navigation and interaction, or to search public pages when web search is unavailable. If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first. Use the matching Playwright tool for a browser action. A fetched page does not confirm a click; report what actually completed.",
+    `- When available, \`web_search\` finds current public pages and \`web_fetch\` reads one. Use \`${nativeBrowserNavigate}\` to open a page; it starts Playwright on demand. For another browser action, use the matching Playwright tool or call open_alcove_browser first if that tool is not available yet. A fetched page does not confirm a click; report what actually completed.`,
     "- A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
     "- If web_fetch fails, is refused (such as HTTP 403), or returns an empty JavaScript shell, raw HTML, or a page without the requested content, it has not read the rendered page. Use Playwright to open the same URL in this turn and inspect its rendered content before answering. Also use Playwright when a page needs JavaScript or interaction to show what the member asked about. Do not tell the member you could not check a page before trying it in the browser. Search snippets alone do not verify that page's details.",
     "- If the browser also shows a block, human verification, or a sign-in page, tell the user plainly that the site blocked access and give any observed HTTP status. Do not try to get around it. Look for the same information from an independent public source, and say if you cannot verify it. If Playwright otherwise cannot read the page, say what failed.",
@@ -1131,11 +1131,15 @@ export async function createNativeCopilotSession({
                   permissionDecisionReason: "Image attachments are unavailable in this turn.",
                 };
               }
-              if (browserStarting && toolName?.startsWith(`${nativeBrowserServer}-`)) {
+              if (
+                browserStarting &&
+                toolName !== nativeBrowserNavigate &&
+                toolName?.startsWith(`${nativeBrowserServer}-`)
+              ) {
                 return {
                   permissionDecision: "deny",
                   permissionDecisionReason:
-                    "Playwright is still attaching. Wait for open_alcove_browser to finish.",
+                    "Playwright is still attaching. Wait for the browser call to finish.",
                 };
               }
               if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
@@ -1264,42 +1268,37 @@ export async function createNativeCopilotSession({
   let active = false;
   let completed = false;
   let selectedModel;
-  const openBrowser = {
-    name: "open_alcove_browser",
-    description: "Load Playwright tools when a browser action is needed. Does not visit a page.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-    async handler(_args, { signal }) {
-      browserStarting ??= (async () => {
-        const mcp = session.rpc.mcp;
-        const serverName = nativeBrowserServer;
-        let phase = "initialize the session MCP host";
-        try {
-          await mcp.list();
+  async function ensureBrowser(signal) {
+    browserStarting ??= (async () => {
+      const mcp = session.rpc.mcp;
+      const serverName = nativeBrowserServer;
+      let phase = "initialize the session MCP host";
+      try {
+        await mcp.list();
+        signal.throwIfAborted();
+        phase = "check Playwright readiness";
+        const { running } = await mcp.isServerRunning({ serverName });
+        signal.throwIfAborted();
+        if (!running) {
+          phase = "start Playwright";
+          await mcp.startServer({ serverName, config: nativeBrowserServerConfig(directory) });
           signal.throwIfAborted();
-          phase = "check Playwright readiness";
-          const { running } = await mcp.isServerRunning({ serverName });
-          signal.throwIfAborted();
-          if (!running) {
-            phase = "start Playwright";
-            await mcp.startServer({ serverName, config: nativeBrowserServerConfig(directory) });
-            signal.throwIfAborted();
-          }
-          phase = "discover Playwright tools";
-          const { tools } = await mcp.listTools({ serverName });
-          if (!tools.some(({ name }) => name === "browser_navigate")) {
-            throw new Error("Playwright did not expose browser_navigate.");
-          }
-          return !running;
-        } catch (error) {
-          signal.throwIfAborted();
-          throw new Error(`Alcove could not ${phase}.`, { cause: error });
         }
-      })().finally(() => {
-        browserStarting = undefined;
-      });
-      return await browserStarting;
-    },
-  };
+        phase = "discover Playwright tools";
+        const { tools } = await mcp.listTools({ serverName });
+        if (!tools.some(({ name }) => name === "browser_navigate")) {
+          throw new Error("Playwright did not expose browser_navigate.");
+        }
+        return !running;
+      } catch (error) {
+        signal.throwIfAborted();
+        throw new Error(`Alcove could not ${phase}.`, { cause: error });
+      }
+    })().finally(() => {
+      browserStarting = undefined;
+    });
+    return await browserStarting;
+  }
   const close = () => {
     closing ??= (async () => {
       cancellation[Symbol.dispose]();
@@ -1727,7 +1726,52 @@ export async function createNativeCopilotSession({
             return await loads.get(key);
           },
         };
-        for (const tool of [openBrowser, loadPlugin, ...tools]) {
+        const openBrowser = {
+          name: "open_alcove_browser",
+          description: "Load Playwright tools without visiting a page.",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+          async handler(_args, { signal: toolSignal }) {
+            if (await ensureBrowser(toolSignal)) {
+              exposureChanges.add("playwright");
+            }
+            return "Playwright is ready. Use the matching browser tool for the requested action.";
+          },
+        };
+        const navigateBrowser = {
+          name: nativeBrowserNavigate,
+          description: "Navigate to a URL in Playwright. Starts the browser when needed.",
+          parameters: {
+            type: "object",
+            properties: { url: { type: "string", description: "The URL to navigate to." } },
+            required: ["url"],
+            additionalProperties: false,
+          },
+          async handler({ url }, { signal: toolSignal }) {
+            if (await ensureBrowser(toolSignal)) {
+              exposureChanges.add("playwright");
+            }
+            toolSignal.throwIfAborted();
+            // Use the SDK's MCP dispatch so Playwright keeps its server and permission policy.
+            const result = await session.rpc.mcp.callTool({
+              serverName: nativeBrowserServer,
+              toolName: "browser_navigate",
+              arguments: { url },
+            });
+            const text = Array.isArray(result?.content)
+              ? result.content
+                  .filter((entry) => entry?.type === "text" && typeof entry.text === "string")
+                  .map((entry) => entry.text)
+                  .join("\n\n")
+              : "";
+            if (!text) {
+              throw new Error("Playwright navigation returned no result.");
+            }
+            return result.isError
+              ? { resultType: "failure", textResultForLlm: text, error: text }
+              : text;
+          },
+        };
+        for (const tool of [openBrowser, navigateBrowser, loadPlugin, ...tools]) {
           const handler = tool.handler;
           if (typeof handler !== "function") {
             throw new Error("Native Copilot host tools require a turn-bound handler.");
@@ -1742,12 +1786,6 @@ export async function createNativeCopilotSession({
               invocationSignal.throwIfAborted();
               const result = await handler(args, { ...invocation, signal: invocationSignal });
               invocationSignal.throwIfAborted();
-              if (tool === openBrowser) {
-                if (result) {
-                  exposureChanges.add("playwright");
-                }
-                return "Playwright is ready. Use the matching browser tool for the requested action.";
-              }
               return result;
             },
           });

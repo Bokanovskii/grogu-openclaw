@@ -34,7 +34,8 @@ import {
 const automationDefinitions = {
   list: {
     name: "automations_list",
-    description: "List the member's private automations and their current enabled state.",
+    description:
+      "List the member's private automations and their current enabled state. The separate managedAutomations list shows Alcove-managed jobs by name and enabled state. Those jobs are not editable in chat; point the member to their pause and resume controls in Automations.",
     parameters: AutomationsChatListParametersSchema,
   },
   read: {

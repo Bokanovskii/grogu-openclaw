@@ -3587,6 +3587,9 @@ shared-state worker. A binding ties one native job to the current central owner
 and definition revision. Reads and mutations require an active admission, and
 only owners can edit definitions. Other members see published definitions only
 through the public automation routes above.
+In chat, `automations_list` shows the member's managed jobs separately by name
+and enabled state. Chat cannot propose edits to these jobs; use their pause and
+resume controls in Automations.
 Owners can read
 existing finished results at `GET /automations/:id/runs` and
 `GET /automations/:id/runs/:runId`. Only owners can read them; foreign and

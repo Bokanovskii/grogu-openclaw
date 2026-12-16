@@ -29,6 +29,7 @@ import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/u
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { addProtectedSubject, bindProtectedProfile } from "./admission-store.js";
 import { bindProtectedAutomationJobWithAdmission } from "./automation-binding.test-support.js";
+import { createProtectedAutomationsChatBindings } from "./automations-chat.js";
 import {
   readProtectedAutomationStorageUsage,
   createProtectedAutomationRecord,
@@ -36,6 +37,7 @@ import {
 } from "./automations-store.js";
 import { createProtectedAutomationCatalog } from "./automations.js";
 import { createStorageAdmission } from "./capacity.js";
+import { managedPersonalConnectionsId } from "./managed-research.js";
 import {
   captureProtectedStateWorkerContext,
   prepareProtectedSharedState,
@@ -481,6 +483,50 @@ void test("protected automation records are private, bound to revisions, and sur
       edited.automation.definition.schedule,
     );
   }
+
+  const managedId = managedPersonalConnectionsId(ownerProfileId);
+  assert.equal(
+    (
+      await createProtectedAutomationWithAdmission(
+        context(),
+        {
+          profileId: ownerProfileId,
+          automationId: managedId,
+          definition: { ...definition, contextAccess: "member", name: "Personal Connections" },
+          now: Date.now(),
+        },
+        authority(ownerProfileId),
+      )
+    ).status,
+    "created",
+  );
+  const chat = (profileId: string) =>
+    createProtectedAutomationsChatBindings({
+      stateDir,
+      authority: authority(profileId),
+      revalidate: async () => {},
+      proposalModelIds: [],
+      modelDefault: async () => undefined,
+      validationCatalog: async () => assert.fail("A managed job must not be editable in chat."),
+      publishProposal: async () => assert.fail("A managed job must not produce an edit card."),
+      present: (automation) => ({ ...automation, nextCheckAt: null }),
+    });
+  const mine = await chat(ownerProfileId).list({ limit: 1 });
+  assert.partialDeepStrictEqual(mine, {
+    managedAutomations: [{ name: "Personal Connections", enabled: false }],
+    writeApplied: false,
+  });
+  assert.equal(mine.automations.length, 1);
+  assert.notEqual(mine.automations[0]?.id, managedId);
+  assert.partialDeepStrictEqual(await chat(otherProfileId).list({}), { managedAutomations: [] });
+  assert.deepEqual(
+    await chat(ownerProfileId).proposePatch({
+      automationId: managedId,
+      expectedVersion: "1",
+      patch: { whenToNotify: "Never." },
+    }),
+    { status: "not_found", writeApplied: false },
+  );
 });
 
 void test("encrypted automation writes admit and settle actual stored bytes", async (t) => {

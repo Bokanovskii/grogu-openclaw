@@ -15,6 +15,8 @@ export const NativeFetchFailureCodeSchema = Type.Enum([
   "dns",
   "timeout",
   "connection",
+  "tls",
+  "response_body",
   "interrupted",
   "permission_denied",
   "blocked_address",

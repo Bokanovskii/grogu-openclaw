@@ -594,20 +594,36 @@ function nativeFetchFailureCode(data, httpStatus, requestedUrl) {
   if (
     code === "ENOTFOUND" ||
     code === "EAI_AGAIN" ||
-    /\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN)\b/u.test(message)
+    /\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN)\b/u.test(message) ||
+    // The SDK fetches through Rust reqwest/hyper, which reports causes in these words.
+    /\b(?:dns error|failed to lookup address information)\b/iu.test(message)
   ) {
     return "dns";
   }
   if (
     code === "ETIMEDOUT" ||
-    /^(?:TimeoutError:|(?:Error: )?(?:Request|Fetch) timed out\b)/iu.test(message)
+    /^(?:TimeoutError:|(?:Error: )?(?:Request|Fetch) timed out\b)/iu.test(message) ||
+    /\boperation timed out\b/u.test(message)
   ) {
     return "timeout";
   }
   if (
+    /\b(?:invalid peer certificate|received fatal alert|peer is incompatible|peer misbehaved|certificate verify failed)\b/iu.test(
+      message,
+    )
+  ) {
+    return "tls";
+  }
+  if (/\b(?:error decoding response body|request or response body error)\b/u.test(message)) {
+    return "response_body";
+  }
+  if (
     code === "ECONNRESET" ||
     code === "ECONNREFUSED" ||
-    /\b(?:ECONNRESET|ECONNREFUSED)\b/u.test(message)
+    /\b(?:ECONNRESET|ECONNREFUSED)\b/u.test(message) ||
+    /\b(?:error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network unreachable|broken pipe)\b/iu.test(
+      message,
+    )
   ) {
     return "connection";
   }

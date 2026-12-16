@@ -2893,9 +2893,10 @@ or error text. Shared recipients receive no failure detail.
 
 The native runtime starts Playwright only when the model first needs a browser
 action in that session. The first action takes one extra model request.
-When `web_fetch` returns no readable content or only a JavaScript shell, the
-model should inspect the same page in Playwright before answering from search
-snippets. An access denial is not a reason to retry the site in the browser.
+When `web_fetch` fails, is refused (such as HTTP 403), or returns no readable
+content, raw HTML, or only a JavaScript shell, the model should inspect the same
+page in Playwright before answering from search snippets. It stops if the
+browser also shows a block, human verification, or a sign-in page.
 Native Playwright steps show the exact tool name in live and saved chats.
 The owner also sees a short, redacted target, such as `browser_click · Log in`.
 Navigation shows only the host. Form steps show only element references, not
@@ -3301,7 +3302,11 @@ If one member lacks space for Main or Research storage, admission remains pendin
 for that member. The shared scheduler still serves other eligible members.
 The same reconciliation provisions Personal Connections for the owner while the
 host serves the owner's personal connections. It runs host-owned instructions
-with member context. `GET /automations` lists both with `managed: true`.
+with member context. Each managed run uses the host's current instructions and
+notification intent, not the copy saved when the record was admitted, so
+objective changes reach existing records without a migration. Personal
+Connections skips the member's own sent messages and routine account notices,
+and closes a topic when mail shows its goal is done. `GET /automations` lists both with `managed: true`.
 Members may pause either one and change its model, thinking, context size, or
 quiet hours. They may also run Personal Connections now. Other definition changes,
 deletion, and publication return 409 `research_managed`.

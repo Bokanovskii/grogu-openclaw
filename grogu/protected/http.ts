@@ -426,7 +426,7 @@ import {
   isManagedAutomationRequest,
   isManagedResearchAutomation,
   managedPersonalConnectionsDefinition,
-  managedResearchInstructions,
+  managedAutomationObjective,
   managedResearchCoverage,
   managedResearchMemberPatchKeys,
 } from "./managed-research.js";
@@ -6180,7 +6180,10 @@ export function createProtectedHttp(options: {
     closeScheduledPersonalRead?: () => void,
     coverage: string[] = [],
   ) => {
-    const definition = automation.definition;
+    const definition = {
+      ...automation.definition,
+      ...managedAutomationObjective(member.profileId, automation.id),
+    };
     const stateContext = protectedStorageValueContext(
       "protected_automation_run_chats",
       "state_ciphertext",
@@ -6319,7 +6322,7 @@ export function createProtectedHttp(options: {
     const textLimit = PROTECTED_TURN_TEXT_LIMIT;
     let prompt = [
       `Automation: ${definition.name}`,
-      managed ? managedResearchInstructions : definition.instructions,
+      definition.instructions,
       ...coverage,
       ...(memberResearch
         ? [

@@ -511,7 +511,7 @@ for (const [label, usage, replaySafe] of [
   });
 }
 
-test("native fetch routes unreadable pages to Playwright without retrying blocked sites", async (t) => {
+test("native fetch routes unreadable and refused pages to Playwright", async (t) => {
   const start = t.mock.method(CopilotClient.prototype, "createSession", async () => ({}));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
@@ -545,14 +545,31 @@ test("native fetch routes unreadable pages to Playwright without retrying blocke
     const blocked = "Error: Failed to fetch https://example.org/ - status code 403";
     assert.match(
       onPostToolUseFailure?.({ toolName: "web_fetch", error: blocked })?.additionalContext ?? "",
-      /site blocked access \(HTTP 403\).*independent public source.*Do not reopen/u,
+      /refused \(HTTP 403\).*Playwright in this turn.*human verification.*independent public source/u,
     );
     assert.equal(onPostToolUseFailure({ toolName: "browser_navigate", error: blocked }), undefined);
     assert.match(
       capture("web_fetch", blocked).additionalContext,
-      /site blocked access \(HTTP 403\).*independent public source.*Do not reopen/u,
+      /refused \(HTTP 403\).*Playwright in this turn/u,
     );
     assert.equal(capture("web_fetch", `<article>${blocked}</article>`), undefined);
+    for (const error of [
+      "Error: Failed to fetch https://example.org/ - status code 503",
+      "fetch failed",
+    ]) {
+      assert.match(
+        onPostToolUseFailure({ toolName: "web_fetch", error })?.additionalContext ?? "",
+        /could not read this URL.*Playwright in this turn/u,
+      );
+    }
+    assert.equal(
+      onPostToolUseFailure({
+        toolName: "web_fetch",
+        error:
+          'WebFetchBlockedUrlError: URL "http://127.0.0.1/" resolves to blocked address 127.0.0.1.',
+      }),
+      undefined,
+    );
     const missing = "Error: Failed to fetch https://example.org/discontinued - status code 404";
     for (const result of [
       capture("web_fetch", missing),
@@ -5866,12 +5883,18 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       "A workspace instruction leaked into the SDK prompt.",
     );
   }
-  assert.match(instructions, /web_fetch.*empty JavaScript shell.*use Playwright.*this turn/u);
+  assert.match(
+    instructions,
+    /web_fetch fails, is refused.*empty JavaScript shell.*Use Playwright.*this turn/u,
+  );
   assert.match(
     instructions,
     /human verification.*independent public source.*Do not retry or bypass/u,
   );
-  assert.match(instructions, /denies access.*site blocked access.*independent public source/u);
+  assert.match(
+    instructions,
+    /browser also shows a block.*site blocked access.*independent public source/u,
+  );
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(
     body.tools.length <= 14,

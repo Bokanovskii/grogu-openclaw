@@ -48,8 +48,35 @@ const nativeFetchJavaScriptOnly =
   /^(?:You need to|Please) enable JavaScript to (?:run this app|view this (?:page|site))\.?$/iu;
 const nativeFetchBlockedGuidance = {
   additionalContext:
-    "The site blocked access (HTTP 403). Tell the user plainly, then look for the same information from an independent public source. Do not reopen the blocked URL in Playwright.",
+    "Web fetch was refused (HTTP 403). Open the same URL in Playwright in this turn and read the rendered page before answering. If the browser also shows a block, human verification, or a sign-in page, tell the user the site blocked access and look for the same information from an independent public source.",
 };
+const nativeFetchFailedGuidance = (status) => ({
+  additionalContext: `Web fetch could not read this URL${status ? ` (HTTP ${status})` : ""}. Open the same URL in Playwright in this turn and read the rendered page before answering.`,
+});
+function nativeFetchGuidance(text) {
+  const fetched = classifyNativeFetchText(text);
+  if (fetched?.outcome === "blocked") {
+    return nativeFetchBlockedGuidance;
+  }
+  if (fetched?.outcome === "not_found") {
+    return nativeFetchNotFoundGuidance;
+  }
+  if (fetched?.httpStatus) {
+    return nativeFetchFailedGuidance(fetched.httpStatus);
+  }
+  if (fetched?.outcome === "empty" || fetched?.outcome === "javascript_shell") {
+    return {
+      additionalContext:
+        "Web fetch returned no rendered page content. Use Playwright to inspect the same URL in this turn before answering.",
+    };
+  }
+  if (fetched?.outcome === "raw_html") {
+    return {
+      additionalContext:
+        "Web fetch returned raw HTML, not a rendered page. If it lacks the requested visible content, use Playwright to inspect the same URL in this turn before answering.",
+    };
+  }
+}
 const nativeFetchNotFoundGuidance = {
   additionalContext:
     "This URL returned HTTP 404. Do not cite or recommend that URL. Find a working page for the same item or say that you could not verify a link.",
@@ -230,8 +257,8 @@ const alcoveInstructions = [
     `- Available plugin skills: ${pluginCatalog}. Load the matching skill before answering or searching the web. Match the member's goal and preceding turns, not whether they named a plugin or connector. Do not claim current availability without a live result.`,
     "- When available, `web_search` finds current public pages and `web_fetch` reads one. Use the Playwright browser for navigation and interaction, or to search public pages when web search is unavailable. If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first. Use the matching Playwright tool for a browser action. A fetched page does not confirm a click; report what actually completed.",
     "- A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
-    "- If web_fetch returns an empty JavaScript shell or no readable page content, it has not read the rendered page. Unless access was denied, use Playwright to open the same URL in this turn and inspect its rendered content before answering. Search snippets alone do not verify that page's details.",
-    "- If a site denies access, tell the user plainly that the site blocked access and give any observed HTTP status. Do not retry the blocked site through another tool. Look for the same information from an independent public source, and say if you cannot verify it. If Playwright otherwise cannot read the page, say what failed.",
+    "- If web_fetch fails, is refused (such as HTTP 403), or returns an empty JavaScript shell, raw HTML, or a page without the requested content, it has not read the rendered page. Use Playwright to open the same URL in this turn and inspect its rendered content before answering. Also use Playwright when a page needs JavaScript or interaction to show what the member asked about. Do not tell the member you could not check a page before trying it in the browser. Search snippets alone do not verify that page's details.",
+    "- If the browser also shows a block, human verification, or a sign-in page, tell the user plainly that the site blocked access and give any observed HTTP status. Do not try to get around it. Look for the same information from an independent public source, and say if you cannot verify it. If Playwright otherwise cannot read the page, say what failed.",
     "- Do not guess current facts from stale or unrelated sources.",
     "- Put inline Markdown links next to facts from the web and next to each recommended item. Link to the exact source, product, official website, or booking page, not a guessed URL or a page known to return 404. If you cannot verify a link, say so.",
     "- Follow each tool's schema and honor any approval or denial.",
@@ -1130,34 +1157,12 @@ export async function createNativeCopilotSession({
               if (toolName !== "web_fetch") {
                 return;
               }
-              const outcome = classifyNativeFetchText(toolResult.textResultForLlm)?.outcome;
-              if (outcome === "blocked") {
-                return nativeFetchBlockedGuidance;
-              }
-              if (outcome === "not_found") {
-                return nativeFetchNotFoundGuidance;
-              }
-              if (outcome === "empty" || outcome === "javascript_shell") {
-                return {
-                  additionalContext:
-                    "Web fetch returned no rendered page content. Use Playwright to inspect the same URL in this turn before answering, unless the site denied access.",
-                };
-              }
-              if (outcome === "raw_html") {
-                return {
-                  additionalContext:
-                    "Web fetch returned raw HTML, not a rendered page. If it lacks the requested visible content and the site did not deny access, use Playwright to inspect the same URL in this turn before answering.",
-                };
-              }
+              return nativeFetchGuidance(toolResult.textResultForLlm);
             },
             onPostToolUseFailure({ toolName, error }) {
-              if (toolName === "web_fetch") {
-                if (nativeFetchBlocked.test(error)) {
-                  return nativeFetchBlockedGuidance;
-                }
-                if (nativeFetchNotFound.test(error)) {
-                  return nativeFetchNotFoundGuidance;
-                }
+              // Private-address refusals are a Gateway policy, not a page the browser can read.
+              if (toolName === "web_fetch" && !String(error).includes("WebFetchBlockedUrlError")) {
+                return nativeFetchGuidance(error) ?? nativeFetchFailedGuidance();
               }
             },
           },

@@ -35,8 +35,7 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         context.admission.assertCurrent();
         assertCurrent();
       },
-      ...(type === "protectedSharing.reserveOwnerPrivateChat" ||
-      type === "protectedSharing.retireLegacyMainPrivacyMarker" ||
+      ...(type === "protectedSharing.retireLegacyMainPrivacyMarker" ||
       type === "protectedSharing.enableMainMessagesConsent" ||
       type === "protectedSharing.disableMainMessagesConsent" ||
       type === "protectedSharing.refreshPin" ||

@@ -48,27 +48,6 @@ import {
 } from "./topic-outcomes-store.js";
 
 type Authority = { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
-const privateScheduledDrains = new WeakMap<
-  () => void,
-  { stateDir: string; profileId: string; automationId: string; runId: string }
->();
-
-export function requirePrivateScheduledResearchDrain(
-  stateDir: string,
-  occurrence: { profileId: string; automationId: string; runId: string },
-  assertCurrent: () => void,
-) {
-  const drain = privateScheduledDrains.get(assertCurrent);
-  if (
-    !drain ||
-    drain.stateDir !== stateDir ||
-    drain.profileId !== occurrence.profileId ||
-    drain.automationId !== occurrence.automationId ||
-    drain.runId !== occurrence.runId
-  ) {
-    throw new Error("Private scheduled custody requires a live Research drain.");
-  }
-}
 
 type Slot = { ledger: ResearchLedger; retired: boolean };
 type Projection = {
@@ -748,11 +727,6 @@ export function createProtectedResearchStorage(input: {
     async discardUncommittedResult(
       authority: Authority,
       result: { automationId: string; runId: string },
-      custody?: {
-        signal: AbortSignal;
-        /** Transfer a hold to native settlement before returning an uncertain commit. */
-        commit(assertCurrent: () => void, retainHold: () => KeyedFifoLease): Promise<void>;
-      },
     ) {
       authority.assertCurrent();
       const hold = protectedAutomationStorageLeases.reserve(
@@ -775,36 +749,21 @@ export function createProtectedResearchStorage(input: {
         remaining++;
         return { wait: (signal) => hold.wait(signal), release };
       };
-      const assertCustodyCurrent = () => {
-        custody?.signal.throwIfAborted();
+      const assertResultCurrent = () => {
         assertCurrent();
         authority.assertCurrent();
       };
       try {
-        if (!(await hold.wait(custody?.signal))) {
+        if (!(await hold.wait())) {
           throw new SqliteWorkerError(
             "Protected Research publication drain was interrupted",
             "closed",
           );
         }
-        if (custody) {
-          for (const lane of researchLanes) {
-            for await (const publication of owner.publications(authority, lane, result)) {
-              assertCustodyCurrent();
-              if (publication.resultId !== null) {
-                throw new ProtectedError(
-                  409,
-                  "delivery_pending",
-                  "A bound Research publication prevents private continuation.",
-                );
-              }
-            }
-          }
-        }
         for (const lane of researchLanes) {
           for await (const publication of owner.publications(authority, lane, {
             ...result,
-            ...(custody ? {} : { recoveryOnly: true }),
+            recoveryOnly: true,
           })) {
             if (publication.resultId !== null) {
               continue;
@@ -817,10 +776,10 @@ export function createProtectedResearchStorage(input: {
                   (scope) =>
                     scope.execute({
                       type: "hostDiscardPublications",
-                      input: custody ? { ...result, requireUnbound: true } : result,
+                      input: result,
                     }),
                   () => {
-                    assertCustodyCurrent();
+                    assertResultCurrent();
                     assertAdmission();
                   },
                   true,
@@ -834,34 +793,10 @@ export function createProtectedResearchStorage(input: {
               throw new ProtectedError(
                 409,
                 "delivery_pending",
-                "A bound Research publication prevents private continuation.",
+                "The pending Research publication could not be discarded.",
               );
             }
             break;
-          }
-        }
-        if (custody) {
-          for (const lane of researchLanes) {
-            for await (const _publication of owner.publications(authority, lane, result)) {
-              throw new ProtectedError(
-                409,
-                "delivery_pending",
-                "Research publication drain could not be confirmed.",
-              );
-            }
-          }
-          await authority.revalidate();
-          assertCustodyCurrent();
-          privateScheduledDrains.set(assertCustodyCurrent, {
-            stateDir: input.stateDir,
-            profileId: authority.profileId,
-            automationId: result.automationId,
-            runId: result.runId,
-          });
-          try {
-            await custody.commit(assertCustodyCurrent, retain);
-          } finally {
-            privateScheduledDrains.delete(assertCustodyCurrent);
           }
         }
       } finally {

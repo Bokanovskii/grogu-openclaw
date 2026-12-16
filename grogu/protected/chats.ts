@@ -53,7 +53,6 @@ import {
 } from "../../src/sessions/session-lifecycle-admission.js";
 import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
 import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
-import type { ProtectedAutomationLifecycleWrite } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
@@ -108,36 +107,6 @@ export type ProtectedChatAuthority = {
 };
 
 type SdkJournalWorkerFence = Pick<SdkJournalLease, "bootGeneration" | "workspaceId" | "jobId">;
-type PrivateScheduledOccurrence = NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
-type PrivateScheduledTarget = { chatId: string; sessionKey: string; lifecycleRevision: string };
-const settledPrivateScheduledTargets = new WeakMap<
-  () => void,
-  {
-    stateDir: string;
-    occurrence: PrivateScheduledOccurrence;
-    target: PrivateScheduledTarget;
-    assertResearchCurrent: () => void;
-  }
->();
-
-export function requirePrivateScheduledNativeHandoff(
-  stateDir: string,
-  occurrence: PrivateScheduledOccurrence,
-  target: PrivateScheduledTarget,
-  assertNativeCurrent: () => void,
-) {
-  const handoff = settledPrivateScheduledTargets.get(assertNativeCurrent);
-  if (
-    !handoff ||
-    handoff.stateDir !== stateDir ||
-    !isDeepStrictEqual(handoff.occurrence, occurrence) ||
-    !isDeepStrictEqual(handoff.target, target)
-  ) {
-    throw new Error("Private scheduled custody requires the exact settled native target.");
-  }
-  return handoff.assertResearchCurrent;
-}
-
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
 }
@@ -2744,133 +2713,6 @@ export function createProtectedChats(options: {
     },
     isOwnerPrivate,
     withTrackedChatWrite,
-    async withPrivateScheduledTarget(
-      authority: ProtectedChatAuthority,
-      originalOccurrence: PrivateScheduledOccurrence,
-      signal: AbortSignal,
-      reserveTarget: (target: PrivateScheduledTarget) => Promise<void>,
-      recordCreated: (target: { chatId: string; sessionKey: string }) => void,
-      use: (target: PrivateScheduledTarget, assertNativeCurrent: () => void) => Promise<void>,
-    ) {
-      const occurrence = { ...originalOccurrence };
-      const assertCurrent = () => {
-        signal.throwIfAborted();
-        authority.assertCurrent();
-      };
-      assertCurrent();
-      if (occurrence.profileId !== authority.profileId || !validId(occurrence.automationId)) {
-        throw new Error("Private scheduled continuation has no matching chat owner.");
-      }
-      const chatId = await runProtectedSharing(
-        options.stateDir,
-        "protectedSharing.reserveOwnerPrivateChat",
-        { ownerProfileId: authority.profileId },
-        assertCurrent,
-      );
-      const target = scope(authority, chatId);
-      await runExclusiveSessionLifecycle({
-        scope: storePath,
-        identities: [chatId, target.sessionKey],
-        signal,
-        async run() {
-          const entry = await prepareNewEntry(
-            authority,
-            chatId,
-            "Private automation run",
-            "grogu",
-            {
-              budgetExempt: true,
-            },
-          );
-          if (!entry.lifecycleRevision) {
-            throw new Error("Private scheduled target has no native lifecycle revision.");
-          }
-          await reserveTarget({
-            chatId,
-            sessionKey: target.sessionKey,
-            lifecycleRevision: entry.lifecycleRevision,
-          });
-          assertCurrent();
-          const occurrenceKey = "grogu-scheduled-custody";
-          let committed = false;
-          let accountingFailure: { error: unknown } | undefined;
-          const created = await createSessionEntryWithTranscript(
-            target,
-            ({ existingEntry, targetEntry }) =>
-              existingEntry || targetEntry
-                ? { ok: false, error: "Private scheduled target already exists." }
-                : {
-                    ok: true,
-                    entry: {
-                      ...entry,
-                      protectedSdkJournalPending: true,
-                      protectedAutomationRunId: occurrence.automationId,
-                      pluginExtensions: { [occurrenceKey]: occurrence },
-                    },
-                  },
-            {
-              commitGuard: assertCurrent,
-              requireWriteSuccess: true,
-              onLifecycleCommitted: () => {
-                committed = true;
-                try {
-                  recordCreated({ chatId, sessionKey: target.sessionKey });
-                } catch (error) {
-                  accountingFailure = { error };
-                }
-              },
-            },
-          );
-          assertCurrent();
-          if (!created.ok || !committed || created.sessionFile !== target.sessionKey) {
-            throw new Error("Private scheduled target has no confirmed native commit.");
-          }
-          if (accountingFailure) {
-            throw accountingFailure.error;
-          }
-          await withSessionEntriesFromStoreInWorker(
-            { agentId, env, storePath, projection: "exact", sessionKeys: [target.sessionKey] },
-            async ({ result, assertCurrent: assertNativeCurrent }) => {
-              const native = check(
-                authority,
-                chatId,
-                result.entries.find(({ sessionKey }) => sessionKey === target.sessionKey)?.entry,
-              );
-              if (
-                native.archivedAt !== undefined ||
-                !native.lifecycleRevision ||
-                native.lifecycleRevision !== entry.lifecycleRevision ||
-                native.protectedAutomationRunId !== occurrence.automationId ||
-                !isDeepStrictEqual(native.pluginExtensions?.[occurrenceKey], occurrence)
-              ) {
-                throw new Error("Private scheduled target changed before its custody handoff.");
-              }
-              const assert = () => {
-                assertCurrent();
-                assertNativeCurrent();
-              };
-              assert();
-              const settledTarget = {
-                chatId,
-                sessionKey: target.sessionKey,
-                lifecycleRevision: native.lifecycleRevision,
-              };
-              settledPrivateScheduledTargets.set(assert, {
-                stateDir: options.stateDir,
-                occurrence,
-                target: { ...settledTarget },
-                assertResearchCurrent: authority.assertCurrent,
-              });
-              try {
-                await use(settledTarget, assert);
-              } finally {
-                settledPrivateScheduledTargets.delete(assert);
-              }
-            },
-          );
-        },
-      });
-    },
     async create(
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,
@@ -2886,29 +2728,13 @@ export function createProtectedChats(options: {
         requestId?: string;
         request?: ProtectedAutomationReplyRequest;
       },
-      privacy?: "owner-private",
     ): Promise<ProtectedChat> {
       authority.assertCurrent();
       const authoring = creation && "kind" in creation ? creation : undefined;
       if (automationRun && (authoring || !validId(automationRun.automationId))) {
         throw new ProtectedError(400, "invalid_request", "The automation identity is invalid.");
       }
-      if (privacy === "owner-private" && (automationRun || authoring || conversation)) {
-        throw new ProtectedError(
-          400,
-          "invalid_request",
-          "Only a new ordinary chat can be reserved as owner-private.",
-        );
-      }
-      const id =
-        privacy === "owner-private"
-          ? await runProtectedSharing(
-              options.stateDir,
-              "protectedSharing.reserveOwnerPrivateChat",
-              { ownerProfileId: authority.profileId },
-              authority.assertCurrent,
-            )
-          : (automationRun?.chatId ?? conversation?.chatId ?? randomUUID());
+      const id = automationRun?.chatId ?? conversation?.chatId ?? randomUUID();
       if (!validId(id)) {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }

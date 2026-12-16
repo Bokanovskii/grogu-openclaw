@@ -36,7 +36,6 @@ import {
   readProtectedMainMessagesSettings,
   readProtectedSharingStorageUsage,
   removeProtectedChatShareRecipient,
-  reserveProtectedOwnerPrivateChat,
   resolveProtectedChatShare,
   retireProtectedLegacyMainPrivacyMarker,
 } from "./protected-sharing.js";
@@ -73,10 +72,6 @@ function refreshProtectedChatSharePin(
 }
 
 export const protectedSharingOperations = {
-  "protectedSharing.reserveOwnerPrivateChat": (
-    input: Parameters<typeof reserveProtectedOwnerPrivateChat>[1],
-    { open },
-  ) => reserveProtectedOwnerPrivateChat(open(), input),
   "protectedSharing.retireLegacyMainPrivacyMarker": (
     input: Parameters<typeof retireProtectedLegacyMainPrivacyMarker>[1],
     { open },

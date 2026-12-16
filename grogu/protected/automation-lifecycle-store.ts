@@ -59,16 +59,11 @@ type LifecycleOptions = {
 };
 
 const freshScheduledStart: unique symbol = Symbol("fresh scheduled automation start");
-const freshScheduledStarts = new WeakMap<object, FreshScheduledStart>();
 const issuedScheduledStarts = new WeakSet<FreshScheduledStart>();
 export type FreshScheduledStart = {
   [freshScheduledStart]: true;
   occurrence: NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
 };
-
-export function readFreshScheduledStart(result: object): FreshScheduledStart | undefined {
-  return freshScheduledStarts.get(result);
-}
 
 export function bindFreshScheduledOccurrence(
   stateDir: string,
@@ -115,46 +110,6 @@ export async function writeProtectedAutomationLifecycle(
     throw new Error("Private scheduled custody requires a live handoff.");
   }
   return writeLifecycle(stateDir, original, authority, { kind: "member" }, undefined, options);
-}
-
-export function writeProtectedScheduledCustody(
-  stateDir: string,
-  kind: "reserve-private" | "claim-private" | "confirm-private-running",
-  start: FreshScheduledStart,
-  member: ProtectedAdmissionIdentity,
-  target: { chatId: string; sessionKey: string; lifecycleRevision: string },
-  authority: ProtectedAutomationLifecycleAuthority,
-  assertNativeCurrent: () => void,
-) {
-  if (!issuedScheduledStarts.has(start) || start.occurrence.profileId !== member.profileId) {
-    throw new Error("Private scheduled custody requires a confirmed fresh occurrence.");
-  }
-  const exactTarget = { ...target };
-  const command = {
-    ...start.occurrence,
-    member: { ...member },
-    target: exactTarget,
-    kind,
-    now: Date.now(),
-  };
-  const write = (assertCurrent: () => void) =>
-    writeLifecycle(stateDir, command, authority, { kind: "member" }, assertCurrent);
-  if (kind !== "confirm-private-running") {
-    return write(assertNativeCurrent);
-  }
-  return Promise.all([import("./chats.js"), import("./research-storage.js")]).then(
-    ([{ requirePrivateScheduledNativeHandoff }, { requirePrivateScheduledResearchDrain }]) =>
-      write(() => {
-        const researchGuard = requirePrivateScheduledNativeHandoff(
-          stateDir,
-          start.occurrence,
-          exactTarget,
-          assertNativeCurrent,
-        );
-        requirePrivateScheduledResearchDrain(stateDir, start.occurrence, researchGuard);
-        assertNativeCurrent();
-      }),
-  );
 }
 
 export async function writeProtectedAutomationLifecycleForOwner(
@@ -481,13 +436,11 @@ async function writeLifecycle(
                 },
               })
             : undefined;
-        const value = {
+        return {
           ...outcome.value,
           scheduledStart: receipt.write.scheduledStart,
           ...(runScheduledRead ? { runScheduledRead } : {}),
         };
-        freshScheduledStarts.set(value, freshStart);
-        return value;
       }
       return outcome.value;
     }

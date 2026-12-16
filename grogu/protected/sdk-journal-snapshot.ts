@@ -86,6 +86,8 @@ export function parseSdkJournalSnapshot(
   return value;
 }
 
+export class SdkJournalChecksumMismatch extends Error {}
+
 export async function stageSdkJournalSnapshotFile(
   file: SdkJournalSnapshotManifest["files"][number],
   source: {
@@ -121,7 +123,7 @@ export async function stageSdkJournalSnapshotFile(
   }
   source.assertCurrent();
   if (hash.digest("hex") !== file.sha256) {
-    throw new Error("The SDK journal snapshot checksum did not match.");
+    throw new SdkJournalChecksumMismatch("The SDK journal snapshot checksum did not match.");
   }
 }
 

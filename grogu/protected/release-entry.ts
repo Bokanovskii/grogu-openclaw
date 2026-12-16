@@ -20,6 +20,7 @@ import {
   isProtectedUserMutation,
   protectedListenerReadyHeader,
   protectedMaintenanceResponse,
+  recordProtectedReadinessRefusal,
 } from "./maintenance.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
@@ -149,17 +150,19 @@ export function createProtectedReleaseEntry(options: {
   let stopped = false;
   let admissionLifetime = new AbortController();
   let reportedUnavailable = false;
-  const runtimeReady = async (
+  const runtimeUnavailableReason = async (
     scope: "public" | "listener",
     generation?: string,
     leaseSignal?: AbortSignal,
   ) => {
+    let responseReceived = false;
     try {
       const timeout = AbortSignal.timeout(5_000);
       const response = await options.fetch(`${options.runtimeUrl}/healthz`, {
         signal: leaseSignal ? AbortSignal.any([leaseSignal, timeout]) : timeout,
         redirect: "manual",
       });
+      responseReceived = true;
       const body: unknown = await response.json();
       const listener = response.headers.get(protectedListenerReadyHeader);
       const ready =
@@ -174,18 +177,32 @@ export function createProtectedReleaseEntry(options: {
             body.ready === true);
       if (ready) {
         reportedUnavailable = false;
+        return undefined;
       }
-      return ready;
+      if (
+        generation !== undefined &&
+        response.headers.get(runtimeDisclosureHeader) !== generation
+      ) {
+        return "runtime-generation-mismatch";
+      }
+      if (response.status === 503) {
+        return listener === "true" ? "worker-unavailable" : "runtime-not-ready";
+      }
+      return response.status === 200 ? "runtime-invalid-response" : "runtime-http-error";
     } catch {
       if (!reportedUnavailable) {
         reportedUnavailable = true;
         process.stderr.write("Protected runtime is unavailable at the release entry point.\n");
       }
-      return false;
+      return responseReceived ? "runtime-invalid-response" : "runtime-unreachable";
     }
   };
   const status = async (scope: "public" | "listener") => ({
-    status: maintenance ? "maintenance" : (await runtimeReady(scope)) ? "ready" : "unavailable",
+    status: maintenance
+      ? "maintenance"
+      : (await runtimeUnavailableReason(scope))
+        ? "unavailable"
+        : "ready",
   });
   return {
     async control(action: string) {
@@ -200,7 +217,7 @@ export function createProtectedReleaseEntry(options: {
         return { status: "maintenance" };
       }
       if (action === "ready") {
-        if (!(await runtimeReady("listener"))) {
+        if (await runtimeUnavailableReason("listener")) {
           throw new Error("The runtime is not ready. Maintenance remains active.");
         }
         if (maintenance) {
@@ -214,7 +231,10 @@ export function createProtectedReleaseEntry(options: {
       }
       if (action === "probe") {
         // Reports runtime readiness without clearing maintenance, so a release can settle first.
-        return { maintenance, runtime: (await runtimeReady("listener")) ? "ready" : "unavailable" };
+        return {
+          maintenance,
+          runtime: (await runtimeUnavailableReason("listener")) ? "unavailable" : "ready",
+        };
       }
       throw new Error("Unknown release entry operation.");
     },
@@ -231,7 +251,7 @@ export function createProtectedReleaseEntry(options: {
       const signal = AbortSignal.any([connection, admissionLifetime.signal]);
       const assertRuntimeGeneration = async () => {
         signal.throwIfAborted();
-        if (!(await runtimeReady("listener", generation, signal))) {
+        if (await runtimeUnavailableReason("listener", generation, signal)) {
           throw new Error("The runtime generation could not confirm public disclosure admission.");
         }
         signal.throwIfAborted();
@@ -253,11 +273,14 @@ export function createProtectedReleaseEntry(options: {
         });
       }
       if (path === "/healthz" && request.method === "GET") {
-        const ready = !maintenance && (await runtimeReady("public"));
+        const reason = maintenance ? "maintenance" : await runtimeUnavailableReason("public");
+        if (reason) {
+          recordProtectedReadinessRefusal("entry", reason);
+        }
         return Response.json(
-          { ready },
+          { ready: !reason },
           {
-            status: ready ? 200 : 503,
+            status: reason ? 503 : 200,
             headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
           },
         );

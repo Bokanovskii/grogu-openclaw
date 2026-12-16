@@ -1190,9 +1190,10 @@ the retained complete bundles and active work before removing its staging or loc
 
 ### Release through one command
 
-After adoption, write `/Users/groguProtected/release-media.json` with every
-full commit whose media the release builds or needs kept (sealed candidate,
-readiness witness), before building any media; rewrite it after cutover
+Before building any candidate media, run the host helper's
+`register-candidate-media RELEASE_ID FULL_COMMIT ...` command with the exact source commits
+whose media the release needs (sealed candidate, readiness witness). Renew
+before the six-hour expiration if still in flight, or clear after settlement
 ([retire proof and release media](../README.md#retire-proof-and-release-media)).
 Then run the host cleanup step, and select the full source commit
 and exact archive digest. Stop if the cleanup step fails; it means free space

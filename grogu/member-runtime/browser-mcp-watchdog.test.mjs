@@ -116,6 +116,30 @@ test("navigation keeps its own deadline and is never probed", (t) => {
   watchdog.close();
 });
 
+test("a navigation that times out waiting for DOMContentLoaded directs the model to inspect the existing page", (t) => {
+  t.after(() => mock.timers.reset());
+  const { watchdog, toClient, call, reply } = harness();
+  const timeout =
+    '### Error\nTimeoutError: browserBackend.callTool: Timeout 60000ms exceeded.\nCall log:\n  - navigating to "https://example.test/", waiting until "domcontentloaded"\n';
+  const navigationResult = { isError: true, content: [{ type: "text", text: timeout }] };
+  call(1, "browser_navigate");
+  reply(1, navigationResult);
+  assert.equal(toClient[0].result.isError, true);
+  const recovery = toClient[0].result.content[0].text;
+  assert.ok(recovery.startsWith(timeout));
+  assert.match(recovery.slice(timeout.length), /browser_snapshot once/u);
+  assert.match(recovery.slice(timeout.length), /do not repeat/u);
+
+  const failedConnection = {
+    isError: true,
+    content: [{ type: "text", text: "### Error\nError: net::ERR_NAME_NOT_RESOLVED" }],
+  };
+  call(2, "browser_navigate");
+  reply(2, failedConnection);
+  assert.deepEqual(toClient[1].result, failedConnection);
+  watchdog.close();
+});
+
 test("a server that stops answering is restarted and its stuck calls fail", (t) => {
   t.after(() => mock.timers.reset());
   let restarts = 0;

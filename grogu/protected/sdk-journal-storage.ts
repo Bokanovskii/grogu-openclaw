@@ -9,6 +9,7 @@ import { validProtectedChatId } from "./chat-session-store.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import {
   parseSdkJournalSnapshot,
+  SdkJournalChecksumMismatch,
   stageSdkJournalSnapshotFile,
   type SdkJournalGeneration,
   type SdkJournalLease,
@@ -73,7 +74,17 @@ export async function publishSdkJournalSnapshot(options: {
   manifest: unknown;
   importedIdentities?: StoredSdkJournal["importedIdentities"];
   source: SnapshotSource;
-  files: Pick<AuthorizedUserFiles, "assertCurrent" | "create" | "read" | "remove" | "sync">;
+  /** The lease's expected generation; its stored bytes stand in for an unchanged worker prefix. */
+  committed?: StoredSdkJournal;
+  files: Pick<
+    AuthorizedUserFiles,
+    "assertCurrent" | "create" | "read" | "remove" | "removeFile" | "sync"
+  >;
+  noteTransfer?(transfer: {
+    reusedBytes: number;
+    workerBytes: number;
+    prefixMismatches: number;
+  }): void;
   /** The per-file limit enforced by files.create, when the deployment sets one. */
   maxFileBytes: number | null;
   verify?: VerifyJournal;
@@ -99,29 +110,78 @@ export async function publishSdkJournalSnapshot(options: {
   let committing = false;
   let committed = false;
   const staged: string[] = [];
+  const prior =
+    options.committed && options.committed.generation === lease.expected?.generation
+      ? options.committed
+      : undefined;
+  const readCommitted =
+    prior && openCommittedSdkJournal({ chatId: lease.chatId, journal: prior, files });
+  const transfer = { reusedBytes: 0, workerBytes: 0, prefixMismatches: 0 };
   try {
     for (const file of manifest.files) {
-      let index = 0;
-      let pending: Uint8Array[] = [];
-      let pendingBytes = 0;
-      await stageSdkJournalSnapshotFile(file, source, async (chunk, _offset, eof) => {
-        pending.push(chunk);
-        pendingBytes += chunk.byteLength;
-        if (pendingBytes < chunkBytes && !eof) {
-          return;
+      const priorFile = prior?.files.find((entry) => entry.name === file.name);
+      // SDK journals grow by appending, so only whole worker chunks before the old end are reused.
+      let reuse = priorFile
+        ? Math.floor(Math.min(priorFile.bytes, file.bytes) / MEMBER_WORKER_CHUNK_BYTES) *
+          MEMBER_WORKER_CHUNK_BYTES
+        : 0;
+      for (;;) {
+        const names: string[] = [];
+        let index = 0;
+        let pending: Uint8Array[] = [];
+        let pendingBytes = 0;
+        let reused = 0;
+        const reusing = reuse;
+        const fileSource: SnapshotSource = {
+          assertCurrent: source.assertCurrent,
+          async read(name, offset, limit) {
+            if (!readCommitted || offset >= reusing) {
+              const chunk = await source.read(name, offset, limit);
+              transfer.workerBytes += chunk.data.byteLength;
+              return chunk;
+            }
+            const { data } = await readCommitted(name, offset, limit);
+            reused += data.byteLength;
+            return { data, totalBytes: file.bytes, eof: offset + data.byteLength === file.bytes };
+          },
+        };
+        try {
+          // The worker's whole-file checksum still binds any reused prefix.
+          await stageSdkJournalSnapshotFile(file, fileSource, async (chunk, _offset, eof) => {
+            pending.push(chunk);
+            pendingBytes += chunk.byteLength;
+            if (pendingBytes < chunkBytes && !eof) {
+              return;
+            }
+            const data = Buffer.concat(pending, pendingBytes);
+            pending = [];
+            pendingBytes = 0;
+            stagingStarted = true;
+            const name = `${directory}/${file.name}/${index++}`;
+            names.push(name);
+            staged.push(name);
+            // Durability comes from one async flush below; a synchronous fsync per
+            // file would stall every member's requests on the shared event loop.
+            await files.create(name, data, { durable: false });
+          });
+          transfer.reusedBytes += reused;
+          break;
+        } catch (error) {
+          if (!(error instanceof SdkJournalChecksumMismatch) || reusing === 0) {
+            throw error;
+          }
+          // A rewritten journal, such as after compaction, is copied whole from the worker.
+          transfer.prefixMismatches++;
+          for (const name of names) {
+            await files.removeFile(name);
+            staged.splice(staged.indexOf(name), 1);
+          }
+          reuse = 0;
         }
-        const data = Buffer.concat(pending, pendingBytes);
-        pending = [];
-        pendingBytes = 0;
-        stagingStarted = true;
-        const name = `${directory}/${file.name}/${index++}`;
-        staged.push(name);
-        // Durability comes from one async flush below; a synchronous fsync per
-        // file would stall every member's requests on the shared event loop.
-        await files.create(name, data, { durable: false });
-      });
+      }
     }
     await files.sync(staged);
+    options.noteTransfer?.(transfer);
 
     if (options.verify) {
       source.assertCurrent();

@@ -40,6 +40,9 @@ function memoryFiles() {
         assert.ok(data, `missing ${name}`);
         return data;
       },
+      async removeFile(name: string) {
+        assert.ok(stored.delete(name), `missing ${name}`);
+      },
       async remove(name: string) {
         for (const key of stored.keys()) {
           if (key.startsWith(`${name}/`)) {
@@ -110,6 +113,87 @@ test("a published journal stores few large files and reads back in worker chunks
   assert.equal(stored.size, 4);
   const read = openCommittedSdkJournal({ chatId, journal, files });
   assert.deepEqual(await readAll(read, events.length), events);
+});
+
+test("a later publish copies only the appended journal tail from the worker", async () => {
+  const { stored, files } = memoryFiles();
+  const chatId = randomUUID();
+  const sdkSessionId = randomUUID();
+  const publish = async (content: Buffer, expected: StoredSdkJournal | undefined) => {
+    const leaseId = randomUUID();
+    const sources = { "events.jsonl": content, "workspace.yaml": workspace };
+    let workerBytes = 0;
+    let transfer:
+      | { reusedBytes: number; workerBytes: number; prefixMismatches: number }
+      | undefined;
+    const journal = await publishSdkJournalSnapshot({
+      files,
+      lease: {
+        leaseId,
+        profileId: "member",
+        chatId,
+        lifecycleRevision: randomUUID(),
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+        expected: expected ?? null,
+      },
+      manifest: {
+        leaseId,
+        sdkSessionId,
+        files: Object.entries(sources).map(([name, data]) => ({
+          name,
+          bytes: data.length,
+          sha256: createHash("sha256").update(data).digest("hex"),
+        })),
+      },
+      ...(expected && { committed: expected }),
+      source: {
+        assertCurrent,
+        async read(name, offset, limit) {
+          const raw = sources[name];
+          const data = raw.subarray(offset, offset + limit);
+          workerBytes += data.length;
+          return { data, totalBytes: raw.length, eof: offset + data.length === raw.length };
+        },
+      },
+      noteTransfer: (note) => {
+        transfer = note;
+      },
+      async commit(_next, acknowledge) {
+        acknowledge();
+      },
+      maxFileBytes: null,
+      retainForRecovery: (_generation, error) => assert.fail(String(error)),
+    });
+    if (expected) {
+      await files.remove(`${chatSdkJournalDirectory(chatId)}/${expected.generation}`);
+    }
+    const read = openCommittedSdkJournal({ chatId, journal, files });
+    assert.deepEqual(await readAll(read, content.length), content);
+    assert.equal(transfer?.workerBytes, workerBytes);
+    return { journal, workerBytes, transfer };
+  };
+  const first = await publish(events, undefined);
+  assert.equal(first.workerBytes, events.length + workspace.length);
+
+  const appended = Buffer.concat([events, Buffer.from("appended reply\n".repeat(4_000))]);
+  const second = await publish(appended, first.journal);
+  const reused = Math.floor(events.length / MEMBER_WORKER_CHUNK_BYTES) * MEMBER_WORKER_CHUNK_BYTES;
+  assert.equal(second.workerBytes, appended.length - reused + workspace.length);
+  assert.deepEqual(second.transfer, {
+    reusedBytes: reused,
+    workerBytes: appended.length - reused + workspace.length,
+    prefixMismatches: 0,
+  });
+
+  const rewritten = Buffer.from(appended);
+  rewritten[0] = rewritten[0]! ^ 1;
+  const third = await publish(rewritten, second.journal);
+  assert.equal(third.transfer?.prefixMismatches, 1);
+  assert.equal(third.transfer?.reusedBytes, 0);
+  const files3 = [...stored.keys()].filter((key) => key.includes(third.journal.generation));
+  assert.equal(files3.length, Math.ceil(rewritten.length / SDK_JOURNAL_STORED_CHUNK_BYTES) + 1);
 });
 
 test("a generation stored one worker chunk per file still reads back", async () => {

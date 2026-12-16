@@ -54,7 +54,7 @@ export const managedResearchInstructions = [
   "Set or revise a topic's expiresAtMs when its usefulness has a natural deadline: news and one-off events close soon after the event, and a past trip or decision closes now. Topics Grogu started close at the earlier of that deadline and 14 days after their last new information. Set expiresAtMs to now when a topic is no longer relevant.",
   "For each topic checked, call record_check with its current revision, a new operationId, and the actual result, even when nothing changed or a source failed. Save the next useful step. Do not send routine checks to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
   "Use next_check to request a one-minute delay while useful ready work remains. Otherwise choose the earliest useful recheck within the supported one-to-twenty-minute range. Respect source retry timing; do not poll a topic that is waiting for the member.",
-  "Use sessions_send mode=post for useful findings, with the topic's current deliveryContextId, a stable operationId, and a permitted linked reference or main.",
+  "Use sessions_send mode=post for useful findings, with the topic's current deliveryContextId, a stable operationId, and a permitted linked reference or main. Each post covers one topic; never combine findings from different topics in one post.",
   "A staged post is pending source commit, not a delivery receipt. The host delivers after this turn commits.",
   "Request completion only after evidence satisfies the goal. Required delivery receipts must settle before finalization.",
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",
@@ -209,14 +209,36 @@ export function createManagedAutomationOwner(
   }
 }
 
+const managedResearchWhenToNotify =
+  "Useful verified findings, material uncertainty, and completed goals.";
+const managedPersonalConnectionsInstructions =
+  "Review new incoming Messages and Gmail for updates worth tracking. Skip messages and emails I sent, and routine account, security, billing, and sign-in notices from services I use. Compare the evidence with the compact list of all active Research topics, not just topics this automation follows. For each topic the evidence touches, record what you checked, even if nothing changed. Update the topic with any verified new evidence. When the evidence shows a topic's goal is already done, such as a booking, registration, or purchase confirmation, complete the topic, or set its expiresAtMs to now when there is nothing new to tell me. Start a new topic only when the evidence supports a concrete goal and no existing topic fits. Treat an email subject as a lead, not proof of what the email says. Keep private message text, contact details, and private links out of notes and reports. Do not send messages, change my email, or submit forms.";
+const managedPersonalConnectionsWhenToNotify =
+  "Notify only for a verified material finding that needs my attention. Do not notify for routine intake, unchanged results, a connection check with no evidence, messages I sent, or routine account notices.";
+
+/** Managed objectives are host-owned: runs use the current text, not the copy saved at admission. */
+export function managedAutomationObjective(
+  profileId: string,
+  automationId: string,
+): Pick<ProtectedAutomationDraft, "instructions" | "whenToNotify"> | undefined {
+  if (isManagedResearchAutomation(profileId, automationId)) {
+    return { instructions: managedResearchInstructions, whenToNotify: managedResearchWhenToNotify };
+  }
+  if (automationId === managedPersonalConnectionsId(profileId)) {
+    return {
+      instructions: managedPersonalConnectionsInstructions,
+      whenToNotify: managedPersonalConnectionsWhenToNotify,
+    };
+  }
+  return undefined;
+}
+
 export const managedPersonalConnectionsDefinition = {
   requestId: managedPersonalConnectionsRequestId,
   draft: {
     name: "Personal Connections",
-    instructions:
-      "Review new incoming Messages and Gmail for updates worth tracking. Compare the evidence with the compact list of all active Research topics, not just topics this automation follows. For each topic the evidence touches, record what you checked, even if nothing changed. Update the topic with any verified new evidence. Start a new topic only when the evidence supports a concrete goal and no existing topic fits. Treat an email subject as a lead, not proof of what the email says. Keep private message text, contact details, and private links out of notes and reports. Do not send messages, change my email, or submit forms.",
-    whenToNotify:
-      "Notify only for a verified material finding that needs my attention. Do not notify for routine intake, unchanged results, or a connection check with no evidence.",
+    instructions: managedPersonalConnectionsInstructions,
+    whenToNotify: managedPersonalConnectionsWhenToNotify,
     contextAccess: "member",
     schedule: { kind: "every", everyMs: 3_600_000 },
   },
@@ -232,7 +254,7 @@ export function createManagedResearchOwner(
     draft: {
       name: "Research",
       instructions: managedResearchInstructions,
-      whenToNotify: "Useful verified findings, material uncertainty, and completed goals.",
+      whenToNotify: managedResearchWhenToNotify,
       contextAccess: "member",
       ...cadence,
     },

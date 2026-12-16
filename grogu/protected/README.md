@@ -4113,8 +4113,9 @@ report them. These snapshots show the SDK catalog, not the exact tools sent to
 the provider. Native Copilot uses the same builtin allow-list across inference
 sessions and skips SDK instruction-file discovery. SDK Tool Search is disabled, so
 every model family loads the same host tools eagerly; the SDK still picks each
-family's own builtin file tools. Plugins load through `load_plugin` and the browser
-through `open_alcove_browser`.
+family's own builtin file tools. Plugins load through `load_plugin`. Browser
+navigation is available from the first request and starts Playwright on demand.
+`open_alcove_browser` loads the remaining browser tools without visiting a page.
 
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.

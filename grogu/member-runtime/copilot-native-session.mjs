@@ -946,10 +946,7 @@ function observeTools(
           ? (failureText.map((text) => browserFailureCode(text, browserCall.stage)).find(Boolean) ??
             (failureText.length ? "unknown" : "sdk-error-not-reported"))
           : undefined;
-      const rpcPhase =
-        browserCall?.stage === "open"
-          ? browserStartupPhases.get(failureText[0]?.replace(/^Error:\s*/u, ""))
-          : undefined;
+      const rpcPhase = browserStartupPhases.get(failureText[0]?.replace(/^Error:\s*/u, ""));
       const errorClass = rpcPhase
         ? "Error"
         : failureText.length

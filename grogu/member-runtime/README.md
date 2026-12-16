@@ -97,8 +97,9 @@ this gate. It measures first-visible output.
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only
 tools separately. GitHub repository tools remain excluded for every model.
-Native sessions include Playwright tools in the first model request. The
-installed skill reader is also present in that request when the host admits it.
+Native sessions include browser navigation in the first model request.
+Navigation starts Playwright on demand and exposes the remaining browser tools.
+The installed skill reader is also present in the first request when the host admits it.
 Copilot SDK tool search is disabled, so every model family gets the same host
 tools up front, including connectors. The SDK still picks each family's own
 builtin file tools. Plugin tools arrive through `load_plugin`. Native turns use one temporary browser

@@ -60,6 +60,33 @@ function probeAnswer(message) {
   return value === undefined ? undefined : value === "true";
 }
 
+function navigationRecoveryReply(message) {
+  const content = message.result?.isError && message.result.content;
+  const first = content?.[0];
+  if (
+    first?.type !== "text" ||
+    typeof first.text !== "string" ||
+    !/^### Error\nTimeoutError: browserBackend\.callTool: Timeout \d+ms exceeded\.\nCall log:\n\s+- navigating to [^\n]+, waiting until "domcontentloaded"/u.test(
+      first.text,
+    )
+  ) {
+    return undefined;
+  }
+  return {
+    ...message,
+    result: {
+      ...message.result,
+      content: [
+        {
+          ...first,
+          text: `${first.text.trimEnd()}\n\nThe page may already contain usable content. Call browser_snapshot once to inspect the existing page. Use its content only if the page URL and content match the request. Otherwise report the timeout; do not repeat the same navigation.`,
+        },
+        ...content.slice(1),
+      ],
+    },
+  };
+}
+
 // Both directions carry newline-delimited JSON-RPC. Lines that do not parse pass through unchanged.
 export function createPageWatchdog({
   toServer,
@@ -196,7 +223,7 @@ export function createPageWatchdog({
         initialized = line;
       }
       if (typeof message?.method === "string" && message.id !== undefined) {
-        pending.set(message.id, { started: now(), method: message.method });
+        pending.set(message.id, { started: now(), method: message.method, name });
         armPing();
       }
       if (
@@ -222,8 +249,18 @@ export function createPageWatchdog({
       if (typeof message?.id === "string" && message.id.startsWith(reinitPrefix)) {
         return;
       }
-      if (message?.id !== undefined && message.method === undefined && pending.delete(message.id)) {
+      const request =
+        message?.id !== undefined && message.method === undefined && pending.get(message.id);
+      if (request) {
+        pending.delete(message.id);
         armPing();
+        if (request.method === "tools/call" && request.name === "browser_navigate") {
+          const recovery = navigationRecoveryReply(message);
+          if (recovery) {
+            toClient(JSON.stringify(recovery));
+            return;
+          }
+        }
       }
       if (probe && message?.id === probe.id) {
         settleProbe(message);

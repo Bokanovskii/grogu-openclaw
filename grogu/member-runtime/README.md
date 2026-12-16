@@ -114,7 +114,10 @@ After a page step has run for 15 s, the watchdog checks whether the page still
 answers a trivial script within 3 s. It closes a page that does not answer, so
 the stuck step fails with "The page stopped responding" and the next navigation
 works. A slow page that still answers keeps running, with no time limit.
-Navigation keeps Playwright's 60 s limit.
+Navigation keeps Playwright's 60 s limit. If a page times out waiting for
+`DOMContentLoaded`, the result directs the model to inspect the existing page
+with one snapshot instead of navigating to the same URL again. A snapshot only
+counts as evidence when the page address and content match the request.
 The watchdog also checks the server itself. When a request has had no server
 output for 15 s, it sends an MCP `ping`. If the server does not answer within
 20 s, the watchdog kills the server and every process it started, including

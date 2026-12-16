@@ -642,6 +642,10 @@ function browserFailureCode(text) {
   if (text.includes("The page stopped responding for ")) {
     return "page-unresponsive";
   }
+  // The watchdog restarts a browser server that stops answering and fails its stuck calls.
+  if (text.includes("The browser stopped responding for ")) {
+    return "browser-restarted";
+  }
   if (
     /target page, context or browser has been closed|browser (?:has been|was) closed|MCP error -32000: Connection closed/iu.test(
       text,
@@ -910,7 +914,12 @@ function observeTools(
           credentials,
           1024,
         ).message;
-      if (error === "no-page" || error === "closed" || error === "page-unresponsive") {
+      if (
+        error === "no-page" ||
+        error === "closed" ||
+        error === "page-unresponsive" ||
+        error === "browser-restarted"
+      ) {
         navigation = undefined;
       }
       const httpStatus =
@@ -975,7 +984,9 @@ function observeTools(
             pageState:
               error === "no-page"
                 ? "no-page"
-                : error === "closed" || error === "page-unresponsive"
+                : error === "closed" ||
+                    error === "page-unresponsive" ||
+                    error === "browser-restarted"
                   ? "closed"
                   : browserCall.pageState,
           },

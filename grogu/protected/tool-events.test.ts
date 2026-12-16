@@ -83,6 +83,16 @@ void test("native browser failures read as plain sentences that keep their reaso
     "Page stopped responding while running a script on the page, so Alcove closed it · Last page: https://www.snow-forecast.com",
   );
   assert.equal(activityFailureReason(hung.tool, hung.detail), "page-unresponsive");
+  const restarted = projectNativeToolActivity("browser_snapshot", "snapshot", "failed", undefined, {
+    stage: "snapshot",
+    error: "browser-restarted",
+    pageState: "closed",
+  });
+  assert.equal(
+    restarted?.detail?.target,
+    "Browser stopped responding while reading the page, so Alcove restarted it",
+  );
+  assert.equal(activityFailureReason(restarted.tool, restarted.detail), "browser-restarted");
   const limited = projectNativeToolActivity("browser_click", "click", "failed", undefined, {
     stage: "click",
     error: "navigation-timeout",

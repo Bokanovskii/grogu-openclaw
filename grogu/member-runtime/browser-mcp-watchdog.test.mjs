@@ -7,10 +7,12 @@ import {
   createPageWatchdog,
   pageProbeAfterMs,
   pageProbeCode,
+  restartedServerText,
+  serverAnswerMs,
   unresponsivePageText,
 } from "./browser-mcp-watchdog.mjs";
 
-function harness() {
+function harness(restart) {
   mock.timers.enable({ apis: ["setTimeout"] });
   let clock = 0;
   const toServer = [];
@@ -18,6 +20,7 @@ function harness() {
   const watchdog = createPageWatchdog({
     toServer: (line) => toServer.push(JSON.parse(line)),
     toClient: (line) => toClient.push(JSON.parse(line)),
+    restart,
     now: () => clock,
   });
   const advance = (ms) => {
@@ -110,6 +113,75 @@ test("navigation keeps its own deadline and is never probed", (t) => {
   call(1, "browser_navigate");
   advance(pageProbeAfterMs * 4);
   assert.equal(toServer.length, 1);
+  watchdog.close();
+});
+
+test("a server that stops answering is restarted and its stuck calls fail", (t) => {
+  t.after(() => mock.timers.reset());
+  let restarts = 0;
+  const { watchdog, toServer, toClient, advance, call, reply } = harness(() => (restarts += 1));
+  const initialize = { jsonrpc: "2.0", id: 0, method: "initialize", params: { capabilities: {} } };
+  watchdog.fromClient(JSON.stringify(initialize));
+  reply(0, { capabilities: {} });
+  watchdog.fromClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+  call(4, "browser_navigate");
+  advance(pageProbeAfterMs);
+  const ping = toServer.at(-1);
+  assert.equal(ping.method, "ping");
+  advance(serverAnswerMs - 1);
+  assert.equal(restarts, 0, "The server still has time to answer.");
+  toClient.length = 0;
+  const sent = toServer.length;
+  advance(1);
+  assert.equal(restarts, 1);
+  assert.deepEqual(
+    toServer.slice(sent).map(({ id, method }) => [typeof id, method]),
+    [
+      ["string", "initialize"],
+      ["undefined", "notifications/initialized"],
+    ],
+  );
+  const reinit = toServer.at(-2);
+  assert.deepEqual(reinit.params, initialize.params);
+  assert.deepEqual(toClient, [
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      result: {
+        isError: true,
+        content: [{ type: "text", text: restartedServerText(pageProbeAfterMs + serverAnswerMs) }],
+      },
+    },
+  ]);
+  assert.match(toClient[0].result.content[0].text, /browser stopped responding for 35 s/u);
+  // The new server's replay answer stays inside the proxy and the next call works.
+  reply(reinit.id, { capabilities: {} });
+  call(5, "browser_snapshot");
+  const done = { content: [{ type: "text", text: "### Page" }] };
+  reply(5, done);
+  assert.deepEqual(toClient.at(-1), { jsonrpc: "2.0", id: 5, result: done });
+  assert.equal(toClient.length, 2);
+  watchdog.close();
+});
+
+test("a slow page on a responsive server keeps loading without a cap", (t) => {
+  t.after(() => mock.timers.reset());
+  let restarts = 0;
+  const { watchdog, toServer, toClient, advance, call, reply } = harness(() => (restarts += 1));
+  call(1, "browser_navigate");
+  for (let round = 1; round <= 6; round += 1) {
+    advance(pageProbeAfterMs);
+    const ping = toServer.at(-1);
+    assert.equal(ping.id, `alcove-server-ping-${round}`);
+    advance(serverAnswerMs - 1);
+    reply(ping.id, {});
+  }
+  const done = { content: [{ type: "text", text: "### Page" }] };
+  reply(1, done);
+  assert.equal(restarts, 0);
+  assert.deepEqual(toClient, [{ jsonrpc: "2.0", id: 1, result: done }]);
+  advance(pageProbeAfterMs * 4);
+  assert.equal(toServer.length, 7, "An idle server is not pinged.");
   watchdog.close();
 });
 

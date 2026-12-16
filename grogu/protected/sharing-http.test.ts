@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, before, mock as suiteMock, test, type TestContext } from "node:test";
+import { after, before, mock as suiteMock, test as nodeTest, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -135,9 +135,12 @@ import {
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+import { parseTestShard, shardTests } from "./test-shard.test-support.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 import type { ProtectedTurn } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
+
+const test = shardTests(nodeTest, parseTestShard(process.env.GROGU_TEST_SHARD));
 
 async function sendSyntheticChatTurn(
   call: Awaited<ReturnType<typeof createSharingFixture>>["call"],
@@ -6063,7 +6066,7 @@ void test("isolated automation publishing and follower notifications use current
   assert.equal((await call("owner", `${item}/publication`, { method: "PUT" })).status, 404);
 });
 
-void test.skip("retired public automation behavior is no longer a contract", async (t) => {
+void nodeTest.skip("retired public automation behavior is no longer a contract", async (t) => {
   const {
     app,
     stateDir,

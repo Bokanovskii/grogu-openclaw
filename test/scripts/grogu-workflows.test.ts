@@ -33,8 +33,8 @@ describe("upstream automation quarantine", () => {
     const shards = workflow.slice(workflow.indexOf("\n  offline-shard:\n"));
     expect(shards).toMatch(/- name: Report runner disk\n\s+if: always\(\)/u);
     const offline = workflow.slice(workflow.indexOf("\n  offline:\n"));
-    expect(offline).toContain("needs: offline-shard");
-    expect(offline).toContain('if [[ "$SHARDS_RESULT" != "success" ]]; then');
+    expect(offline).toContain("needs: [offline-shard, offline-build, offline-sharing-http]");
+    expect(offline).toContain('if [[ "$result" != "success" ]]; then');
   });
 
   it("rejects newly introduced upstream workflows and preserves them outside the executable directory", async () => {

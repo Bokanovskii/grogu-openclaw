@@ -3105,7 +3105,7 @@ sides, shares, and export treat Main and other chats the same way. Chats that
 an older release marked owner-private (the `protected_owner_private_chats`
 table) keep only report, usage, telemetry, and cross-chat artifact hiding;
 the marker no longer changes model routing, tools, logging, sharing, or
-side creation. The retired scheduled connector handoff also created marked chats.
+side creation. The runtime does not create new markers.
 
 To retire the obsolete marker from only the configured owner's Main, stop
 the protected listener and run `retire-legacy-main-privacy --json` through
@@ -5538,11 +5538,9 @@ roll back migrated state. Use forward recovery, keep connector execution off,
 and do not trust grants from older writers or restored state without independent
 revocation continuity. Release qualification is separate from this source change.
 
-Protected schema 24 reserves a new ordinary chat as permanently owner-private
-before the native chat exists. This reservation does not convert an existing
-chat. An unknown reservation outcome does not create a native chat.
-Older protected builds refuse schema 24; use a
-compatible build for forward recovery. Personal/global schema 20 is unchanged.
+Protected schema 24 introduced owner-private chat markers. The runtime no
+longer reserves new chats with these markers. Older protected builds refuse
+schema 24. Use a compatible build for forward recovery.
 
 The protected runtime tracks active chat disclosures by owner and chat.
 Shared reads, exports, and admin feedback evidence hold their targets until the
@@ -5597,38 +5595,6 @@ target hold before native steering; an admitted run keeps that hold through
 settlement. Independent artifacts use the profile queue and their own
 source and link policy. Main keeps its additional
 [holds described above](#main-alerts-and-reply-destinations).
-
-The internal transition can mark the configured owner's existing Main or an
-exact existing native ordinary chat. The ordinary operation requires the
-current owner admission, canonical member key, human profile creator, and exact
-lifecycle revision. It refuses Main, side, authoring, automation-run, and
-specialist entries. It also refuses dependent side or specialist content; it
-does not copy, remove, or convert it.
-
-The transition closes admission at the live public entry and runtime before
-taking the native session lock and then the profile artifact queue. It rejects
-unresolved artifact journals, an unsettled first upload, or mixed file custody.
-It does not repair or remove artifact records. An earlier marker does not
-bypass any of these checks.
-
-The strict shared-state writer verifies the exact owner admission revision and
-checks the live link and grants in the same transaction that writes the marker.
-It does not create unused sharing or artifact tables.
-It checks the lease again before commit. The socket alone does not make the
-write atomic with entry failure. The runtime keeps local admission and artifact
-custody closed until the native writer settles.
-
-An active share or export refuses first use: “This chat is shared. Stop sharing
-to use Gmail, Calendar or Messages here.” The transition does not revoke access.
-The stable entry needs its [separate native upgrade](#upgrade-the-installed-entry).
-No production path calls the transition. It introduces no route, permission,
-schema, or connector grant. Legacy entries or a different runtime generation
-cannot confirm the live admission lease. Automation follower delivery is separate.
-
-The owner can read a marked chat normally. The chat cannot be shared,
-exported, forked into a side chat, or submitted as feedback evidence. This
-storage boundary does not register connectors or enable delivery to memory,
-artifacts, notifications, or automation runs.
 
 The [personal automation fixtures](personal-automation-mirrors.fixture.ts)
 use placeholder schedules and synthetic inputs. They create paused records

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -132,35 +132,6 @@ export function isNotProtectedOwnerPrivateChat(
           and privacy.chat_id = ${sql.ref(chatRef)}
       )`
     : sql<boolean>`true`;
-}
-
-/** Issue a fresh ID rather than trying to prove that an existing chat was never exposed. */
-export function reserveProtectedOwnerPrivateChat(
-  database: OpenClawStateDatabase,
-  input: { ownerProfileId: string },
-): string {
-  const admit = (stage: "transaction" | "commit") =>
-    requestSqliteWorkerOperationAdmission({ stage, facts: input });
-  admit("transaction");
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      if (!isSqliteStorageValueEncryptionStrict(db) || !isActiveMember(db, input.ownerProfileId)) {
-        throw new Error("Owner-private chat reservation requires current protected membership.");
-      }
-      const chatId = randomUUID();
-      executeSqliteQuerySync(
-        db,
-        queries(db).insertInto("protected_owner_private_chats").values({
-          owner_profile_id: input.ownerProfileId,
-          chat_id: chatId,
-        }),
-      );
-      admit("commit");
-      return chatId;
-    },
-    { path: database.path },
-    { operationLabel: "protected.sharing.reserveOwnerPrivateChat" },
-  );
 }
 
 export function retireProtectedLegacyMainPrivacyMarker(

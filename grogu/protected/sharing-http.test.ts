@@ -38,7 +38,6 @@ import {
   ProtectedChatResponseSchema,
   ProtectedChatTurnDiagnosticsResponseSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
-import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import {
   appendTranscriptMessages,
@@ -50,11 +49,7 @@ import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js"
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
-import {
-  patchProtectedAutomationWithAdmission,
-  runProtectedAutomationPersonalReadGrantForOwner,
-} from "../../src/state/protected-automation-operations.js";
-import type { PreparedProtectedAutomationFinishedResult } from "../../src/state/protected-automation-results.types.js";
+import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
 import {
   createSqliteStorageValueEncryptionFromEnvironment,
   disposeSqliteStorageValueEncryption,
@@ -72,10 +67,7 @@ import {
 import {
   listProtectedMainPosts,
   publishProtectedMainPost,
-  readFreshScheduledStart,
   writeProtectedAutomationLifecycle,
-  writeProtectedAutomationLifecycleForOwner,
-  writeProtectedScheduledCustody,
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
@@ -1268,370 +1260,6 @@ void test("a failed scheduled turn records its normal failure with a source writ
   } finally {
     db.close();
   }
-});
-
-void test("protected Research drains both lanes before allowing a private handoff", async (t) => {
-  const { call, ok, id, stateDir, usersRoot, encryption, chats, storageLimits } =
-    await createSharingFixture(t);
-  await ok(await call("owner", "/me"));
-  const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
-  const admit = createStorageAdmission({
-    ...protectedStorageMeasurement({ stateDir, usersRoot, encryption, chats, maxFileBytes: 4096 }),
-    limits: storageLimits,
-  });
-  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
-  const research = createProtectedResearchStorage({
-    stateDir,
-    assertCurrent() {},
-    admit: (grant, operation) =>
-      admit(grant.profileId, grant.assertCurrent, operation, storageLimits.userBytes),
-    retireStoredData: (entries) => admit.retiredStoredData(entries.map((removed) => ({ removed }))),
-    enrollPublication: recovery.enrollPublication,
-    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
-  });
-  t.after(() => research.close());
-  const lanes = ["member", "isolated"] as const;
-  const automationId = "test-automation";
-  const mainSession = { sessionKey: "test-main-key", sessionId: "test-main" };
-  const stage = (lane: (typeof lanes)[number], runId: string, sourceId = automationId) =>
-    research.mutate(authority, lane, (assertCurrent, admission) =>
-      research.ledger(authority, lane).run(
-        (scope) =>
-          scope.execute({
-            type: "hostStagePublication",
-            input: {
-              source: { kind: "automation", automationId: sourceId, runId },
-              destination: { kind: "main", ...mainSession, lifecycleRevision: "test-revision" },
-              mainSession,
-              operationId: `test-${runId}`,
-              message: "Synthetic scheduled finding",
-              now: 1,
-            },
-          }),
-        assertCurrent,
-        true,
-        admission,
-      ),
-    );
-  const publications = async (runId: string, sourceId = automationId) =>
-    Promise.all(
-      lanes.map(async (lane) => {
-        const rows = [];
-        for await (const row of research.publications(authority, lane, {
-          automationId: sourceId,
-          runId,
-        })) {
-          rows.push(row);
-        }
-        return rows;
-      }),
-    );
-  const blockedRun = "blocked-run";
-  const isolated = await stage("isolated", blockedRun);
-  assert.ok(isRecord(isolated) && typeof isolated.operationId === "string");
-  const operationId = isolated.operationId;
-  await stage("member", blockedRun);
-  await research.mutate(authority, "isolated", (assertCurrent, admission) =>
-    research.ledger(authority, "isolated").run(
-      (scope) =>
-        scope.execute({
-          type: "hostBindPublications",
-          input: {
-            operationId,
-            automationId,
-            runId: blockedRun,
-            resultId: "result",
-          },
-        }),
-      assertCurrent,
-      true,
-      admission,
-    ),
-  );
-  const signal = new AbortController().signal;
-  await assert.rejects(
-    research.discardUncommittedResult(
-      authority,
-      { automationId, runId: blockedRun },
-      {
-        signal,
-        commit: async () => assert.fail("A bound publication must block the handoff."),
-      },
-    ),
-    /bound Research publication/,
-  );
-  const preserved = await publications(blockedRun);
-  assert.deepEqual(
-    preserved.map((rows) => rows.map((row) => row.resultId)),
-    [[null], ["result"]],
-  );
-
-  const admission = (await listProtectedAdmissions(stateDir)).find(
-    (entry) => entry.profileId === authority.profileId,
-  );
-  assert.ok(admission?.subject);
-  const member = { ...admission, profileId: authority.profileId, subject: admission.subject };
-  for (const scenario of ["member", "isolated", "undrained"] as const) {
-    const contextAccess = scenario === "isolated" ? "isolated" : "member";
-    const { automation } = await ok(
-      await call("owner", "/automations", {
-        method: "POST",
-        body: {
-          name: `Synthetic private handoff (${scenario})`,
-          instructions: "Summarize synthetic material.",
-          whenToNotify: "Never",
-          agentId: "grogu",
-          model: { provider: "sparky", id: "synthetic" },
-          contextAccess,
-          schedule: { kind: "every", everyMs: 3_600_000 },
-        },
-      }),
-      201,
-    );
-    const item = `/automations/${automation.id}`;
-    const identity = { profileId: authority.profileId, automationId: automation.id };
-    const enabled = await patchProtectedAutomationWithAdmission(
-      captureProtectedStateWorkerContext(stateDir),
-      { ...identity, expectedRevision: Number(automation.version), enabled: true, now: Date.now() },
-      { ...authority, admitStorage() {} },
-    );
-    assert.equal(enabled.status, "updated");
-    const lifecycle: ProtectedAutomationLifecycleAuthority = {
-      ...authority,
-      enrollPublication: recovery.enrollPublication,
-      reserveStorage: async () => ({ settle() {}, release() {} }),
-      reserveReplacement: async () => assert.fail("Unexpected lifecycle replacement."),
-      reserveBatchReplacement: async () => assert.fail("Unexpected lifecycle batch replacement."),
-      reserveRecipient: async () => assert.fail("Unexpected follower receipt."),
-      retireStorage() {},
-      retainUncertainCommit: () => assert.fail("Unexpected lifecycle reconciliation."),
-    };
-    const runId = randomUUID();
-    const runChatId = randomUUID();
-    const scheduledAtMs = Date.now();
-    const definitionRevision = enabled.automation.definitionRevision;
-    const occurrence = { runId, scheduledAtMs, definitionRevision };
-    const write = (command: Parameters<typeof writeProtectedAutomationLifecycle>[1]) =>
-      writeProtectedAutomationLifecycle(stateDir, command, lifecycle);
-    assert.equal((await write({ ...identity, kind: "provision" })).status, "committed");
-    assert.equal(
-      (
-        await write({
-          ...identity,
-          ...occurrence,
-          kind: "queue",
-          trigger: "scheduled",
-          contextAccess,
-          now: scheduledAtMs,
-        })
-      ).status,
-      "committed",
-    );
-    const started = await write({
-      ...identity,
-      kind: "start",
-      runId,
-      chatId: runChatId,
-      now: scheduledAtMs,
-    });
-    const fresh = readFreshScheduledStart(started);
-    assert.ok(fresh);
-    if (scenario === "member") {
-      for (const lane of lanes) {
-        await stage(lane, runId, automation.id);
-      }
-    }
-    let resultId: string | undefined;
-    const privateFinalText = "Synthetic owner-only result.";
-    const settleTarget = async (assertCurrent: () => void) => {
-      const storage = await admit(authority.profileId, assertCurrent, "create");
-      try {
-        await withTranscriptWriteBudget(storage.charge, () =>
-          chats.withPrivateScheduledTarget(
-            { ...authority, assertCurrent },
-            fresh.occurrence,
-            signal,
-            async (target) => {
-              assert.equal(
-                (
-                  await writeProtectedScheduledCustody(
-                    stateDir,
-                    "reserve-private",
-                    fresh,
-                    member,
-                    target,
-                    lifecycle,
-                    assertCurrent,
-                  )
-                ).status,
-                "committed",
-              );
-              if (scenario === "member") {
-                await assert.rejects(
-                  writeProtectedScheduledCustody(
-                    stateDir,
-                    "confirm-private-running",
-                    fresh,
-                    member,
-                    target,
-                    lifecycle,
-                    assertCurrent,
-                  ),
-                  /requires the exact settled native target/,
-                );
-              }
-            },
-            ({ chatId, sessionKey }) => storage.recordCreatedChat(chatId, sessionKey),
-            async (target, assertNativeCurrent) => {
-              const confirm = (start = fresh, currentMember = member, exactTarget = target) =>
-                writeProtectedScheduledCustody(
-                  stateDir,
-                  "confirm-private-running",
-                  start,
-                  currentMember,
-                  exactTarget,
-                  lifecycle,
-                  assertNativeCurrent,
-                );
-              if (scenario === "undrained") {
-                await assert.rejects(confirm(), /requires a live Research drain/);
-                return;
-              }
-              if (scenario === "isolated") {
-                assert.deepEqual(await confirm(), { status: "conflict" });
-                return;
-              }
-              assert.throws(() => confirm({ ...fresh }), /confirmed fresh occurrence/);
-              assert.throws(
-                () => confirm(fresh, { ...member, profileId: id("recipient") }),
-                /confirmed fresh occurrence/,
-              );
-              assert.deepEqual(await confirm(fresh, { ...member, revision: member.revision + 1 }), {
-                status: "conflict",
-              });
-              await assert.rejects(
-                confirm(fresh, member, { ...target, lifecycleRevision: randomUUID() }),
-                /requires the exact settled native target/,
-              );
-              const recoveryCommand = {
-                ...identity,
-                ...occurrence,
-                member,
-                target,
-                now: Date.now(),
-                kind: "confirm-private-running" as const,
-              };
-              await assert.rejects(write(recoveryCommand), /requires a live handoff/);
-              await assert.rejects(
-                writeProtectedAutomationLifecycleForOwner(stateDir, recoveryCommand, {
-                  ...lifecycle,
-                  operator: {
-                    issuer: member.issuer,
-                    subject: subjects.admin,
-                    profileId: id("admin"),
-                  },
-                  assertOwnerCurrent() {},
-                  assertRunStopped() {},
-                }),
-                /recovery cannot execute or publish/,
-              );
-              const input = {
-                automationId: identity.automationId,
-                centralOwnerProfileId: identity.profileId,
-                definitionRevision,
-                jobId: identity.automationId,
-                runId,
-                runAtMs: scheduledAtMs,
-                completedAtMs: Date.now(),
-                automationName: automation.name,
-                privateFinalText,
-                transcript: { sessionKey: target.sessionKey, sessionId: target.chatId },
-              };
-              const custody = { target, assertNativeCurrent };
-              const resultAuthority = {
-                ...authority,
-                assertCurrent,
-                enrollPublication: recovery.enrollPublication,
-                reserveStorage: async (bytes: number) => storage.reserveStoredData(bytes),
-                retainUncertainCommit: recovery.retainUncertainResultCommit,
-              };
-              const save = (result: PreparedProtectedAutomationFinishedResult = input) =>
-                commitProtectedAutomationFinishedResult(stateDir, result, resultAuthority, custody);
-              assert.deepEqual(
-                await save(),
-                { status: "conflict" },
-                "pending is not running custody",
-              );
-              assert.deepEqual(await confirm(), { status: "committed" });
-              assert.deepEqual(
-                await confirm(),
-                { status: "conflict" },
-                "confirmation cannot replay",
-              );
-              assert.deepEqual(await save({ ...input, jobId: "unrelated-job" }), {
-                status: "conflict",
-              });
-              assert.deepEqual(await save({ ...input, mainPostStaged: true }), {
-                status: "conflict",
-              });
-              assert.deepEqual(
-                await save({
-                  ...input,
-                  transcript: { ...input.transcript, sessionKey: "stale-target" },
-                }),
-                { status: "conflict" },
-              );
-              await assert.rejects(
-                commitProtectedAutomationFinishedResult(
-                  stateDir,
-                  input,
-                  { ...resultAuthority, profileId: id("recipient") },
-                  custody,
-                ),
-                /authority does not match the owner/,
-              );
-              assert.deepEqual(
-                await commitProtectedAutomationFinishedResult(stateDir, input, resultAuthority),
-                { status: "conflict" },
-              );
-              const retained = await save();
-              assert.equal(retained.status, "created");
-              if (retained.status !== "created") {
-                assert.fail("Expected the result writer to settle the confirmed running target.");
-              }
-              assert.deepEqual(await save(), { ...retained, status: "duplicate" });
-              resultId = retained.id;
-            },
-          ),
-        );
-      } finally {
-        storage.release();
-      }
-    };
-    if (scenario === "undrained") {
-      await settleTarget(authority.assertCurrent);
-    } else {
-      await research.discardUncommittedResult(
-        authority,
-        { automationId: automation.id, runId },
-        {
-          signal,
-          async commit(assertCurrent) {
-            assert.deepEqual(await publications(runId, automation.id), [[], []]);
-            await settleTarget(assertCurrent);
-          },
-        },
-      );
-    }
-    if (scenario === "member") {
-      assert.ok(resultId);
-      const resultUrl = `${item}/runs/${resultId}`;
-      assert.equal((await ok(await call("owner", resultUrl, {}))).run.text, privateFinalText);
-      assert.equal((await call("recipient", resultUrl, {})).status, 404);
-      assert.equal((await call("owner", `${item}/replies?resultId=${resultId}`, {})).status, 404);
-    }
-  }
-  recovery.assertSettled();
 });
 
 void test("protected Research pages encrypted member lanes with quota and retirement fences", async (t) => {
@@ -7037,15 +6665,15 @@ void test("private artifact provenance fences shared files and widgets after res
   assert.deepEqual(held, [destination.id, source.id]);
   await restart();
 
-  const fresh = await chats.create(
-    authority,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    "owner-private",
-  );
+  const fresh = await chats.create(authority);
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare(
+      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+    ).run(authority.profileId, fresh.id);
+  } finally {
+    db.close();
+  }
   const { artifact: freshFile } = await ok(await create(fresh.id, "Fresh private bytes"));
   const update = (chatId: string, artifact: { id: string; version: string }) =>
     action(chatId, {
@@ -7244,45 +6872,6 @@ void test("cross-chat history holds every exact target through detached delivery
       entry.reopen();
     }
   }
-});
-
-void test("an unsettled private chat reservation never publishes a native chat", async (t) => {
-  const { call, ok, id, chats, databasePath } = await createSharingFixture(t);
-  const readReserved = () => {
-    const db = new DatabaseSync(databasePath, { readOnly: true });
-    try {
-      return db.prepare("SELECT chat_id FROM protected_owner_private_chats").get()?.chat_id;
-    } finally {
-      db.close();
-    }
-  };
-  await assert.rejects(
-    chats.create(
-      {
-        profileId: id("owner"),
-        assertCurrent() {
-          if (readReserved()) {
-            throw new Error("Synthetic reservation receipt lost");
-          }
-        },
-      },
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      "owner-private",
-    ),
-    /Synthetic reservation receipt lost/u,
-  );
-  const reserved = readReserved();
-  assert.equal(typeof reserved, "string");
-  assert.equal((await call("owner", `/chats/${reserved}`)).status, 404);
-  const exported = await ok(await call("owner", "/export"));
-  assert.equal(
-    exported.chats.some((chat: { id: string }) => chat.id === reserved),
-    false,
-  );
 });
 
 void test("shared recipients see which tools ran but not the owner's step details", async (t) => {

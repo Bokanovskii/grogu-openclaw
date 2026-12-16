@@ -375,6 +375,59 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     overlapping.abort();
     await Promise.allSettled(exchanges);
   }
+  await t.test("workspace cleanup waits for fully occupied foreground control slots", async () => {
+    heldReplies.length = 0;
+    holdReply = true;
+    const dispatched = Promise.withResolvers<void>();
+    replyArrived = () => {
+      if (heldReplies.length === 4) {
+        dispatched.resolve();
+      }
+    };
+    const lifetime = new AbortController();
+    const active = Array.from({ length: 4 }, () =>
+      control.exchange(warmRequest, assertCurrent, lifetime.signal),
+    );
+    try {
+      await dispatched.promise;
+      const beforeClose = writes;
+      await assert.rejects(control.exchange(warmRequest, assertCurrent), {
+        transportReason: "control-budget-full",
+      });
+      const close: MemberWorkerRequest = {
+        version: MEMBER_WORKER_VERSION,
+        requestId: "00000000-0000-4000-8000-000000000003",
+        workspaceId: "00000000-0000-4000-8000-000000000004",
+        op: "workspace.close",
+      };
+      reply = (request) => ({ ...request, closing: true, settled: true });
+      const closures = Promise.all([
+        control.exchange(close, assertCurrent, lifetime.signal),
+        control.exchange(
+          { ...close, requestId: "00000000-0000-4000-8000-000000000005" },
+          assertCurrent,
+          lifetime.signal,
+          undefined,
+          { id: leaseId, background: true },
+        ),
+      ]);
+      assert.equal(writes, beforeClose);
+      holdReply = false;
+      heldReplies[0]?.end();
+      assert.deepEqual(
+        (await closures).map((receipt) =>
+          typeof receipt === "object" && receipt && "settled" in receipt ? receipt.settled : null,
+        ),
+        [true, true],
+      );
+      assert.equal(writes, beforeClose + 2);
+    } finally {
+      lifetime.abort();
+      await Promise.allSettled(active);
+      reply = undefined;
+      response = Buffer.from('{"ready":true}');
+    }
+  });
   holdReply = false;
   replyArrived = undefined;
   replaceOnConnect = true;

@@ -4,7 +4,8 @@
 // does not is closed, so the stuck call fails fast and the next navigation works.
 // While any request is in flight it also pings the server itself. A server that
 // stops answering is restarted, so its stuck calls fail and the next call works.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -254,6 +255,49 @@ export function createPageWatchdog({
   };
 }
 
+function parentPids() {
+  const parents = new Map();
+  try {
+    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/u.test(name))) {
+      try {
+        // The command name can hold spaces and parentheses, so parse after its closing one.
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        parents.set(Number(pid), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+      } catch {}
+    }
+  } catch {
+    for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+      .trim()
+      .split("\n")) {
+      const [pid, ppid] = line.trim().split(/\s+/u).map(Number);
+      parents.set(pid, ppid);
+    }
+  }
+  return parents;
+}
+
+// Playwright starts Chromium as the leader of its own process group, so killing the
+// server's group alone leaves the browser running. Kill every descendant's group too.
+function killServerTree(root) {
+  const parents = parentPids();
+  const tree = [root.pid];
+  // Array iteration also visits the children pushed while it runs.
+  for (const parent of tree) {
+    for (const [pid, ppid] of parents) {
+      if (ppid === parent) {
+        tree.push(pid);
+      }
+    }
+  }
+  for (const pid of tree) {
+    for (const target of [-pid, pid]) {
+      try {
+        process.kill(target, "SIGKILL");
+      } catch {}
+    }
+  }
+}
+
 function run([command, ...args]) {
   if (!command) {
     process.stderr.write("Usage: browser-mcp-watchdog.mjs <command> [args...]\n");
@@ -263,8 +307,7 @@ function run([command, ...args]) {
   let generation = 0;
   const start = () => {
     const current = ++generation;
-    // Its own process group, so a restart also ends the Chromium the server launched.
-    server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"], detached: true });
+    server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
     const live = () => current === generation;
     createInterface({ input: server.stdout, crlfDelay: Infinity }).on(
       "line",
@@ -293,11 +336,7 @@ function run([command, ...args]) {
     restart() {
       const wedged = server;
       start();
-      try {
-        process.kill(-wedged.pid, "SIGKILL");
-      } catch {
-        wedged.kill("SIGKILL");
-      }
+      killServerTree(wedged);
     },
   });
   start();

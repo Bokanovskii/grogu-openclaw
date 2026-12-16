@@ -152,6 +152,7 @@ export type AutomationsChatBindings = {
     offset: number;
     limit: number;
     automations: ProtectedAutomationRecord[];
+    managedAutomations: Pick<ProtectedAutomationRecord, "name" | "enabled">[];
   }>;
   read: (
     input: AutomationsChatReadParameters,

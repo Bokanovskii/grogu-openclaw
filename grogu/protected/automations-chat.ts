@@ -97,9 +97,18 @@ export function createProtectedAutomationsChatBindings(input: {
       const limit = params.limit ?? 20;
       const offset = params.offset ?? 0;
       return runCurrent(async () => {
-        const automations = (
-          await listProtectedAutomationRecords(input.stateDir, input.authority)
-        ).filter((automation) => !isManagedAutomation(input.authority.profileId, automation.id));
+        const automations: StoredAutomationRecord[] = [];
+        const managedAutomations: Pick<ProtectedAutomationRecord, "name" | "enabled">[] = [];
+        for (const automation of await listProtectedAutomationRecords(
+          input.stateDir,
+          input.authority,
+        )) {
+          if (isManagedAutomation(input.authority.profileId, automation.id)) {
+            managedAutomations.push({ name: automation.name, enabled: automation.enabled });
+          } else {
+            automations.push(automation);
+          }
+        }
         return {
           status: "ok",
           writeApplied: false,
@@ -107,6 +116,7 @@ export function createProtectedAutomationsChatBindings(input: {
           offset,
           limit,
           automations: automations.slice(offset, offset + limit).map(input.present),
+          managedAutomations,
         };
       });
     },

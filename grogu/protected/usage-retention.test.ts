@@ -2,11 +2,18 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { ProtectedTurnDiagnosticsSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { deletedChatIssueSummary } from "../../src/state/protected-feedback-chat.js";
 import type { ProtectedStoredDataRetirement } from "../../src/state/protected-feedback.js";
-import type { ProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
+import { protectedRunDetailsSchema } from "../../src/state/protected-run-details.js";
+import {
+  protectedToolEvidenceSchema,
+  type ProtectedToolEvidence,
+} from "../../src/state/protected-tool-telemetry.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
 import {
@@ -460,5 +467,233 @@ void test("report records outlive their evidence without restoring revoked chat 
   assert.deepEqual(
     legacy.reports.map((report) => report.id),
     [revoked.id, late.id],
+  );
+});
+
+function unrestrictedStrings(schema: unknown, at: string, found: Set<string>) {
+  if (!schema || typeof schema !== "object") {
+    return found;
+  }
+  const node = schema as Record<string, unknown>;
+  if (node.type === "string" && !("pattern" in node) && !("const" in node) && !("enum" in node)) {
+    found.add(at);
+  }
+  for (const key of ["anyOf", "oneOf", "allOf"] as const) {
+    for (const option of (node[key] as unknown[] | undefined) ?? []) {
+      unrestrictedStrings(option, at, found);
+    }
+  }
+  for (const [name, child] of Object.entries((node.properties as object | undefined) ?? {})) {
+    unrestrictedStrings(child, `${at}.${name}`, found);
+  }
+  for (const child of Object.values((node.patternProperties as object | undefined) ?? {})) {
+    unrestrictedStrings(child, `${at}.*`, found);
+  }
+  unrestrictedStrings(node.items, `${at}[]`, found);
+  return found;
+}
+
+void test("kept run telemetry has no free text beyond the fields chat deletion scrubs", () => {
+  // Identifiers (run ID, tool, provider, and model names) stay; deletedChatRunEvidence rewrites
+  // summaries, error messages, and host failure detail. A new free-text field fails here.
+  const issueFields = [".summary", ".toolName", ".browserFailure.errorMessage"];
+  assert.deepEqual(
+    [...unrestrictedStrings(ProtectedTurnDiagnosticsSchema, "diagnostics", new Set())].toSorted(),
+    [
+      ...issueFields.map((field) => `diagnostics.attempts[].issue${field}`),
+      "diagnostics.attempts[].model",
+      "diagnostics.attempts[].provider",
+      ...issueFields.map((field) => `diagnostics.issue${field}`),
+      "diagnostics.runId",
+    ].toSorted(),
+  );
+  assert.deepEqual(
+    [...unrestrictedStrings(protectedToolEvidenceSchema, "tools", new Set())].toSorted(),
+    ["tools.calls[].browserFailure.errorMessage", "tools.calls[].hostFailureDetail"],
+  );
+  assert.deepEqual([...unrestrictedStrings(protectedRunDetailsSchema, "details", new Set())], []);
+});
+
+void test("deleting a chat keeps its content-free Health row", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-usage-test-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const keyFile = `${stateDir}.key`;
+  await writeFile(keyFile, Buffer.alloc(32, 7), { mode: 0o600 });
+  const originalKey = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+  const originalDir = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = keyFile;
+  t.after(async () => {
+    try {
+      await closeOpenClawStateDatabaseByPathAsync(
+        resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+      );
+    } finally {
+      if (originalKey === undefined) {
+        delete process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+      } else {
+        process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = originalKey;
+      }
+      if (originalDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = originalDir;
+      }
+      await rm(stateDir, { recursive: true, force: true });
+      await rm(keyFile, { force: true });
+    }
+  });
+  await prepareProtectedSharedState(stateDir, () => {});
+  const { id: profileId } = await ensureCanonicalUserProfileForVerifiedIdentity(
+    { issuer: "https://synthetic.example", subject: randomUUID() },
+    { env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } },
+  );
+  const secret = "https://private.example/secret-page?q=chat-text";
+  const browserFailure = {
+    stage: "evaluate",
+    errorClass: "TimeoutError",
+    cause: "timeout",
+    durationMs: 9,
+    errorMessage: `Timed out on ${secret}`,
+  } as const;
+  const record = async (chatId: string, beforeDelete = () => {}) => {
+    const runId = randomUUID();
+    const requestId = randomUUID();
+    const now = Date.now();
+    await recordProtectedUsage(stateDir, {
+      runId,
+      profileId,
+      model: "synthetic",
+      messages: 2,
+      tokens: 1,
+      failed: true,
+      now,
+      telemetry: {
+        id: runId,
+        requestId,
+        runDetails: { conversation: "side-chat", landmarks: { streamOpened: 4 } },
+        profileId,
+        memberLabel: "Synthetic member",
+        createdAt: now,
+        agentId: "grogu",
+        status: "failed",
+        chatId,
+        responseId: randomUUID(),
+        errorCode: "tool_error",
+        errorDiagnostic: `failed on ${secret}`,
+        diagnostics: {
+          runId,
+          outcome: "failed",
+          durationMs: 9,
+          issue: {
+            phase: "tool",
+            reason: "tool_error",
+            summary: `Failed on ${secret}`,
+            toolName: "browser_evaluate",
+            browserFailure,
+          },
+          attempts: [
+            {
+              provider: "sparky",
+              model: "synthetic",
+              durationMs: 9,
+              issue: { phase: "tool", reason: "tool_error", summary: secret, browserFailure },
+            },
+          ],
+        },
+        toolCalls: {
+          calls: [
+            {
+              tool: "browser_evaluate",
+              operation: "browser_evaluate",
+              status: "failed",
+              durationMs: 9,
+              failure: "tool_error",
+              browserFailure,
+              toolFailure: { stage: "sdk", errorClass: "other", reason: "exception" },
+            },
+            {
+              tool: "sessions_history",
+              operation: "sessions_history",
+              status: "failed",
+              durationMs: 2,
+              failure: "tool_error",
+              hostFailureDetail: `textCursor ${secret}`,
+              toolFailure: {
+                stage: "host",
+                errorClass: "ToolInputError",
+                reason: "invalid_arguments",
+              },
+            },
+            {
+              tool: "recent_messages",
+              operation: "recent_messages",
+              status: "failed",
+              durationMs: 2,
+              failure: "tool_error",
+              hostFailureDetail: "database-locked",
+              toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
+            },
+          ],
+          truncated: false,
+        },
+        reasoningSummaryChars: null,
+        admissionMs: null,
+        providerStartMs: null,
+        firstOutputMs: null,
+        firstVisibleMs: null,
+        completionMs: 9,
+        files: [{ id: "synthetic-file", name: "Secret.txt", size: 12, origin: "produced" }],
+        requests: [],
+        storageOverheadBytes: 0,
+      },
+    });
+    beforeDelete();
+    await removeProtectedChatFeedback(stateDir, profileId, chatId, 0);
+    const telemetry = await readProtectedOwnerReportTelemetry(stateDir, {
+      ownerProfileId: profileId,
+      runId: requestId,
+      health: true,
+    });
+    return { runId, requestId, telemetry };
+  };
+  const privateChatId = randomUUID();
+  // An older release could mark a chat owner-private after runs were recorded.
+  const privateRun = await record(privateChatId, () => {
+    const db = new DatabaseSync(resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }));
+    try {
+      db.prepare(
+        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+      ).run(profileId, privateChatId);
+    } finally {
+      db.close();
+    }
+  });
+  assert.equal(
+    buildHealthDetail(privateRun.telemetry, privateRun.requestId),
+    undefined,
+    "a deleted legacy owner-private chat stays out of Health",
+  );
+  const chatId = randomUUID();
+  const { runId, requestId, telemetry } = await record(chatId);
+  const health = buildHealthDetail(telemetry, requestId);
+  assert.ok(health, "the deleted chat's run still answers its Health request ID");
+  assert.equal(health.runId, runId);
+  assert.equal(health.requestId, requestId);
+  assert.equal(health.feature, "side-chat");
+  const serialized = JSON.stringify(telemetry);
+  assert.equal(serialized.includes("private.example"), false);
+  assert.equal(serialized.includes("Secret.txt"), false);
+  assert.equal(serialized.includes(chatId), false);
+  const [run] = telemetry.runs;
+  assert.equal(run?.diagnostics?.issue.summary, deletedChatIssueSummary);
+  assert.equal(run?.diagnostics?.issue.browserFailure?.cause, "timeout");
+  assert.deepEqual(
+    run?.toolCalls?.calls.map(({ tool, hostFailureDetail }) => [tool, hostFailureDetail]),
+    [
+      ["browser_evaluate", undefined],
+      ["sessions_history", undefined],
+      ["recent_messages", "database-locked"],
+    ],
   );
 });

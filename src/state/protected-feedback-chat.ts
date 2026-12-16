@@ -1,6 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
+import {
+  isProtectedTurnDiagnostics,
+  type ProtectedTurnIssue,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import {
@@ -22,6 +26,13 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
+import { isProtectedRunDetails } from "./protected-run-details.js";
+import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
+import {
+  isMessagesReadFailureCode,
+  isProtectedToolEvidence,
+  type ProtectedToolCall,
+} from "./protected-tool-telemetry.js";
 
 export const protectedFeedbackRunStorageColumns = [
   "id",
@@ -30,6 +41,78 @@ export const protectedFeedbackRunStorageColumns = [
     "bytes",
   ),
 ] as const;
+
+export const deletedChatIssueSummary = "Details were removed with the deleted chat.";
+
+function parseKept<T>(raw: string | null, check: (value: unknown) => value is T): T | undefined {
+  if (raw === null) {
+    return undefined;
+  }
+  try {
+    const value: unknown = JSON.parse(raw);
+    return check(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function contentFreeBrowserFailure<T extends { browserFailure?: { errorMessage?: string } }>(
+  value: T,
+): T {
+  if (!value.browserFailure) {
+    return value;
+  }
+  const { errorMessage: _, ...browserFailure } = value.browserFailure;
+  return { ...value, browserFailure };
+}
+
+function contentFreeIssue(issue: ProtectedTurnIssue): ProtectedTurnIssue {
+  return contentFreeBrowserFailure({ ...issue, summary: deletedChatIssueSummary });
+}
+
+function contentFreeToolCall({ hostFailureDetail, ...call }: ProtectedToolCall): ProtectedToolCall {
+  // Messages-read details are fixed failure codes; every other detail is free host text.
+  return contentFreeBrowserFailure(
+    isMessagesReadFailureCode(hostFailureDetail) ? { ...call, hostFailureDetail } : call,
+  );
+}
+
+/**
+ * A deleted chat keeps only schema-validated, content-free run telemetry so
+ * Health can still explain the run. Free text that may quote errors, pages, or
+ * arguments is removed; unreadable JSON is dropped rather than kept.
+ */
+export function deletedChatRunEvidence(row: {
+  diagnostics_json: string | null;
+  tool_calls_json: string | null;
+  run_details_json: string | null;
+}) {
+  const diagnostics = parseKept(row.diagnostics_json, isProtectedTurnDiagnostics);
+  const tools = parseKept(row.tool_calls_json, isProtectedToolEvidence);
+  const details = parseKept(row.run_details_json, isProtectedRunDetails);
+  return {
+    chat_id: null,
+    response_id: null,
+    files_json: "[]",
+    error_diagnostic: null,
+    diagnostics_json: diagnostics
+      ? JSON.stringify({
+          ...diagnostics,
+          issue: contentFreeIssue(diagnostics.issue),
+          attempts: diagnostics.attempts.map((attempt) => {
+            if (attempt.issue) {
+              attempt.issue = contentFreeIssue(attempt.issue);
+            }
+            return attempt;
+          }),
+        })
+      : null,
+    tool_calls_json: tools
+      ? JSON.stringify({ ...tools, calls: tools.calls.map(contentFreeToolCall) })
+      : null,
+    run_details_json: details ? JSON.stringify(details) : null,
+  };
+}
 
 export function protectedFeedbackRunStorageEntry(
   row: { id: string; profile_id: string; bytes: number },
@@ -232,15 +315,25 @@ export function removeProtectedChatFeedbackEvidence(
           .where("chat_id", "=", chatId)
           .where("evidence_state", "=", "available"),
       );
+      const ownerPrivate = isProtectedChatOwnerPrivate(db, { ownerProfileId: profileId, chatId });
       const retainedRuns = executeSqliteQuerySync(
         db,
         queries
-          .updateTable("protected_feedback_runs")
-          .set(clearedProtectedRunEvidence)
+          .selectFrom("protected_feedback_runs")
+          .select(["id", "diagnostics_json", "tool_calls_json", "run_details_json"])
           .where("profile_id", "=", profileId)
-          .where("chat_id", "=", chatId)
-          .returning(protectedFeedbackRunStorageColumns),
-      ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes));
+          .where("chat_id", "=", chatId),
+      ).rows.flatMap(({ id, ...evidence }) =>
+        executeSqliteQuerySync(
+          db,
+          queries
+            .updateTable("protected_feedback_runs")
+            // Legacy owner-private chats stay out of Health, so they keep the full scrub.
+            .set(ownerPrivate ? clearedProtectedRunEvidence : deletedChatRunEvidence(evidence))
+            .where("id", "=", id)
+            .returning(protectedFeedbackRunStorageColumns),
+        ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes)),
+      );
       return [
         ...removedRatings.map(({ response_id }) => ({
           removed: protectedRatingStorageEntry({

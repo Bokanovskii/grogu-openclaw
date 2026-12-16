@@ -65,7 +65,15 @@ export function readProtectedOwnerReportTelemetry(
       ? runs
           .where(isNotProtectedOwnerPrivateChat(db, "run.profile_id", "run.chat_id"))
           .where((eb) =>
-            eb.or([eb("run.chat_id", "is not", null), eb("run.diagnostics_json", "is not", null)]),
+            // Deleted chats keep content-free telemetry without a chat link; fully
+            // scrubbed rows (retention, member removal) clear all of it and stay hidden.
+            eb.or([
+              eb("run.chat_id", "is not", null),
+              eb("run.diagnostics_json", "is not", null),
+              eb("run.request_id", "is not", null),
+              eb("run.tool_calls_json", "is not", null),
+              eb("run.run_details_json", "is not", null),
+            ]),
           )
       : runs.where((eb) =>
           eb.or([

@@ -1,5 +1,6 @@
 import { PROTECTED_OWNER_GMAIL_CALLBACK_PATH } from "@openclaw/gateway-protocol/protected";
 import type { ProtectedServiceStatus } from "../../packages/gateway-protocol/src/protected.js";
+import { protectedApiReasonHeader } from "./api-response-outcomes.js";
 
 export const protectedMaintenanceRetrySeconds = 3;
 export const protectedUserDrainMs = 120_000;
@@ -31,6 +32,7 @@ export function protectedMaintenanceResponse() {
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
         "retry-after": String(protectedMaintenanceRetrySeconds),
+        [protectedApiReasonHeader]: "service_maintenance",
       },
     },
   );

@@ -1,8 +1,131 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import { protectedApiReasonHeader, readProtectedApiResponses } from "./api-response-outcomes.js";
+import { createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
+
+void test("API Health counts only final non-success responses without identifiers", async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), "alcove-api-outcomes-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await mkdir(join(stateDir, "logs"));
+  const origin = "https://alcove.example";
+  const listen = async (server: ReturnType<typeof createProtectedServer>) => {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return `http://127.0.0.1:${address.port}`;
+  };
+  const runtime = createProtectedServer(
+    origin,
+    async (request) => {
+      const requestPath = new URL(request.url).pathname;
+      if (request.method === "DELETE") {
+        throw new Error("Synthetic private handler error.");
+      }
+      if (requestPath.endsWith("/me")) {
+        return new Response(null, {
+          status: 304,
+          headers: { [protectedApiReasonHeader]: "secret" },
+        });
+      }
+      if (requestPath === "/request-access/api/status") {
+        return new Response(null, {
+          status: 404,
+          headers: { [protectedApiReasonHeader]: "not_found" },
+        });
+      }
+      return new Response(null, { status: 204 });
+    },
+    undefined,
+    "runtime-proxy",
+    stateDir,
+  );
+  const runtimeUrl = await listen(runtime);
+  const front = createProtectedReleaseEntry({
+    origin,
+    runtimeUrl,
+    fetch,
+    initialMaintenance: false,
+  });
+  const entryUrl = await listen(
+    createProtectedServer(origin, front.fetch, undefined, "entry", stateDir),
+  );
+
+  for (const [route, method, status] of [
+    ["/api/protected/v1/chats/private-chat-id?secret=private-query", "DELETE", 500],
+    ["/api/protected/v1/some-private-path", "GET", 204],
+    ["/api/protected/v1/me", "GET", 304],
+    ["/request-access/api/status", "GET", 404],
+  ] as const) {
+    const response = await fetch(`${entryUrl}${route}`, { method, redirect: "manual" });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.has(protectedApiReasonHeader), false);
+    await response.body?.cancel();
+  }
+  front.stop();
+  const refused = await fetch(`${entryUrl}/api/protected/v1/chats/another-private-id`, {
+    method: "DELETE",
+  });
+  assert.equal(refused.status, 503);
+  assert.equal(refused.headers.has(protectedApiReasonHeader), false);
+  await refused.body?.cancel();
+  await fileLogTransport.flush();
+  assert.doesNotMatch(
+    await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"),
+    /private-|secret/u,
+  );
+  const result = await readProtectedApiResponses(stateDir, 0, Date.now());
+  assert.ok(result.oldestRecordedAt);
+  assert.equal(result.dropped, false);
+  const { groups } = result;
+  assert.ok(
+    groups.every(({ maxLatencyMs }) => Number.isSafeInteger(maxLatencyMs) && maxLatencyMs >= 0),
+  );
+  assert.equal(groups.length, 4);
+  assert.partialDeepStrictEqual(groups, [
+    {
+      method: "DELETE",
+      route: "/api/protected/v1/chats/:chat",
+      status: 500,
+      reason: "operation_failed",
+      count: 1,
+    },
+    {
+      method: "GET",
+      route: "/api/protected/v1/me",
+      status: 304,
+      reason: "http_status",
+      count: 1,
+    },
+    {
+      method: "GET",
+      route: "/request-access/api/status",
+      status: 404,
+      reason: "not_found",
+      count: 1,
+    },
+    {
+      method: "DELETE",
+      route: "/api/protected/v1/chats/:chat",
+      status: 503,
+      reason: "service_maintenance",
+      count: 1,
+    },
+  ]);
+});
 
 void test("response settlement covers bodyless replies, handler errors, and disconnected requests", async (t) => {
   const entered = createDeferredCore<void>();

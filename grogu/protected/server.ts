@@ -2,6 +2,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
+import { protectedApiReasonHeader, recordProtectedApiResponse } from "./api-response-outcomes.js";
 import { isLoopbackPeer, protectedLoopbackPeerHeader } from "./loopback-owner.js";
 
 export type OnProtectedResponseSettled = (release: () => void) => void;
@@ -73,11 +74,29 @@ export function createProtectedServer(
   handle: (request: Request, onSettled: OnProtectedResponseSettled) => Promise<Response>,
   staticClient?: (request: Request) => Promise<Response | undefined>,
   streamProbeHop: "entry" | "runtime-proxy" | "direct" = "direct",
+  stateDir?: string,
 ) {
   // Large attachment uploads can spend minutes on a mobile uplink; headers keep the short deadline.
   return createServer({ requestTimeout: 300_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
-    const ingress =
-      incoming.headers[protectedStreamProbeHeader] === "1" ? performance.now() : undefined;
+    const started = performance.now();
+    const ingress = incoming.headers[protectedStreamProbeHeader] === "1" ? started : undefined;
+    const record = (status: number, reason?: string) => {
+      // The public entry owns forwarded failures, including refusals produced by the entry itself.
+      if (stateDir && streamProbeHop !== "runtime-proxy" && (status < 200 || status >= 300)) {
+        const pathname = URL.parse(`${origin}${incoming.url}`)?.pathname;
+        if (!pathname) {
+          return;
+        }
+        recordProtectedApiResponse(
+          stateDir,
+          pathname,
+          incoming.method,
+          status,
+          reason,
+          performance.now() - started,
+        );
+      }
+    };
     const lifetime = new AbortController();
     const releases: (() => void)[] = [];
     const transportSettled = new Promise<void>((resolve) => {
@@ -123,8 +142,10 @@ export function createProtectedServer(
         }
         const responseHeaders = Object.fromEntries(response.headers);
         const requestId = responseHeaders[protectedStreamProbeHeader];
+        const reason = responseHeaders[protectedApiReasonHeader];
         if (streamProbeHop !== "runtime-proxy") {
           delete responseHeaders[protectedStreamProbeHeader];
+          delete responseHeaders[protectedApiReasonHeader];
         }
         if (
           ingress !== undefined &&
@@ -146,6 +167,7 @@ export function createProtectedServer(
           });
         }
         outgoing.writeHead(response.status, responseHeaders);
+        record(response.status, reason);
         if (!response.body) {
           outgoing.end();
           return;
@@ -169,7 +191,11 @@ export function createProtectedServer(
           outgoing.writeHead(500, {
             "cache-control": "no-store",
             "content-type": "application/json",
+            ...(streamProbeHop === "runtime-proxy" && {
+              [protectedApiReasonHeader]: "operation_failed",
+            }),
           });
+          record(500, "operation_failed");
           outgoing.end('{"error":{"code":"operation_failed","message":"The operation failed."}}');
         }
       })

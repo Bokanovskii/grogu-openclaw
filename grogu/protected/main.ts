@@ -648,6 +648,7 @@ async function startProtectedRuntimeWithEntries({
     entryDisclosures?.fetch ?? app.fetch,
     staticClient,
     behindReleaseEntry ? "runtime-proxy" : "direct",
+    stateDir,
   );
   let seatsAeroLoginActive = false;
   const deploymentControl = await createProtectedDeploymentControl(

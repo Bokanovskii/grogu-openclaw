@@ -115,6 +115,12 @@ answers a trivial script within 3 s. It closes a page that does not answer, so
 the stuck step fails with "The page stopped responding" and the next navigation
 works. A slow page that still answers keeps running, with no time limit.
 Navigation keeps Playwright's 60 s limit.
+The watchdog also checks the server itself. When a request has had no server
+output for 15 s, it sends an MCP `ping`. If the server does not answer within
+20 s, the watchdog kills the server and every process it started, including
+Chromium's process group, and starts a new server with the saved `initialize` handshake. Each stuck request then
+fails with "The browser stopped responding", and the next call works. A server
+that keeps answering pings is never restarted, however slow its pages are.
 
 For the disposable headed renderer matrix, use
 `grogu/deploy/member-worker-renderer-proof-seed.py` as the unprivileged

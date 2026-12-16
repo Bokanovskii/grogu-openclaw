@@ -253,6 +253,7 @@ const browserFailureLabels = {
   "target-missing": "Target not found",
   "page-crashed": "Browser page crashed",
   "page-unresponsive": "Page stopped responding",
+  "browser-restarted": "Browser stopped responding",
   "network-error": "Browser network request failed",
   unknown: "Browser step failed",
 } satisfies Record<NativeBrowserFailure["error"], string>;
@@ -299,7 +300,9 @@ function browserFailureText(failure: NativeBrowserFailure, durationMs?: number) 
           ? `${label} while ${browserStageWork[failure.stage]}`
           : failure.error === "page-unresponsive"
             ? `${label} while ${browserStageWork[failure.stage]}, so Alcove closed it`
-            : label;
+            : failure.error === "browser-restarted"
+              ? `${label} while ${browserStageWork[failure.stage]}, so Alcove restarted it`
+              : label;
   // An unclassified failure shows the redacted browser message so it still has a reason.
   const message = failure.error === "unknown" ? detailText(failure.errorMessage, 160) : undefined;
   return [reason, message, page].filter(Boolean).join(" · ").slice(0, 300);

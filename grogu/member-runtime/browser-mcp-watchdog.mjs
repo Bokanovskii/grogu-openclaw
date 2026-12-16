@@ -2,13 +2,19 @@
 // deadline, so a busy renderer wedges every later page tool. While a page call is
 // in flight this proxy asks the server whether the page still answers; a page that
 // does not is closed, so the stuck call fails fast and the next navigation works.
-import { spawn } from "node:child_process";
+// While any request is in flight it also pings the server itself. A server that
+// stops answering is restarted, so its stuck calls fail and the next call works.
+import { execFileSync, spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 export const pageProbeAfterMs = 15_000;
 const pageAnswerMs = 3_000;
+export const serverAnswerMs = 20_000;
 const probePrefix = "alcove-page-probe-";
+const pingPrefix = "alcove-server-ping-";
+const reinitPrefix = "alcove-server-reinit-";
 // Navigation has its own Playwright deadline; tab listing and closing never touch the renderer.
 const unwatchedTools = new Set([
   "browser_navigate",
@@ -28,6 +34,11 @@ export const pageProbeCode = `async (page) => {
 export function unresponsivePageText(detectedAfterMs) {
   const seconds = Math.round(detectedAfterMs / 1000);
   return `### Error\nError: The page stopped responding for ${seconds} s while this step ran, so Alcove closed it. Navigate to the page again to continue.`;
+}
+
+export function restartedServerText(detectedAfterMs) {
+  const seconds = Math.round(detectedAfterMs / 1000);
+  return `### Error\nError: The browser stopped responding for ${seconds} s while this step ran, so Alcove restarted it. Navigate to the page again to continue.`;
 }
 
 function unresponsiveReply(message, detectedAfterMs) {
@@ -53,13 +64,65 @@ function probeAnswer(message) {
 export function createPageWatchdog({
   toServer,
   toClient,
+  restart,
   now = performance.now.bind(performance),
 }) {
   const watched = new Map();
   const recovered = new Map();
+  const pending = new Map();
   let timer;
   let probe;
   let probes = 0;
+  let pingTimer;
+  let ping;
+  let pings = 0;
+  let lastHeard = -Infinity;
+  let initialize;
+  let initialized;
+  const armPing = () => {
+    clearTimeout(pingTimer);
+    pingTimer = undefined;
+    if (!restart || ping || !pending.size) {
+      return;
+    }
+    const oldest = Math.min(...[...pending.values()].map(({ started }) => started));
+    const quietSince = Math.max(lastHeard, oldest);
+    pingTimer = setTimeout(sendPing, Math.max(0, quietSince + pageProbeAfterMs - now()));
+    pingTimer.unref?.();
+  };
+  const sendPing = () => {
+    pingTimer = undefined;
+    ping = { id: `${pingPrefix}${++pings}`, deadline: setTimeout(restartServer, serverAnswerMs) };
+    ping.deadline.unref?.();
+    toServer(JSON.stringify({ jsonrpc: "2.0", id: ping.id, method: "ping" }));
+  };
+  const restartServer = () => {
+    ping = undefined;
+    clearTimeout(timer);
+    timer = undefined;
+    probe = undefined;
+    const stuck = [...pending];
+    pending.clear();
+    watched.clear();
+    recovered.clear();
+    restart();
+    if (initialize) {
+      toServer(JSON.stringify({ ...initialize, id: `${reinitPrefix}${pings}` }));
+    }
+    if (initialized) {
+      toServer(initialized);
+    }
+    for (const [id, { started, method }] of stuck) {
+      const text = restartedServerText(now() - started);
+      toClient(
+        JSON.stringify(
+          method === "tools/call"
+            ? { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text }] } }
+            : { jsonrpc: "2.0", id, error: { code: -32603, message: text } },
+        ),
+      );
+    }
+  };
   const arm = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -127,6 +190,15 @@ export function createPageWatchdog({
     fromClient(line) {
       const message = parse(line);
       const name = message?.params?.name;
+      if (message?.method === "initialize") {
+        initialize = message;
+      } else if (message?.method === "notifications/initialized") {
+        initialized = line;
+      }
+      if (typeof message?.method === "string" && message.id !== undefined) {
+        pending.set(message.id, { started: now(), method: message.method });
+        armPing();
+      }
       if (
         message?.method === "tools/call" &&
         message.id !== undefined &&
@@ -140,6 +212,19 @@ export function createPageWatchdog({
     },
     fromServer(line) {
       const message = parse(line);
+      lastHeard = now();
+      if (ping && message?.id === ping.id) {
+        clearTimeout(ping.deadline);
+        ping = undefined;
+        armPing();
+        return;
+      }
+      if (typeof message?.id === "string" && message.id.startsWith(reinitPrefix)) {
+        return;
+      }
+      if (message?.id !== undefined && message.method === undefined && pending.delete(message.id)) {
+        armPing();
+      }
       if (probe && message?.id === probe.id) {
         settleProbe(message);
         return;
@@ -164,8 +249,53 @@ export function createPageWatchdog({
     },
     close() {
       clearTimeout(timer);
+      clearTimeout(pingTimer);
+      clearTimeout(ping?.deadline);
     },
   };
+}
+
+function parentPids() {
+  const parents = new Map();
+  try {
+    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/u.test(name))) {
+      try {
+        // The command name can hold spaces and parentheses, so parse after its closing one.
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        parents.set(Number(pid), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+      } catch {}
+    }
+  } catch {
+    for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+      .trim()
+      .split("\n")) {
+      const [pid, ppid] = line.trim().split(/\s+/u).map(Number);
+      parents.set(pid, ppid);
+    }
+  }
+  return parents;
+}
+
+// Playwright starts Chromium as the leader of its own process group, so killing the
+// server's group alone leaves the browser running. Kill every descendant's group too.
+function killServerTree(root) {
+  const parents = parentPids();
+  const tree = [root.pid];
+  // Array iteration also visits the children pushed while it runs.
+  for (const parent of tree) {
+    for (const [pid, ppid] of parents) {
+      if (ppid === parent) {
+        tree.push(pid);
+      }
+    }
+  }
+  for (const pid of tree) {
+    for (const target of [-pid, pid]) {
+      try {
+        process.kill(target, "SIGKILL");
+      } catch {}
+    }
+  }
 }
 
 function run([command, ...args]) {
@@ -173,31 +303,49 @@ function run([command, ...args]) {
     process.stderr.write("Usage: browser-mcp-watchdog.mjs <command> [args...]\n");
     process.exit(2);
   }
-  const server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+  let server;
+  let generation = 0;
+  const start = () => {
+    const current = ++generation;
+    server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+    const live = () => current === generation;
+    createInterface({ input: server.stdout, crlfDelay: Infinity }).on(
+      "line",
+      (line) => live() && watchdog.fromServer(line),
+    );
+    server.stdin.on("error", () => undefined);
+    // Exit with the server so the SDK sees the connection close instead of waiting on a dead pipe.
+    server.on("close", (code, signal) => {
+      if (!live()) {
+        return;
+      }
+      watchdog.close();
+      const status = code ?? 128 + (signal === "SIGINT" ? 2 : 15);
+      process.stdout.end(() => process.exit(status));
+    });
+    server.on("error", (error) => {
+      if (live()) {
+        process.stderr.write(`Alcove could not start the browser server: ${error.message}\n`);
+        process.exit(1);
+      }
+    });
+  };
   const watchdog = createPageWatchdog({
     toServer: (line) => server.stdin.write(`${line}\n`),
     toClient: (line) => process.stdout.write(`${line}\n`),
+    restart() {
+      const wedged = server;
+      start();
+      killServerTree(wedged);
+    },
   });
+  start();
   createInterface({ input: process.stdin, crlfDelay: Infinity })
     .on("line", (line) => watchdog.fromClient(line))
     .on("close", () => server.stdin.end());
-  createInterface({ input: server.stdout, crlfDelay: Infinity }).on("line", (line) =>
-    watchdog.fromServer(line),
-  );
-  server.stdin.on("error", () => undefined);
   for (const signal of ["SIGTERM", "SIGINT"]) {
     process.on(signal, () => server.kill(signal));
   }
-  // Exit with the server so the SDK sees the connection close instead of waiting on a dead pipe.
-  server.on("close", (code, signal) => {
-    watchdog.close();
-    const status = code ?? 128 + (signal === "SIGINT" ? 2 : 15);
-    process.stdout.end(() => process.exit(status));
-  });
-  server.on("error", (error) => {
-    process.stderr.write(`Alcove could not start the browser server: ${error.message}\n`);
-    process.exit(1);
-  });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

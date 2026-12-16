@@ -20,14 +20,12 @@ import {
   isProtectedAdmissionActive,
   selectCurrentProtectedAdmission,
 } from "./protected-admission-current.js";
+import { prepareProtectedAutomationInboxReceipts } from "./protected-automation-inbox-receipts.js";
 import {
   readProtectedAutomationLifecycleAuthority,
   isProtectedAutomationLifecycleMemberActive,
 } from "./protected-automation-lifecycle-access.js";
-import {
-  prepareProtectedAutomationInboxReceipts,
-  prepareProtectedAutomationLifecycleRetirements,
-} from "./protected-automation-lifecycle-retention.js";
+import { prepareProtectedAutomationLifecycleRetirements } from "./protected-automation-lifecycle-retention.js";
 import {
   applyProtectedAutomationLifecycleWrite,
   chatRow,

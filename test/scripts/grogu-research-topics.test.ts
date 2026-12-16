@@ -258,11 +258,11 @@ describe("research_topics v2", () => {
       throw new Error("Expected member research tools");
     }
     try {
-      expect(one.description).toContain("never send texts or use the message tool");
-      expect(one.description).toContain("Do not assume inbox delivery is available");
-      expect(one.description).toContain("deliver only to the owner's protected inbox");
-      expect(one.description).toContain("never send updates to conversations");
+      expect(one.description).toContain("When sessions_send provides mode=post");
+      expect(one.description).toContain("never invent native destination identities");
+      expect(one.description).toContain("Do not claim delivery without native evidence");
       expect(one.description).toContain("every destination has a native receipt");
+      expect(one.description).not.toContain("message tool");
       expect(one.description).not.toContain("then the normal message tool");
       expect(one.description).not.toContain("notify_main sends a text candidate");
       expect(factory.create({ ...firstSession, assertInvocationCurrent: () => {} })).toBeNull();
@@ -277,7 +277,7 @@ describe("research_topics v2", () => {
           title: "Foreign conversation",
           sessionRefs: [secondSession],
         }),
-      ).rejects.toThrow("New session references must match the current caller");
+      ).rejects.toThrow("New session references must match the current conversation.");
       await expect(
         one.execute("unsupported-completion", {
           action: "complete",
@@ -359,30 +359,16 @@ describe("research_topics v2", () => {
         })
       ).details;
       const completionId = stringField(completion, "completionId");
-      await inboxTool.execute("prepare", {
-        action: "prepare_text",
-        id: "inbox-topic",
-        expectedRevision: 2,
-        completionId,
-        ownerText: "Answered",
-      });
-      const confirmed = (
-        await inboxTool.execute("confirm", {
-          action: "confirm_completion",
-          id: "inbox-topic",
-          expectedRevision: 3,
-          completionId,
-        })
-      ).details;
-      expect(confirmed).toMatchObject({
-        destinations: [{ receipt: { kind: "owner_inbox", messageId: "synthetic-inbox-entry" } }],
-      });
-      await inboxTool.execute("finalize", {
-        action: "finalize",
-        id: "inbox-topic",
-        expectedRevision: 3,
-        completionId,
-      });
+      const hostOwned = { id: "inbox-topic", expectedRevision: 2, completionId };
+      for (const request of [
+        { action: "prepare_text", ...hostOwned, ownerText: "Answered" },
+        { action: "confirm_completion", ...hostOwned },
+        { action: "finalize", ...hostOwned },
+      ]) {
+        await expect(inboxTool.execute(request.action, request)).rejects.toThrow(
+          "Member receipts and topic retirement are owned by the host.",
+        );
+      }
       quotaAvailable = false;
       await expect(
         one.execute("denied", { action: "add", id: "extra", title: "Over quota" }),
@@ -488,7 +474,7 @@ describe("research_topics v2", () => {
             { id: "topic", expectedRevision: 1, changes: { sessionRefs: [secondSession] } },
           ],
         }),
-      ).rejects.toThrow("current caller");
+      ).rejects.toThrow("New session references must match the current conversation.");
       const link = { action: "link_session", id: "topic" };
       const second = factory.create({ ...secondSession, assertInvocationCurrent: () => {} });
       const scheduled = factory.create({
@@ -712,10 +698,12 @@ describe("research_topics v2", () => {
         },
       });
       expect(() => parseRequest(args)).toThrow(
-        new Error(
-          "Invalid research_topics update arguments. updates.0.changes.notes is 2,263 characters; limit 2,000. " +
+        expect.objectContaining({
+          code: "research-check:notesTooLong",
+          message:
+            "Invalid research_topics update arguments. updates.0.changes.notes is 2,263 characters; limit 2,000. " +
             "notes is a short summary that replaces the old one; move details and history to brief.",
-        ),
+        }),
       );
     }
     const atLimit = "🎿".repeat(2_000);
@@ -1403,7 +1391,7 @@ describe("research_topics v2", () => {
     try {
       expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(1);
       expect(db.prepare("SELECT COUNT(*) AS count FROM topics").get()?.count).toBe(4);
-      db.exec("PRAGMA user_version=3");
+      db.exec("PRAGMA user_version=8");
     } finally {
       db.close();
     }

@@ -678,9 +678,13 @@ followed by the command. For P0 worker scratch, use `stage p0-builder`,
 the stage lease for as long as it runs. When it exits on success, failure, or a
 signal, the helper settles the stage and removes it. If a child process still
 holds the lease, the five-minute job removes the stage after that process
-exits. Do not create scratch anywhere else in the operator's home. The job
-also removes the retired `~/member-sdk-image-d5a6274b` SDK scratch when no
-process has it open. It does not adopt other home directories by name.
+exits. Scheduled and release sweeps cover the operator and `groguQualification`
+scratch roots under their respective accounts, including abandoned stages.
+Do not create scratch elsewhere. The job also retires the old
+`~/member-sdk-image-d5a6274b` SDK scratch and the verified
+`~/grogu-wm-096e4cf1` window-manager proof when no process has them open.
+The old proof must match its known files and pass the one-hour grace period.
+Other home directories are not adopted by name.
 
 After a release installs and passes its live checks, let the producer exit.
 If a release script holds its stage for a later consumer, signal that script

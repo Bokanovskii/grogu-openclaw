@@ -382,6 +382,7 @@ class HostStorageCleanup(unittest.TestCase):
         with (patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
               patch.object(cleanup, "ROOT_STATE", self.home / "state"),
               patch.object(cleanup, "TELEMETRY", telemetry),
+              patch.object(cleanup, "operator_account", side_effect=KeyError("no qualification account")),
               patch.object(cleanup, "as_user", return_value=json.dumps(scratch).encode()),
               patch.object(cleanup, "retire_media", return_value=media),
               patch.object(cleanup.shutil, "disk_usage",
@@ -403,7 +404,42 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(deferred["deferred"], "protected release lock is held")
         self.assertEqual(deferred["removed"], [])
 
-    def test_cleanup_previews_and_retires_only_closed_legacy_sdk_scratch(self):
+    def test_scheduled_cleanup_reclaims_abandoned_qualification_stages_without_touching_running_ones(self):
+        state = self.home / "state"
+        state.mkdir()
+        qualification = self.home / "qualification"
+        scratch = qualification / cleanup.MANAGED
+        scratch.mkdir(mode=0o700, parents=True)
+        finished = scratch / "grogu-proof-aaaaaaaa"
+        active = scratch / "grogu-proof-bbbbbbbb"
+        for path in (finished, active):
+            path.mkdir()
+            (path / cleanup.LEASE).touch()
+        unrelated = qualification / "unmanaged"
+        unrelated.mkdir()
+        operator = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        account = SimpleNamespace(pw_dir=str(qualification), pw_uid=os.getuid())
+
+        def sweep_as_account(user, _command, *, timeout):
+            return json.dumps(cleanup.sweep(Path(user.pw_dir), user.pw_uid, True))
+
+        with (patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "operator_account", return_value=account),
+              patch.object(cleanup, "as_user", side_effect=sweep_as_account),
+              patch.object(cleanup, "retire_media", return_value={"releases": {}}),
+              cleanup.lease(active / cleanup.LEASE, os.O_RDONLY)):
+            result = cleanup.cleanup(operator, True)
+        label = f"~groguQualification/{cleanup.MANAGED}/"
+        self.assertEqual(result["failures"], [])
+        self.assertEqual([item["path"] for item in result["removed"]], [label + finished.name])
+        self.assertIn(cleanup.entry(label + active.name, "lease held by a running producer"),
+                      result["kept"])
+        self.assertFalse(finished.exists())
+        self.assertTrue(active.exists())
+        self.assertTrue(unrelated.exists())
+
+    def test_cleanup_previews_and_retires_only_closed_known_legacy_scratch(self):
         legacy = self.home / cleanup.LEGACY_SDK_SCRATCH
         legacy.mkdir(mode=0o700)
         (legacy / "old.img").write_bytes(b"legacy")
@@ -412,13 +448,19 @@ class HostStorageCleanup(unittest.TestCase):
         other_proofs = [
             self.home / "worker-pair-5a6d7896-proof",
             self.home / "grogu-member-proof",
-            self.home / "grogu-wm-096e4cf1",
+            self.home / "grogu-wm-ffffffff",
             self.home / "p0-qualification",
             self.home / "haiku-tier-fixture",
             self.home / "grogu-launch" / "scheduler-fixture",
         ]
         for path in other_proofs:
             path.mkdir(mode=0o700, parents=True)
+        warm_proof = self.home / "grogu-wm-096e4cf1"
+        warm_proof.mkdir(mode=0o700)
+        for path in (warm_proof, other_proofs[2]):
+            (path / "qualification.tar").touch()
+            (path / "wm-proof.py").touch()
+            os.utime(path, (1, 1))
         (legacy / "link").symlink_to(unrelated)
         root_state = self.home / "state"
         root_state.mkdir()
@@ -426,18 +468,22 @@ class HostStorageCleanup(unittest.TestCase):
         scratch = {"removed": [], "kept": [], "failures": []}
         with (patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
               patch.object(cleanup, "ROOT_STATE", root_state),
+              patch.object(cleanup, "operator_account", side_effect=KeyError("no qualification account")),
               patch.object(cleanup, "as_user", return_value=json.dumps(scratch).encode()),
               patch.object(cleanup, "retire_media",
                            side_effect=lambda *_: {**scratch, "releases": {}, "unmanaged": []}),
-              patch.object(cleanup, "media_held", side_effect=[True, False, False, False])):
+              patch.object(cleanup, "media_held", side_effect=[True, True] + [False] * 6)):
             self.assertEqual(cleanup.cleanup(user, True)["removed"], [])
             preview = cleanup.cleanup(user, False)
             self.assertTrue(legacy.exists())
+            self.assertTrue(warm_proof.exists())
             result = cleanup.cleanup(user, True)
         self.assertEqual(result["removed"], preview["removed"])
-        self.assertEqual([item["path"] for item in result["removed"]], [f"~/{legacy.name}"])
+        self.assertEqual([item["path"] for item in result["removed"]],
+                         [f"~/{legacy.name}", f"~/{warm_proof.name}"])
         self.assertEqual(result["failures"], [])
         self.assertFalse(legacy.exists())
+        self.assertFalse(warm_proof.exists())
         self.assertTrue(unrelated.exists())
         self.assertTrue(all(path.exists() for path in other_proofs))
 
@@ -452,7 +498,7 @@ class HostStorageCleanup(unittest.TestCase):
         record = {"removed": [], "kept": [], "failures": []}
         with (patch.object(cleanup, "ROOT_STATE", root_state),
               patch.object(cleanup, "media_held", side_effect=[False, True, True, False])):
-            cleanup.retire_legacy_sdk_scratch(user, True, retiring, record)
+            cleanup.retire_legacy_scratch(user, True, retiring, record, cleanup.LEGACY_SDK_SCRATCH)
             moved = next(retiring.iterdir()) / "tree"
             self.assertFalse(legacy.exists())
             self.assertEqual(len(record["failures"]), 1)

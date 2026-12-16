@@ -215,6 +215,24 @@ test("a completed turn window keeps the outbound request span the SDK exports at
   await timing.dispose();
 });
 
+test("an empty SDK trace does not hold back a completed reply", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const timing = await createNativeSdkTiming(scratch);
+  await writeFile(timing.telemetry.filePath, "");
+  const started = performance.now();
+  const report = await timing.report(30, false, {
+    sdkSendMs: 31,
+    sdkSendStartMs: 31,
+    turnWindow: true,
+    awaitRequestSpans: true,
+  });
+  assert.equal(report.status, "boundaries");
+  assert.deepEqual(report.spans, []);
+  assert.ok(performance.now() - started < 150);
+  await timing.dispose();
+});
+
 test("native Claude bootstraps through GitHub sign-in without a custom provider", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-copilot-auth-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

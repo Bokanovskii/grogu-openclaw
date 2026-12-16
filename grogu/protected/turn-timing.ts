@@ -124,6 +124,11 @@ export const protectedTurnMarks = [
   "journalPublishStarted",
   "journalPublishSettled",
   "budgetSaved",
+  "replyLastDelta",
+  "nativeSdkTimingReceived",
+  "journalCommitStarted",
+  "nativeSessionClosed",
+  "doneSent",
 ] as const;
 export type ProtectedTurnMark = (typeof protectedTurnMarks)[number];
 export const protectedAdmissionSteps = [
@@ -189,6 +194,7 @@ export const protectedTurnNotes = [
   "toolMs",
   "searchMs",
   "fetchMs",
+  "replyEndToDoneMs",
   ...processLoadNotes,
 ] as const;
 export type ProtectedTurnNote = (typeof protectedTurnNotes)[number];

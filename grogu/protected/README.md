@@ -3307,7 +3307,8 @@ with member context. Each managed run uses the host's current instructions and
 notification intent, not the copy saved when the record was admitted, so
 objective changes reach existing records without a migration. Personal
 Connections skips the member's own sent messages and routine account notices,
-and closes a topic when mail shows its goal is done. `GET /automations` lists both with `managed: true`.
+and closes a topic in the same run when mail shows its goal is done, even
+when it still reports a remaining step such as a waiver. `GET /automations` lists both with `managed: true`.
 Members may pause either one and change its model, thinking, context size, or
 quiet hours. They may also run Personal Connections now. Other definition changes,
 deletion, and publication return 409 `research_managed`.

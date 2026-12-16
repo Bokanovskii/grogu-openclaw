@@ -90,7 +90,6 @@ export type ProtectedTurn = {
   nativeOwner?: true;
   nativeWarmBindings?: (githubToolsAccountId?: string) => {
     binding: string;
-    startupBinding?: string;
   };
   recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<

@@ -94,13 +94,13 @@ export function createNativeProtectedTurns(options: {
       provider: "github-copilot" | "sparky",
       journal: Parameters<typeof warmBroker.requestHot>[6] = { generation: null },
       prime?: Parameters<typeof warmBroker.requestHot>[7],
-      startupBinding?: string,
     ) {
       if (!github || (provider === "sparky" && !sparkyBaseUrl)) {
         return;
       }
-      const sparkyModel =
-        provider === "sparky" ? model : startupBinding ? defaultSparkyModel : undefined;
+      // Every warm worker carries the Sparky route and opens on a Copilot model, so a Send can
+      // switch provider or model without a miss.
+      const sparkyModel = provider === "sparky" ? model : defaultSparkyModel;
       const sparky =
         sparkyModel && sparkyBaseUrl
           ? {
@@ -112,15 +112,12 @@ export function createNativeProtectedTurns(options: {
       warmBroker.requestHot(
         invocation,
         binding,
-        provider === "github-copilot"
-          ? model
-          : (startupBinding && defaultCopilotModel) || `sparky/${model}`,
+        provider === "github-copilot" ? model : (defaultCopilotModel ?? `sparky/${model}`),
         github,
         traceSdk,
         sparky,
         journal,
         prime,
-        startupBinding,
       );
     },
     models: options.models.map<ProtectedModel>((model) => ({

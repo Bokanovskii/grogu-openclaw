@@ -326,6 +326,27 @@ class HostStorageCleanup(unittest.TestCase):
             self.assertTrue(path.exists(), path.name)
         self.assertIn(cleanup.entry(active.name, "lease held by a running proof"), result["kept"])
 
+    def test_one_off_maintenance_builds_require_matching_manifest_and_released_custody(self):
+        db, state, retiring, roles = self.media_fixture("a" * 40, "b" * 40)
+        closed, registered, open_build, unverified = [
+            db / f"ai.grogu.legacy-once-{prefix * 8}" for prefix in "ef12"
+        ]
+        recovery = db / "ai.grogu.member-worker-payload.example-reverse"
+        for path, prefix in zip((closed, registered, open_build, unverified, recovery), "ef133"):
+            self.old_media(path)
+            (path / "grogu-release.json").write_text(json.dumps({
+                "kind": "backend", "sourceCommit": prefix * 40,
+            }))
+            os.utime(path, (1, 1))
+        keep = json.dumps({"operation": "maintenance", "expiresAt": int(time.time()) + 600,
+                           "commits": ["f" * 40]})
+        result = self.retire(db, state, retiring, roles, held={open_build.name}, keep=keep)
+        self.assertIn(closed.name, {item["path"] for item in result["removed"]})
+        self.assertEqual([item["path"] for item in result["failures"]], [unverified.name])
+        self.assertFalse(closed.exists())
+        for path in (registered, open_build, unverified, recovery):
+            self.assertTrue(path.exists(), path.name)
+
     def test_run_media_registration_is_atomic_with_cleanup(self):
         db, state, _, _ = self.media_fixture("a" * 40)
         (state / "daemon.lock").touch()

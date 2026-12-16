@@ -54,6 +54,7 @@ RELEASE_MEDIA = re.compile(
 VARIANT_MEASUREMENT_MEDIA = re.compile(
     r"ai\.grogu\.matched-([0-9a-f]{8})-clock-(?:diag|pause)-measurement"
 )
+LEGACY_MAINTENANCE_BUILD = re.compile(r"ai\.grogu\.legacy-once-([0-9a-f]{8})")
 RETIRED_STATE = re.compile(r"images|helper-[0-9a-f]{8}\.py")
 PROTECTED = Path("/Users/groguProtected")
 RELEASE_ROLES = (
@@ -343,6 +344,24 @@ def media_held(path):
     raise ValueError("Could not establish whether a process holds the media open.")
 
 
+def verify_legacy_maintenance_build(directory, prefix):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open("grogu-release.json", flags, dir_fd=directory)
+    except FileNotFoundError as error:
+        raise ValueError("One-off maintenance build has no release manifest.") from error
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022):
+            raise ValueError("Untrusted one-off maintenance build manifest.")
+        manifest = json.loads(source.read(4096))
+    commit = manifest.get("sourceCommit") if isinstance(manifest, dict) else None
+    if (not isinstance(commit, str) or not RELEASE_COMMIT.fullmatch(commit)
+            or not commit.startswith(prefix) or manifest.get("kind") != "backend"):
+        raise ValueError("One-off maintenance build does not match its release manifest.")
+
+
 def retire_media(apply, retiring):
     """Remove run media with an idle lease and release media outside the keep set."""
     result = {"removed": [], "kept": [], "failures": [], "unmanaged": []}
@@ -363,14 +382,16 @@ def retire_media(apply, retiring):
             result["kept"].append(entry(name, "live worker"))
             continue
         run = RUN_MEDIA.fullmatch(name)
-        release = RELEASE_MEDIA.fullmatch(name) or VARIANT_MEASUREMENT_MEDIA.fullmatch(name)
+        maintenance = LEGACY_MAINTENANCE_BUILD.fullmatch(name)
+        release = (RELEASE_MEDIA.fullmatch(name) or VARIANT_MEASUREMENT_MEDIA.fullmatch(name)
+                   or maintenance)
         if not run and not release:
             result["unmanaged"].append(name)
             continue
         try:
             original = path.lstat()
             if (not stat.S_ISDIR(original.st_mode) or original.st_uid != os.geteuid()
-                    or original.st_dev != device):
+                    or original.st_dev != device or (maintenance and original.st_mode & 0o022)):
                 raise ValueError("Media must be a root-owned directory on the host volume.")
             if release:
                 roles = [role for role, named in commits.items()
@@ -393,6 +414,9 @@ def retire_media(apply, retiring):
                     if run:
                         reason = ("finished run media" if leased
                                   else "abandoned run media: no lease")
+                    if maintenance:
+                        verify_legacy_maintenance_build(fd, maintenance[1])
+                        reason = "settled one-off maintenance build outside release pins"
                     if media_held(path):
                         result["kept"].append(entry(name, "open in a running process"))
                         continue

@@ -725,6 +725,11 @@ enclosing release operation: keep them until it settles, then remove the
 exact copies or keep them in that operation's leased media. Do not create
 new proof roots or backups alongside the managed directories.
 
+The same sweep retires old `ai.grogu.legacy-once-<commit-prefix>` maintenance
+builds after the release-media grace period. It requires a matching backend
+release manifest and keeps builds that are pinned, leased, or open. Unknown
+proof and worker recovery directories are not covered by this rule.
+
 The job keeps release media for every commit that the live and predecessor
 releases name: `/Users/groguProtected/service` and `releases/previous`.
 A release names its host commit in `grogu-release.json`

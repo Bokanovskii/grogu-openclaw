@@ -1,8 +1,8 @@
 import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Type, type Static, type TObject, type TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
-import type { HostResultPost } from "./member-publication.schema.js";
-import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.js";
+import type { HostResultPost } from "./member-publication.schema.ts";
+import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.ts";
 
 const text = (maxLength: number) => Type.String({ maxLength });
 const nullableTimestamp = Type.Union([timestamp, Type.Null()]);

@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { recordConfirmation } from "./completion.js";
-import { validateHostResultPost, type HostResultPost } from "./member-publication.schema.js";
-import type { Records } from "./records.js";
+import { recordConfirmation } from "./completion.ts";
+import { validateHostResultPost, type HostResultPost } from "./member-publication.schema.ts";
+import type { Records } from "./records.ts";
 import {
   parseLedgerRequest,
   ResearchCheckRefusal,
   validatePublicationPage,
   type LedgerOperations,
   type ResearchPublication,
-} from "./schema.js";
+} from "./schema.ts";
 
 function hostIdentity(...values: string[]) {
   if (values.some((value) => typeof value !== "string" || !value.trim() || value.length > 128)) {

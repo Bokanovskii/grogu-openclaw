@@ -15,14 +15,14 @@ import {
   type SqliteWorkerOperationSettlement,
   type SqliteWorkerNativeSettlement,
 } from "openclaw/plugin-sdk/sqlite-runtime";
-import type { createDelivery } from "./delivery.js";
-import { isHostResultSource, type HostResultPost } from "./member-publication.schema.js";
+import type { createDelivery } from "./delivery.ts";
+import { isHostResultSource, type HostResultPost } from "./member-publication.schema.ts";
 import {
   parseLedgerRequest,
   researchReadActions,
   researchReadResult,
   validatePublicationPage,
-} from "./schema.js";
+} from "./schema.ts";
 import type {
   CompletionReceipt,
   LedgerOperations,
@@ -30,7 +30,7 @@ import type {
   TopicDetailRecord,
   TopicRecord,
   MemberCommittedBytes,
-} from "./schema.js";
+} from "./schema.ts";
 
 type Command<K extends keyof LedgerOperations> = { type: K; input: LedgerOperations[K]["input"] };
 type WriteCommand =

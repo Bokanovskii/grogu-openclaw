@@ -6679,7 +6679,10 @@ PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
   bash grogu/protected/test-http-isolated.sh --preflight --file http.test.ts
 ```
 
-The default gate includes the owner Copilot native warm matrix. To run a focused case, add
+The default gate includes the owner Copilot native warm matrix. Pull request CI also
+runs `owner-copilot-chat.test.ts` directly with Node in the `protected-owner-chat` job
+of `.github/workflows/grogu-ci.yml`, after it builds the plugin SDK and gateway
+protocol. That job has no sandbox launcher. To run a focused case, add
 `--file` with the file that owns it, as a path or a file name. Repeat `--file`
 to select more than one. An unknown name fails before any check runs. Other
 arguments, such as `--test-name-pattern`, reach the Node test runner unchanged:

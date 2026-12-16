@@ -394,7 +394,11 @@ hosts, they do not direct the agent to send texts or conversation updates.
 The host must provide delivery and native receipts before finalization.
 
 Trusted development load paths can load `index.ts` directly. The managed package
-still ships and loads the compiled `dist/` entry. Remove the development load
+still ships and loads the compiled `dist/` entry. Write relative imports between
+plugin source files with the `.ts` extension, such as `./delivery.ts`. A `.js`
+specifier for a `.ts` file fails to load from a captured source build when Node
+test module mocks are active, as in `grogu/protected/owner-copilot-chat.test.ts`.
+The build rewrites these imports to `.mjs`. Remove the development load
 path when switching to the managed package. Do not run schema-1 and schema-2 workers together.
 
 ### Replace an installed package

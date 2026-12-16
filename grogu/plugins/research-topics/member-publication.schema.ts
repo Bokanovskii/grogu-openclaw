@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.js";
-import { ResearchCheckRefusal, type Topic } from "./schema.js";
+import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.ts";
+import { ResearchCheckRefusal, type Topic } from "./schema.ts";
 
 const hostResultTopicSchema = object({
   id,

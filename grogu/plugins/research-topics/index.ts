@@ -5,14 +5,14 @@ import {
   type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isCronSessionKey, isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
-import { createDelivery } from "./delivery.js";
+import { createDelivery } from "./delivery.ts";
 import {
   isResearchMemberBinding,
   ResearchLedger,
   type MemberMutationAdmission,
   type MemberRetirementAdmission,
   type ResearchMemberBinding,
-} from "./ledger.js";
+} from "./ledger.ts";
 import {
   type LedgerOperations,
   memberToolDescription,
@@ -27,7 +27,7 @@ import {
   requireTopicEnd,
   toolSchema,
   toolDescription,
-} from "./schema.js";
+} from "./schema.ts";
 
 export default definePluginEntry({
   id: "research-topics",

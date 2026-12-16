@@ -73,6 +73,34 @@ jobs:
             ' "${typed[@]}"
             node scripts/run-tsgo.mjs -p .artifacts-pr-tsconfig.json --noEmit
           fi
+  # The owner Copilot chat fixture loads the protected plugins through captured plugin builds,
+  # which need the built plugin SDK and gateway protocol. It runs in its own job so the build
+  # does not consume the send-path budget. The macOS sandbox launcher is local-only; the
+  # ephemeral runner provides the isolation here.
+  protected-owner-chat:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "26.12.1"
+      - name: Install dependencies
+        run: |
+          npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
+          pnpm install --frozen-lockfile
+      - name: Build the plugin SDK and gateway protocol
+        run: |
+          pnpm build:plugin-sdk:strict-smoke
+          pnpm --dir packages/gateway-protocol build
+      - name: Owner Copilot chat fixture
+        run: |
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
+            --test-concurrency=1 --test-timeout=300000 \
+            grogu/protected/owner-copilot-chat.test.ts
   offline:
     if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04

@@ -53,7 +53,7 @@ const rejectedCall = Type.Object(
   { index: count, tool: Type.Optional(name), field: name },
   { additionalProperties: false },
 );
-const evidence = Type.Object(
+export const protectedToolEvidenceSchema = Type.Object(
   {
     calls: Type.Array(call, { maxItems: protectedToolCallLimit }),
     truncated: Type.Boolean(),
@@ -63,7 +63,7 @@ const evidence = Type.Object(
 );
 
 export type ProtectedToolCall = Static<typeof call>;
-export type ProtectedToolEvidence = Static<typeof evidence>;
+export type ProtectedToolEvidence = Static<typeof protectedToolEvidenceSchema>;
 
 const messagesReadFailureCode = Type.Union([
   Type.Literal("database-open"),
@@ -170,7 +170,7 @@ function protectedToolCallRejection(input: unknown): string | undefined {
 
 export function isProtectedToolEvidence(input: unknown): input is ProtectedToolEvidence {
   return (
-    Value.Check(evidence, input) &&
+    Value.Check(protectedToolEvidenceSchema, input) &&
     input.calls.every((entry) => protectedToolCallRejection(entry) === undefined)
   );
 }

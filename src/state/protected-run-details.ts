@@ -55,7 +55,7 @@ export type JournalCheckpointAttachmentShape = Static<
   typeof journalCheckpointAttachmentShapeSchema
 >;
 
-const schema = Type.Object(
+export const protectedRunDetailsSchema = Type.Object(
   {
     conversation: Type.Optional(Type.Enum(["main", "side-chat"])),
     landmarks: Type.Optional(
@@ -80,9 +80,9 @@ const schema = Type.Object(
   },
   { additionalProperties: false },
 );
-export type ProtectedRunDetails = Static<typeof schema>;
+export type ProtectedRunDetails = Static<typeof protectedRunDetailsSchema>;
 export const isProtectedRunDetails = (value: unknown): value is ProtectedRunDetails =>
-  Value.Check(schema, value);
+  Value.Check(protectedRunDetailsSchema, value);
 
 export function parseProtectedRunDetails(raw: string | null): ProtectedRunDetails | undefined {
   if (raw === null) {

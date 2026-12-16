@@ -8569,7 +8569,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
   }
 });
 
-void test("Main reports use the saved post and run telemetry after the run chat is deleted", async (t) => {
+void test("retiring the legacy Main marker makes saved automation reports visible for review", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const { call, ok, stateDir, id, chats, seedJournal, appendJournalPost, databasePath } =
@@ -8582,6 +8582,16 @@ void test("Main reports use the saved post and run telemetry after the run chat 
     });
   const profileId = id("admin");
   const main = await ok(await call("admin", "/conversations/main", {}));
+  const markerDb = new DatabaseSync(databasePath);
+  try {
+    markerDb
+      .prepare(
+        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+      )
+      .run(profileId, main.chatId);
+  } finally {
+    markerDb.close();
+  }
   const catalog = await ok(await call("admin", "/automations/catalog"));
   const { automation } = await ok(
     await call("admin", "/automations", {
@@ -8738,6 +8748,31 @@ void test("Main reports use the saved post and run telemetry after the run chat 
       201,
     );
     const route = `/admin/reports/${response.report.id}`;
+    assert.equal(response.feedback.reportId, response.report.id);
+    if (alertRunId === runId) {
+      assert.equal((await call("admin", route, {})).status, 404);
+      assert.equal(
+        (await ok(await call("admin", "/admin/reports?status=all", {}))).reports.length,
+        0,
+      );
+      for (const [apply, status] of [
+        [false, "present"],
+        [true, "removed"],
+        [true, "absent"],
+      ] as const) {
+        assert.deepEqual(await chats.retireLegacyMainPrivacyMarker(lifecycle, apply), {
+          chatId: main.chatId,
+          status,
+        });
+      }
+    }
+    for (const status of ["open", "all"]) {
+      const { reports, openCount } = await ok(
+        await call("admin", `/admin/reports?status=${status}`, {}),
+      );
+      assert.ok(reports.some((report: { id: string }) => report.id === response.report.id));
+      assert.ok(openCount > 0);
+    }
     const detail = await ok(await call("admin", route, {}));
     assert.deepEqual(detail.report.automation, source);
     const ownerDetail = await ok(
@@ -8766,6 +8801,11 @@ void test("Main reports use the saved post and run telemetry after the run chat 
     ownerDetail.telemetry.runs.map((run: { id: string }) => run.id),
     [runId],
   );
+  const reviewed = await ok(
+    await call("admin", route, { method: "PATCH", body: { status: "reviewed" } }),
+  );
+  assert.equal(reviewed.report.status, "reviewed");
+  assert.equal((await ok(await call("admin", "/admin/reports?status=open", {}))).openCount, 0);
   const unrelated = await reportAlert(chatRunId);
   assert.equal(unrelated.detail.report.metrics, null);
   assert.deepEqual(unrelated.ownerDetail.telemetry.runs, []);

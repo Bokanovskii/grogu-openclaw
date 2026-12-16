@@ -336,6 +336,7 @@ async function main() {
   if (
     (action === "automations" ||
       action === "reset-main-alert-journals" ||
+      action === "retire-legacy-main-privacy" ||
       action === "research-import" ||
       action === "research-end-states" ||
       action === "research-titles" ||
@@ -351,14 +352,16 @@ async function main() {
         ? (await import("./maintain-automations.js")).maintainProtectedAutomations
         : action === "reset-main-alert-journals"
           ? (await import("./maintain-main-alert-journals.js")).maintainMainAlertJournals
-          : action === "research-import"
-            ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
-            : action === "research-end-states"
-              ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
-              : action === "research-titles"
-                ? (await import("./maintain-research-import.js"))
-                    .backfillProtectedResearchTopicTitles
-                : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
+          : action === "retire-legacy-main-privacy"
+            ? (await import("./maintain-member.js")).maintainLegacyMainPrivacyMarker
+            : action === "research-import"
+              ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
+              : action === "research-end-states"
+                ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
+                : action === "research-titles"
+                  ? (await import("./maintain-research-import.js"))
+                      .backfillProtectedResearchTopicTitles
+                  : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {
@@ -378,11 +381,17 @@ async function main() {
       } catch {
         throw new MaintenanceRefused("Supply one valid JSON object on stdin.");
       }
-      const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
-      if (settings.stateDir !== stateDir) {
-        throw new MaintenanceRefused("Alcove config state directory mismatch.");
-      }
-      const result = await withConsoleLogsRoutedToStderr(() => operation(settings, input));
+      const run = async () => {
+        const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+        if (settings.stateDir !== stateDir) {
+          throw new MaintenanceRefused("Alcove config state directory mismatch.");
+        }
+        return withConsoleLogsRoutedToStderr(() => operation(settings, input));
+      };
+      // Keep the configured owner fixed until retirement commits. The state lock fails fast.
+      const result = await (action === "retire-legacy-main-privacy"
+        ? withSettingsLock(run)
+        : run());
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } catch (error) {
       const failure = publicError(error);

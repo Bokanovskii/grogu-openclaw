@@ -2102,8 +2102,7 @@ run. Main alert reports do not capture a full chat or a preceding user prompt.
 For older reports, the owner can see the source when the exact original
 alert remains available; the service does not backfill old rows.
 
-Alcove still blocks new feedback submissions from permanently owner-private chats.
-The admin feedback view omits existing reports from those chats from its lists
+The admin feedback view omits existing reports from marked chats from its lists
 and counts without deleting them. New turns on those chats do not contribute
 to protected Usage. Detailed Usage omits retained runs with
 an exact match; historical daily totals and runs whose chat IDs were already
@@ -3106,7 +3105,14 @@ sides, shares, and export treat Main and other chats the same way. Chats that
 an older release marked owner-private (the `protected_owner_private_chats`
 table) keep only report, usage, telemetry, and cross-chat artifact hiding;
 the marker no longer changes model routing, tools, logging, sharing, or
-side creation. Scheduled private custody can still create marked chats.
+side creation. The retired scheduled connector handoff also created marked chats.
+
+To retire the obsolete marker from only the configured owner's Main, stop
+the protected listener and run `retire-legacy-main-privacy --json` through
+the maintenance helper. Use `{}` to inspect, then `{"apply":true}` to remove
+the marker. The command keeps the chat and its reports and does not change
+markers on any other chat. After restart, Main follows normal report, Usage,
+telemetry, and cross-chat artifact rules.
 
 When all worker workspaces are busy, native chats wait in arrival order for up
 to 15 seconds. An explicit capacity refusal at job start can be retried

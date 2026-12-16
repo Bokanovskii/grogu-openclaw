@@ -38,6 +38,7 @@ import {
   removeProtectedChatShareRecipient,
   reserveProtectedOwnerPrivateChat,
   resolveProtectedChatShare,
+  retireProtectedLegacyMainPrivacyMarker,
 } from "./protected-sharing.js";
 import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
 
@@ -76,6 +77,10 @@ export const protectedSharingOperations = {
     input: Parameters<typeof reserveProtectedOwnerPrivateChat>[1],
     { open },
   ) => reserveProtectedOwnerPrivateChat(open(), input),
+  "protectedSharing.retireLegacyMainPrivacyMarker": (
+    input: Parameters<typeof retireProtectedLegacyMainPrivacyMarker>[1],
+    { open },
+  ) => retireProtectedLegacyMainPrivacyMarker(open(), input),
   "protectedSharing.enableMainMessagesConsent": (
     input: Parameters<typeof enableProtectedMainMessagesConsent>[1],
     { open },

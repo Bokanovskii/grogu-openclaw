@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   createAuthorizedUserFiles,
   type AuthorizedUserFiles,
@@ -11,7 +12,7 @@ import { normalizeProtectedEmail } from "../../src/state/protected-admission.js"
 import { readVerifiedUserProfileDirectory } from "../../src/state/user-profile-reads.js";
 import { isProtectedAdmissionCurrent, listProtectedAdmissions } from "./admission-store.js";
 import { admitProtectedPhysicalAgentStorage } from "./agent-storage.js";
-import type { createProtectedAgentCatalog } from "./agents.js";
+import { createProtectedAgentCatalog } from "./agents.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createStorageAdmission } from "./capacity.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
@@ -250,4 +251,29 @@ export async function withOfflineProtectedMember<T>(
     });
   }
   return withOfflineProtectedState(stateDir, purpose, useMember);
+}
+
+export async function maintainLegacyMainPrivacyMarker(
+  settings: ReturnType<typeof parseRuntimeSettings>,
+  input: unknown,
+) {
+  if (
+    !isRecord(input) ||
+    Object.keys(input).some((key) => key !== "apply") ||
+    ("apply" in input && input.apply !== true)
+  ) {
+    refuseMaintenance("invalid_input", 'Supply {} to inspect or {"apply":true} to remove.');
+  }
+  return withOfflineProtectedMember(
+    settings,
+    { configuredOwner: true },
+    "retiring the legacy Main privacy marker",
+    async (member) => {
+      if (!member.human || !member.owner) {
+        refuseMaintenance("owner_required", "This repair requires the configured human owner.");
+      }
+      const { chats } = await member.openStorage(createProtectedAgentCatalog());
+      return chats.retireLegacyMainPrivacyMarker(member.authority, input.apply === true);
+    },
+  );
 }

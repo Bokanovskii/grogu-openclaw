@@ -163,6 +163,33 @@ export function reserveProtectedOwnerPrivateChat(
   );
 }
 
+export function retireProtectedLegacyMainPrivacyMarker(
+  database: OpenClawStateDatabase,
+  input: ChatRef,
+): boolean {
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  admit("transaction");
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      if (!isSqliteStorageValueEncryptionStrict(db) || !isActiveMember(db, input.ownerProfileId)) {
+        throw new Error("Main privacy marker retirement requires current protected membership.");
+      }
+      const { numAffectedRows } = executeSqliteQuerySync(
+        db,
+        queries(db)
+          .deleteFrom("protected_owner_private_chats")
+          .where("owner_profile_id", "=", input.ownerProfileId)
+          .where("chat_id", "=", input.chatId),
+      );
+      admit("commit");
+      return numAffectedRows === 1n;
+    },
+    { path: database.path },
+    { operationLabel: "protected.sharing.retireLegacyMainPrivacyMarker" },
+  );
+}
+
 export function enableProtectedMainMessagesConsent(
   database: OpenClawStateDatabase,
   input: MainMessagesNativeChat,

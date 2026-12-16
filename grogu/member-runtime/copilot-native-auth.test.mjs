@@ -4702,6 +4702,56 @@ test("native web and Playwright activity crosses the socket without host wrapper
       },
       "body_too_large",
     ],
+    // The SDK's Rust fetch stack (reqwest, hyper, rustls) words its causes differently from Node.
+    [
+      "fetch-rust-connect",
+      {
+        error: {
+          message:
+            "network fetch failed: error sending request: client error (Connect): tcp connect error: Connection refused (os error 61)",
+        },
+      },
+      "connection",
+    ],
+    [
+      "fetch-rust-send",
+      {
+        error: {
+          message: "web_fetch sandbox proxy failed: network fetch failed: error sending request",
+        },
+      },
+      "connection",
+    ],
+    [
+      "fetch-rust-dns",
+      {
+        error: {
+          message:
+            "network fetch failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided",
+        },
+      },
+      "dns",
+    ],
+    [
+      "fetch-rust-tls",
+      {
+        error: {
+          message:
+            "network fetch failed: error sending request: client error (Connect): invalid peer certificate: UnknownIssuer",
+        },
+      },
+      "tls",
+    ],
+    [
+      "fetch-rust-timeout",
+      { error: { message: "network fetch failed: error sending request: operation timed out" } },
+      "timeout",
+    ],
+    [
+      "fetch-rust-body",
+      { error: { message: "network fetch failed: error decoding response body" } },
+      "response_body",
+    ],
     ["fetch-no-cause", { error: { message: "web_fetch failed with no result." } }, "unclassified"],
   ];
   let emit;
@@ -5185,7 +5235,10 @@ test("native web and Playwright activity crosses the socket without host wrapper
     assert.deepEqual(completion, {
       ...call,
       status: "failed",
-      toolFailure: { errorClass: "other", reason: "exception" },
+      toolFailure: {
+        errorClass: "other",
+        reason: callId === "fetch-rust-timeout" ? "timeout" : "exception",
+      },
     });
     sdkFetchDiagnostics.push([callId, nativeFetchFailureCode, httpStatus]);
   }

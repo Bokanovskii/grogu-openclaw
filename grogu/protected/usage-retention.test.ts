@@ -70,6 +70,8 @@ void test("usage survives the report evidence deadline and still counts each run
     ["blocked_address", "The URL resolves to an address the SDK blocks."],
     ["redirect", "The fetch exceeded its redirect limit."],
     ["body_too_large", "The response body exceeded the fetch size limit."],
+    ["tls", "The secure connection to the server failed."],
+    ["response_body", "The response body could not be read."],
   ] as const;
   const toolCalls = {
     calls: [

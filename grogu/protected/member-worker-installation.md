@@ -1032,7 +1032,11 @@ the public origin after cutover, not through this socket.
 
 Use `member-worker-warm-lane.mjs` for each pre-cutover timing arm on Grogubot.
 Run it as `groguQualification` in a native `stage proof` lease. Put the exact
-host and sealed guest inputs inside the lease, and make `gate/` private.
+host inside the lease, and make `gate/` private. Pass the sealed guest inputs
+from the separate root-owned directory required by the retained-disk driver.
+Give the qualification account read access through its proof group.
+Use the reviewed predecessor media for both baseline boots. For the candidate,
+use that same predecessor for the first boot and the replacement for the second.
 The host owner supplies `owner-binding.json` with only the Access issuer,
 audience, owner subject, and private repository sentinel. Supply only the owner's
 authorized Copilot delegation credential as `home/secrets/copilot-requests-pat`

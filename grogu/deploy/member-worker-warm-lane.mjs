@@ -38,12 +38,10 @@ assert(
   values.host && values.inputs && /^[a-f0-9]{64}$/u.test(values.pin ?? ""),
   "Supply the reviewed --host, --inputs and --pin.",
 );
-for (const directory of [values.host, values.inputs]) {
-  assert(
-    directory.startsWith(`${stage}/`) && directory === (await realpath(directory)),
-    "Warm inputs must be inside the qualification lease.",
-  );
-}
+assert(
+  values.host.startsWith(`${stage}/`) && values.host === (await realpath(values.host)),
+  "The warm host must be inside the qualification lease.",
+);
 
 const gate = path.join(stage, "gate");
 const home = path.join(stage, "home");

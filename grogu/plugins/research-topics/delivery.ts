@@ -9,7 +9,7 @@ import {
   resolveAgentIdFromSessionKey,
 } from "openclaw/plugin-sdk/routing";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
-import type { CompletionReceipt, Request, SessionRef, TopicRecord } from "./schema.js";
+import type { CompletionReceipt, Request, SessionRef, TopicRecord } from "./schema.ts";
 
 type Session = Pick<SessionRef, "sessionKey" | "sessionId">;
 

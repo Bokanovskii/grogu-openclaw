@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import type { Records } from "./records.js";
-import { readResearchAutomationEndId, usesResearchInactivity } from "./schema.js";
+import type { Records } from "./records.ts";
+import { readResearchAutomationEndId, usesResearchInactivity } from "./schema.ts";
 import type {
   CompletionDestination,
   CompletionReceipt,
   LedgerOperations,
   Request,
   Topic,
-} from "./schema.js";
+} from "./schema.ts";
 
 type CompletionRequest = Extract<
   Request,

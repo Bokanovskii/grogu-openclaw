@@ -3,9 +3,9 @@ import {
   getNodeSqliteKysely,
   type openNodeSqliteDatabase,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { topicDeliveryContextId } from "./member-publication.schema.js";
-import type { LedgerDatabase, SessionRef, Topic } from "./schema.js";
-import { readTopicObservations, requireResearchTopic, ResearchCheckRefusal } from "./schema.js";
+import { topicDeliveryContextId } from "./member-publication.schema.ts";
+import type { LedgerDatabase, SessionRef, Topic } from "./schema.ts";
+import { readTopicObservations, requireResearchTopic, ResearchCheckRefusal } from "./schema.ts";
 
 type TopicLinks = {
   aliases: string[];

@@ -14,9 +14,9 @@ import {
   withSqlitePostCommitPublications,
   type SqliteStorageEncryptionV1,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { Records } from "./records.js";
-import type { MemberCommittedBytes, MemberMutationProjection } from "./schema.js";
-import { initializeLedgerDatabase } from "./storage.js";
+import { Records } from "./records.ts";
+import type { MemberCommittedBytes, MemberMutationProjection } from "./schema.ts";
+import { initializeLedgerDatabase } from "./storage.ts";
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const TABLES = [

@@ -10,7 +10,7 @@ import {
   runSqliteImmediateTransactionSync,
   type SqliteWorkerBackend,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { expireResearchTopic, handleCompletion } from "./completion.js";
+import { expireResearchTopic, handleCompletion } from "./completion.ts";
 import {
   bindPublications,
   confirmPublication,
@@ -18,9 +18,9 @@ import {
   discardPublications,
   listPublications,
   stagePublication,
-} from "./member-publication.js";
-import { MemberStorage } from "./member-storage.js";
-import { Records, summaryColumns, unionLinks } from "./records.js";
+} from "./member-publication.ts";
+import { MemberStorage } from "./member-storage.ts";
+import { Records, summaryColumns, unionLinks } from "./records.ts";
 import {
   parseRequest,
   parseLedgerRequest,
@@ -41,8 +41,8 @@ import {
   type SessionRef,
   type Source,
   type Topic,
-} from "./schema.js";
-import { initializeLedgerDatabase } from "./storage.js";
+} from "./schema.ts";
+import { initializeLedgerDatabase } from "./storage.ts";
 
 type Schedule = Pick<Topic, "workState" | "monitoringReason" | "nextDueAtMs">;
 

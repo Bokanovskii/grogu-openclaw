@@ -914,7 +914,11 @@ This command runs the production build and both protected startup builds:
 bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
 ```
 
-Before hashing the archive, include the complete `dist/` and required workspace
+Build the [entry archive](#upgrade-the-installed-entry) from the same commit
+for backend preflight. Compare the compiled modules, including bundled
+dependencies, rather than checking only the entry source filenames.
+
+Before hashing the backend archive, include the complete `dist/` and required workspace
 build outputs with their matching source. Check that the archive contains
 `dist/protected-runtime-source/{manifest.json,source.bin}` and
 `dist/protected-startup-plugins/` with its manifest and five entries.
@@ -924,9 +928,19 @@ Include `grogu-release.json` at the archive root:
 {
   "kind": "backend",
   "sourceCommit": "<full reviewed backend commit>",
+  "entry": {
+    "entrySha256": "<entry.mjs SHA256 excluding the source banner>",
+    "releaseSha256": "<release.mjs SHA256 excluding the source banner>"
+  },
   "rollbackCompatibleWith": "<full installed backend commit>"
 }
 ```
+
+For the `entry` digests, hash the bundled bytes without the first banner line
+(`tail -n +2 entry.mjs | shasum -a 256`, and the same for `release.mjs`).
+These differ from the whole-file hashes passed to the native upgrader. Backend
+preparation rechecks the manifest pins under the deployment lock, before
+maintenance, so a separate entry change cannot slip in after preflight.
 
 Add `rollbackCompatibleWith` only when review proves compatibility with that
 exact predecessor. Record the paired-revision compatibility test and both full
@@ -1050,8 +1064,8 @@ helper. It retires legacy receive, install, update, dependencies, and toolchain
 provisioning commands. Native state maintenance and runtime control remain available.
 Service commands run with a clean environment and the isolated service account's
 home, never the operator's inherited `HOME`. Adoption and native entry upgrades
-require native authentication. Ordinary releases use the fixed `sudo -n` helper
-below without a password prompt or unrestricted root access.
+require native authentication. Backend preflight uses that same native owner
+to check or refresh the entry before invoking the fixed `sudo -n` backend helper.
 Native control waits for confirmed unload before returning from stop or restart.
 Adoption also waits when using the reviewed older, asynchronous control helper;
 it never treats an accepted bootout request as completed shutdown.
@@ -1080,9 +1094,9 @@ It refuses an unsettled candidate and never clears failed runtime readiness.
 
 ### Upgrade the installed entry
 
-Entry code is separate from `service/`. A backend release does not update the
-installed recovery caller. Before deploying a backend that needs a newer caller,
-build both standalone modules from the same reviewed source revision. Preserve
+Entry code is separate from `service/`. The backend release preflight checks
+this pair before activation. Build both standalone modules from the same
+reviewed source revision as the backend archive. Preserve
 the existing two-file archive; bind the source in each module's first banner line:
 
 ```sh
@@ -1121,10 +1135,19 @@ sudo /bin/bash grogu/deploy/protected-release-bootstrap-macos.sh \
   <new entry.mjs SHA256> <new release.mjs SHA256>
 ```
 
+Use `--upgrade-entry` for a separately approved entry-only window. Backend
+preflight uses `--sync-entry` with the same pins and native authentication.
+It skips the restart when neither compiled module changed, ignoring only the
+source-commit banner. The standalone command still installs the exact pair
+requested by the operator.
+
 The command holds the ordinary deployment lock throughout. It rejects unexpected
 helpers, launch definitions, source banners, digests, archive entries, links,
 unsettled backend candidates, and unloaded entries before replacement. It checks
 the new modules' syntax as the service account while the installed entry runs.
+It also verifies that the new release caller supports the locked entry-pin
+check before it admits either module. After adoption, use a pin-aware entry
+bundle for entry-only upgrades as well.
 It replaces the fixed release wrapper with the one generated from this
 checkout, which also publishes the pending-upgrade guard, and then the entry
 modules. Run it from the reviewed checkout whose wrapper you want installed;
@@ -1170,25 +1193,28 @@ sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
   frontend <full frontend commit> <archive SHA256> < frontend.tar
 ```
 
-For every backend release, run the backend preflight from a clean checkout of
-the exact archive commit. It runs the prepared chat Send guards and a hermetic
+For every backend release, run backend preflight on the protected Mac from a
+clean checkout of the exact archive commit. It runs the prepared chat Send guards and a hermetic
 automation orchestration smoke: GitHub MCP `web_search` in the catalog, base
 tools loaded eagerly and identically for every model family (including the configured Research plugin's actual schema),
 and a scheduled run that searches, fetches, updates a topic and saves its result.
 Use the pinned Node version and install
 the checkout's frozen dependencies. Also install the guest test dependencies
 with `npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional`.
-Run the backend publish or paired activation command through the same guard:
+Supply the reviewed entry archive and its pins. The entry check uses native
+authentication, so run from an approved maintenance session. A failed check
+or upgrade stops before backend activation.
 
 ```sh
-bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" -- \
-  ssh -o BatchMode=yes grogubot \
+bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" \
+  --sync-entry "$OPERATOR" "$ENTRY_ARCHIVE" "$ENTRY_ARCHIVE_SHA" \
+  "$OLD_ENTRY_SHA" "$OLD_RELEASE_SHA" "$ENTRY_SHA" "$RELEASE_SHA" -- \
   sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
   backend "$BACKEND_COMMIT" "$ARCHIVE_SHA256" < backend.tar
 ```
 
 The guard refuses a different or dirty checkout, failed tests, or an empty test
-selection. It does not start a service. The CI job that runs the same tests is
+selection. In test-only mode it does not touch any service. The CI job that runs the same tests is
 limited to private repositories, so its absence does not waive this step.
 
 One deployment lock protects preparation, activation, and recovery.
@@ -2250,13 +2276,11 @@ start run the restore. They run it under the same deployment lock, after the
 runtime stops and before code moves. No separate manual step and no backup are
 necessary.
 
-Declare the restore in the backend manifest that
+Add both fields to the backend manifest that
 [Prepare exact artifacts](#prepare-exact-artifacts) describes:
 
 ```json
 {
-  "kind": "backend",
-  "sourceCommit": "<full reviewed backend commit>",
   "rollbackCompatibleWith": "<full predecessor backend commit>",
   "rollbackPreparation": "rollback-prepare-v1"
 }

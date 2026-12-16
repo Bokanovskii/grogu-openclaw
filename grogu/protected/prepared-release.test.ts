@@ -74,11 +74,13 @@ void test("the standalone entry archive can complete the release ready check", a
     "entry",
   );
   t.after(() => control.close());
-  await promisify(execFile)(process.execPath, [path.join(entry, "release.mjs"), "ready"], {
-    cwd: entry,
-    env: { HOME: home },
-    timeout: 10_000,
-  });
+  for (const action of ["entry-pin-check", "ready"]) {
+    await promisify(execFile)(process.execPath, [path.join(entry, "release.mjs"), action], {
+      cwd: entry,
+      env: { HOME: home },
+      timeout: 10_000,
+    });
+  }
   assert.deepEqual(actions, ["ready"]);
 });
 
@@ -272,6 +274,43 @@ void test("linked artifacts and preexisting candidates remain outside preparatio
   assert.equal(await readFile(path.join(candidate, "owned"), "utf8"), "active preparation");
 });
 
+void test("backend preparation refuses a different entry pair after synchronization", async (t) => {
+  const home = await fixture(t);
+  const source = path.join(home, "source");
+  const entry = path.join(home, "entry");
+  await Promise.all([mkdir(source), mkdir(entry)]);
+  const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const sourceCommit = "a".repeat(40);
+  const entryCode = "export const entry = true;\n";
+  const releaseCode = "export const release = true;\n";
+  const banner = `// grogu-entry-source: ${"b".repeat(40)}\n`;
+  await writeFile(path.join(entry, "entry.mjs"), banner + entryCode);
+  await writeFile(path.join(entry, "release.mjs"), banner + "export const release = false;\n");
+  await writeFile(
+    path.join(source, "grogu-release.json"),
+    JSON.stringify({
+      kind: "backend",
+      sourceCommit,
+      entry: { entrySha256: sha(entryCode), releaseSha256: sha(releaseCode) },
+    }),
+  );
+  const archive = path.join(home, "artifact.tar");
+  await createArchive({ file: archive, cwd: source }, ["grogu-release.json"]);
+  const bytes = await readFile(archive);
+  const prepare = () =>
+    createProtectedPreparedRelease(home).prepare(
+      "backend",
+      sourceCommit,
+      sha(bytes),
+      Readable.from([bytes]),
+    );
+  await assert.rejects(prepare(), /Installed entry pair differs/u);
+  assert.deepEqual(await readdir(path.join(home, "releases")), []);
+  await writeFile(path.join(entry, "release.mjs"), banner + releaseCode);
+  // Matching code passes the entry check even when its source banner is older.
+  await assert.rejects(prepare(), /ENOENT.*main.ts/u);
+});
+
 void test("frontend publication retains old hashes and refuses changed bytes for a retained name", async (t) => {
   const directory = await fixture(t);
   const client = path.join(directory, "client");
@@ -450,9 +489,20 @@ async function promotedGeneration(t: TestContext, legacyEntry = false) {
     JSON.stringify({ kind: "backend", sourceCommit: predecessor }),
   );
   await writeFile(path.join(service, "code"), "previous code");
+  const entryDirectory = path.join(home, "entry");
+  const entryCode = "export const entry = true;\n";
+  const entryDigest = createHash("sha256").update(entryCode).digest("hex");
+  await mkdir(entryDirectory);
+  for (const module of ["entry.mjs", "release.mjs"]) {
+    await writeFile(path.join(entryDirectory, module), entryCode);
+  }
   await writeFile(
     path.join(source, "grogu-release.json"),
-    JSON.stringify({ kind: "backend", sourceCommit }),
+    JSON.stringify({
+      kind: "backend",
+      sourceCommit,
+      entry: { entrySha256: entryDigest, releaseSha256: entryDigest },
+    }),
   );
   await writeFile(
     path.join(source, "package.json"),

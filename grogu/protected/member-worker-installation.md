@@ -889,11 +889,14 @@ payload after a successful swap.
 
 For a paired host and guest release, run the
 [backend preflight](README.md#release-through-one-command) from the exact host
-candidate checkout. Pass the operator's entire paired activation command after
-`--`, so a preflight failure cannot start maintenance or stop either service:
+candidate checkout on the protected Mac. Supply the reviewed entry archive and
+pins, then pass the paired activation command after `--`. Failure to verify or
+update the entry prevents paired activation:
 
 ```sh
-bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" -- \
+bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" \
+  --sync-entry "$OPERATOR" "$ENTRY_ARCHIVE" "$ENTRY_ARCHIVE_SHA" \
+  "$OLD_ENTRY_SHA" "$OLD_RELEASE_SHA" "$ENTRY_SHA" "$RELEASE_SHA" -- \
   bash "$PAIRED_ACTIVATION_SCRIPT"
 ```
 

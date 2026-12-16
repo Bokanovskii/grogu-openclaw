@@ -8,6 +8,9 @@ async function main() {
   }
   const args = process.argv.slice(2);
   const [action, kind, sourceCommit, sha256, ...extra] = args;
+  if (action === "entry-pin-check" && args.length === 1) {
+    return;
+  }
   const release = createProtectedPreparedRelease(home);
   if (action === "legacy-check" || action === "legacy-forward") {
     const [, failedSource, failedSha256, predecessor, nextSource, nextSha256, ...rest] = args;
@@ -50,8 +53,8 @@ async function main() {
     return;
   }
   if (
-    action === "prepare" &&
-    (kind === "backend" || kind === "frontend") &&
+    ((action === "prepare" && (kind === "backend" || kind === "frontend")) ||
+      (action === "prepare-checked" && kind === "backend")) &&
     sourceCommit &&
     sha256 &&
     !extra.length

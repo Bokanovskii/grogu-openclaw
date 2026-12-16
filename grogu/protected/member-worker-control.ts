@@ -299,14 +299,15 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
           "The script worker requires the existing protected service identity.",
         );
       }
+      const closing = request.op === "workspace.close";
       const background = healthProbe || warmLease?.background === true;
-      if (background && active >= 3) {
+      if (background && !closing && active >= 3) {
         const error = new MemberWorkerFailure("capacity");
         reportFailure(error);
         throw error;
       }
-      if (!background && active >= 4 && activeWarm > 0) {
-        // Speculative traffic may occupy a slot, but must not refuse a live turn's next exchange.
+      if (active >= 4 && (closing || (!background && activeWarm > 0))) {
+        // Live work waits behind speculative traffic; closing releases workspace capacity.
         const deadline = AbortSignal.timeout(phaseMilliseconds);
         const waiting = signal ? AbortSignal.any([signal, deadline]) : deadline;
         try {

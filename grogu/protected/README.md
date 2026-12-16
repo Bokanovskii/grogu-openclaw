@@ -278,6 +278,8 @@ accepts the start, without waiting for its SDK to open.
 If speculative traffic helps fill the control
 connection budget, foreground requests can wait briefly for a slot rather than
 failing a running turn on its next exchange.
+Workspace close can also wait briefly for a slot when all connections are busy.
+Closing releases capacity for other work and does not increase the connection limit.
 An exact saved-chat hint can cancel an incompatible unclaimed spare during
 preparation. The replacement waits for confirmed workspace close, not stale SDK readiness.
 A Send already waiting for its exact spare keeps priority over a different journal.

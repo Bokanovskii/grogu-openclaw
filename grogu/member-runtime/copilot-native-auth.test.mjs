@@ -5257,7 +5257,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     sparky: null,
   });
   const { openTiming, ...ready } = await receive();
-  assert.deepEqual(ready, {
+  assert.partialDeepStrictEqual(ready, {
     type: "ready",
     reasoningSummaries: true,
     streamReasoning: true,

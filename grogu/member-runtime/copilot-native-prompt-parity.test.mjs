@@ -162,7 +162,7 @@ test("every model family receives one identical Alcove system prompt and host to
     assert.match(content, /If no available tool can do what the member asked, say so plainly/u);
     assert.match(
       content,
-      /stock from its own labels.*not from a buy button.*on order and not in stock/u,
+      /stock from its own labels.*not from a buy button.*not in stock now.*page's own status or note/u,
     );
     assert.doesNotMatch(content, sdkTemplateMarkers, `${model} received SDK template text.`);
     assert.doesNotMatch(content, /Synthetic per-turn context/u);

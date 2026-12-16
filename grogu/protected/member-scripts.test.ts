@@ -5,7 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
 import { automationReplyFinalization } from "./automation-run-tools.js";
-import { ProtectedError } from "./errors.js";
+import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
@@ -19,6 +19,7 @@ import { NativeSparePreparationFailure } from "./member-worker-native-session.js
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
+import { turnErrorIssue } from "./turn-diagnostics.js";
 import { openScriptSession } from "./turn-runner-context.js";
 
 function fixture(
@@ -3627,7 +3628,17 @@ test("native reply recovery settles stale notification calls without repeating w
       } else if (scenario === "other-chat") {
         await assert.rejects(result, { reason: "invalid-request" });
       } else if (scenario === "unconfirmed") {
-        await assert.rejects(result, { code: "automation_notification_incomplete" });
+        await assert.rejects(result, (error: unknown) => {
+          const issue = publicError(error);
+          assert.equal(issue.code, "automation_notification_incomplete");
+          assert.deepEqual(turnErrorIssue(issue, "stream", error), {
+            phase: "tool",
+            reason: "delivery_failed",
+            toolName: "sessions_send",
+            summary: "The Main post was not confirmed. Do not retry it.",
+          });
+          return true;
+        });
         assert.match(replies[3] ?? "", /unconfirmed/i);
       } else {
         assert.deepEqual(await result, { type: "complete", text: "Recovered." });

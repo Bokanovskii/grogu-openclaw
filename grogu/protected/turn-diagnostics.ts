@@ -15,6 +15,8 @@ import {
   type JournalCheckpointAttachmentShape,
   type JournalHistoryMismatch,
 } from "../../src/state/protected-run-details.js";
+import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
+import { NOTIFICATION_DECISION_TOOL_NAME } from "./automations-chat/contract.js";
 import { ProtectedError } from "./errors.js";
 import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker-contract.js";
 import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
@@ -266,6 +268,14 @@ export function turnErrorIssue(
 ): Issue {
   if (cause instanceof MemberWorkerConnectionLost) {
     return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
+  }
+  if (error instanceof AutomationNotificationIncomplete) {
+    return {
+      phase: "tool",
+      reason: "delivery_failed",
+      toolName: error.pending === "decide" ? NOTIFICATION_DECISION_TOOL_NAME : "sessions_send",
+      summary: error.message,
+    };
   }
   switch (error.code) {
     case "main_journal_resume_failed":

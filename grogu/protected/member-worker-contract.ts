@@ -533,6 +533,14 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     {
+      type: Type.Literal("compaction"),
+      turnId: nativeId,
+      status: Type.Union([Type.Literal("running"), Type.Literal("done")]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       type: Type.Literal("historyTruncated"),
       turnId: nativeId,
       eventsRemoved: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),

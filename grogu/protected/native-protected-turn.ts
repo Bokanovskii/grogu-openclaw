@@ -92,6 +92,7 @@ import {
   sdkFailureMessages,
   turnErrorIssue,
 } from "./turn-diagnostics.js";
+import { createNativeCompactionProgress } from "./turn-progress.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
@@ -1249,6 +1250,7 @@ export async function runNativeProtectedTurn(options: {
     );
     return result;
   };
+  const compaction = createNativeCompactionProgress(turn);
   const onEvent = async (event: Parameters<Send["onEvent"]>[0], selected: Selection) => {
     turn.assertCurrent();
     if (event.type === "sdkTiming") {
@@ -1307,6 +1309,8 @@ export async function runNativeProtectedTurn(options: {
       }
       emittedAnswer = true;
       await turn.delta(event.text);
+    } else if (event.type === "compaction") {
+      compaction(event.status, !emittedAnswer && !reasoning.length);
     } else if (event.type === "reasoning") {
       if (!emittedAnswer && !reasoning.length) {
         turn.markTiming("firstProviderOutputMs");

@@ -1772,12 +1772,20 @@ export async function createNativeCopilotSession({
             ({ type, mimeType }) => type === "blob" && mimeType?.startsWith("image/"),
           )
         ) {
-          await compactBeforeImageTurn(
-            session,
-            model ?? initialModel,
-            signal,
-            turn.onImageCompaction,
-          );
+          let compacting = false;
+          try {
+            await compactBeforeImageTurn(session, model ?? initialModel, signal, (phase) => {
+              turn.onImageCompaction?.(phase);
+              if (phase === "started") {
+                compacting = true;
+                turn.onCompaction?.("running");
+              }
+            });
+          } finally {
+            if (compacting) {
+              turn.onCompaction?.("done");
+            }
+          }
         }
         let observedDispatch = false;
         const reply = await sendTurn(session, {
@@ -1800,6 +1808,11 @@ export async function createNativeCopilotSession({
               navigationCall = undefined;
             }
             if (!event.checkpoint && !event.agentId) {
+              if (event.type === "session.compaction_start") {
+                turn.onCompaction?.("running");
+              } else if (event.type === "session.compaction_complete") {
+                turn.onCompaction?.("done");
+              }
               if (event.type === "assistant.turn_start" && !observedDispatch) {
                 observedDispatch = true;
                 void snapshot("dispatch");

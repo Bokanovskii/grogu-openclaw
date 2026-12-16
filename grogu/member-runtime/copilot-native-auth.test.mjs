@@ -2285,6 +2285,7 @@ test("a near-limit image turn compacts history before the image reaches Copilot"
   const ready = await receive();
   assert.equal(ready.type, "ready", JSON.stringify(ready));
   let lastTiming;
+  const compactionFrames = [];
   for (const withImage of [false, true]) {
     const turnId = randomUUID();
     if (withImage) {
@@ -2308,6 +2309,9 @@ test("a near-limit image turn compacts history before the image reaches Copilot"
       if (event.type === "sdkTiming") {
         lastTiming = event.report;
       }
+      if (event.type === "compaction") {
+        compactionFrames.push([withImage, event.status]);
+      }
       assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
       if (event.type === "complete") {
         break;
@@ -2321,6 +2325,10 @@ test("a near-limit image turn compacts history before the image reaches Copilot"
   await worker;
   const textRequests = 1;
   assert.deepEqual(compactions, [textRequests]);
+  assert.deepEqual(compactionFrames, [
+    [true, "running"],
+    [true, "done"],
+  ]);
   const user = requests.at(-1).input.findLast(({ role }) => role === "user");
   assert.ok(
     user.content.some(
@@ -2333,6 +2341,83 @@ test("a near-limit image turn compacts history before the image reaches Copilot"
     lastTiming.imageCompactionStartedMs <= lastTiming.imageCompactionSettledMs,
     JSON.stringify(lastTiming),
   );
+});
+
+test("SDK compaction on the Send path reaches the host as progress", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-sdk-compact-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const model = "gpt-6-luna";
+  await captureLunaResponses(t, "Synthetic reply.", [], {
+    onSession(session) {
+      const sendAndWait = session.sendAndWait.bind(session);
+      const on = session.on.bind(session);
+      const listeners = [];
+      t.mock.method(session, "on", (...args) => {
+        if (typeof args[0] === "function") {
+          listeners.push(args[0]);
+        }
+        return on(...args);
+      });
+      // The fixture cannot run SDK compaction, so replay the events a blocking one publishes.
+      t.mock.method(session, "sendAndWait", async (...args) => {
+        const promise = sendAndWait(...args);
+        for (const type of ["session.compaction_start", "session.compaction_complete"]) {
+          const event = {
+            id: randomUUID(),
+            timestamp: new Date().toISOString(),
+            parentId: null,
+            type,
+            data: type === "session.compaction_start" ? {} : { success: true },
+          };
+          for (const listener of listeners) {
+            listener(event);
+          }
+        }
+        return promise;
+      });
+    },
+  });
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
+  void worker.catch(() => {});
+  send({
+    type: "open",
+    sessionId: randomUUID(),
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const turnId = randomUUID();
+  send({
+    type: "turn",
+    turnId,
+    clientTurnId: randomUUID(),
+    model,
+    prompt: "Tell me about Stevens Pass.",
+    tools: [],
+  });
+  const seen = [];
+  for (;;) {
+    const event = await receive();
+    if (event.type === "firstMessageSaved") {
+      send({ type: "firstMessageCommitted", turnId, messageId: event.messageId });
+    }
+    assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+    if (event.type === "compaction") {
+      assert.equal(event.turnId, turnId);
+      seen.push(event.status);
+    } else if (event.type === "delta") {
+      seen.push("delta");
+    }
+    if (event.type === "complete") {
+      break;
+    }
+  }
+  send({ type: "close" });
+  await worker;
+  assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
 });
 
 async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify } = {}) {

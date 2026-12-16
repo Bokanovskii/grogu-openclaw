@@ -129,6 +129,8 @@ export const protectedTurnMarks = [
   "journalCommitStarted",
   "nativeSessionClosed",
   "doneSent",
+  "sdkCompactionStarted",
+  "sdkCompactionSettled",
 ] as const;
 export type ProtectedTurnMark = (typeof protectedTurnMarks)[number];
 export const protectedAdmissionSteps = [
@@ -195,6 +197,7 @@ export const protectedTurnNotes = [
   "searchMs",
   "fetchMs",
   "replyEndToDoneMs",
+  "sdkCompactionMs",
   ...processLoadNotes,
 ] as const;
 export type ProtectedTurnNote = (typeof protectedTurnNotes)[number];

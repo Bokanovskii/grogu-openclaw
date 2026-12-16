@@ -79,7 +79,7 @@ type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
 type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
 type Output = Extract<
   NativeSessionEvent,
-  { type: "delta" | "reasoning" | "usage" | "activity" | "sdkTiming" | "sources" }
+  { type: "delta" | "reasoning" | "usage" | "activity" | "sdkTiming" | "sources" | "compaction" }
 >;
 type Authority = {
   signal: AbortSignal;
@@ -1291,6 +1291,7 @@ export async function openMemberWorkerNativeSession(options: {
               await onEvent(event);
               break;
             case "usage":
+            case "compaction":
               await onEvent(event);
               break;
             case "sdkTiming": {

@@ -304,8 +304,7 @@ node scripts/run-vitest.mjs src/infra/sqlite-worker-operation-admission.test.ts 
 ```
 
 The `research-topics` job in `.github/workflows/grogu-ci.yml` runs
-`test/scripts/grogu-research-topics.test.ts` on every pull request. The
-`offline` job runs only for private repositories.
+`test/scripts/grogu-research-topics.test.ts` on every pull request.
 
 Existing MEMBER binding fixtures must now construct encrypted ledgers and supply
 the byte/retirement callbacks. Personal-mode fixtures should stay unchanged.

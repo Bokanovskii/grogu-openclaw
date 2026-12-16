@@ -101,7 +101,6 @@ jobs:
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=300000 \
             grogu/protected/owner-copilot-chat.test.ts
-  # The offline job runs only for private repositories, so its test list does not run here.
   # The Research ledger contract runs on every pull request.
   research-topics:
     if: github.event_name == 'pull_request'
@@ -121,7 +120,7 @@ jobs:
       - name: Research topics ledger and tool contract
         run: pnpm test test/scripts/grogu-research-topics.test.ts
   offline:
-    if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

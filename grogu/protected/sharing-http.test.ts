@@ -4700,6 +4700,8 @@ void test("native Research recovers busy and quota-deferred delivery after resul
   // Native queue/commit/finish retires history; these synthetic results request no model turns.
   for (let index = 0; index < 51; index += 1) {
     const runId = randomUUID();
+    // Each run starts in its own fresh chat (#1466).
+    const runChatId = randomUUID();
     const now = Date.now();
     const write = (command: Parameters<typeof writeProtectedAutomationLifecycle>[1]) =>
       writeProtectedAutomationLifecycle(stateDir, command, retentionAuthority);
@@ -4708,7 +4710,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
       profileId: id("owner"),
       automationId: research.automationId,
       definitionRevision: Number(research.version),
-      contextAccess: "isolated",
+      contextAccess: "member",
       trigger: "manual",
       scheduledAtMs: now,
       runId,
@@ -4722,7 +4724,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
           profileId: id("owner"),
           automationId: research.automationId,
           runId,
-          chatId: originalRun.runChatId,
+          chatId: runChatId,
           now,
         })
       ).status,
@@ -4741,8 +4743,8 @@ void test("native Research recovers busy and quota-deferred delivery after resul
         automationName: "Research",
         privateFinalText: "Synthetic retention-only result.",
         transcript: {
-          sessionKey: nativeChats.scope(retentionAuthority, originalRun.runChatId).sessionKey,
-          sessionId: originalRun.runChatId,
+          sessionKey: nativeChats.scope(retentionAuthority, runChatId).sessionKey,
+          sessionId: runChatId,
         },
       },
       retentionAuthority,

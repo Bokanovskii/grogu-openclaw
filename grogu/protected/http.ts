@@ -8014,15 +8014,19 @@ export function createProtectedHttp(options: {
                 : started
                   ? (providerErrorCode ?? "turn_failed")
                   : "interrupted");
-          const retryAtMinimum =
+          const retry =
             managed &&
             trigger === "scheduled" &&
             !skipped &&
             !completedTurn &&
-            !scheduledReadFailure &&
-            (stoppedForRelease ||
-              (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
-                "worker_unavailable");
+            !scheduledReadFailure
+              ? stoppedForRelease
+                ? ("after-release" as const)
+                : (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
+                    "worker_unavailable"
+                  ? ("minimum" as const)
+                  : undefined
+              : undefined;
           const command = {
             kind: "finish" as const,
             profileId: member.profileId,
@@ -8032,7 +8036,7 @@ export function createProtectedHttp(options: {
             outcome: {
               status: skipped ? ("skipped" as const) : ("failed" as const),
               errorCode,
-              ...(retryAtMinimum && { retryAtMinimum: true as const }),
+              ...(retry && { retry }),
               ...(!skipped &&
                 started &&
                 !completedTurn &&

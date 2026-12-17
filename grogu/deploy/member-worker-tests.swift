@@ -57,11 +57,13 @@ _ = stopConsole.consume(Data("""
 precondition(stopConsole.shutdownObservation() == "cleanup=settled service-exit=unobserved")
 _ = stopConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:reply\n".utf8))
 precondition(stopConsole.shutdownObservation() == "cleanup=settled service-exit=observed")
-let reasonConsole = GuestDeathConsole()
-let failureDiagnostic = "ready:engine-daemon-exited:refused"
-let privateDiagnostic = "ready:private-detail:refused"
-precondition(
-  reasonConsole.consume(Data("""
+for reason in ["engine-daemon-exited", "engine-browser-task-budget", "engine-job-cleanup",
+               "engine-workspace-open", "engine-workspace-cleanup"] {
+  let reasonConsole = GuestDeathConsole()
+  let failureDiagnostic = "ready:\(reason):refused"
+  let privateDiagnostic = "ready:private-detail:refused"
+  precondition(
+    reasonConsole.consume(Data("""
     GROGU_WORKER_CLOSE:\(privateDiagnostic)
     GROGU_WORKER_EXIT:signal:9:reply:\(privateDiagnostic)
     GROGU_WORKER_DEATH:unclean:0:reply:-:\(privateDiagnostic)
@@ -71,8 +73,9 @@ precondition(
     GROGU_WORKER_DEATH:unclean:0:reply:-:\(failureDiagnostic)
 
     """.utf8))
-    == ["GROGU_WORKER_CLOSE:\(failureDiagnostic)", "GROGU_WORKER_EXIT:signal:9:reply:\(failureDiagnostic)",
-        "unclean:0:reply:-:\(failureDiagnostic)"])
+      == ["GROGU_WORKER_CLOSE:\(failureDiagnostic)", "GROGU_WORKER_EXIT:signal:9:reply:\(failureDiagnostic)",
+          "unclean:0:reply:-:\(failureDiagnostic)"])
+}
 precondition(
   relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))
     == ["GROGU_WORKER_EXIT:clean-exit:0:ready", "GROGU_WORKER_EXIT:signal:9:reply"])

@@ -775,7 +775,7 @@ class Job:
                     self.exit_code = state["ExitCode"]
         except TaskBudgetRefused as error:
             logging.getLogger(__name__).error("Browser task budget admission refused: %s", error)
-            self.engine.available = False
+            self.engine.fence("engine-browser-task-budget")
             failed = True
         except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
             if self.copilot_proof:
@@ -892,7 +892,7 @@ class Job:
                 logging.getLogger(__name__).error("Job cleanup did not settle: %s", error)
                 with self.lock:
                     self.state = "failed"
-                self.engine.available = False
+                self.engine.fence("engine-job-cleanup")
             finally:
                 if event_fd is not None:
                     os.close(event_fd)
@@ -1041,6 +1041,8 @@ class Engine:
     def __init__(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None,
                  disk_reserve=None, member_files=False):
         self.control_fd = None
+        self.failure = None
+        self.failure_lock = threading.Lock()
         try:
             self.admit(image, seccomp, seccomp_sha256, native_network=native_network,
                        prepare_image=prepare_image, disk_reserve=disk_reserve,
@@ -1168,6 +1170,12 @@ class Engine:
         finally:
             # Settlement must still run after the initializer loses launch authority.
             self.settle_native_boot_job()
+
+    def fence(self, reason):
+        with self.failure_lock:
+            if self.failure is None:
+                self.failure = reason
+            self.available = False
 
     def release(self):
         self.available = False

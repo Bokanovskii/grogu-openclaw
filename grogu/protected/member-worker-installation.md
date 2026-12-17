@@ -133,7 +133,9 @@ sample includes `MemAvailable` (KiB), memory PSI `some avg10` (hundredths of a
 percent), and the aggregate cgroup's `oom` and `oom_kill` counters. An unclean
 receipt without an exit status does not prove OOM. The launcher can also report
 a kernel panic during the failed boot. Guest close labels distinguish bad framing,
-bad JSON, and value errors. Host reconnect logs name the failed handshake stage.
+bad JSON, and value errors. When the engine stops admitting work, the readiness
+receipt preserves the first cause: browser task budget, job cleanup, workspace
+creation, or workspace cleanup. Host reconnect logs name the failed handshake stage.
 Neither log includes request data or exception text.
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.

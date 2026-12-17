@@ -101,6 +101,7 @@ final class GuestDeathConsole: @unchecked Sendable {
     "cold-start-deadline", "hello-consumed", "generation-mismatch", "bootstrap-failed",
     "clock-consumed", "clock-stale", "clock-readback", "clock-not-acknowledged", "clock-ack-changed",
     "initializer-start", "relay-unavailable", "relay-stopping", "engine-unavailable", "engine-daemon-exited",
+    "engine-browser-task-budget", "engine-job-cleanup", "engine-workspace-open", "engine-workspace-cleanup",
   ].joined(separator: "|") + ")"
   private static let relayError = "(refused|timeout|io|errno-[1-9][0-9]{0,2}|value-error|overflow)"
   private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:\(relayFailure)$"

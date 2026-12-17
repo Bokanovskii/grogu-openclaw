@@ -243,7 +243,8 @@ def validate_request(value):
                 selection = frame.get("selection")
                 if selection is not None:
                     if (not isinstance(selection, dict) or not {"model", "github"} <= set(selection)
-                            or not set(selection) <= {"model", "github", "reasoningEffort", "automationReply"}
+                            or not set(selection) <= {"model", "github", "reasoningEffort", "automationReply",
+                                                      "resumeAutomation"}
                             or not isinstance(selection["model"], str)
                             or not re.fullmatch(r"[A-Za-z0-9_./-]{1,128}", selection["model"])):
                         raise Refused("invalid-request")
@@ -252,6 +253,9 @@ def validate_request(value):
                             or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", selection["reasoningEffort"])):
                         raise Refused("invalid-request")
                     if "automationReply" in selection and selection["automationReply"] not in ("decide", "post"):
+                        raise Refused("invalid-request")
+                    if "resumeAutomation" in selection and (
+                            selection["resumeAutomation"] is not True or selection["model"] != "gpt-6-luna"):
                         raise Refused("invalid-request")
                     github = selection["github"]
             if frame["type"] == "continueSettledTurn" and frame.get("selection") is not None:

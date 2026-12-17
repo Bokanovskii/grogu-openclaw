@@ -1119,6 +1119,9 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     { additionalProperties: true },
   );
   if (!Value.Check(envelope, value)) {
+    if (operation.op === "native.exchange") {
+      throw new MemberWorkerFailure("invalid-native-reply", operation.op);
+    }
     throw new Error("The script worker response did not match the request.");
   }
   const result = Object.fromEntries(

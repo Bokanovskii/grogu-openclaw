@@ -1956,7 +1956,10 @@ to read one record with the same grant. These modes require the Health API.
 For each operator sweep, run `node scripts/sweep-send-compaction.mjs FROM_MS TO_MS`
 with the same window and Grogubot SSH access. It reports measured SDK compaction
 p95 and maximum for interactive Sends, flags samples above 1 second, and reports
-no measurement rather than zero when there are no samples.
+no measurement rather than zero when there are no samples. It counts Sends
+with missing timing records separately from Sends with no SDK compaction event.
+Timing records without a match in the report grant count as unmatched. They do
+not enter the Send totals.
 
 Pass a report ID to read its description and retained evidence. The owner gets
 the full saved transcript and linked automation result for their own reports.

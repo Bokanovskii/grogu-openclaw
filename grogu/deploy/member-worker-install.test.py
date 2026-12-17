@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import uuid
 
 
 SOURCE = Path(__file__).with_name("member-worker-install.py")
@@ -276,7 +277,20 @@ class WorkerCustodyTest(unittest.TestCase):
         host, archive = "1" * 40, "2" * 64
         installer = b"reviewed transition"
         pin = hashlib.sha256(installer).hexdigest()
+        volume = uuid.UUID("351821de-e636-4717-9962-493112f0281a")
+        stat_file, stat_fd = os.stat, os.fstat
+
+        def pre_reboot(info):
+            if info.st_ino != previous.st_ino:
+                return info
+            attrs = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            attrs["st_dev"] += 1
+            return SimpleNamespace(**attrs)
+
         with patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                patch.object(worker.os, "fstat", side_effect=lambda fd: pre_reboot(stat_fd(fd))), \
+                patch.object(worker.os, "stat", side_effect=lambda *a, **k: pre_reboot(stat_file(*a, **k))), \
+                patch.object(worker, "disk_volume_uuid", return_value=volume), \
                 patch.object(worker, "installer_source", return_value=installer), \
                 patch.object(worker, "read_small"), patch.object(worker, "verify_stop_definition"), \
                 patch.object(worker, "current_host_boot", return_value=boot), \
@@ -299,7 +313,7 @@ class WorkerCustodyTest(unittest.TestCase):
             ])
             lifecycle.assert_not_called()
         self.assertEqual((self.path / worker.COLD_PAIR).read_text(),
-                         f"{boot.decode()} {previous.st_dev} {previous.st_ino} {host} {archive} {pin}\n")
+                         f"{boot.decode()} {volume} {previous.st_ino} {host} {archive} {pin}\n")
 
         def verify_exact_disk(fd):
             self.assertEqual(os.fstat(fd).st_ino, previous.st_ino)
@@ -314,6 +328,7 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "loaded", return_value=False), \
                 patch.object(worker, "worker_disabled", return_value=True), \
                 patch.object(worker, "verify_disk"), \
+                patch.object(worker, "disk_volume_uuid", return_value=volume) as current_volume, \
                 patch.object(worker, "disk_xattr", return_value=None), \
                 patch.object(worker, "check_stopped_filesystem", side_effect=verify_exact_disk) as check:
             with self.assertRaisesRegex(worker.Refused, "needs a new host boot"):
@@ -322,6 +337,12 @@ class WorkerCustodyTest(unittest.TestCase):
             current.return_value = next_boot
             old_boot, identity, pair, replacement = worker.read_cold_pair(self.fd)
             self.assertEqual(pair, (host, archive))
+            current_volume.return_value = uuid.UUID(int=42)
+            with self.assertRaisesRegex(worker.Refused, "disk or worker changed"):
+                with worker.cold_release_disk(self.fd, {}, old_boot, identity, replacement, recover=True):
+                    self.fail("A different volume reached media promotion.")
+            check.assert_not_called()
+            current_volume.return_value = volume
             with worker.cold_release_disk(self.fd, {}, old_boot, identity, replacement, recover=True):
                 check.assert_called_once()
             self.assertFalse((self.path / worker.DISK_QUARANTINE).exists())
@@ -354,7 +375,9 @@ class WorkerCustodyTest(unittest.TestCase):
         owner = "v2:" + boot.decode("ascii")
         subprocess.run(["/usr/bin/xattr", "-w", worker.OWNER_XATTR.decode("ascii"), owner, old],
                        check=True)
-        identity = worker.disk_identity(old.stat())[:3]
+        with old.open("rb") as admitted:
+            info = os.fstat(admitted.fileno())
+            identity = (worker.disk_volume_uuid(admitted.fileno()), info.st_ino, info.st_size)
         checkpoint = b"checkpoint\n"
         (base / worker.COLD_PAIR).write_bytes(checkpoint)
         (base / worker.COLD_PAIR).chmod(0o600)

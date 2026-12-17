@@ -948,7 +948,7 @@ and the pinned `root.img`. With the candidate prepared and Alcove in
 maintenance, run `prepare-cold-paired-release` instead of `stop-for-release`.
 If the worker stops cleanly, use `activate-paired-release`. If the stop
 deadline expires while the predecessor still owns the VM, the installer
-records the old host boot, disk inode, and candidate pins. It disables
+records the old host boot, volume UUID, disk inode, and candidate pins. It disables
 launchd startup for both predecessor services without forcing the VM off.
 
 Capture the stop log. Restart the host only after the installer reports

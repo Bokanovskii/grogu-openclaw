@@ -551,6 +551,21 @@ def disk_identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
 
 
+def disk_volume_uuid(fd):
+    # Darwin's ATTR_VOL_INFO | ATTR_VOL_UUID returns a byte count and a uuid_t.
+    attributes = struct.pack("=HHIIIII", 5, 0, 0, 0x80040000, 0, 0, 0)
+    buffer = ctypes.create_string_buffer(20)
+    read = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).fgetattrlist
+    read.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
+    read.restype = ctypes.c_int
+    if read(fd, attributes, buffer, len(buffer), 0) != 0:
+        raise OSError(ctypes.get_errno(), "Cannot read the worker disk's volume UUID.")
+    length, raw = struct.unpack("=I16s", buffer.raw)
+    volume = uuid.UUID(bytes=raw)
+    require(length == len(buffer) and volume.int != 0, "The worker disk volume UUID is unavailable.")
+    return volume
+
+
 def confirm_clean_shutdown(fd, boot):
     info = os.fstat(fd)
     sec, ns = divmod(info.st_mtime_ns, 10**9)
@@ -684,7 +699,7 @@ def checkpoint_cold_pair(fd, boot, pair):
                 and disk_xattr(fd, OWNER_XATTR) == b"v2:" + boot,
                 "The timed-out predecessor no longer owns the admitted disk.")
         host, archive = pair
-        line = f"{boot.decode('ascii')} {info.st_dev} {info.st_ino} {host} {archive} "
+        line = f"{boot.decode('ascii')} {disk_volume_uuid(fd)} {info.st_ino} {host} {archive} "
         write_replacement(
             base, COLD_PAIR, (line + hashlib.sha256(installer_source()).hexdigest() + "\n").encode("ascii"), 0o600)
         set_worker_disabled(True)
@@ -714,20 +729,21 @@ def prepare_cold_paired_release():
 
 def read_cold_pair(base):
     value = read_small(base, COLD_PAIR, 0o600, limit=512).decode("ascii").split()
-    require(len(value) in (6, 8), "Invalid cold release checkpoint.")
-    boot, device, inode, host, archive, installer = value[:6]
-    require(str(uuid.UUID(boot)).upper() == boot and re.fullmatch(r"[0-9]+", device)
+    require(len(value) in (6, 7), "Invalid cold release checkpoint.")
+    boot, volume_text, inode, host, archive, installer = value[:6]
+    volume = uuid.UUID(volume_text)
+    require(str(uuid.UUID(boot)).upper() == boot and str(volume) == volume_text and volume.int != 0
             and re.fullmatch(r"[1-9][0-9]*", inode)
             and re.fullmatch(r"[a-f0-9]{40}", host) and re.fullmatch(r"[a-f0-9]{64}", archive)
             and installer == hashlib.sha256(installer_source()).hexdigest(),
             "Cold release checkpoint differs from the reviewed transition.")
     require(current_host_boot() != boot.encode("ascii") and worker_disabled() and not loaded(),
             "Cold release needs a new host boot and an unloaded, inhibited predecessor.")
-    if len(value) == 8:
-        require(re.fullmatch(r"[0-9]+", value[6]) and re.fullmatch(r"[1-9][0-9]*", value[7]),
+    if len(value) == 7:
+        require(re.fullmatch(r"[1-9][0-9]*", value[6]) and value[6] != inode,
                 "The cold replacement disk has no valid identity.")
-    replacement = (int(value[6]), int(value[7]), DISK_BYTES) if len(value) == 8 else None
-    return boot.encode("ascii"), (int(device), int(inode), DISK_BYTES), (host, archive), replacement
+    replacement = (volume, int(value[6]), DISK_BYTES) if len(value) == 7 else None
+    return boot.encode("ascii"), (volume, int(inode), DISK_BYTES), (host, archive), replacement
 
 
 def clear_rebooted_owner(fd, old_boot):
@@ -745,7 +761,8 @@ def clear_rebooted_owner(fd, old_boot):
 
 def verify_cold_disk(state, fd, identity):
     info = os.fstat(fd)
-    require(not loaded() and worker_disabled() and disk_identity(info)[:3] == identity
+    require(not loaded() and worker_disabled()
+            and (disk_volume_uuid(fd), info.st_ino, info.st_size) == identity
             and disk_identity(info)
             == disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False)),
             "The cold release disk or worker changed while held.")
@@ -764,7 +781,9 @@ def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recove
             with directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
                 retained = open_file(quarantine, "disk.img", ROOT, 0o400)
                 try:
-                    require(disk_identity(os.fstat(retained))[:3] == old_identity
+                    info = os.fstat(retained)
+                    require((disk_volume_uuid(retained), info.st_ino, info.st_size) == old_identity
+                            and info.st_dev == os.fstat(fd).st_dev
                             and disk_xattr(retained, OWNER_XATTR) is None,
                             "Cold release does not hold the exact quarantined disk.")
                 finally:
@@ -795,6 +814,9 @@ def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recove
                 fcntl.flock(fresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 verify_disk(fresh, MEDIA_METADATA_HEADROOM)
                 initial = os.fstat(fresh)
+                fresh_identity = (disk_volume_uuid(fresh), initial.st_ino, initial.st_size)
+                require(fresh_identity[0] == old_identity[0] and initial.st_dev == cleared.st_dev,
+                        "The cold replacement disk is not on the original volume.")
                 check_stopped_filesystem(fresh)
                 require(disk_identity(os.fstat(fresh)) == disk_identity(initial),
                         "The replacement disk changed during the filesystem check.")
@@ -803,9 +825,9 @@ def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recove
                         "The old disk changed while the replacement was staged.")
                 checkpoint = read_small(base, COLD_PAIR, 0o600, limit=512).rstrip(b"\n")
                 write_replacement(base, COLD_PAIR,
-                                  checkpoint + f" {initial.st_dev} {initial.st_ino}\n".encode("ascii"), 0o600)
+                                  checkpoint + f" {initial.st_ino}\n".encode("ascii"), 0o600)
                 quarantine_replaced_disk(state, quarantine, fd)
-                verify_cold_disk(state, fresh, disk_identity(initial)[:3])
+                verify_cold_disk(state, fresh, fresh_identity)
         else:
             require(disk_identity(verify_cold_disk(state, fd, identity)) == disk_identity(before),
                     "The disk changed during the filesystem check.")

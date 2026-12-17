@@ -232,8 +232,20 @@ func makeConfiguration(
 
 // All VM operations and stop settlement belong to this main-queue owner.
 class VMOwner: NSObject, VZVirtualMachineDelegate {
+  enum DiskCustody: String {
+    case disposable, installed
+  }
+
+  private enum ForcedStopReason: String {
+    case immediate
+    case guestDeadline = "guest-shutdown-deadline"
+    case guestRequestFailed = "guest-shutdown-request-failed"
+    case guestRequestUnavailable = "guest-shutdown-request-unavailable"
+  }
+
   let vm: VZVirtualMachine
   let guestDeathConsole = GuestDeathConsole()
+  private let diskCustody: DiskCustody
   var finishing = false
   var vmStartPending = true
   var starting: Bool { vmStartPending }
@@ -244,8 +256,9 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   private var preserveVMOnStopFailure = false
   private(set) var guestShutdownCompleted = false
 
-  init(configuration: VZVirtualMachineConfiguration) {
+  init(configuration: VZVirtualMachineConfiguration, diskCustody: DiskCustody = .disposable) {
     vm = VZVirtualMachine(configuration: configuration)
+    self.diskCustody = diskCustody
     super.init()
     vm.delegate = self
   }
@@ -292,6 +305,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
 
   private func watchStop(until deadline: DispatchTime) {
     DispatchQueue.main.asyncAfter(deadline: deadline) {
+      workerLog.error("GROGU_VM_STOP:phase=watchdog reason=stop-unconfirmed decision=exit-worker custody=\(self.diskCustody.rawValue, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
       FileHandle.standardError.write(
         Data("VM stop unconfirmed. Retain disk custody for inspection.\n".utf8))
       exit(70)
@@ -322,28 +336,34 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
       }
       return
     }
-    if let deadline = gracefulStopDeadline, DispatchTime.now() < deadline, vm.canRequestStop {
-      do {
-        try vm.requestStop()
-        awaitingGuestStop = true
-        DispatchQueue.main.asyncAfter(deadline: deadline) {
-          guard self.awaitingGuestStop else { return }
-          self.awaitingGuestStop = false
-          workerLog.error("Guest shutdown timed out; forcing VM stop.")
-          self.stop()
-        }
-        return
-      } catch {
-        workerLog.error("Guest shutdown request failed; forcing VM stop.")
-      }
-    } else if gracefulStopDeadline != nil, vm.state != .stopped, vm.state != .error {
-      workerLog.error("Guest shutdown request unavailable; forcing VM stop.")
+    guard let deadline = gracefulStopDeadline else {
+      forceStop(reason: .immediate)
+      return
     }
-    stop()
+    guard DispatchTime.now() < deadline else {
+      forceStop(reason: .guestDeadline)
+      return
+    }
+    guard vm.canRequestStop else {
+      forceStop(reason: .guestRequestUnavailable)
+      return
+    }
+    do {
+      try vm.requestStop()
+      awaitingGuestStop = true
+      DispatchQueue.main.asyncAfter(deadline: deadline) {
+        guard self.awaitingGuestStop else { return }
+        self.awaitingGuestStop = false
+        self.forceStop(reason: .guestDeadline)
+      }
+    } catch {
+      forceStop(reason: .guestRequestFailed)
+    }
   }
 
-  private func stop() {
-    if vm.state == .stopped || vm.state == .error {
+  private func forceStop(reason: ForcedStopReason) {
+    let state = vm.state
+    if state == .stopped || state == .error {
       settle()
       return
     }
@@ -351,7 +371,10 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
     if let deadline = gracefulStopDeadline, now < deadline {
       watchStop(until: now + .seconds(5))
     }
-    guard vm.canStop else { return }
+    let canStop = vm.canStop
+    let decision = canStop ? "requested" : "unavailable"
+    workerLog.error("GROGU_VM_STOP:phase=virtualization reason=\(reason.rawValue, privacy: .public) decision=\(decision, privacy: .public) custody=\(self.diskCustody.rawValue, privacy: .public) vm-state=\(state.rawValue, privacy: .public) exit-code=\(self.exitCode, privacy: .public)")
+    guard canStop else { return }
     vm.stop { error in
       guard error == nil else {
         FileHandle.standardError.write(Data("VM stop failed. Retain disk custody.\n".utf8))

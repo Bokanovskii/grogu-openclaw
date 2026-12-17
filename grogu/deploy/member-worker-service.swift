@@ -1533,7 +1533,7 @@ final class WorkerService: VMOwner {
     if !configuration.memoryBalloonDevices.isEmpty {
       balloonPolicy = WorkerBalloon(capacity: configuration.memorySize)
     }
-    super.init(configuration: configuration)
+    super.init(configuration: configuration, diskCustody: recordedDiskBoot ? .installed : .disposable)
   }
 
   @MainActor func run() {

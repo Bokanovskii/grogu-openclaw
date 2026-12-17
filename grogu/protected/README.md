@@ -3325,8 +3325,10 @@ host serves the owner's personal connections. It runs host-owned instructions
 with member context. Each managed run uses the host's current instructions and
 notification intent, not the copy saved when the record was admitted, so
 objective changes reach existing records without a migration. Personal
-Connections skips the member's own sent messages and routine account notices,
-and closes a topic in the same run when mail shows its goal is done, even
+Connections skips the member's own sent messages and routine account notices.
+It treats lookup results as leads and checks the actual source against the
+topic's subject, event, location, and dates before changing it or posting an
+alert. It closes a topic in the same run when mail shows its goal is done, even
 when it still reports a remaining step such as a waiver. A provider's
 confirmation or reminder of the member's reservation counts as the member's
 booking confirmation. For each followed booking, registration, or purchase

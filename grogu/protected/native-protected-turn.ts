@@ -185,7 +185,7 @@ const safeSessionHistoryValidation = new Set([
 ]);
 
 function scriptWorkerFailureDetail(error: MemberWorkerFailure) {
-  if (error.reason === "workspace-missing") {
+  if (error.reason === "workspace-missing" || error.reason === "invalid-native-reply") {
     return error.message;
   }
   return `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`;

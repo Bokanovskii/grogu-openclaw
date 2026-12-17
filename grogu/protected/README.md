@@ -3704,6 +3704,9 @@ If Sparky stops without a final answer and its tools have settled, Luna can
 continue the same automation session with its admitted tools. The session keeps
 the original objective and prior tool results. The host still blocks repeated
 notification decisions and Main posts during recovery.
+Full-objective recovery requires the paired host worker helper and guest relay
+to accept Luna's continuation request. The host rejects a response that does
+not match its request and records `invalid-native-reply`.
 When an automation notifies, the final answer encloses one report between
 `[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`. Each marker is on its own
 line. The same rule applies to the message in an automation's staged Main post.

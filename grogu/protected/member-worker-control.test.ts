@@ -75,6 +75,15 @@ test("native session replies ignore unknown events without discarding compaction
       ),
     { reason: "invalid-native-reply", operation: "native.exchange" },
   );
+  assert.throws(
+    () =>
+      parseNativeSessionExchange(
+        request,
+        { ...binding, requestId: binding.jobId, admitted: true, frame: compaction },
+        binding.jobId,
+      ),
+    { reason: "invalid-native-reply", operation: "native.exchange" },
+  );
 });
 
 test("journal reads authenticate the response envelope and require exact canonical chunks", () => {

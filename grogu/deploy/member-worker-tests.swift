@@ -603,6 +603,25 @@ func checkNativeReplyIsolation() throws {
     "version": workerVersion, "op": "native.exchange", "requestId": requestID,
     "workspaceId": workspaceID, "jobId": jobID,
   ]
+  let selection: [String: Any] = [
+    "model": "gpt-6-luna",
+    "github": ["kind": "delegated-copilot", "token": "github_pat_synthetic"],
+  ]
+  func continuation(_ model: [String: Any]) throws -> ControlRequest {
+    try ControlRequest(json(binding.merging([
+      "frame": ["type": "continueSettledTurn", "turnId": jobID, "selection": model],
+    ]) { _, new in new }))
+  }
+  _ = try continuation(selection.merging([
+    "resumeAutomation": true, "automationReply": "post",
+  ]) { _, new in new })
+  for overrides: [String: Any] in [
+    ["resumeAutomation": false],
+    ["resumeAutomation": 1],
+    ["resumeAutomation": true, "model": "claude-haiku-5.5"],
+  ] {
+    expectRefusal { _ = try continuation(selection.merging(overrides) { _, new in new }) }
+  }
   let request = try ControlRequest(json(binding.merging(["frame": NSNull()]) { _, new in new }))
   let response = binding.merging(["admitted": true]) { _, new in new }
   let eventKinds = [

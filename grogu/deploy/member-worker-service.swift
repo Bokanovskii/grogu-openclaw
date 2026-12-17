@@ -664,12 +664,15 @@ struct ControlRequest {
           try require(canonicalUUID(frame["turnId"]), "Invalid native reply continuation binding.")
           if !(frame["selection"] is NSNull) {
             guard let selection = frame["selection"] as? [String: Any],
-              Set(selection.keys).isSubset(of: ["model", "github", "reasoningEffort", "automationReply"]),
+              Set(selection.keys).isSubset(
+                of: ["model", "github", "reasoningEffort", "automationReply", "resumeAutomation"]),
               let model = selection["model"] as? String,
               model.range(of: "\\A[A-Za-z0-9_./-]{1,128}\\z", options: .regularExpression) != nil,
               selection["reasoningEffort"] == nil || nativeCallID(selection["reasoningEffort"]),
               selection["automationReply"] == nil ||
                 ["decide", "post"].contains(selection["automationReply"] as? String ?? ""),
+              selection["resumeAutomation"] == nil ||
+                (model == "gpt-6-luna" && (try? boolean(selection["resumeAutomation"])) == true),
               let github = selection["github"] as? [String: Any],
               Set(github.keys) == ["kind", "token"],
               let kind = github["kind"] as? String,

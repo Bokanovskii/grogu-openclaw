@@ -1020,6 +1020,7 @@ class FramingTest(unittest.TestCase):
 
         for valid in (frame, {**frame, "selection": {**selection, "automationReply": "decide"}},
                       {**frame, "selection": {**selection, "automationReply": "post"}},
+                      {**frame, "selection": {**selection, "resumeAutomation": True, "automationReply": "post"}},
                       {**frame, "selection": {**selection, "model": "claude-haiku-5.5"}},
                       {**frame, "selection": None}):
             self.assertEqual(protocol.validate_request(exchange(valid)), exchange(valid))
@@ -1028,6 +1029,9 @@ class FramingTest(unittest.TestCase):
             {**frame, "selection": {**selection, "model": "invalid model"}},
             {**frame, "selection": {**selection, "github": None}},
             {**frame, "selection": {**selection, "automationReply": "research"}},
+            {**frame, "selection": {**selection, "resumeAutomation": False}},
+            {**frame, "selection": {**selection, "resumeAutomation": 1}},
+            {**frame, "selection": {**selection, "resumeAutomation": True, "model": "claude-haiku-5.5"}},
             {**frame, "prompt": "unexpected replay"},
         ):
             with self.assertRaises(protocol.Refused):

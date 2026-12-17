@@ -190,9 +190,6 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal, conti
   return {
     key,
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
-    inFlight(turnId) {
-      return active?.turnId === turnId && active.published;
-    },
     // A queued exchange (e.g. compaction) must finish before the turn completes:
     // the host refuses completion while a Sparky exchange is in flight.
     async waitForEnd(turnId) {

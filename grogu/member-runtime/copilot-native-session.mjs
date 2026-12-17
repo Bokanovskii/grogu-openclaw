@@ -1903,7 +1903,6 @@ export async function runNativeCopilotSocket(
             signal: lifetime.signal,
             ...(sparkyTurn &&
               sparky && {
-                sparkyExchangeInFlight: () => sparky.inFlight(accepted.id),
                 sparkyRelayStopped: accepted.sparkyRelayStopped.signal,
               }),
             ...(frame.commitFirstMessage && {

@@ -2148,9 +2148,6 @@ test("the first length-limited Sparky reply hands its settled tool result to Lun
 test("a native Sparky turn with no answer hands the admitted prompt to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, false));
 
-test("a stalled Sparky turn hands its settled tool result to Luna without replay", (t) =>
-  checkSparkyLunaContinuation(t, true, { stall: "sdk" }));
-
 test("an idle Sparky relay hands its settled tool result to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true, { stall: "relay" }));
 
@@ -2588,9 +2585,6 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
     sparky: { model: "fixture" },
   });
   assert.equal((await receive()).type, "ready");
-  if (stall) {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-  }
   send({
     type: "turn",
     turnId,
@@ -2660,9 +2654,6 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
       }
       const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
       if (stall && sparkyCalls === 2) {
-        if (stall === "sdk") {
-          t.mock.timers.tick(300_000);
-        }
         if (stall === "disconnect") {
           const partial = `data: ${JSON.stringify({
             id: "fixture-partial",
@@ -2715,7 +2706,6 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
                 reason: "timeout",
                 status: null,
                 timeoutMs: 300_000,
-                ...(stall === "sdk" && { sparkyExchangeInFlight: true }),
               },
         );
       }
@@ -3042,7 +3032,7 @@ test("native Copilot drops late host results for tool calls the SDK released", a
   await assert.rejects(worker, /Invalid native session turn/u);
 });
 
-test("native Copilot keeps progressing turns and quiet tools alive, then retires a stalled turn", async (t) => {
+test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const started = [Promise.withResolvers(), Promise.withResolvers()];
@@ -3142,16 +3132,18 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   assert.equal(firstResponse.phase, "first-response");
   assert.equal(firstResponse.promptProfile.totalTokens, null);
   assert.ok(firstResponse.promptProfile.inputBytes.identity > 0);
-  send({ type: "turn", turnId: "stalled", model, prompt: "Continue.", tools: [] });
+  send({ type: "turn", turnId: "quiet-provider", model, prompt: "Continue.", tools: [] });
   await started[1].promise;
   await toolActivity("finished-fetch", true);
   await toolActivity("finished-fetch", false);
-  t.mock.timers.tick(300_000);
-  const stalled = await receive();
-  assert.equal(stalled.type, "requestFailed");
-  assert.equal(stalled.reason, "timeout");
-  assert.equal(stalled.status, null);
-  assert.equal(stalled.replaySafe, false);
+  t.mock.timers.tick(600_000);
+  const reply = "The provider finished after a long pause.";
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject the terminal SDK event.
+  session._dispatchEvent({ type: "assistant.message", data: { content: reply } });
+  finish[1].resolve({ response: { type: "assistant.message", data: { content: reply } } });
+  const settled = withoutSdkTurnOrder(await receive());
+  assert.equal(settled.type, "complete");
+  assert.equal(settled.text, reply);
   assert.equal(calls, 2);
   send({ type: "close" });
   await worker;

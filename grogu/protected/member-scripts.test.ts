@@ -2586,6 +2586,99 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   assert.deepEqual(toolLists, [["web_search"], []]);
 });
 
+test("native Sparky detects worker loss while its provider is quiet", async (t) => {
+  const { scope } = invocation();
+  const providerWaiting = Promise.withResolvers<void>();
+  const workerLost = new MemberWorkerConnectionLost("native.exchange");
+  let providerSignal: AbortSignal | undefined;
+  let polledWhileWaiting = false;
+  let turnStarted = false;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const pending = Promise.withResolvers<Response>();
+    const signal = init.signal;
+    assert.ok(signal);
+    providerSignal = signal;
+    signal.addEventListener("abort", () => pending.reject(signal.reason), { once: true });
+    providerWaiting.resolve();
+    return await pending.promise;
+  });
+  const { broker } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "workspace.close") {
+      return { closing: true, settled: true };
+    }
+    if (request.op !== "native.exchange") {
+      return undefined;
+    }
+    if (request.frame?.type === "open") {
+      return { admitted: true, frame: { type: "ready" } };
+    }
+    if (request.frame?.type === "turn") {
+      turnStarted = true;
+      return {
+        admitted: true,
+        frame: {
+          type: "sparkyRequest",
+          turnId: request.frame.turnId,
+          requestId: randomUUID(),
+          data: Buffer.from('{"model":"fixture","stream":true,"messages":[]}').toString("base64"),
+          last: true,
+        },
+      };
+    }
+    assert.equal(request.frame, null);
+    if (!turnStarted) {
+      return { admitted: true, frame: null };
+    }
+    polledWhileWaiting = true;
+    await providerWaiting.promise;
+    throw workerLost;
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(
+    scope,
+    {
+      type: "open",
+      sessionId: "sparky-worker-loss",
+      model: "sparky/fixture",
+      github: null,
+      sparky: { model: "fixture" },
+    },
+    {
+      baseUrl: "https://provider.test/v1",
+      model: "fixture",
+      resolveCredential: async () => "synthetic",
+    },
+  );
+  const sending = session
+    .send({
+      turn: { model: "sparky/fixture", prompt: "Synthetic request.", tools: [] },
+      authority: scope,
+      onEvent: () => assert.fail("Unexpected event."),
+      onTool: () => assert.fail("Unexpected tool call."),
+    })
+    .catch((error: unknown) => error);
+  try {
+    await Promise.race([
+      providerWaiting.promise,
+      sending.then((error) => {
+        throw error;
+      }),
+    ]);
+    assert.equal(polledWhileWaiting, true, "A quiet provider must not hide a failed worker.");
+    assert.equal(await sending, workerLost);
+    assert.equal(providerSignal?.aborted, true);
+  } finally {
+    await session.close();
+    await sending;
+  }
+});
+
 test("native workspace publication binds exact binary chunks to the active tool call", async (t) => {
   const { scope } = invocation();
   const data = Buffer.alloc(MEMBER_WORKER_CHUNK_BYTES + 3, 0x89);
@@ -3180,16 +3273,20 @@ test("native backpressure retries on an independently prepared fallback only bef
         const messageId = randomUUID();
         let firstMessageCommitted = false;
         let retirementUnavailable = unsettled;
-        const sparkyRequest = (turnId: string) => ({
-          admitted: true,
-          frame: {
-            type: "sparkyRequest",
-            turnId,
-            requestId: randomUUID(),
-            data: Buffer.from('{"model":"fixture","messages":[]}').toString("base64"),
-            last: true,
-          },
-        });
+        let sparkyRequested = false;
+        const sparkyRequest = (turnId: string) => {
+          sparkyRequested = true;
+          return {
+            admitted: true,
+            frame: {
+              type: "sparkyRequest",
+              turnId,
+              requestId: randomUUID(),
+              data: Buffer.from('{"model":"fixture","messages":[]}').toString("base64"),
+              last: true,
+            },
+          };
+        };
         const { broker, calls } = fixture(async (request) => {
           switch (request.op) {
             case "readiness.native":
@@ -3271,7 +3368,7 @@ test("native backpressure retries on an independently prepared fallback only bef
                     : sparkyRequest(frame.turnId);
                 }
               }
-              if (lateRefusal && !frame && primaryTurnId) {
+              if (lateRefusal && !sparkyRequested && frame === null && primaryTurnId) {
                 return sparkyRequest(primaryTurnId);
               }
               if (declinedContinuation && frame?.type === "sparkyResponse") {
@@ -3283,7 +3380,7 @@ test("native backpressure retries on an independently prepared fallback only bef
                       : null,
                 };
               }
-              if (declinedContinuation && frame === null) {
+              if (sparkyRequested && frame === null) {
                 return { admitted: true, frame: null };
               }
               if (declinedContinuation) {

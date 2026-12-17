@@ -368,7 +368,7 @@ async function prepareNativeTurns(
     assert.match(outcome.result, /"handle":"synthetic@example\.invalid"/u);
     assert.match(outcome.result, /"text":"Synthetic message body\."/u);
   };
-  const bootGeneration = randomUUID();
+  let bootGeneration = randomUUID();
   type WorkerTurn = Extract<NativeSessionFrame, { type: "turn" }>;
   const sentWarmSettings = new Map<string, WorkerTurn>();
   const claimedJobs = new Set<string>();
@@ -1952,6 +1952,12 @@ async function prepareNativeTurns(
     for (const text of ["First synthetic question.", "What was the first question?"]) {
       const first = !timedChatId;
       if (!first) {
+        await fixture.stop();
+        journalJobs.clear();
+        claimedJobs.clear();
+        restoredHistories.length = 0;
+        bootGeneration = randomUUID();
+        await fixture.restart({ ...connectors, startAutomations: false });
         const { models } = await ok(await call("admin", "/automations/catalog"));
         assert.ok(models.some(({ id }: { id: string }) => id === copilotModel));
         expectPreparedProposalModels = true;

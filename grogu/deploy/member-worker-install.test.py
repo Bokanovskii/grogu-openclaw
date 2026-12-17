@@ -267,6 +267,144 @@ class WorkerCustodyTest(unittest.TestCase):
         return b":".join([boot, *(str(value).encode()
                                  for value in (info.st_dev, info.st_ino, info.st_size, sec, ns))])
 
+    def test_cold_pair_requires_reboot_and_passes_the_same_locked_disk_to_fsck(self):
+        boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        next_boot = b"5E3B02FC-0E14-4CDC-AF6E-9E9B3AC19ABA"
+        self.path.chmod(0o750)
+        path = self.file("disk.img", b"before reboot")
+        previous = path.stat()
+        host, archive = "1" * 40, "2" * 64
+        installer = b"reviewed transition"
+        pin = hashlib.sha256(installer).hexdigest()
+        with patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "installer_source", return_value=installer), \
+                patch.object(worker, "read_small"), patch.object(worker, "verify_stop_definition"), \
+                patch.object(worker, "current_host_boot", return_value=boot), \
+                patch.object(worker, "disk_xattr", return_value=b"v2:" + boot), \
+                patch.object(worker, "prepared_pair", return_value=(host, archive)), \
+                patch.object(worker, "require_paired_maintenance"), \
+                patch.object(worker, "worker_disabled", return_value=False), \
+                patch.object(worker, "service_disabled", side_effect=[False, True, True]), \
+                patch.object(worker.fcntl, "flock", side_effect=BlockingIOError), \
+                patch.object(worker.time, "monotonic", side_effect=[0, 1, 121]), \
+                patch.object(worker.time, "sleep"), \
+                patch.object(worker, "checked") as launchctl, \
+                patch.object(worker, "lifecycle") as lifecycle:
+            worker.stop_for_release(
+                on_timeout=lambda fd, current: worker.checkpoint_cold_pair(fd, current, (host, archive)))
+            self.assertEqual(launchctl.call_args_list, [
+                unittest.mock.call(["/bin/launchctl", "kill", "SIGUSR2", "system/" + worker.LABEL]),
+                unittest.mock.call(["/bin/launchctl", "disable", "system/" + worker.LABEL]),
+                unittest.mock.call(["/bin/launchctl", "disable", "system/" + worker.PROTECTED_RUNTIME]),
+            ])
+            lifecycle.assert_not_called()
+        self.assertEqual((self.path / worker.COLD_PAIR).read_text(),
+                         f"{boot.decode()} {previous.st_dev} {previous.st_ino} {host} {archive} {pin}\n")
+
+        def verify_exact_disk(fd):
+            self.assertEqual(os.fstat(fd).st_ino, previous.st_ino)
+            with path.open("rb") as competing:
+                with self.assertRaises(BlockingIOError):
+                    worker.fcntl.flock(competing.fileno(), worker.fcntl.LOCK_EX | worker.fcntl.LOCK_NB)
+
+        with patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "DISK_BYTES", previous.st_size), \
+                patch.object(worker, "installer_source", return_value=installer), \
+                patch.object(worker, "current_host_boot", return_value=boot) as current, \
+                patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "worker_disabled", return_value=True), \
+                patch.object(worker, "verify_disk"), \
+                patch.object(worker, "disk_xattr", return_value=None), \
+                patch.object(worker, "check_stopped_filesystem", side_effect=verify_exact_disk) as check:
+            with self.assertRaisesRegex(worker.Refused, "needs a new host boot"):
+                worker.read_cold_pair(self.fd)
+            check.assert_not_called()
+            current.return_value = next_boot
+            old_boot, identity, pair, replacement = worker.read_cold_pair(self.fd)
+            self.assertEqual(pair, (host, archive))
+            with worker.cold_release_disk(self.fd, {}, old_boot, identity, replacement, recover=True):
+                check.assert_called_once()
+            self.assertFalse((self.path / worker.DISK_QUARANTINE).exists())
+            path.rename(self.path / "original")
+            self.file("disk.img", b"after reboot!")
+            with self.assertRaisesRegex(worker.Refused, "disk or worker changed"):
+                with worker.cold_release_disk(self.fd, {}, old_boot, identity, replacement, recover=True):
+                    self.fail("A different inode reached media promotion.")
+            check.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native APFS reservation and swap contract")
+    def test_cold_fsck_damage_quarantines_exact_old_inode_but_tool_failure_does_not(self):
+        boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        base = self.path / "base"
+        state = base / "state"
+        source = self.path / "source"
+        base.mkdir(mode=0o750)
+        state.mkdir(mode=0o750)
+        source.mkdir(mode=0o700)
+        root = b"fresh pinned guest disk"
+        (source / "root.img").write_bytes(root)
+        (source / "root.img").chmod(0o600)
+        old = state / "disk.img"
+        damaged = b"damaged guest disk"
+        size = 8 * 1024**2
+        old.write_bytes(damaged)
+        with old.open("r+b") as image:
+            image.truncate(size)
+        old.chmod(0o600)
+        owner = "v2:" + boot.decode("ascii")
+        subprocess.run(["/usr/bin/xattr", "-w", worker.OWNER_XATTR.decode("ascii"), owner, old],
+                       check=True)
+        identity = worker.disk_identity(old.stat())[:3]
+        checkpoint = b"checkpoint\n"
+        (base / worker.COLD_PAIR).write_bytes(checkpoint)
+        (base / worker.COLD_PAIR).chmod(0o600)
+        pins = {"root.img": hashlib.sha256(root).hexdigest()}
+        events = []
+
+        def verify(fd):
+            info = os.fstat(fd)
+            events.append(info.st_ino)
+            if info.st_ino == identity[1]:
+                raise worker.StoppedFilesystemDamaged("ext4 uncorrected errors")
+
+        @contextlib.contextmanager
+        def synthetic_directory(path):
+            self.assertIn(Path(path), (base, state, source, base / worker.DISK_QUARANTINE))
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+
+        with patch.object(worker, "BASE", str(base)), patch.object(worker, "INPUT", str(source)), \
+                patch.object(worker, "directory", synthetic_directory), \
+                patch.object(worker, "DISK_BYTES", size), \
+                patch.object(worker, "DISK_FREE_FLOOR", 0), \
+                patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "worker_disabled", return_value=True), \
+                patch.object(worker, "verify_disk"), \
+                patch.object(worker, "check_stopped_filesystem", side_effect=OSError("checker unavailable")) as check, \
+                worker.directory(str(base)) as base_fd:
+            with self.assertRaisesRegex(OSError, "checker unavailable"):
+                with worker.cold_release_disk(base_fd, pins, boot, identity, None, recover=True):
+                    self.fail("An unavailable checker allowed promotion.")
+            self.assertFalse((base / worker.DISK_QUARANTINE).exists())
+            with old.open("rb") as admitted:
+                self.assertEqual(worker.disk_xattr(admitted.fileno(), worker.OWNER_XATTR), owner.encode())
+            check.side_effect = verify
+            with worker.cold_release_disk(base_fd, pins, boot, identity, None, recover=True):
+                retained = base / worker.DISK_QUARANTINE / "disk.img"
+                self.assertEqual(retained.stat().st_ino, identity[1])
+                self.assertEqual(retained.read_bytes(), damaged.ljust(size, b"\0"))
+                self.assertEqual(retained.stat().st_mode & 0o777, 0o400)
+                with retained.open("rb") as quarantined:
+                    self.assertIsNone(worker.disk_xattr(quarantined.fileno(), worker.OWNER_XATTR))
+                self.assertEqual(old.read_bytes()[:len(root)], root)
+                self.assertEqual(events, [identity[1], old.stat().st_ino])
+                with old.open("rb") as competing:
+                    with self.assertRaises(BlockingIOError):
+                        worker.fcntl.flock(competing.fileno(), worker.fcntl.LOCK_EX | worker.fcntl.LOCK_NB)
+
     def test_zeroed_ext4_directory_refuses_both_generation_switches(self):
         tools = {name: shutil.which(name) for name in ("mke2fs", "debugfs", "e2fsck")}
         if not all(tools.values()):

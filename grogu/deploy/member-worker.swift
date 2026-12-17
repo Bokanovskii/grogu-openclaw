@@ -233,6 +233,7 @@ func makeConfiguration(
 // All VM operations and stop settlement belong to this main-queue owner.
 class VMOwner: NSObject, VZVirtualMachineDelegate {
   let vm: VZVirtualMachine
+  let guestDeathConsole = GuestDeathConsole()
   var finishing = false
   var vmStartPending = true
   var starting: Bool { vmStartPending }
@@ -303,12 +304,14 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
         settle()
       } else if vm.canRequestStop {
         do {
+          guestDeathConsole.beginShutdownObservation()
           try vm.requestStop()
           awaitingGuestStop = true
           workerLog.notice("Virtualization accepted the guest release shutdown request.")
           DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30)) {
             if self.awaitingGuestStop {
-              workerLog.error("Release shutdown is still pending; leaving the VM owned.")
+              let observation = self.guestDeathConsole.shutdownObservation()
+              workerLog.error("Release shutdown is still pending; leaving the VM owned. \(observation, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
             }
           }
         } catch {

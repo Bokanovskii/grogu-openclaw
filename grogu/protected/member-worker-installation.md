@@ -916,9 +916,12 @@ in maintenance. It stops the protected runtime and keeps the release lock. Use
 asks the guest to shut down while launchd still owns the worker. If it times out,
 it does not force the VM off. Keep maintenance and inspect the worker log.
 The host records when Virtualization accepts the request. The guest emits
-bounded `GROGU_WORKER_SHUTDOWN` milestones as it enters cleanup phases; the
-last milestone narrows a stall but does not prove a clean stop. A disposable
-retained-disk proof rejects a forced VM stop even if the earlier Send succeeded.
+bounded `GROGU_WORKER_SHUTDOWN` milestones as it enters cleanup phases. If the
+stop is still pending, the host logs the last known cleanup phase, whether it
+saw a guest service exit, and the Virtualization state. Neither guest signal
+proves that the OS flushed and unmounted the disk. Virtualization's forced
+stop cannot provide a clean-stop receipt. A disposable retained-disk proof
+rejects a forced VM stop even if the earlier Send succeeded.
 
 Stage the reviewed guest inputs at the fixed input path. Use
 `activate-paired-release` instead of calling host `activate` and

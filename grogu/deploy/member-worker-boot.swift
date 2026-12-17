@@ -79,6 +79,8 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var reportedPanic = false
   private var filesystemDiagnostics = 0
   private var shutdownDiagnostics = Set<String>()
+  private var lastCleanupPhase: String?
+  private var serviceExitObserved = false
   private var relayWindowStart: TimeInterval?
   private var relayDiagnostics = 0
   private var sawGenerationMismatch = false
@@ -108,6 +110,19 @@ final class GuestDeathConsole: @unchecked Sendable {
     #"^GROGU_WORKER_DEATH:(exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply):(-|[0-9]{1,12}(,[0-9]{1,12}){3}(;[0-9]{1,12}(,[0-9]{1,12}){3}){0,3})"# +
     "(:\(relayFailure))?$"
 
+  func beginShutdownObservation() {
+    lock.lock()
+    defer { lock.unlock() }
+    lastCleanupPhase = nil
+    serviceExitObserved = false
+  }
+
+  func shutdownObservation() -> String {
+    lock.lock()
+    defer { lock.unlock() }
+    return "cleanup=\(lastCleanupPhase ?? "unobserved") service-exit=\(serviceExitObserved ? "observed" : "unobserved")"
+  }
+
   func consume(
     _ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
     onPanic: (GuestPanicReason) -> Void = { _ in },
@@ -135,12 +150,13 @@ final class GuestDeathConsole: @unchecked Sendable {
         } else if !overflow && text.hasPrefix("GROGU_WORKER_EXIT:"),
           text.range(of: Self.exitDiagnostic, options: .regularExpression) != nil
         {
+          serviceExitObserved = true
           reports.append(text)
         } else if !overflow && text.hasPrefix("GROGU_WORKER_SHUTDOWN:"),
-          text.range(of: Self.shutdownDiagnostic, options: .regularExpression) != nil,
-          shutdownDiagnostics.insert(text).inserted
+          text.range(of: Self.shutdownDiagnostic, options: .regularExpression) != nil
         {
-          reports.append(text)
+          lastCleanupPhase = String(text.dropFirst("GROGU_WORKER_SHUTDOWN:".count))
+          if shutdownDiagnostics.insert(text).inserted { reports.append(text) }
         } else if !overflow && filesystemDiagnostics < 32 && text.hasPrefix("GROGU_FSCK_"),
           text.range(of: Self.filesystemDiagnostic, options: .regularExpression) != nil
         {

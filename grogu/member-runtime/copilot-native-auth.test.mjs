@@ -583,6 +583,114 @@ test("native fetch routes unreadable and refused pages to Playwright", async (t)
   }
 });
 
+test("the native SDK guides a model to retry empty Research arguments", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-research-retry-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const valid = {
+    action: "record_check",
+    id: "synthetic-topic",
+    expectedRevision: 1,
+    operationId: "synthetic-operation",
+  };
+  const inputs = ["{}", '{"action":"record_', JSON.stringify(valid)];
+  let requests = 0;
+  const provider = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) {
+      chunks.push(chunk);
+    }
+    const { messages } = JSON.parse(Buffer.concat(chunks));
+    const sequence = requests++;
+    const lastCall = messages.findLastIndex(
+      ({ role, tool_calls }) => role === "assistant" && tool_calls?.length,
+    );
+    const latestResult = JSON.stringify(messages.slice(lastCall + 1));
+    const guidance = /retry.*record_check.*expectedRevision.*operationId/iu.test(latestResult);
+    const args = sequence === 0 || guidance ? inputs[sequence] : undefined;
+    const deltas =
+      args === undefined
+        ? [[{ role: "assistant", content: "Finished." }, "stop"]]
+        : [
+            [
+              {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: `research-${sequence}`,
+                    type: "function",
+                    function: { name: "research_topics", arguments: args },
+                  },
+                ],
+              },
+              null,
+            ],
+            [{}, "tool_calls"],
+          ];
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    for (const [delta, finish_reason] of deltas) {
+      const chunk = {
+        id: `fixture-${sequence}`,
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "fixture",
+        choices: [{ index: 0, delta, finish_reason }],
+      };
+      response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    }
+    response.end("data: [DONE]\n\n");
+  });
+  provider.listen(0, "127.0.0.1");
+  t.after(() => {
+    provider.closeAllConnections();
+    return new Promise((resolve) => {
+      provider.close(resolve);
+    });
+  });
+  await once(provider, "listening");
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const session = await createNativeCopilotSession({
+    directory,
+    sessionId: randomUUID(),
+    model: "sparky/fixture",
+    sparky: {
+      model: "fixture",
+      baseUrl: `http://127.0.0.1:${provider.address().port}/v1`,
+      key: "fixture",
+    },
+    signal: t.signal,
+  });
+  t.after(() => session.close());
+  const writes = [];
+  await session.send({
+    prompt: "Record the synthetic Research check.",
+    signal: t.signal,
+    tools: [
+      {
+        name: "research_topics",
+        description: "Record a synthetic Research check.",
+        parameters: {
+          type: "object",
+          properties: {
+            action: { type: "string" },
+            id: { type: "string" },
+            expectedRevision: { type: "integer" },
+            operationId: { type: "string" },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        handler(args) {
+          writes.push(args);
+          return { resultType: "success", textResultForLlm: "Recorded." };
+        },
+      },
+    ],
+  });
+  assert.deepEqual(writes, [valid]);
+  assert.equal(requests, 4);
+});
+
 test("a timed-out native send retires the session before a second turn can install tools", async (t) => {
   const timeout = new Error("Timeout after 8000ms waiting for response completion");
   const setTools = t.mock.fn(async () => {});

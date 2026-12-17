@@ -2018,6 +2018,9 @@ The native Research tool lists its input fields in the SDK catalog. The host
 still validates each action separately and names missing or invalid fields.
 If the SDK rejects a call before dispatch, the receipt records the recognized
 SDK reason and, for missing input, a field from the declared tool schema.
+When a Research call arrives empty or the SDK clears malformed arguments, the
+worker tells the model that no change was made and how to retry in the same turn.
+The worker does not retry a write on its own.
 Owner-only tool receipts include `hostFailureDetail` for Research input
 validation, recognized Research or `sessions_send` refusals (including
 Main posts without a positive decision or a marked report), fixed

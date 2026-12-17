@@ -38,6 +38,8 @@ FSCK_PATH = "/Library/PrivilegedHelperTools/" + LABEL + "-e2fsck"
 FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
+RENAME_SWAP = 0x00000002
+RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
 MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "aea6f08eb65e50d188f8f1b814ca3acc5d81e15d1a734b5f6d8d4cb68246490a"
 DISK_BYTES = 8 * 1024**3
@@ -875,18 +877,44 @@ def admission(pins=None, *, disk_headroom=0):
     return receipt
 
 
-def swap_entries(left, left_name, right, right_name):
-    # Darwin RENAME_SWAP keeps both entries intact even if the operation is interrupted.
-    swap = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).renameatx_np
-    swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    swap.restype = ctypes.c_int
-    if swap(left, left_name.encode(), right, right_name.encode(), 0x00000002) != 0:
+def rename_entries(left, left_name, right, right_name, flags):
+    rename = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).renameatx_np
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(left, left_name.encode(), right, right_name.encode(), flags) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
 
 
 def swap_media_payload(base):
-    swap_entries(base, "payload", base, MEDIA_STAGE)
+    rename_entries(base, "payload", base, MEDIA_STAGE, RENAME_SWAP)
+
+
+def archive_disk_quarantine(base, live_disk):
+    try:
+        quarantine = os.open(DISK_QUARANTINE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                             dir_fd=base)
+    except FileNotFoundError:
+        return
+    try:
+        inspect(quarantine, ROOT, 0o700, True)
+        require(os.listdir(quarantine) == ["disk.img"],
+                "Incomplete disk quarantine needs administrator inspection.")
+        retained = open_file(quarantine, "disk.img", ROOT, 0o400)
+        try:
+            previous = os.fstat(retained)
+            require(previous.st_dev == live_disk.st_dev and previous.st_ino != live_disk.st_ino
+                    and previous.st_size == DISK_BYTES and disk_xattr(retained, OWNER_XATTR) is None,
+                    "Unsettled disk quarantine needs administrator inspection.")
+            timestamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            archived = f"{DISK_QUARANTINE}-{timestamp}-{previous.st_ino}"
+            rename_entries(base, DISK_QUARANTINE, base, archived, RENAME_EXCL)
+            os.fsync(base)
+        finally:
+            os.close(retained)
+    finally:
+        os.close(quarantine)
+    print(f"Previous quarantined disk retained in {archived}.")
 
 
 def recover_disk(expected, pins):
@@ -894,7 +922,7 @@ def recover_disk(expected, pins):
             "Recovery requires an unloaded worker without a pending launchd inhibit.")
     admission(pins)
     with directory(BASE) as base, directory(BASE + "/state") as state, directory(INPUT) as source:
-        require(not {DISK_QUARANTINE, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
+        require(not {MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
                 "Existing disk or release recovery needs administrator inspection.")
         inspect(source, ROOT, 0o700, True)
         require_disk_reservation_space(state)
@@ -905,6 +933,7 @@ def recover_disk(expected, pins):
             require(f"{before.st_dev}:{before.st_ino}" == expected and before.st_size == DISK_BYTES
                     and disk_xattr(fd, OWNER_XATTR) is None,
                     "The named disk is not the stopped, settled worker disk.")
+            archive_disk_quarantine(base, before)
             set_worker_disabled(True)
             require(not loaded(), "Worker was loaded during recovery. Retain the launchd inhibit.")
             os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
@@ -916,7 +945,7 @@ def recover_disk(expected, pins):
                         == disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False))
                         and disk_xattr(fd, OWNER_XATTR) is None,
                         "Worker custody changed during disk recovery. Retain the staged disk.")
-                swap_entries(state, "disk.img", quarantine, "disk.img")
+                rename_entries(state, "disk.img", quarantine, "disk.img", RENAME_SWAP)
                 os.fsync(state)
                 os.fsync(quarantine)
                 os.fchown(fd, ROOT, -1)

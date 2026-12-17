@@ -390,6 +390,7 @@ async function prepareNativeTurns(
   >();
   const journalEvent = (type: string, data: object) =>
     Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`);
+  let workspaceOpenError: Error | undefined;
   const scripts = createProtectedScriptBroker({
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
@@ -479,6 +480,9 @@ async function prepareNativeTurns(
             };
           }
           case "workspace.open":
+            if (workspaceOpenError) {
+              throw workspaceOpenError;
+            }
             return { ...base, opened: true };
           case "workspace.write":
             return { ...base, nextOffset: request.totalBytes, complete: true };
@@ -2114,6 +2118,48 @@ async function prepareNativeTurns(
       JSON.stringify({ evidence, reportedActivity }),
       /example\.com|protectedBrowserFailure/u,
     );
+    const admissionRequestId = randomUUID();
+    workspaceOpenError = Object.assign(new TypeError("synthetic private workspace detail"), {
+      code: "ERR_INVALID_STATE",
+    });
+    const admissionResponse = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "Synthetic workspace admission failure.",
+        requestId: admissionRequestId,
+      },
+    });
+    const admissionStream = await admissionResponse.text();
+    assert.equal(failure, workspaceOpenError);
+    workspaceOpenError = undefined;
+    failure = undefined;
+    assert.equal(admissionResponse.status, 200);
+    assert.doesNotMatch(admissionStream, /synthetic private workspace detail/u);
+    const admissionTiming = timingRecords.find(({ requestId }) => requestId === admissionRequestId);
+    assert.ok(admissionTiming);
+    assert.equal(admissionTiming.failurePhase, "sdk_session");
+    assert.equal(admissionTiming.failureReason, "sdk_error");
+    assert.equal(admissionTiming.providerRequestStartMs, null);
+    assert.partialDeepStrictEqual(admissionTiming.sdkFailure, {
+      code: "ERR_INVALID_STATE",
+      errorClass: "TypeError",
+      message: "Exception message withheld.",
+    });
+    const admissionRunId = admissionTiming.evidenceRunId ?? admissionRequestId;
+    assert.ok(typeof admissionRunId === "string");
+    const admissionEvidence = await readProtectedTurnToolEvidence(stateDir, admissionRunId);
+    const admissionDiagnostic = admissionEvidence?.sdkErrorDiagnostic;
+    assert.ok(
+      typeof admissionDiagnostic === "string" && admissionDiagnostic.startsWith("native-sdk:"),
+    );
+    assert.deepEqual(JSON.parse(admissionDiagnostic.slice("native-sdk:".length)), {
+      phase: "sdk_session",
+      errorClass: "TypeError",
+      code: "ERR_INVALID_STATE",
+      message: "Exception message withheld.",
+    });
     const { chat: scriptChat } = await ok(
       await call("admin", "/chats", { method: "POST", body: {} }),
     );

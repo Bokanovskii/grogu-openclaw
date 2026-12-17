@@ -1099,7 +1099,7 @@ void test("Research checks unfinished topics after a release or worker outage wi
         });
       }
       if (researchTurns === 2) {
-        throw new MemberWorkerFailure("capacity", "native.exchange");
+        throw new MemberWorkerFailure("not-ready", "readiness.native");
       }
       turn.decideNotification?.(false);
     },
@@ -1159,7 +1159,11 @@ void test("Research checks unfinished topics after a release or worker outage wi
   assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, afterOutage));
   const workerFailure = afterOutage.runs[0];
   assert.equal(workerFailure?.status, "failed");
-  assert.equal(workerFailure.diagnostics?.issue?.reason, "worker_unavailable");
+  assert.deepEqual(workerFailure.diagnostics?.issue, {
+    phase: "worker",
+    reason: "worker_unavailable",
+    summary: "The private worker did not report native readiness (not-ready).",
+  });
   assert.ok(workerFailure.finishedAtMs !== null);
   assert.ok(scheduled && "atMs" in scheduled);
   assert.equal(scheduled.atMs, workerFailure.finishedAtMs + 60_000);

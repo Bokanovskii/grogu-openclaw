@@ -334,13 +334,18 @@ export function createProtectedScriptBroker(options: {
     parseMemberWorkerResponse(operation, { ready: Type.Literal(true) }, reply);
   }
 
-  async function waitForNativeReadiness(
+  async function waitForWorkerReadiness<T>(
+    probe: (signal: AbortSignal) => Promise<T>,
     assertCurrent: () => void,
     signal?: AbortSignal,
     recoveringWarmConnection = false,
   ) {
     const boot = new AbortController();
-    const deadline = setTimeout(() => boot.abort(new MemberWorkerFailure("not-ready")), 120_000);
+    let lastRefusal: MemberWorkerFailure | undefined;
+    const deadline = setTimeout(
+      () => boot.abort(lastRefusal ?? new MemberWorkerFailure("not-ready")),
+      120_000,
+    );
     const readinessSignal = signal ? AbortSignal.any([signal, boot.signal]) : boot.signal;
     try {
       // Only this read-only probe retries a disconnected worker during warm recovery.
@@ -348,8 +353,7 @@ export function createProtectedScriptBroker(options: {
       for (;;) {
         readinessSignal.throwIfAborted();
         try {
-          await probeGuestReadiness(assertCurrent, readinessSignal);
-          return;
+          return await probe(readinessSignal);
         } catch (error) {
           if (
             !(error instanceof MemberWorkerFailure && error.reason === "not-ready") &&
@@ -357,10 +361,16 @@ export function createProtectedScriptBroker(options: {
           ) {
             throw error;
           }
+          if (error instanceof MemberWorkerFailure) {
+            lastRefusal = error;
+          }
           await pause(250, undefined, { signal: readinessSignal });
           assertCurrent();
         }
       }
+    } catch (error) {
+      readinessSignal.throwIfAborted();
+      throw error;
     } finally {
       clearTimeout(deadline);
     }
@@ -405,7 +415,11 @@ export function createProtectedScriptBroker(options: {
     }
     try {
       if (!ready || preparation?.refreshReadiness) {
-        await waitForNativeReadiness(assertCurrent, preparation?.signal);
+        await waitForWorkerReadiness(
+          (signal) => probeGuestReadiness(assertCurrent, signal),
+          assertCurrent,
+          preparation?.signal,
+        );
         ready = true;
       }
       assertCurrent();
@@ -2103,30 +2117,39 @@ export function createProtectedScriptBroker(options: {
       };
       try {
         const { assertCurrent, signal } = invocation;
+        const probeNative = (probeSignal: AbortSignal) =>
+          nativeReadiness(
+            assertCurrent,
+            AbortSignal.any([probeSignal, AbortSignal.timeout(15_000)]),
+            warm,
+          );
+        const pendingWarmFailure = warm && warmReadinessFailure;
+        const readinessFailure = warmReadinessFailure;
+        let needsGuestReadiness = !ready || Boolean(readinessFailure);
         if (!warm) {
           markSetup?.("nativeReadinessStarted");
-          const readinessFailure = warmReadinessFailure;
-          if (!ready || readinessFailure) {
-            await waitForNativeReadiness(
+        }
+        const native = warm
+          ? await probeNative(signal)
+          : await waitForWorkerReadiness(
+              async (probeSignal) => {
+                if (needsGuestReadiness) {
+                  await probeGuestReadiness(assertCurrent, probeSignal);
+                  if (closed || failure || testAdmission) {
+                    unavailable();
+                  }
+                  ready = true;
+                  needsGuestReadiness = false;
+                  if (warmReadinessFailure === readinessFailure) {
+                    warmReadinessFailure = undefined;
+                  }
+                }
+                return await probeNative(probeSignal);
+              },
               assertCurrent,
               signal,
               readinessFailure instanceof MemberWorkerConnectionLost,
             );
-            if (closed || failure || testAdmission) {
-              unavailable();
-            }
-            ready = true;
-            if (warmReadinessFailure === readinessFailure) {
-              warmReadinessFailure = undefined;
-            }
-          }
-        }
-        const pendingWarmFailure = warm && warmReadinessFailure;
-        const native = await nativeReadiness(
-          assertCurrent,
-          AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-          warm,
-        );
         if (testAdmission) {
           unavailable();
         }

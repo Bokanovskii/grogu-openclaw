@@ -66,15 +66,19 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def write_console_line(message):
+    line = f"{message}\n".encode("ascii")
+    fd = os.open("/dev/console", os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        if os.write(fd, line) != len(line):
+            raise OSError("Short guest console write")
+    finally:
+        os.close(fd)
+
+
 def report_shutdown(phase):
     try:
-        fd = os.open("/dev/console", os.O_WRONLY | os.O_NONBLOCK)
-        try:
-            line = f"GROGU_WORKER_SHUTDOWN:{phase}\n".encode("ascii")
-            if os.write(fd, line) != len(line):
-                raise OSError("Short guest console write")
-        finally:
-            os.close(fd)
+        write_console_line(f"GROGU_WORKER_SHUTDOWN:{phase}")
     except OSError:
         print(f"Guest shutdown phase did not reach the native console: {phase}", file=sys.stderr)
 
@@ -204,24 +208,23 @@ class DeathReceipt:
             reason = "unclean"
         if result == "success" and reason in ("exit", "signal"):
             reason = f"clean-{reason}"
-        suffix = f":{failure}" if failure is not None else ""
-        line = f"GROGU_WORKER_EXIT:{reason}:{code}:{stage}{suffix}"
-        print(line, flush=True)
-        try:
-            with open("/dev/console", "w", encoding="ascii") as output:
-                print(line, file=output)
-        except OSError:
-            print("Guest service exit could not reach the native console.", file=sys.stderr)
         # The running sample overwrites last on startup, not the last completed exit.
         if receipt is not None:
             try:
                 receipt.write(reason, code, stage, samples,
                               path=receipt.path.with_name("last-exit"), failure=failure)
                 receipt.write(reason, code, stage, samples, failure=failure)
-                return
             except OSError:
-                pass
-        print("Guest service exit receipt could not be saved.", file=sys.stderr)
+                receipt = None
+        if receipt is None:
+            print("Guest service exit receipt could not be saved.", file=sys.stderr)
+        suffix = f":{failure}" if failure is not None else ""
+        line = f"GROGU_WORKER_EXIT:{reason}:{code}:{stage}{suffix}"
+        print(line, flush=True)
+        try:
+            write_console_line(line)
+        except OSError:
+            print("Guest service exit could not reach the native console.", file=sys.stderr)
 
 
 # StopPost must still record the exit if importing the worker runtime failed.

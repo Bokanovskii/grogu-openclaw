@@ -122,10 +122,11 @@ Deploy the matching worker, seed, and control together.
 Workspaces and containers do not have fixed memory limits.
 
 When systemd runs `ExecStopPost`, the guest reports the exit code or signal and
-the last sampled stage as `GROGU_WORKER_EXIT`. This includes clean stops. The
-root-owned `/var/lib/grogu-worker-death/last-exit` keeps the latest completed exit
-across the next boot. The launcher still reports a previous unexpected death
-at boot. It does not report a previous clean stop as a death.
+the last sampled stage as `GROGU_WORKER_EXIT`. This includes clean stops. It
+saves the exit in the root-owned `/var/lib/grogu-worker-death/last-exit` before
+reporting it. The console write is nonblocking so a busy console does not delay
+shutdown or prevent saving the receipt. The launcher reports a previous
+unexpected death at boot, but does not report a previous clean stop as a death.
 
 The guest record includes up to four memory samples, five seconds apart. Each
 sample includes `MemAvailable` (KiB), memory PSI `some avg10` (hundredths of a

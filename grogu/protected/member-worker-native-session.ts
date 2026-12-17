@@ -284,10 +284,13 @@ export async function openMemberWorkerNativeSession(options: {
     closing ??= Promise.resolve().then(settleWorkspace);
     return closing;
   };
-  const retireAfterError = async (error: unknown): Promise<never> => {
+  const retireAfterError = async (error: unknown, retire = close): Promise<never> => {
     try {
-      await close();
+      await retire();
     } catch (settlementError) {
+      if (error instanceof MemberWorkerRetirementError && error.cause === settlementError) {
+        throw error;
+      }
       throw new MemberWorkerRetirementError(error, settlementError);
     }
     throw error;
@@ -1485,6 +1488,7 @@ export async function openMemberWorkerNativeSession(options: {
           if (!next) {
             throw settledError;
           }
+          let reply: Awaited<ReturnType<NativeSession["send"]>>;
           try {
             current.signal.throwIfAborted();
             current.assertCurrent();
@@ -1509,10 +1513,12 @@ export async function openMemberWorkerNativeSession(options: {
               primaryModel: input.turn.model,
               fallbackModel: next.input.turn.model,
             });
-            return await next.session.send({ ...next.input, authority: attemptAuthority });
-          } finally {
-            await next.session.close();
+            reply = await next.session.send({ ...next.input, authority: attemptAuthority });
+          } catch (fallbackError) {
+            return await retireAfterError(fallbackError, () => next.session.close());
           }
+          await next.session.close();
+          return reply;
         }
       } finally {
         try {

@@ -2055,6 +2055,7 @@ export async function runNativeProtectedTurn(options: {
     throw error;
   });
   let result: Awaited<ReturnType<NativeSession["send"]>> | undefined;
+  let sendFailed = false;
   try {
     if (selection.accountGrantId) {
       turn.checkDelegatedModel?.(
@@ -2186,6 +2187,7 @@ export async function runNativeProtectedTurn(options: {
     );
     record(result.type);
   } catch (error) {
+    sendFailed = true;
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
         const issue = recordFailure(error.failure);
@@ -2272,9 +2274,18 @@ export async function runNativeProtectedTurn(options: {
         pluginOffered: travelLoaderOffered,
       }),
     );
-    await retireNativeSession(primary.session, result?.type === "complete", () =>
+    const retirement = retireNativeSession(primary.session, result?.type === "complete", () =>
       turn.markStep("nativeSessionClosed"),
     );
+    if (sendFailed) {
+      await retirement.catch((error: unknown) => {
+        process.stderr.write(
+          `Protected native session cleanup could not be confirmed (${publicError(error).code}).\n`,
+        );
+      });
+    } else {
+      await retirement;
+    }
   }
   const reply = result;
   if (reply?.type !== "complete") {

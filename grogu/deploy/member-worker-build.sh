@@ -38,6 +38,16 @@ if [ "${2-}" = --tests ]; then
     "$stage/main.swift" -o "$stage/member-worker-tests"
   /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" "$stage/member-worker-tests"
   /usr/bin/codesign --verify --strict "$stage/member-worker-tests"
+  exchange_status=0
+  exchange_result=$("$stage/member-worker-tests" "$stage" workspace-open-eof 2>&1) ||
+    exchange_status=$?
+  if [[ $exchange_status != 70 ]] ||
+    ! printf '%s\n' "$exchange_result" |
+      grep -Eq '^Guest exchange or job settlement is unconfirmed \(workspace\.open\): .* Worker stopped\. Installed disk retained; member readiness is not implied\.$'; then
+    printf '%s\n' "$exchange_result" >&2
+    exit 1
+  fi
+  echo "An unsettled workspace exchange retired on a terminal VM callback without a clean receipt."
   "$stage/member-worker-tests" "$stage"
   panic_status=0
   panic_result=$("$stage/member-worker-tests" "$stage" kernel-panic 2>&1) || panic_status=$?

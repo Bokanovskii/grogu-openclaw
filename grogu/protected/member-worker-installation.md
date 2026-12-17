@@ -148,7 +148,7 @@ Neither log includes request data or exception text.
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
-The host stops admitting work first. It gives the guest up to 25 seconds to power
+On SIGTERM or SIGINT the host stops admitting work first. It gives the guest up to 25 seconds to power
 off, then allows up to five more seconds to confirm the forced VM stop. If the
 guest cannot accept the request, the host falls back to a forced stop immediately.
 The worker boots without Ubuntu's Snap daemon, which it does not use and which
@@ -272,8 +272,13 @@ or a stale boot generation has a different reason. The guest death receipt
 retains the last observed relay failure separately from the exit status. It does not prove that
 the relay failure caused the exit. Neither record includes request data or
 exception text. If a member request starts to cross the connection, the worker
-still treats an uncertain result as unsettled work. These diagnostics require
-matching native worker and guest relay release media.
+still treats an uncertain result as unsettled work and does not replay it. The
+worker closes admission and requests a clean guest shutdown instead of forcing
+the VM off. If shutdown stalls or cannot be requested, the worker keeps custody
+until Virtualization confirms the VM stopped. A stalled VM can leave the worker
+unavailable; inspect the shutdown witnesses and use the cold replacement
+procedure if an operator-approved release cannot stop it. These diagnostics
+require matching native worker and guest relay release media.
 
 For replacement media, the production seed derives its NoCloud instance ID
 from the guest configuration and network seed. The production launcher adds

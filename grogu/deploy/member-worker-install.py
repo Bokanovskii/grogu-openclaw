@@ -46,11 +46,11 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "3f0b76a5c4a3bb1b9a9824755199455aa2fb7ee540379301bf42f35fa2b08ee5",
+    "worker": "1b7ca3123b1095ecd40043c2ee28e4deb1424d980cc8c15280a11a09262e0399",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "c3079c354a71d555edfbdba766aec35af0e5845dd876d54ec3b51a8727bc7055",
-    "control.iso": "701e1d7e582f983de7e04e8d4b7f1f187b55af469603c221b01dc31201080f44",
+    "seed.iso": "2570151bb149cf39747beab75b85ac8dca2a95c79d745e24745ca073919ff5c8",
+    "control.iso": "46f231ee8ebaf9d4ab5cfdb7a91c913ee143594f0c2195ebf5de0f59f540abc8",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 # Replace guest media with the paired protected host.

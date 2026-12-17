@@ -3278,6 +3278,12 @@ void test("scheduled Personal Connections keeps its notification decision and st
     assert.ok(prompt.includes(current.instructions));
     assert.ok(prompt.includes(`Notification intent: ${current.whenToNotify}`));
     assert.doesNotMatch(prompt, /Stale/u);
+    // Report e13b: a provider reminder ("your upcoming reservation", 1 guest, the watched
+    // course and dates) left a "until the owner confirms booking" topic open, and its mail
+    // was already behind the Gmail progress marker.
+    assert.match(prompt, /reminder of my upcoming reservation.*shows that I booked it/u);
+    assert.match(prompt, /'until the owner confirms booking'; do not wait for me to confirm/u);
+    assert.match(prompt, /older than the progress marker can still close.*search Gmail once/u);
   }
   const history: unknown = await ok(
     await call("admin", `/automations/${automationId}/run-history`),

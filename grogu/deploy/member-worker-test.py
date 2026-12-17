@@ -82,7 +82,7 @@ class BootstrapTests(unittest.TestCase):
                                  f"GROGU_WORKER_CLOSE:{diagnostic}\n")
                 self.assertEqual((path / "last").read_text(), f"running:0:boot:-:{diagnostic}")
                 with (redirect_stdout(io.StringIO()) as output,
-                      patch.object(control, "open", mock_open(), create=True)):
+                      patch.object(control, "write_console_line")):
                     control.DeathReceipt.terminate(
                         path, {"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"})
                 self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:signal:9:boot:{diagnostic}\n")
@@ -146,15 +146,13 @@ class BootstrapTests(unittest.TestCase):
                 receipt.stage = "workspace-open"
                 receipt.sample()
                 observed = io.StringIO()
-                immediate_console = mock_open()
                 with (redirect_stdout(observed),
-                      patch.object(control, "open", immediate_console, create=True)):
+                      patch.object(control, "write_console_line") as immediate_console):
                     control.DeathReceipt.terminate(
                         path, {"SERVICE_RESULT": result, "EXIT_CODE": "killed", "EXIT_STATUS": code})
                 expected = f"GROGU_WORKER_EXIT:{reason}:workspace-open\n"
                 self.assertEqual(observed.getvalue(), expected)
-                self.assertEqual("".join(call.args[0] for call in immediate_console().write.call_args_list),
-                                 expected)
+                immediate_console.assert_called_once_with(expected.rstrip("\n"))
                 console = mock_open()
                 with patch.object(control, "open", console, create=True):
                     control.DeathReceipt(path).report_previous()
@@ -172,8 +170,7 @@ class BootstrapTests(unittest.TestCase):
                   patch.object(control, "require_root_path"), redirect_stdout(io.StringIO()) as output):
                 path = Path(directory)
                 receipt = control.DeathReceipt(path)
-                console = mock_open()
-                with patch.object(control, "open", console, create=True):
+                with patch.object(control, "write_console_line"):
                     control.DeathReceipt.terminate(
                         path, {"SERVICE_RESULT": "success", "EXIT_CODE": kind, "EXIT_STATUS": status})
                 self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:{expected}:boot\n")
@@ -191,18 +188,56 @@ class BootstrapTests(unittest.TestCase):
         ):
             with (self.subTest(environment=environment), tempfile.TemporaryDirectory() as directory,
                   patch.object(control, "require_root_path"), redirect_stdout(io.StringIO()) as output,
-                  patch.object(control, "open", mock_open(), create=True)):
+                  patch.object(control, "write_console_line")):
                 control.DeathReceipt.terminate(Path(directory), environment)
                 self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:{expected}:boot\n")
 
     def test_stop_post_reports_exit_when_receipt_storage_is_unavailable(self):
         with (patch.object(control, "require_root_path", side_effect=FileNotFoundError),
               redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error,
-              patch.object(control, "open", mock_open(), create=True)):
+              patch.object(control, "write_console_line")):
             control.DeathReceipt.terminate(Path("missing"), {
                 "SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1"})
         self.assertEqual(output.getvalue(), "GROGU_WORKER_EXIT:exit:1:boot\n")
         self.assertEqual(error.getvalue(), "Guest service exit receipt could not be saved.\n")
+
+    def test_stop_post_persists_exit_before_trying_a_backed_up_console(self):
+        open_fd = os.open
+        environment = {"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            console = path / "console"
+            os.mkfifo(console)
+            with open(console, "rb", opener=lambda name, flags: open_fd(name, flags | os.O_NONBLOCK)):
+                writer = open_fd(console, os.O_WRONLY | os.O_NONBLOCK)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        while True:
+                            os.write(writer, b"x" * 512)
+
+                    def open_console(name, flags, *args, **kwargs):
+                        if name != "/dev/console":
+                            return open_fd(name, flags, *args, **kwargs)
+                        saved = path / "last-exit"
+                        self.assertTrue(saved.exists(), "The exit receipt must precede the console write")
+                        self.assertEqual(saved.read_text(), "clean-exit:0:boot:-")
+                        self.assertTrue(flags & os.O_NONBLOCK, "Console backpressure must not block shutdown")
+                        return open_fd(console, flags, *args, **kwargs)
+
+                    def open_text_console(name, _mode, **_kwargs):
+                        return os.fdopen(open_console(name, os.O_WRONLY), "w")
+
+                    with (patch.object(control, "require_root_path"),
+                          patch.object(control, "open", open_text_console, create=True),
+                          patch.object(control.os, "open", open_console),
+                          redirect_stdout(io.StringIO()),
+                          redirect_stderr(io.StringIO()) as error):
+                        control.DeathReceipt.terminate(path, environment)
+
+                    self.assertEqual((path / "last").read_text(), "clean-exit:0:boot:-")
+                    self.assertEqual(error.getvalue(), "Guest service exit could not reach the native console.\n")
+                finally:
+                    os.close(writer)
 
     def test_failed_daemon_reports_only_the_bounded_printable_stderr_tail(self):
         processes = []

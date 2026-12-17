@@ -1160,6 +1160,8 @@ def recover_disk(expected, pins):
             require(f"{before.st_dev}:{before.st_ino}" == expected and before.st_size == DISK_BYTES
                     and disk_xattr(fd, OWNER_XATTR) is None,
                     "The named disk is not the stopped, settled worker disk.")
+            # A staged clone can retain the build user's ownership.
+            os.close(open_file(source, "root.img", ROOT, 0o600))
             archive_disk_quarantine(base, before)
             set_worker_disabled(True)
             require(not loaded(), "Worker was loaded during recovery. Retain the launchd inhibit.")

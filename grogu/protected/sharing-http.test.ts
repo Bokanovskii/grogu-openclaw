@@ -3291,6 +3291,10 @@ void test("scheduled Personal Connections keeps its notification decision and st
     assert.ok(prompt.includes(current.instructions));
     assert.ok(prompt.includes(`Notification intent: ${current.whenToNotify}`));
     assert.doesNotMatch(prompt, /Stale/u);
+    assert.match(
+      prompt,
+      /A lookup match is only a lead.*same subject and, when relevant, the same event, location, and dates.*If they do not match, do not update or close the topic or notify about it/u,
+    );
     // Report e13b: a provider reminder ("your upcoming reservation", 1 guest, the watched
     // course and dates) left a "until the owner confirms booking" topic open, and its mail
     // was already behind the Gmail progress marker.

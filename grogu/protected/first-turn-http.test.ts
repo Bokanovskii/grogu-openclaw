@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { crc32, deflateSync } from "node:zlib";
@@ -13,6 +14,7 @@ import { root } from "../../src/infra/fs-safe.js";
 import { isRecord } from "../../src/utils.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
+import { protectedApiReasonHeader } from "./api-response-outcomes.js";
 import { attachmentPath } from "./attachments.js";
 import { measureStorageLimits } from "./capacity.js";
 import { chatFilesDirectory } from "./chat-files.js";
@@ -402,6 +404,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const replay = await call("alice", "/first-turns", alice, draft);
   assert.equal(replay.status, 409);
   assert.equal((await replay.json()).error.code, "turn_already_admitted");
+  assert.equal(replay.headers.get(protectedApiReasonHeader), "turn_already_admitted");
   assert.equal(dispatches, 1);
   // A different member can use the same nonce without reading or adopting Alice's chat.
   const failed = await call("bob", "/first-turns", bob, { ...request, text: "Worker failure" });
@@ -495,6 +498,24 @@ void test("first turn admission at the member storage limit", async (t) => {
       drained = true;
       return result;
     });
+  const createRequest = new Request(`${origin}/api/protected/v1/chats`, {
+    method: "POST",
+    headers: {
+      origin,
+      cookie: "alice",
+      "x-grogu-profile": alice,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ title: "Independent chat" }),
+  });
+  const bodyReaderStarted = createDeferred();
+  const createBody = createRequest.body!;
+  const getReader = createBody.getReader.bind(createBody);
+  t.mock.method(createBody, "getReader", () => {
+    bodyReaderStarted.resolve();
+    return getReader();
+  });
+  const createdWhileHeld = app.fetch(createRequest);
   try {
     const other = await app.chatDisclosures.closeTrackedAdmission(
       { ownerProfileId: alice, chatId: chat.id },
@@ -503,10 +524,30 @@ void test("first turn admission at the member storage limit", async (t) => {
     assert.equal(other.status, "closed");
     other.reopen();
     assert.equal(drained, false, "The first input owns admission before a run is registered");
+    const uploadWhileHeld = await call(
+      "alice",
+      "/first-turns",
+      alice,
+      upload({ ...lost, requestId: randomUUID() }, new File(["synthetic"], "queued.txt")),
+    );
+    assert.equal(uploadWhileHeld.status, 409);
+    assert.equal(uploadWhileHeld.headers.get(protectedApiReasonHeader), "busy");
+    const observed = await Promise.race([
+      createdWhileHeld.then(
+        async (response) => `responded ${response.status}: ${await response.clone().text()}`,
+      ),
+      bodyReaderStarted.promise.then(() => setImmediate("waiting")),
+    ]);
+    assert.equal(observed, "waiting", "Independent chat creation must wait for current admission");
   } finally {
     releaseReply();
   }
   const lostResponse = await posting;
+  const independentResponse = await createdWhileHeld;
+  assert.equal(independentResponse.status, 200, await independentResponse.clone().text());
+  const { chat: independent } = await independentResponse.json();
+  assert.equal(independent.title, "Independent chat");
+  assert.notEqual(independent.id, lostTarget.chatId);
   assert.equal(lostResponse.status, 200);
   const lostReader = lostResponse.body!.getReader();
   const lostStart = JSON.parse(new TextDecoder().decode((await lostReader.read()).value));

@@ -269,7 +269,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
     authority: RequestAuthority,
     signal: AbortSignal,
     observeTools?: ObserveTools,
-    onDispatch?: () => void,
+    onDispatch?: (requestedOutputTokens: number | undefined) => void,
   ) {
     const started = performance.now();
     const heartbeatResult = (evidence: Omit<HeartbeatEvidence, "requestMs">) =>
@@ -348,7 +348,12 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
             : null;
         observeTools(isNativeToolNames(names) ? names : null);
       }
-      onDispatch?.();
+      const budget = input.max_completion_tokens ?? input.max_tokens;
+      onDispatch?.(
+        typeof budget === "number" && Number.isSafeInteger(budget) && budget > 0
+          ? budget
+          : undefined,
+      );
       const response = await post(
         input.stream === true
           ? {
@@ -389,14 +394,19 @@ export async function* exchangeNativeSparkyResponse(
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
   let openedAt: number | undefined;
+  let requestedOutputTokens: number | undefined;
   let upstream: Awaited<ReturnType<typeof relay>>;
   try {
-    upstream = await relay(body, authority, signal, observeTools, () => {
+    upstream = await relay(body, authority, signal, observeTools, (budget) => {
       openedAt = performance.now();
+      requestedOutputTokens = budget;
     });
   } catch (error) {
     if (openedAt !== undefined) {
-      observeOutcome?.({}, openedAt);
+      observeOutcome?.(
+        requestedOutputTokens === undefined ? {} : { requestedOutputTokens },
+        openedAt,
+      );
     }
     throw error;
   }
@@ -485,6 +495,7 @@ export async function* exchangeNativeSparkyResponse(
       observeOutcome?.(
         {
           ...facts?.outcome,
+          ...(requestedOutputTokens !== undefined && { requestedOutputTokens }),
           ...(fetchFailed
             ? { termination: "upstream_fetch_failed" as const }
             : response.status >= 400 && { httpStatus: response.status }),

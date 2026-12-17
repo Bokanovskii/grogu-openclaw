@@ -58,6 +58,7 @@ export type SparkyRequestOutcome = {
   responseBytes?: number;
   promptTokens?: number;
   completionTokens?: number;
+  requestedOutputTokens?: number;
   reasoningTokens?: number;
 };
 export type SparkyRequestOutcomes = { requests: SparkyRequestOutcome[]; truncated: boolean };
@@ -102,6 +103,9 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
       ...(termination && { termination, responseBytes: tokenCount(request.responseBytes) }),
       promptTokens: tokenCount(request.promptTokens),
       completionTokens: tokenCount(request.completionTokens),
+      ...(request.requestedOutputTokens !== undefined && {
+        requestedOutputTokens: tokenCount(request.requestedOutputTokens),
+      }),
       reasoningTokens: tokenCount(request.reasoningTokens),
     });
   }

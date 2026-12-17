@@ -13,7 +13,7 @@ import {
   type FeedbackDatabase,
 } from "./protected-feedback.js";
 import { parseProtectedRunDetails, protectedHealthRunLimit } from "./protected-run-details.js";
-import { parseProtectedToolEvidence } from "./protected-tool-telemetry.js";
+import { isMessagesReadTool, parseProtectedToolEvidence } from "./protected-tool-telemetry.js";
 
 export type ProtectedReportTelemetryQuery = { ownerProfileId: string } & (
   | { reportProfileId: string; chatId: string; automationRunId?: string }
@@ -218,6 +218,7 @@ export function readProtectedOwnerReportTelemetry(
                 outputBytes,
                 httpStatus,
                 toolFailure,
+                hostFailureDetail,
                 browserFailure,
                 nativeFetchFailureCode,
               }) => ({
@@ -228,7 +229,14 @@ export function readProtectedOwnerReportTelemetry(
                 inputBytes,
                 outputBytes,
                 httpStatus,
-                reason: browserFailure?.cause ?? nativeFetchFailureCode ?? toolFailure?.reason,
+                reason:
+                  browserFailure?.cause ??
+                  nativeFetchFailureCode ??
+                  (isMessagesReadTool(tool) &&
+                  toolFailure?.reason === "error_result" &&
+                  hostFailureDetail === "invalid-arguments"
+                    ? "invalid_arguments"
+                    : toolFailure?.reason),
               }),
             ),
             owned: ownsRun,

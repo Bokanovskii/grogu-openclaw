@@ -1982,6 +1982,8 @@ identify a declared field without retaining its value. A failed tool result
 can be recorded as `error_result` even when its summary is empty and its HTTP
 status is 200. HTTP 401 is recorded as `permission_denied`; other HTTP failures
 can be `http_error`.
+When the Messages reader reports invalid arguments, Health names the validation
+failure instead of grouping it with other tool errors.
 Host Research failures keep a fixed `researchFailureCode` for known ledger
 refusals and storage errors. The receipt omits topic IDs, paths, and SQL text.
 Older workers do not provide argument and result sizes for SDK tools. Deploy

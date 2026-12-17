@@ -491,7 +491,8 @@ function browserFailureTexts(data) {
     });
 }
 
-function sdkToolFailure({ name, nativeShellSession }, parameters, data, credentials, httpStatus) {
+function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
+  const { name, nativeShellSession, emptyArguments, finishReason } = call;
   const message = data.error?.message ?? data.result?.content;
   const diagnostic = providerDiagnostic(
     typeof message === "string" ? message.slice(0, 8192) : "",
@@ -514,11 +515,9 @@ function sdkToolFailure({ name, nativeShellSession }, parameters, data, credenti
     return { errorClass: errorClass ?? "other", reason: "shell_session_gone" };
   }
   // The SDK puts the parser's exception in error.message and names the malformed input in result.
-  const malformedJson =
-    typeof data.result?.content === "string" &&
-    data.result.content.startsWith(
-      `The arguments for the tool call '${name}' were not valid JSON. The arguments have been cleared.`,
-    );
+  const content = data.result?.content;
+  const malformedPrefix = `The arguments for the tool call '${name}' were not valid JSON. The arguments have been cleared.`;
+  const malformedJson = typeof content === "string" && content.startsWith(malformedPrefix);
   // SDK exception strings can contain arguments or tool output. Keep the reason, not the payload.
   const reason =
     malformedJson ||
@@ -566,7 +565,31 @@ function sdkToolFailure({ name, nativeShellSession }, parameters, data, credenti
     Object.hasOwn(properties, candidate)
       ? candidate
       : undefined;
-  return { errorClass: errorClass ?? "other", reason, ...(field && { field }) };
+  let argumentIssue;
+  if (reason === "invalid_arguments" && (malformedJson || emptyArguments)) {
+    const prefix = `${malformedPrefix} Arguments: `;
+    const suffix = `. JSON parse error: ${data.error?.message}`;
+    const reportedBytes =
+      malformedJson &&
+      data.toolTelemetry?.properties?.wasSyntaxError === "true" &&
+      typeof data.error?.message === "string" &&
+      content.startsWith(prefix) &&
+      content.endsWith(suffix) &&
+      content.length >= prefix.length + suffix.length
+        ? Buffer.byteLength(content.slice(prefix.length, -suffix.length))
+        : undefined;
+    argumentIssue = {
+      kind: malformedJson ? "malformed_json" : "empty_object",
+      ...(reportedBytes !== undefined && { reportedBytes }),
+      ...(finishReason && { finishReason }),
+    };
+  }
+  return {
+    errorClass: errorClass ?? "other",
+    reason,
+    ...(field && { field }),
+    ...(argumentIssue && { argumentIssue }),
+  };
 }
 
 function nativeFetchErrorDetails(data) {
@@ -775,6 +798,8 @@ function observeTools(
   definitions,
 ) {
   const calls = new Map();
+  const toolFinishes = new Map();
+  let lastUsage;
   const browserCalls = new Map();
   const hostedSearches = new Map();
   let navigation;
@@ -801,9 +826,34 @@ function observeTools(
     }
   };
   return ({ type, data, agentId, checkpoint }) => {
+    if (type === "assistant.usage" && !checkpoint) {
+      const { apiCallId, finishReason } = data;
+      lastUsage =
+        typeof apiCallId === "string" && typeof finishReason === "string" && finishReason
+          ? {
+              apiCallId,
+              agentId,
+              finishReason: ["length", "stop", "tool_calls", "content_filter"].includes(
+                finishReason,
+              )
+                ? finishReason
+                : "other",
+            }
+          : undefined;
+    }
     if (type === "assistant.message") {
       if (checkpoint) {
         return;
+      }
+      if (lastUsage && lastUsage.apiCallId === data.apiCallId && lastUsage.agentId === agentId) {
+        for (const { toolCallId } of data.toolRequests?.slice(0, maxActivity) ?? []) {
+          if (toolFinishes.size >= maxActivity) {
+            break;
+          }
+          if (isId(toolCallId)) {
+            toolFinishes.set(toolCallId, lastUsage.finishReason);
+          }
+        }
       }
       addSources(data.citations?.sources);
       const { items, rawContentBlocks } = data.serverTools ?? {};
@@ -885,14 +935,22 @@ function observeTools(
         data.toolName === "web_fetch" && !data.mcpServerName && !data.mcpConfigServerName;
       const server = data.mcpConfigServerName ?? data.mcpServerName;
       const webSearch = name === "web_search" && (!server || server === "github-mcp-server");
+      const args = data.arguments;
       calls.set(callId, {
         name,
         started: performance.now(),
         nativeFetch,
         nativeShellSession: !server && name === "read_bash",
         webSearch,
+        emptyArguments:
+          args != null &&
+          typeof args === "object" &&
+          !Array.isArray(args) &&
+          Object.keys(args).length === 0,
+        finishReason: toolFinishes.get(callId),
         ...(nativeFetch && { url: data.arguments?.url }),
       });
+      toolFinishes.delete(callId);
       if (
         browser &&
         ["browser_navigate", "browser_navigate_back", "browser_tabs", "browser_close"].includes(
@@ -1004,22 +1062,22 @@ function observeTools(
           addSource({ url: call.url });
         }
       }
+      const toolFailure =
+        !success &&
+        sdkToolFailure(
+          call,
+          definitions.find(({ name }) => name === call.name)?.parameters,
+          data,
+          credentials,
+          httpStatus,
+        );
       publish({
         type: "activity",
         turnId,
         callId,
         name: call.name,
         status: success ? "done" : "failed",
-        ...(!success &&
-          !browserCall && {
-            toolFailure: sdkToolFailure(
-              call,
-              definitions.find(({ name }) => name === call.name)?.parameters,
-              data,
-              credentials,
-              httpStatus,
-            ),
-          }),
+        ...(toolFailure && (!browserCall || toolFailure.argumentIssue) && { toolFailure }),
         ...(fetchOutcome && { fetchOutcome }),
         ...(fetchErrorDetails && {
           nativeFetchFailureCode: nativeFetchFailureCode(

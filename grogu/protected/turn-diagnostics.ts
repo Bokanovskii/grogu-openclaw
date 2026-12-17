@@ -27,9 +27,11 @@ const noNativeReply = "The SDK did not return a final assistant reply.";
 const terminalJournalMismatch = "The SDK final reply did not match the sealed journal.";
 const journalProjectionMismatch =
   "The SDK journal did not preserve chat history and the completed turn.";
+export const unclaimedSdkJournal = "Main did not claim a restored SDK journal.";
+export const unadmittedSdkJournal = "Main did not admit an SDK journal.";
 export const sdkFailureMessages = [
-  "Main did not claim a restored SDK journal.",
-  "Main did not admit an SDK journal.",
+  unclaimedSdkJournal,
+  unadmittedSdkJournal,
   "Native fallback started without an admitted model.",
   noNativeReply,
   terminalJournalMismatch,

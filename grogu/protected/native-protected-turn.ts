@@ -46,9 +46,11 @@ import { ProtectedError, publicError } from "./errors.js";
 import { nativePublicationBuffers } from "./member-script-buffers.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
+  MemberWorkerAdmissionFailure,
   MemberWorkerConnectionLost,
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
+  MemberWorkerRetirementError,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   memberWorkerAdmissionCode,
@@ -91,6 +93,9 @@ import {
   sdkFailureCodes,
   sdkFailureMessages,
   turnErrorIssue,
+  unadmittedSdkJournal,
+  unclaimedSdkJournal,
+  type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
 import { createNativeCompactionProgress } from "./turn-progress.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
@@ -453,6 +458,9 @@ function nativeSdkErrorDiagnostic(
   detail: {
     phase: ReturnType<typeof providerTurnIssue>["phase"];
     code?: string;
+    errorClass?:
+      | RetainedSdkFailure["errorClass"]
+      | NativeJournalOpenFailure["sdkFailure"]["errorClass"];
     rpcCode?: number;
     httpStatus?: number;
     message?: string;
@@ -1834,7 +1842,7 @@ export async function runNativeProtectedTurn(options: {
       try {
         const prepared = generation === null ? claimed.freshJournal : claimed.restoredJournal;
         if (!prepared) {
-          throw new Error("The worker did not claim the admitted SDK journal.");
+          throw new Error(unclaimedSdkJournal);
         }
         journal = await prepareJournal(prepared, resumeFirstGeneration);
       } catch (error) {
@@ -1845,7 +1853,7 @@ export async function runNativeProtectedTurn(options: {
     const admittedJournal = journal;
     if (!admittedJournal) {
       await session.close();
-      throw new Error("The worker did not admit an SDK journal.");
+      throw new Error(unadmittedSdkJournal);
     }
     if (admittedJournal.publishFirstMessage) {
       const publishFirstMessage = admittedJournal.publishFirstMessage;
@@ -2001,28 +2009,48 @@ export async function runNativeProtectedTurn(options: {
         "GitHub tools could not start. Retry deliberately.",
       );
     }
-    if (
-      !turn.signal.aborted &&
-      error instanceof ProtectedError &&
-      (error.code === "main_journal_open_failed" || error.code === "main_journal_resume_failed")
-    ) {
-      if (error instanceof NativeJournalOpenFailure) {
-        const { sdkCode, rpcCode, httpStatus } = error.sdkFailure;
-        turn.nativeErrorDiagnostic?.(
-          nativeSdkErrorDiagnostic({
-            phase: "sdk_session",
-            code: sdkCode,
-            rpcCode,
-            httpStatus,
-            message: error.sdkSummary,
-          }),
-        );
+    if (!turn.signal.aborted) {
+      try {
+        const admissionError = error instanceof MemberWorkerRetirementError ? error.primary : error;
+        const failure = publicError(admissionError);
+        const issue = turnErrorIssue(failure, "sdk_session", admissionError);
+        if (
+          issue.reason === "sdk_error" &&
+          (failure.code === "main_journal_open_failed" ||
+            failure.code === "main_journal_resume_failed" ||
+            (failure.code === "operation_failed" &&
+              admissionError === error &&
+              !(admissionError instanceof MemberWorkerAdmissionFailure) &&
+              !(admissionError instanceof MemberWorkerControlTimeout)))
+        ) {
+          const retained = retainedNativeSdkFailure(admissionError, selection, failure.code);
+          if (admissionError instanceof NativeJournalOpenFailure) {
+            const { sdkCode, errorClass, rpcCode, httpStatus } = admissionError.sdkFailure;
+            turn.nativeErrorDiagnostic?.(
+              nativeSdkErrorDiagnostic({
+                phase: "sdk_session",
+                code: sdkCode,
+                errorClass,
+                rpcCode,
+                httpStatus,
+                message: admissionError.sdkSummary,
+              }),
+            );
+          } else if (retained) {
+            turn.nativeErrorDiagnostic?.(
+              nativeSdkErrorDiagnostic({
+                phase: "sdk_session",
+                code: retained.code === failure.code ? undefined : retained.code,
+                errorClass: retained.errorClass,
+                message: retained.message,
+              }),
+            );
+          }
+          turn.nativeTurnFailure?.(issue, undefined, retained);
+        }
+      } catch {
+        // Diagnostic inspection cannot replace the original admission failure.
       }
-      turn.nativeTurnFailure?.(
-        turnErrorIssue(error, "sdk_session", error),
-        undefined,
-        retainedNativeSdkFailure(error, selection, error.code),
-      );
     }
     throw error;
   });

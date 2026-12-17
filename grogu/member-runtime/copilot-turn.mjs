@@ -1164,7 +1164,21 @@ export async function createNativeCopilotSession({
               }
               return nativeFetchGuidance(toolResult.textResultForLlm);
             },
-            onPostToolUseFailure({ toolName, error }) {
+            onPostToolUseFailure({ toolName, toolArgs, error }) {
+              // The SDK clears malformed JSON before this hook. An empty object cannot
+              // name a valid Research action, whether it was cleared or sent empty.
+              if (
+                toolName === "research_topics" &&
+                toolArgs &&
+                typeof toolArgs === "object" &&
+                !Array.isArray(toolArgs) &&
+                Object.keys(toolArgs).length === 0
+              ) {
+                return {
+                  additionalContext:
+                    'No Research change was made. Retry the intended research_topics action before finishing this turn. Send a complete JSON object with action and its required fields, not {}. For a check use action "record_check", id, the current expectedRevision, and operationId. For an edit use action "update" and updates: [{id, expectedRevision, changes}]. Keep the values short enough to send the complete call.',
+                };
+              }
               // Private-address refusals are a Gateway policy, not a page the browser can read.
               if (toolName === "web_fetch" && !String(error).includes("WebFetchBlockedUrlError")) {
                 return nativeFetchGuidance(error) ?? nativeFetchFailedGuidance();

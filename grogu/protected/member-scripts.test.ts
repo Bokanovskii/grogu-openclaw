@@ -154,7 +154,7 @@ test("native chat reports a disk fenced at host startup and readmits after recov
       return { error: "filesystem-unavailable" };
     }
     if (request.op === "readiness.native") {
-      return { error: "not-ready" };
+      return { error: "capacity" };
     }
     return undefined;
   });
@@ -176,7 +176,7 @@ test("native chat reports a disk fenced at host startup and readmits after recov
     fenced = false;
     await broker.probeGuestReadiness(new AbortController().signal);
     assert.equal(broker.availability().available, true);
-    await assert.rejects(open());
+    await assert.rejects(open(), { reason: "capacity" });
     assert.equal(calls.at(-1)?.op, "readiness.native");
   } finally {
     await broker.shutdown();
@@ -1961,8 +1961,9 @@ test("an idle native chat can send only under the next turn's current authority"
   await Promise.all([script.close(), active.close(), resident.close()]);
 });
 
-test("native chat waits for confirmed workspace and start capacity without replaying the model", async (t) => {
+test("native chat waits for readiness and capacity without replaying the model", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deniedReadiness = Promise.withResolvers<void>();
   const deniedWorkspace = Promise.withResolvers<void>();
   const deniedStart = Promise.withResolvers<void>();
   const setupStages: string[] = [];
@@ -1973,11 +1974,16 @@ test("native chat waits for confirmed workspace and start capacity without repla
     "nativeWorkspaceDequeued",
     "nativeWorkspaceCapacityRefused",
   ];
+  let nativeReady = false;
   let workspaceAvailable = false;
   let startAvailable = false;
   const { broker, calls } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
+        if (!nativeReady) {
+          deniedReadiness.resolve();
+          return { error: "not-ready" };
+        }
         return { ready: true };
       case "workspace.open":
         if (!workspaceAvailable) {
@@ -2017,6 +2023,11 @@ test("native chat waits for confirmed workspace and start capacity without repla
     (session) => ({ session }),
     (error) => ({ error }),
   );
+  assert.equal(await Promise.race([deniedReadiness.promise, result]), undefined);
+  await setImmediate();
+  assert.deepEqual(setupStages, ["nativeReadinessStarted"]);
+  nativeReady = true;
+  t.mock.timers.tick(250);
   assert.equal(await Promise.race([deniedWorkspace.promise, result]), undefined);
   await setImmediate();
   assert.deepEqual(setupStages, workspaceStages);
@@ -2051,6 +2062,7 @@ test("native chat waits for confirmed workspace and start capacity without repla
     [
       "readiness",
       "readiness.native",
+      "readiness.native",
       "workspace.open",
       "workspace.open",
       "native.start",
@@ -2060,6 +2072,39 @@ test("native chat waits for confirmed workspace and start capacity without repla
     ],
   );
   await session.close();
+});
+
+test("native readiness exhaustion retains the worker refusal in turn diagnostics", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const refused = Promise.withResolvers<void>();
+  const { broker, calls } = fixture(async ({ op }) => {
+    if (op === "readiness.native") {
+      refused.resolve();
+      return { error: "not-ready" };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const opening = broker.openNativeCopilot(invocation().scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: { kind: "member-oauth", token: "gho_synthetic" },
+    sparky: null,
+  });
+  const rejected = assert.rejects(opening, (error: unknown) => {
+    assert.deepEqual(turnErrorIssue(publicError(error), "worker", error), {
+      phase: "worker",
+      reason: "worker_unavailable",
+      summary: "The private worker did not report native readiness (not-ready).",
+    });
+    return true;
+  });
+  await refused.promise;
+  await setImmediate();
+  t.mock.timers.tick(120_000);
+  await rejected;
+  assert.ok(calls.every(({ op }) => op === "readiness" || op === "readiness.native"));
 });
 
 test("cancelled native open settles the exact dispatched workspace before another turn", async (t) => {

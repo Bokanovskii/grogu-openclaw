@@ -4227,7 +4227,9 @@ or resume. The last two are included in `nativeSdkGuestOpenMs`; full runtime
 startup can overlap host work and must not be added to the guest open total.
 The private `turn-timings` reader exposes these values without SDK tracing.
 For a foreground workspace open, `nativeReadinessStarted` → `nativeReadinessReady`
-measures readiness checks, and `nativeWorkspaceQueued` → `nativeWorkspaceDequeued`
+includes retries when the guest reports `not-ready`. If readiness does not
+recover, the run receipt identifies that refusal. No workspace or model request
+is started while the host waits. `nativeWorkspaceQueued` → `nativeWorkspaceDequeued`
 measures the host FIFO wait. When capacity is refused, `nativeWorkspaceCapacityRefused`
 marks the first refusal; the gap from there to `nativeWorkspaceOpenDispatched`
 includes retry delays and any further refused attempts. `nativeWorkspaceOpenDispatched`

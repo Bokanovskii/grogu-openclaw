@@ -269,6 +269,17 @@ export function turnErrorIssue(
   if (cause instanceof MemberWorkerConnectionLost) {
     return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
   }
+  if (
+    cause instanceof MemberWorkerFailure &&
+    cause.operation === "readiness.native" &&
+    cause.reason === "not-ready"
+  ) {
+    return {
+      phase: "worker",
+      reason: "worker_unavailable",
+      summary: "The private worker did not report native readiness (not-ready).",
+    };
+  }
   if (error instanceof AutomationNotificationIncomplete) {
     return {
       phase: "tool",

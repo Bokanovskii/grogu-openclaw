@@ -601,7 +601,6 @@ type ProtectedTurnCompletion = {
   failureReason?: NonNullable<ProtectedTurnDiagnostics["issue"]>["reason"];
   providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
-  sdkJournalGeneration?: string;
 };
 const turnTelemetryOrigin = (context: {
   profile: { id: string };
@@ -3263,6 +3262,7 @@ export function createProtectedHttp(options: {
     humanChat?: true;
     traceNativeSdk?: true;
     allowNativeHot?: true;
+    onCommittedSdkJournal?: (generation: string) => void;
     automationOwner?: true;
     personalMcpEligible?: boolean;
     closeScheduledPersonalRead?: () => void;
@@ -4445,7 +4445,6 @@ export function createProtectedHttp(options: {
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
-          let sdkJournalGeneration: string | undefined;
           let tokens: number | null = null;
           let answeringModel: ProtectedMessage["answeringModel"];
           let fallbackReason: ProtectedMessage["fallbackReason"];
@@ -5272,6 +5271,10 @@ export function createProtectedHttp(options: {
             run.terminal = true;
             // The reply is committed. Close Stop before saving the outcome that done exposes.
             await saveLatestOutcome();
+            const generation = saved.entry.protectedSdkJournal?.generation;
+            if (generation && !saved.entry.protectedAutomationRunId) {
+              context.onCommittedSdkJournal?.(generation);
+            }
             const userCreatedAt = newMessages.findLast(
               (message) => message.role === "user",
             )?.createdAt;
@@ -5286,9 +5289,6 @@ export function createProtectedHttp(options: {
                 ? { answeringModel, ...(fallbackReason ? { fallbackReason } : {}) }
                 : {}),
             });
-            if (context.allowNativeHot && !saved.entry.protectedAutomationRunId) {
-              sdkJournalGeneration = saved.entry.protectedSdkJournal?.generation;
-            }
             outcome = "complete";
           } catch (error) {
             recordWriteFailure(error);
@@ -5737,7 +5737,6 @@ export function createProtectedHttp(options: {
             outcome,
             errorCode,
             responseId,
-            ...(outcome === "complete" && sdkJournalGeneration && { sdkJournalGeneration }),
             ...(outcome === "failed" &&
               diagnostics?.issue && { failureReason: diagnostics.issue.reason }),
             ...(outcome === "failed" && providerFailure && { providerFailure }),
@@ -13294,7 +13293,12 @@ export function createProtectedHttp(options: {
         if (account && !prime) {
           turnCatalogRefresh.track(warmCopilotAccount(account, revalidateWarm));
         }
-        if (!runs.has(id) && !mutations.has(id)) {
+        const active = runs.get(id);
+        if (
+          !releaseMaintenance.active &&
+          !mutations.has(id) &&
+          (!active || (prime === "idle" && active.terminal))
+        ) {
           assertWarmCurrent();
           warm(
             {
@@ -13428,6 +13432,14 @@ export function createProtectedHttp(options: {
           ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
           ...(identity.kind === "human" && { humanChat: true as const }),
           ...(usesNativeChatWarm && { allowNativeHot: true as const }),
+          ...(usesNativeChatWarm &&
+            !traceNativeSdk && {
+              onCommittedSdkJournal(generation: string) {
+                if (!releaseMaintenance.active) {
+                  primeChatDefault(id, generation, "idle");
+                }
+              },
+            }),
           ...(traceNativeSdk && { traceNativeSdk }),
           ...(isOwner &&
           identity.kind === "human" &&
@@ -13457,16 +13469,6 @@ export function createProtectedHttp(options: {
           timing,
         });
         await turn.firstAdmission;
-        if (usesNativeChatWarm && !traceNativeSdk) {
-          void turn.settled.then(
-            ({ sdkJournalGeneration }) => {
-              if (sdkJournalGeneration && !releaseMaintenance.active) {
-                primeChatDefault(id, sdkJournalGeneration, "idle");
-              }
-            },
-            () => {}, // Settlement already records and reports the failure.
-          );
-        }
         return turn.response;
       };
       const firstTurn = pathname === "/first-turns";

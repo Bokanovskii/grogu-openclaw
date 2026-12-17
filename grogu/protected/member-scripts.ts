@@ -176,6 +176,8 @@ type HotLease = {
   sparkyOnly: boolean;
   waitingClaims: number;
   startedAt: number;
+  sdkOpenStartedAt?: number;
+  sdkOpenEndedAt?: number;
   renewAtExpiry?: true;
   prime?: true | "idle";
   journalGeneration?: string;
@@ -1876,13 +1878,17 @@ export function createProtectedScriptBroker(options: {
             traceSdk,
           },
           sparky,
-          (step) => {
+          (step, at = performance.now()) => {
             if (step === "nativeWorkspaceReady") {
               setupNotes.push(["nativeWarmStartToWorkspaceMs", performance.now() - started]);
             } else if (step === "nativeStartAccepted") {
               setupNotes.push(["nativeWarmStartToNativeStartMs", performance.now() - started]);
             } else if (step === "nativeWorkerReady") {
               setupNotes.push(["nativeWarmStartToWorkerReadyMs", performance.now() - started]);
+            } else if (step === "nativeSdkOpenExchangeStarted") {
+              lease.sdkOpenStartedAt = at;
+            } else if (step === "nativeSdkOpenReceipt") {
+              lease.sdkOpenEndedAt = at;
             }
           },
           target,
@@ -2018,11 +2024,16 @@ export function createProtectedScriptBroker(options: {
         }
         if (retiring.length) {
           markLookup?.("nativeHotLookupPending");
-          await racePromiseWithAbortSignal(
-            Promise.allSettled(retiring),
-            invocation.signal,
-            (aborted) => aborted.reason,
-          );
+          const waitStarted = performance.now();
+          try {
+            await racePromiseWithAbortSignal(
+              Promise.allSettled(retiring),
+              invocation.signal,
+              (aborted) => aborted.reason,
+            );
+          } finally {
+            noteSetup?.("nativeWarmWaitRetirementMs", performance.now() - waitStarted);
+          }
           invocation.signal.throwIfAborted();
           invocation.assertCurrent();
           lease = hotLeases.get(target);
@@ -2058,9 +2069,20 @@ export function createProtectedScriptBroker(options: {
           );
         } finally {
           lease.waitingClaims--;
+          const waitEnded = performance.now();
+          const sdkStart = lease.sdkOpenStartedAt ?? waitEnded;
+          const sdkEnd = lease.sdkOpenEndedAt ?? waitEnded;
           noteSetup?.(
             journalGeneration === undefined ? "new_worker_starting" : "exact_worker_starting",
-            performance.now() - waitStarted,
+            waitEnded - waitStarted,
+          );
+          noteSetup?.(
+            "nativeWarmWaitBeforeSdkMs",
+            Math.max(0, Math.min(waitEnded, sdkStart) - waitStarted),
+          );
+          noteSetup?.(
+            "nativeWarmWaitSdkOpenMs",
+            Math.max(0, Math.min(waitEnded, sdkEnd) - Math.max(waitStarted, sdkStart)),
           );
         }
         invocation.signal.throwIfAborted();

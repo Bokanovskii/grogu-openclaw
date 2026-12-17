@@ -131,6 +131,7 @@ import {
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
+import { createPermitPool } from "../../src/shared/permit-pool.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
 import {
@@ -755,9 +756,14 @@ function replayFeedbackReport(responseId: string, prior: { id: string; createdAt
     feedback: { responseId, rating: "down", reportId: prior.id },
   });
 }
-async function turnUpload(request: Request, maxFileBytes: number | null) {
+function multipartContentType(request: Request) {
   const contentType = request.headers.get("content-type");
-  if (contentType?.split(";")[0]?.trim() !== "multipart/form-data") {
+  return contentType?.split(";")[0]?.trim() === "multipart/form-data" ? contentType : null;
+}
+
+async function turnUpload(request: Request, maxFileBytes: number | null, signal?: AbortSignal) {
+  const contentType = multipartContentType(request);
+  if (!contentType) {
     return { data: await body(request, false, maxTurnMetadataBytes), attachments: [] };
   }
   if (!request.body) {
@@ -779,11 +785,15 @@ async function turnUpload(request: Request, maxFileBytes: number | null) {
         controller.enqueue(chunk);
       },
     }),
+    { signal },
   );
   let form: FormData;
   try {
     form = await new Response(bounded, { headers: { "content-type": contentType } }).formData();
   } catch (error) {
+    if (signal?.aborted) {
+      throw new ProtectedError(503, "unavailable", "Attachment upload was interrupted.");
+    }
     if (error instanceof TypeError && !request.signal.aborted) {
       return invalid();
     }
@@ -1479,6 +1489,8 @@ export function createProtectedHttp(options: {
   const retiringProfiles = new Set<string>();
   const retiringAdmissions = new Set<string>();
   const creating = new Map<string, PromiseWithResolvers<void>>();
+  // Only one first-turn upload can hold parsed files while waiting for chat creation.
+  const firstTurnUploads = createPermitPool(1);
   const beginChatCreation = (profileId: string) => {
     const settled = Promise.withResolvers<void>();
     creating.set(profileId, settled);
@@ -13429,8 +13441,27 @@ export function createProtectedHttp(options: {
         if (firstTurn) {
           requireProfile();
         }
+        const signal = AbortSignal.any([request.signal, shutdown.signal]);
+        const interrupted = () =>
+          new ProtectedError(503, "unavailable", "Chat creation was interrupted.");
+        using upload = firstTurn && multipartContentType(request) ? new DisposableStack() : null;
+        if (upload) {
+          const releaseUpload = await firstTurnUploads.acquire({ signal });
+          if (releaseUpload) {
+            upload.defer(releaseUpload);
+          }
+          if (releaseMaintenance.active) {
+            return protectedMaintenanceResponse();
+          }
+          if (!releaseUpload || signal.aborted) {
+            throw interrupted();
+          }
+          assertCurrent();
+        }
         const { data, attachments } = firstTurn
-          ? await timing.admissionStep("body", () => turnUpload(request, options.maxFileBytes))
+          ? await timing.admissionStep("body", () =>
+              turnUpload(request, options.maxFileBytes, signal),
+            )
           : { data: await body(request), attachments: [] };
         const firstInput = firstTurn && isProtectedFirstTurnRequest(data) ? data : undefined;
         const selection =
@@ -13439,24 +13470,13 @@ export function createProtectedHttp(options: {
           return invalid();
         }
         let currentCreation = creating.get(profile.id);
-        if (currentCreation) {
-          if (attachments.length) {
-            // Do not retain a multipart upload while another creation settles.
-            throw new ProtectedError(409, "busy", "Another chat is being created.");
+        while (currentCreation) {
+          await racePromiseWithAbortSignal(currentCreation.promise, signal, interrupted);
+          if (releaseMaintenance.active) {
+            return protectedMaintenanceResponse();
           }
-          const signal = AbortSignal.any([request.signal, shutdown.signal]);
-          while (currentCreation) {
-            await racePromiseWithAbortSignal(
-              currentCreation.promise,
-              signal,
-              () => new ProtectedError(503, "unavailable", "Chat creation was interrupted."),
-            );
-            if (releaseMaintenance.active) {
-              return protectedMaintenanceResponse();
-            }
-            assertCurrent();
-            currentCreation = creating.get(profile.id);
-          }
+          assertCurrent();
+          currentCreation = creating.get(profile.id);
         }
         const finishCreation = beginChatCreation(profile.id);
         let storage;

@@ -152,12 +152,12 @@ for (const disconnected of [false, true]) {
   });
 }
 
-void test("Sparky closes an idle relay before handing control back to the SDK", async (t) => {
+void test("Sparky can return a provider response after more than five quiet minutes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const dispatched = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
   const receipts: number[] = [];
   t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
-    const response = Promise.withResolvers<Response>();
     const signal = init.signal;
     assert.ok(signal);
     signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
@@ -179,12 +179,15 @@ void test("Sparky closes an idle relay before handing control back to the SDK", 
     undefined,
     (_outcome, openedAt) => receipts.push(openedAt),
   );
-  const terminal = frames.next();
+  const first = frames.next();
   await dispatched.promise;
-  t.mock.timers.tick(300_000);
-  assert.equal((await terminal).value?.phase, "idle");
-  assert.equal(receipts.length, 1);
+  t.mock.timers.tick(600_000);
+  response.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
+  assert.equal((await first).value?.phase, "status");
+  assert.equal((await frames.next()).value?.phase, "data");
+  assert.equal((await frames.next()).value?.phase, "end");
   assert.equal((await frames.next()).done, true);
+  assert.equal(receipts.length, 1);
 });
 
 void test("Sparky health uses recent chats and confirms recovery with authenticated inference", async (t) => {

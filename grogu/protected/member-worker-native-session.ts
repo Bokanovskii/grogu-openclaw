@@ -999,7 +999,6 @@ export async function openMemberWorkerNativeSession(options: {
       type SparkyFrame = Awaited<ReturnType<NonNullable<typeof sparkyOutput>["next"]>>;
       type SparkyRead = { result?: { next: SparkyFrame } | { error: unknown } };
       let sparkyRead: SparkyRead | undefined;
-      let sparkyStreaming = false;
       let replaySafe = true;
       let timingReceived = false;
       let continuationOffered = false;
@@ -1028,10 +1027,10 @@ export async function openMemberWorkerNativeSession(options: {
         for (;;) {
           if (!outbound && sparkyOutput) {
             if (!sparkyRead) {
-              // The worker can emit events while the provider waits to send its next chunk.
+              // Keep receiving worker events even before the provider sends its first chunk.
               const read: SparkyRead = {};
               sparkyRead = read;
-              const pending = sparkyOutput.next().then(
+              void sparkyOutput.next().then(
                 (next) => {
                   read.result = { next };
                 },
@@ -1039,9 +1038,6 @@ export async function openMemberWorkerNativeSession(options: {
                   read.result = { error };
                 },
               );
-              if (!sparkyStreaming) {
-                await pending;
-              }
             }
             const result = sparkyRead.result;
             if (result) {
@@ -1076,9 +1072,6 @@ export async function openMemberWorkerNativeSession(options: {
                 }
                 if (next.value.phase !== "status" && next.value.phase !== "data") {
                   sparkyOutput = undefined;
-                  sparkyStreaming = false;
-                } else if (next.value.phase === "data") {
-                  sparkyStreaming = true;
                 }
                 outbound = next.value;
               }

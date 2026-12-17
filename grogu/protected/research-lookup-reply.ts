@@ -27,7 +27,52 @@ export function compactResearchLookupReply(result: unknown) {
   const details = { topics, results: result.results, compact: true };
   const text = JSON.stringify(details);
   if (Buffer.byteLength(text) < MEMBER_WORKER_TOOL_RESULT_BYTES) {
-    return { text, details };
+    return { text, details, count: topics.length };
   }
-  return undefined;
+  return fitResearchLookupTopics(topics, result.results);
+}
+
+// Returns the largest leading set of topics that fits, so a big lookup reads as a
+// partial answer the model can continue instead of a failure.
+function fitResearchLookupTopics(topics: { id: string; title: string }[], results: unknown[]) {
+  const build = (count: number) => {
+    const kept = new Set(topics.slice(0, count).map((topic) => topic.id));
+    const trimmed = results.map((entry) => {
+      if (!isRecord(entry) || !Array.isArray(entry.ids)) {
+        return entry;
+      }
+      const ids = entry.ids.filter((id) => kept.has(id as string));
+      const omitted = entry.ids.length - ids.length;
+      return omitted ? { ...entry, ids, omitted } : entry;
+    });
+    const details = {
+      topics: topics.slice(0, count),
+      results: trimmed,
+      compact: true,
+      truncated: true,
+      omittedTopics: topics.length - count,
+      note: "Some matches did not fit. Results with an omitted count have more topics; look those queries up again on their own to read them.",
+    };
+    const text = JSON.stringify(details);
+    return Buffer.byteLength(text) < MEMBER_WORKER_TOOL_RESULT_BYTES
+      ? { text, details, count }
+      : undefined;
+  };
+  let low = 0;
+  let high = topics.length - 1;
+  let best = build(0);
+  if (!best) {
+    return undefined;
+  }
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const fitted = build(mid);
+    if (fitted) {
+      best = fitted;
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
 }

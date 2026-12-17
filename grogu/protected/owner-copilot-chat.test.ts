@@ -2151,7 +2151,9 @@ async function prepareNativeTurns(
     assert.ok(typeof admissionRunId === "string");
     const admissionEvidence = await readProtectedTurnToolEvidence(stateDir, admissionRunId);
     const admissionDiagnostic = admissionEvidence?.sdkErrorDiagnostic;
-    assert.ok(admissionDiagnostic?.startsWith("native-sdk:"));
+    assert.ok(
+      typeof admissionDiagnostic === "string" && admissionDiagnostic.startsWith("native-sdk:"),
+    );
     assert.deepEqual(JSON.parse(admissionDiagnostic.slice("native-sdk:".length)), {
       phase: "sdk_session",
       errorClass: "TypeError",

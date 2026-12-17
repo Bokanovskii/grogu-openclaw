@@ -1568,7 +1568,7 @@ final class WorkerService: VMOwner {
 
   @MainActor func makeConsoleReader() throws -> GuestConsoleReader {
     let rootCheck = self.rootCheck
-    let guestDeath = GuestDeathConsole()
+    let guestDeath = self.guestDeathConsole
     let receiptDisk = recordedDiskBoot ? disk : nil
     let bootId = startup.bootId
     let recover: @MainActor @Sendable () -> Void = { [weak self] in

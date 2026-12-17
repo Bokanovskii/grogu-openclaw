@@ -44,6 +44,19 @@ precondition(
 
     """.utf8))
     == ["GROGU_WORKER_SHUTDOWN:maintenance", "GROGU_WORKER_SHUTDOWN:relay"])
+let stopConsole = GuestDeathConsole()
+_ = stopConsole.consume(Data("GROGU_WORKER_EXIT:exit:1:reply\n".utf8))
+stopConsole.beginShutdownObservation()
+_ = stopConsole.consume(Data("""
+  GROGU_WORKER_SHUTDOWN:engine
+  GROGU_WORKER_SHUTDOWN:settled
+  GROGU_WORKER_SHUTDOWN:private detail
+  GROGU_WORKER_EXIT:clean-exit:0:private detail
+
+  """.utf8))
+precondition(stopConsole.shutdownObservation() == "cleanup=settled service-exit=unobserved")
+_ = stopConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:reply\n".utf8))
+precondition(stopConsole.shutdownObservation() == "cleanup=settled service-exit=observed")
 let reasonConsole = GuestDeathConsole()
 let failureDiagnostic = "ready:engine-daemon-exited:refused"
 let privateDiagnostic = "ready:private-detail:refused"
@@ -63,6 +76,7 @@ precondition(
 precondition(
   relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))
     == ["GROGU_WORKER_EXIT:clean-exit:0:ready", "GROGU_WORKER_EXIT:signal:9:reply"])
+if CommandLine.arguments.last == "guest-console" { exit(0) }
 
 do {
   var sockets: [Int32] = [0, 0]

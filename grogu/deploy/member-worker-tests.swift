@@ -54,9 +54,34 @@ _ = stopConsole.consume(Data("""
   GROGU_WORKER_EXIT:clean-exit:0:private detail
 
   """.utf8))
-precondition(stopConsole.shutdownObservation() == "cleanup=settled service-exit=unobserved")
-_ = stopConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:reply\n".utf8))
-precondition(stopConsole.shutdownObservation() == "cleanup=settled service-exit=observed")
+precondition(stopConsole.shutdownObservation() ==
+  "cleanup=settled process-exit=unobserved stop-post=unobserved service-exit=unobserved unmount=unobserved")
+precondition(stopConsole.consume(Data("GROGU_WORKER_STOP:post-start-with-exit\r\n".utf8)) ==
+  ["GROGU_WORKER_STOP:post-start-with-exit"])
+precondition(stopConsole.shutdownObservation() ==
+  "cleanup=settled process-exit=observed stop-post=started service-exit=unobserved unmount=unobserved")
+precondition(stopConsole.consume(Data("""
+  [   18.301] systemd[1]: another.service: State 'stop-post' timed out. Terminating.
+  [   18.304] systemd[1]: grogu-member-runtime-v2.service: State 'stop-post' timed out. Terminating.
+  [   18.310] systemd-shutdown[1]: Unmounting file systems.
+  [   18.311] systemd-shutdown[1]: Unmounting '/private/member/data'.
+  [   18.312] systemd-shutdown[1]: Unmounting file systems.
+
+  """.utf8)) == ["GROGU_WORKER_STOP:post-deadline", "GROGU_WORKER_STOP:unmount-start"])
+precondition(stopConsole.shutdownObservation() ==
+  "cleanup=settled process-exit=observed stop-post=deadline service-exit=unobserved unmount=started")
+precondition(stopConsole.consume(Data("""
+  [   18.400] systemd-shutdown[1]: All filesystems unmounted.
+
+  """.utf8)) == ["GROGU_WORKER_STOP:unmount-settled"])
+precondition(stopConsole.shutdownObservation() ==
+  "cleanup=settled process-exit=observed stop-post=deadline service-exit=unobserved unmount=settled")
+stopConsole.beginShutdownObservation()
+precondition(stopConsole.consume(Data("GROGU_WORKER_STOP:post-start\n".utf8)) ==
+  ["GROGU_WORKER_STOP:post-start"])
+_ = stopConsole.consume(Data("GROGU_WORKER_EXIT:unclean:0:boot\n".utf8))
+precondition(stopConsole.shutdownObservation() ==
+  "cleanup=unobserved process-exit=unobserved stop-post=started service-exit=observed unmount=unobserved")
 for reason in ["engine-daemon-exited", "engine-browser-task-budget", "engine-job-cleanup",
                "engine-workspace-open", "engine-workspace-cleanup"] {
   let reasonConsole = GuestDeathConsole()

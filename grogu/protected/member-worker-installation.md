@@ -128,6 +128,14 @@ reporting it. The console write is nonblocking so a busy console does not delay
 shutdown or prevent saving the receipt. The launcher reports a previous
 unexpected death at boot, but does not report a previous clean stop as a death.
 
+Before reading or writing that receipt, the stop hook sends a best-effort
+`GROGU_WORKER_STOP:post-start` marker, or `post-start-with-exit` if PID 1
+supplied the main process's exit status. If the hook never runs, this marker
+cannot distinguish a missing process exit from a delay starting the hook.
+The launcher reports `post-deadline` only if it sees PID 1's warning that
+StopPost timed out. The guest routes journal warnings to the kernel log after
+journald loads the service seed configuration.
+
 The guest record includes up to four memory samples, five seconds apart. Each
 sample includes `MemAvailable` (KiB), memory PSI `some avg10` (hundredths of a
 percent), and the aggregate cgroup's `oom` and `oom_kill` counters. An unclean
@@ -923,11 +931,16 @@ asks the guest to shut down while launchd still owns the worker. If it times out
 it does not force the VM off. Keep maintenance and inspect the worker log.
 The host records when Virtualization accepts the request. The guest emits
 bounded `GROGU_WORKER_SHUTDOWN` milestones as it enters cleanup phases. If the
-stop is still pending, the host logs the last known cleanup phase, whether it
-saw a guest service exit, and the Virtualization state. Neither guest signal
-proves that the OS flushed and unmounted the disk. Virtualization's forced
-stop cannot provide a clean-stop receipt. A disposable retained-disk proof
-rejects a forced VM stop even if the earlier Send succeeded.
+stop is still pending, the host logs the last cleanup phase, main process exit
+and StopPost observations, whether it saw the exit report, the unmount stage,
+and the Virtualization state. `GROGU_WORKER_STOP:unmount-start` and
+`unmount-settled` reflect systemd-shutdown's actual filesystem pass, not
+application cleanup. The guest root is still in use by PID 1: the pass
+remounts it read-only rather than detaching it. These best-effort console
+messages do not prove a disk flush or a clean VM stop, and a missing message
+does not prove a stall. Virtualization's forced stop cannot provide a
+clean-stop receipt. A disposable retained-disk proof rejects a forced VM stop
+even if the earlier Send succeeded.
 
 Stage the reviewed guest inputs at the fixed input path. Use
 `activate-paired-release` instead of calling host `activate` and

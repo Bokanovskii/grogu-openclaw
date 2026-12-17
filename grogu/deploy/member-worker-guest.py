@@ -174,6 +174,14 @@ class DeathReceipt:
 
     @classmethod
     def terminate(cls, directory, environment):
+        # PID 1 supplies these fields only after recording the main process's wait status.
+        has_exit = (environment.get("EXIT_CODE") in ("exited", "killed", "dumped")
+                    and bool(environment.get("EXIT_STATUS")))
+        witness = "post-start-with-exit" if has_exit else "post-start"
+        try:
+            write_console_line(f"GROGU_WORKER_STOP:{witness}")
+        except OSError:
+            pass  # A diagnostic must not delay the receipt, even if the console is backed up.
         receipt = None
         previous = None
         try:

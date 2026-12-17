@@ -172,7 +172,8 @@ class BootstrapTests(unittest.TestCase):
                         path, {"SERVICE_RESULT": result, "EXIT_CODE": "killed", "EXIT_STATUS": code})
                 expected = f"GROGU_WORKER_EXIT:{reason}:workspace-open\n"
                 self.assertEqual(observed.getvalue(), expected)
-                immediate_console.assert_called_once_with(expected.rstrip("\n"))
+                self.assertEqual([call.args[0] for call in immediate_console.call_args_list],
+                                 ["GROGU_WORKER_STOP:post-start-with-exit", expected.rstrip("\n")])
                 console = mock_open()
                 with patch.object(control, "open", console, create=True):
                     control.DeathReceipt(path).report_previous()
@@ -208,9 +209,11 @@ class BootstrapTests(unittest.TestCase):
         ):
             with (self.subTest(environment=environment), tempfile.TemporaryDirectory() as directory,
                   patch.object(control, "require_root_path"), redirect_stdout(io.StringIO()) as output,
-                  patch.object(control, "write_console_line")):
+                  patch.object(control, "write_console_line") as console):
                 control.DeathReceipt.terminate(Path(directory), environment)
                 self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:{expected}:boot\n")
+                witness = "post-start-with-exit" if "EXIT_CODE" in environment else "post-start"
+                self.assertEqual(console.call_args_list[0].args, (f"GROGU_WORKER_STOP:{witness}",))
 
     def test_stop_post_reports_exit_when_receipt_storage_is_unavailable(self):
         with (patch.object(control, "require_root_path", side_effect=FileNotFoundError),
@@ -235,12 +238,13 @@ class BootstrapTests(unittest.TestCase):
                         while True:
                             os.write(writer, b"x" * 512)
 
+                    receipt_seen = []
+
                     def open_console(name, flags, *args, **kwargs):
                         if name != "/dev/console":
                             return open_fd(name, flags, *args, **kwargs)
                         saved = path / "last-exit"
-                        self.assertTrue(saved.exists(), "The exit receipt must precede the console write")
-                        self.assertEqual(saved.read_text(), "clean-exit:0:boot:-")
+                        receipt_seen.append(saved.read_text() if saved.exists() else None)
                         self.assertTrue(flags & os.O_NONBLOCK, "Console backpressure must not block shutdown")
                         return open_fd(console, flags, *args, **kwargs)
 
@@ -255,6 +259,7 @@ class BootstrapTests(unittest.TestCase):
                         control.DeathReceipt.terminate(path, environment)
 
                     self.assertEqual((path / "last").read_text(), "clean-exit:0:boot:-")
+                    self.assertEqual(receipt_seen, [None, "clean-exit:0:boot:-"])
                     self.assertEqual(error.getvalue(), "Guest service exit could not reach the native console.\n")
                 finally:
                     os.close(writer)

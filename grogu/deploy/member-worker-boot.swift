@@ -72,6 +72,32 @@ final class GuestConsoleReader: @unchecked Sendable {
 }
 
 final class GuestDeathConsole: @unchecked Sendable {
+  private enum StopWitness: String {
+    case postStart = "post-start"
+    case postStartWithExit = "post-start-with-exit"
+    case postDeadline = "post-deadline"
+    case unmountStart = "unmount-start"
+    case unmountSettled = "unmount-settled"
+
+    init?(_ text: String) {
+      switch text {
+      case "GROGU_WORKER_STOP:post-start": self = .postStart
+      case "GROGU_WORKER_STOP:post-start-with-exit": self = .postStartWithExit
+      default:
+        let timestamp = text.range(
+          of: #"^\[\s*[0-9]{1,12}\.[0-9]{1,9}\]\s+"#, options: .regularExpression)
+        let message = text[(timestamp?.upperBound ?? text.startIndex)...]
+        switch message {
+        case "systemd[1]: grogu-member-runtime-v2.service: State 'stop-post' timed out. Terminating.":
+          self = .postDeadline
+        case "systemd-shutdown[1]: Unmounting file systems.": self = .unmountStart
+        case "systemd-shutdown[1]: All filesystems unmounted.": self = .unmountSettled
+        default: return nil
+        }
+      }
+    }
+  }
+
   private let lock = NSLock()
   private var line: [UInt8] = []
   private var overflow = false
@@ -79,6 +105,7 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var reportedPanic = false
   private var filesystemDiagnostics = 0
   private var shutdownDiagnostics = Set<String>()
+  private var stopWitnesses = Set<StopWitness>()
   private var lastCleanupPhase: String?
   private var serviceExitObserved = false
   private var relayWindowStart: TimeInterval?
@@ -116,12 +143,20 @@ final class GuestDeathConsole: @unchecked Sendable {
     defer { lock.unlock() }
     lastCleanupPhase = nil
     serviceExitObserved = false
+    stopWitnesses.removeAll()
   }
 
   func shutdownObservation() -> String {
     lock.lock()
     defer { lock.unlock() }
-    return "cleanup=\(lastCleanupPhase ?? "unobserved") service-exit=\(serviceExitObserved ? "observed" : "unobserved")"
+    let processExit = stopWitnesses.contains(.postStartWithExit) ? "observed" : "unobserved"
+    let postStarted = stopWitnesses.contains(.postStart) || stopWitnesses.contains(.postStartWithExit)
+    let post = stopWitnesses.contains(.postDeadline) ? "deadline" : postStarted ? "started" : "unobserved"
+    let unmount = stopWitnesses.contains(.unmountSettled) ? "settled" :
+      stopWitnesses.contains(.unmountStart) ? "started" : "unobserved"
+    let serviceExit = serviceExitObserved ? "observed" : "unobserved"
+    return "cleanup=\(lastCleanupPhase ?? "unobserved") process-exit=\(processExit) stop-post=\(post) " +
+      "service-exit=\(serviceExit) unmount=\(unmount)"
   }
 
   func consume(
@@ -158,6 +193,13 @@ final class GuestDeathConsole: @unchecked Sendable {
         {
           lastCleanupPhase = String(text.dropFirst("GROGU_WORKER_SHUTDOWN:".count))
           if shutdownDiagnostics.insert(text).inserted { reports.append(text) }
+        } else if !overflow &&
+          (text.hasPrefix("GROGU_WORKER_STOP:") || text.contains("systemd")),
+          let witness = StopWitness(text)
+        {
+          if stopWitnesses.insert(witness).inserted {
+            reports.append("GROGU_WORKER_STOP:\(witness.rawValue)")
+          }
         } else if !overflow && filesystemDiagnostics < 32 && text.hasPrefix("GROGU_FSCK_"),
           text.range(of: Self.filesystemDiagnostic, options: .regularExpression) != nil
         {

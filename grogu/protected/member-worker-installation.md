@@ -257,8 +257,11 @@ worker returns `not-ready` without stopping the guest. Look for
 phase locates the failed step. The reason names the check or operation that
 failed. The error is a fixed category or an OS error number. For example,
 `ready:engine-daemon-exited:refused` means that readiness found a guest engine
-process that had already exited. The guest death receipt retains the last
-observed relay failure separately from the exit status. It does not prove that
+process that had already exited. `member-write:engine-workspace-open:refused`
+means the guest fenced its engine during workspace creation and withheld the
+reply; it does not identify which scratch setup step failed. A replaced relay
+or a stale boot generation has a different reason. The guest death receipt
+retains the last observed relay failure separately from the exit status. It does not prove that
 the relay failure caused the exit. Neither record includes request data or
 exception text. If a member request starts to cross the connection, the worker
 still treats an uncertain result as unsettled work. These diagnostics require

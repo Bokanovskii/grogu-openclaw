@@ -810,6 +810,12 @@ member's startup recovery finishes. Member startup does not block chat.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.
 
+If script custody is uncertain, the host blocks new work and logs
+`protected-script-broker-fenced` with the phase and a bounded error code.
+Guest health alone does not clear this block. After all script workspaces
+close, a successful guest readiness check clears a workspace failure block.
+The host does not replay the failed work.
+
 `GET /healthz` uses the same readiness check. For each HTTP 503, the entry or
 runtime writes a `protected-readiness-503` record with a UTC timestamp, source,
 and reason. For `worker-unavailable` at the entry, use the corresponding runtime

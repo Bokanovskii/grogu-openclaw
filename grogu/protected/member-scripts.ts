@@ -239,11 +239,20 @@ function conflict(message: string): never {
   throw new ProtectedError(409, "script_busy", message);
 }
 
+type FencePhase =
+  | "prepare"
+  | "workspace-open"
+  | "job-watch"
+  | "network-pump"
+  | "job-dispatch"
+  | "workspace-close";
+
 export function createProtectedScriptBroker(options: {
   control?: MemberWorkerControl;
   enabled?: boolean;
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
+  onFence?: (phase: FencePhase, error: unknown) => void;
 }) {
   const scopes = new Set<Scope>();
   const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
@@ -308,9 +317,14 @@ export function createProtectedScriptBroker(options: {
   let ready = false;
   let scriptsReady = false;
   let dispatching = false;
-  let failure: unknown;
+  let failure: { error: unknown; workspace: boolean } | undefined;
   let testAdmission: object | undefined;
   let networklessReady = false;
+
+  function fenceBroker(phase: FencePhase, error: unknown) {
+    failure = { error, workspace: phase !== "prepare" };
+    options.onFence?.(phase, error);
+  }
 
   async function probeGuestReadiness(
     assertCurrent: () => void,
@@ -425,7 +439,7 @@ export function createProtectedScriptBroker(options: {
       assertCurrent();
       scriptsReady = true;
     } catch (error) {
-      failure = error;
+      fenceBroker("prepare", error);
       throw error;
     }
   }
@@ -674,7 +688,7 @@ export function createProtectedScriptBroker(options: {
               (!dispatched && scriptDeadline?.aborted && error === scriptDeadline.reason);
             scope.opened = !notAllocated && (!scope.native || dispatched);
             if (!notAllocated && !scope.native) {
-              failure = error;
+              fenceBroker("workspace-open", error);
             }
             throw error;
           } finally {
@@ -1165,7 +1179,7 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       job.status = emptyStatus("unknown");
-      failure = error;
+      fenceBroker("job-watch", error);
       options.onCleanupError(error);
       await close(job.scope).catch(options.onCleanupError);
     }
@@ -1240,14 +1254,14 @@ export function createProtectedScriptBroker(options: {
             job.pump = pump(job);
             void job.pump.catch((error: unknown) => {
               job.status = emptyStatus("unknown");
-              failure = error;
+              fenceBroker("network-pump", error);
               options.onCleanupError(error);
               void close(job.scope).catch(options.onCleanupError);
             });
           }
         } catch (error) {
           job.status = emptyStatus("unknown");
-          failure = error;
+          fenceBroker("job-dispatch", error);
           options.onCleanupError(error);
           break;
         }
@@ -1436,7 +1450,7 @@ export function createProtectedScriptBroker(options: {
       }
     })().catch((error: unknown) => {
       if (!scope.native) {
-        failure = error;
+        fenceBroker("workspace-close", error);
       }
       throw error;
     });
@@ -1460,8 +1474,19 @@ export function createProtectedScriptBroker(options: {
 
   const broker = {
     async probeGuestReadiness(signal: AbortSignal): Promise<void> {
+      const observedFailure = failure;
+      // Guest health alone cannot settle a script workspace.
+      const workspaceSettled =
+        observedFailure?.workspace && ![...scopes].some((scope) => !scope.native);
       await probeGuestReadiness(() => signal.throwIfAborted(), signal, true);
-      if (failure instanceof MemberWorkerFailure && failure.reason === "filesystem-unavailable") {
+      if (
+        observedFailure &&
+        failure === observedFailure &&
+        (observedFailure.workspace
+          ? workspaceSettled
+          : observedFailure.error instanceof MemberWorkerFailure &&
+            observedFailure.error.reason === "filesystem-unavailable")
+      ) {
         failure = undefined;
         ready = true;
         await broker.start();
@@ -1532,7 +1557,7 @@ export function createProtectedScriptBroker(options: {
       } catch (error) {
         lifetime.abort();
         testAdmission = undefined;
-        if (error === failure) {
+        if (failure && error === failure.error) {
           throw new MemberWorkerAdmissionFailure("native-readiness", error);
         }
         throw error;
@@ -2097,8 +2122,11 @@ export function createProtectedScriptBroker(options: {
       if (!control || closed || testAdmission) {
         unavailable();
       }
-      if (failure instanceof MemberWorkerFailure && failure.reason === "filesystem-unavailable") {
-        throw failure;
+      if (
+        failure?.error instanceof MemberWorkerFailure &&
+        failure.error.reason === "filesystem-unavailable"
+      ) {
+        throw failure.error;
       }
       if (failure) {
         unavailable();

@@ -13438,8 +13438,25 @@ export function createProtectedHttp(options: {
         if (!selection) {
           return invalid();
         }
-        if (creating.has(profile.id)) {
-          throw new ProtectedError(409, "busy", "Another chat is being created.");
+        let currentCreation = creating.get(profile.id);
+        if (currentCreation) {
+          if (attachments.length) {
+            // Do not retain a multipart upload while another creation settles.
+            throw new ProtectedError(409, "busy", "Another chat is being created.");
+          }
+          const signal = AbortSignal.any([request.signal, shutdown.signal]);
+          while (currentCreation) {
+            await racePromiseWithAbortSignal(
+              currentCreation.promise,
+              signal,
+              () => new ProtectedError(503, "unavailable", "Chat creation was interrupted."),
+            );
+            if (releaseMaintenance.active) {
+              return protectedMaintenanceResponse();
+            }
+            assertCurrent();
+            currentCreation = creating.get(profile.id);
+          }
         }
         const finishCreation = beginChatCreation(profile.id);
         let storage;

@@ -38,7 +38,7 @@ FRAME_REFUSALS = {
     "invalid_bytes", "invalid_digest", "invalid_fields", "invalid_frame", "invalid_handle",
     "invalid_json", "invalid_language", "invalid_path", "invalid_range", "invalid_request",
     "invalid_version", "invalid-request", "unknown_operation", "transport_timeout",
-    "truncated_frame", "custody-changed", "relay-replaced",
+    "truncated_frame",
 }
 
 
@@ -745,9 +745,7 @@ class Service:
                 relay = None
                 if phase == "ready" and result["ready"]:
                     relay = self.bootstrap.relay
-                    if (relay is None
-                            or self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True):
-                        raise Refused("custody-changed")
+                    self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
                 phase = "boot-write"
                 send(connection, result, deadline=deadline, limit=BOOT_FRAME_BYTES)
                 if time.monotonic() >= deadline:
@@ -761,10 +759,10 @@ class Service:
                 if time.monotonic() >= deadline:
                     raise Refused("transport_timeout")
                 phase = "member-dispatch"
-                self.require_live_relay(request, relay)
+                self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
                 member_result = relay.dispatch(member_request)
                 phase = "member-write"
-                self.require_live_relay(request, relay)
+                self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
                 send(connection, member_result, deadline=deadline)
         except Refused as error:
             reason = error.code.replace("_", "-") if error.code in FRAME_REFUSALS else "protocol-refused"
@@ -785,19 +783,13 @@ class Service:
     def report_close(self, phase, reason, error):
         diagnostic = f"{phase}:{reason}:{error}"
         LOG.warning("Private control connection closed: phase=%s reason=%s error=%s", phase, reason, error)
+        if self.bootstrap is not None and phase != "peer":
+            self.bootstrap.record_connection_failure(diagnostic)
         try:
             with open("/dev/console", "w", encoding="ascii") as console:
                 print(f"GROGU_WORKER_CLOSE:{diagnostic}", file=console)
         except OSError:
             LOG.warning("Private control close report did not reach the host console")
-        if self.bootstrap is not None and phase != "peer":
-            self.bootstrap.record_connection_failure(diagnostic)
-
-    def require_live_relay(self, request, relay):
-        if self.bootstrap.relay is not relay:
-            raise Refused("relay-replaced")
-        if self.bootstrap.live(request["bootId"], request["guestBootId"]) is not True:
-            raise Refused("custody-changed")
 
     def run(self):
         try:

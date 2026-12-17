@@ -1252,8 +1252,17 @@ class GuestBoot:
             return self.phase == "initializing" and time.monotonic() < self.deadline
 
     def live(self, boot_id, guest_id):
+        # Production media can still embed the previously pinned relay.
         with self.lock:
             return self.live_failure(boot_id, guest_id) is None
+
+    def require_live_relay(self, boot_id, guest_id, relay):
+        with self.lock:
+            if self.relay is not relay:
+                raise BootRefused("relay-replaced", "Guest relay custody was replaced.")
+            reason = self.live_failure(boot_id, guest_id)
+            if reason is not None:
+                raise BootRefused(reason, "Guest relay custody is unavailable.")
 
     def live_failure(self, boot_id, guest_id):
         if self.boot_id != boot_id or self.guest_id != guest_id:

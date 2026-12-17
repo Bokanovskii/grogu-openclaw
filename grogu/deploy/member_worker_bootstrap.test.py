@@ -1,5 +1,6 @@
 """Synthetic bootstrap transport proof, not clock, Engine, or native admission."""
 
+import importlib.util
 import json
 from pathlib import Path
 import socket
@@ -10,7 +11,14 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import member_worker_relay as service_module
+import member_worker_relay_engine as engine_module
 import member_worker_relay_protocol as protocol
+
+
+guest_spec = importlib.util.spec_from_file_location(
+    "member_worker_guest", Path(__file__).with_name("member-worker-guest.py"))
+guest_module = importlib.util.module_from_spec(guest_spec)
+guest_spec.loader.exec_module(guest_module)
 
 
 BOOT_ID = "11111111-1111-4111-8111-111111111111"
@@ -40,11 +48,15 @@ class BootstrapTransportTest(unittest.TestCase):
             return {**request, "ready": ready, "sampledUnixTimeNs": SAMPLE,
                     "readbackUnixTimeNs": SAMPLE + 1}
 
-        return SimpleNamespace(reply=MagicMock(side_effect=reply), reply_sent=MagicMock(),
-                               relay=relay, live=MagicMock(return_value=True),
-                               maintenance_tick=MagicMock(), record_connection_failure=MagicMock(),
-                               boot_refusal_reason=MagicMock(return_value=None),
-                               shutdown=MagicMock(return_value=True))
+        adapter = guest_module.GuestBoot({}, death=MagicMock())
+        adapter.boot_id, adapter.guest_id = BOOT_ID, GUEST_ID
+        adapter.phase, adapter.sample = "ready", SAMPLE
+        adapter.relay = relay
+        adapter.reply = MagicMock(side_effect=reply)
+        adapter.reply_sent = MagicMock()
+        adapter.maintenance_tick = MagicMock()
+        adapter.shutdown = MagicMock(return_value=True)
+        return adapter
 
     def exchange(self, adapter, *packets, peer=2, on_sent=None):
         client, server = socket.socketpair()
@@ -198,7 +210,7 @@ class BootstrapTransportTest(unittest.TestCase):
                     value = original_receive(connection, **kwargs)
                     if value["version"] == protocol.VERSION:
                         if failure == "revoked":
-                            adapter.live.return_value = False
+                            adapter.phase = "stopping"
                         elif failure == "replaced":
                             adapter.relay = self.adapter().relay
                         elif failure == "expired":
@@ -207,7 +219,7 @@ class BootstrapTransportTest(unittest.TestCase):
 
                 def dispatch(request):
                     result = original_dispatch(request)
-                    adapter.live.return_value = False
+                    adapter.phase = "stopping"
                     return result
 
                 if failure == "after-dispatch":
@@ -222,6 +234,32 @@ class BootstrapTransportTest(unittest.TestCase):
                 self.assertTrue(self.read(client)["ready"])
                 self.assert_closed(client)
                 self.assertEqual(admitted.dispatch.call_count, int(failure == "after-dispatch"))
+
+    def test_workspace_open_engine_fault_keeps_its_reason_when_the_reply_is_fenced(self):
+        with patch.object(engine_module.Engine, "admit"):
+            engine = engine_module.Engine("synthetic", "/synthetic/seccomp", "synthetic")
+        engine.available = True
+        adapter = guest_module.GuestBoot({}, death=MagicMock())
+        adapter.boot_id, adapter.guest_id = BOOT_ID, GUEST_ID
+        adapter.phase, adapter.sample = "ready", SAMPLE
+        adapter.relay = service_module.Relay(engine)
+        open_request = {
+            **member_request(), "op": "workspace.open", "workspaceId": GUEST_ID,
+            "memberKey": BOOT_ID,
+        }
+        with patch.object(guest_module.os, "geteuid", return_value=0), \
+                patch.object(service_module, "Workspace", side_effect=OSError("private path")), \
+                self.assertLogs(service_module.LOG, level="WARNING") as logs:
+            client = self.exchange(adapter, boot_request("ready", guestBootId=GUEST_ID,
+                                                          control=True), open_request)
+        self.assertTrue(self.read(client)["ready"])
+        self.assert_closed(client)
+        self.assertFalse(engine.available)
+        self.assertEqual(adapter.relay.workspaces, {})
+        adapter.death.record_failure.assert_called_once_with(
+            "member-write:engine-workspace-open:refused")
+        self.assertTrue(any("reason=engine-workspace-open" in entry for entry in logs.output))
+        self.assertFalse(any("private path" in entry for entry in logs.output))
 
     def test_bootstrap_shutdown_owns_custody_and_legacy_main_stays_disabled(self):
         for settled in (True, False):

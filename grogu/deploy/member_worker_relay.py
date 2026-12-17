@@ -539,7 +539,7 @@ class Relay:
             try:
                 workspace = Workspace(identity, request["memberKey"])
             except (OSError, ValueError, Refused):
-                self.engine.available = False
+                self.engine.fence("engine-workspace-open")
                 raise Refused("not-ready") from None
             with self.lock:
                 self.workspaces[identity] = workspace
@@ -646,7 +646,7 @@ class Relay:
         except (OSError, ValueError, Refused):
             LOG.error("Workspace cleanup did not settle")
             with self.capacity_changed:
-                self.engine.available = False
+                self.engine.fence("engine-workspace-cleanup")
                 self.capacity_changed.notify_all()
 
     def prepare_memory_budget(self, budget, total, available):

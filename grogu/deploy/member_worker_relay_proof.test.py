@@ -22,6 +22,15 @@ import member_worker_resources as resources
 IDENTITY = "11111111-1111-4111-8111-111111111111"
 
 
+def admitted_engine(seccomp=None):
+    with patch.object(engine_module.Engine, "admit", return_value=None):
+        engine = engine_module.Engine(None, None, None)
+    engine.available = True
+    engine.image = "synthetic-admitted-image"
+    engine.seccomp = seccomp
+    return engine
+
+
 class OperatorDiagnosticsTest(unittest.TestCase):
     @contextmanager
     def browser_policy_fixture(self):
@@ -69,8 +78,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
 
     def profile_job(self, root):
         workspace = self.profile_workspace(root)
-        engine = SimpleNamespace(image="synthetic-admitted-image", available=True,
-                                 seccomp=root / "ordinary-seccomp.json")
+        engine = admitted_engine(root / "ordinary-seccomp.json")
         job = engine_module.Job(engine, workspace,
                                 {"jobId": IDENTITY, "language": "node", "path": "script.js"})
         workspace.job = job
@@ -89,8 +97,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
         wrapper = b"x" * proof.MCP_WRAPPER_BYTES
 
         with self.browser_policy_fixture() as (root, policy):
-            engine = SimpleNamespace(image="synthetic-admitted-image", available=True,
-                                     seccomp=root / "ordinary-seccomp.json")
+            engine = admitted_engine(root / "ordinary-seccomp.json")
 
             def workspace(identity, key):
                 owned = self.profile_workspace(root, identity, key)
@@ -459,7 +466,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
     def test_failed_run_leaves_partial_stage_and_real_rpc_refusal_in_owned_evidence(self):
         evidence = {}
         owner_report = {"relay": evidence}
-        engine = SimpleNamespace(image="synthetic-admitted-image", available=True)
+        engine = admitted_engine()
         with patch.object(proof.os, "geteuid", return_value=0), \
                 patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
                 patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
@@ -474,7 +481,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
         self.assertEqual(evidence["refusal"]["stage"], "workspace-admission")
         self.assertNotIn("controlRefusal", evidence)
         failed_cleanup = {}
-        engine = SimpleNamespace(image="synthetic-admitted-image", available=True)
+        engine = admitted_engine()
         with patch.object(proof.os, "geteuid", return_value=0), \
                 patch.object(proof.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
                 patch.object(proof.socket, "VMADDR_CID_HOST", 2, create=True), \
@@ -1055,7 +1062,7 @@ class FiniteMcpProofTest(unittest.TestCase):
                 patch("member_worker_relay.Workspace", side_effect=proof.Refused("not-ready")), \
                 patch.object(proof.Relay, "shutdown", return_value=True) as shutdown:
             with self.assertRaisesRegex(AssertionError, "finite MCP workspace was not admitted"):
-                proof.run_mcp(SimpleNamespace(image="synthetic-admitted-image", available=True), wrapper, evidence)
+                proof.run_mcp(admitted_engine(), wrapper, evidence)
         self.assertFalse(evidence["completed"])
         self.assertFalse(evidence["fixtureBrowserAccepted"])
         self.assertEqual(evidence["refusal"]["stage"], "mcp-workspace")

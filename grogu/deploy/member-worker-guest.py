@@ -1263,7 +1263,7 @@ class GuestBoot:
         if self.relay.stopping:
             return "relay-stopping"
         if not self.relay.engine.available:
-            return "engine-unavailable"
+            return self.relay.engine.failure or "engine-unavailable"
         if any(process.poll() is not None for process in DAEMONS):
             return "engine-daemon-exited"
 

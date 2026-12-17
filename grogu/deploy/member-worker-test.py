@@ -41,13 +41,21 @@ retained_proof = load("member-worker-retained-proof")
 native_measurement = load("member_worker_native_measurement")
 
 
+def matching_service_engine_pin():
+    revision, pins = media.SERVICE_RELAY_SOURCE
+    engine = Path(__file__).with_name("member_worker_relay_engine.py")
+    return patch.object(media, "SERVICE_RELAY_SOURCE",
+                        (revision, {**pins, engine.name: media.digest(engine)}))
+
+
 class BootstrapTests(unittest.TestCase):
     def test_guest_readiness_refusal_reaches_console_and_both_death_receipts(self):
-        from member_worker_relay import Service
-        from member_worker_relay_protocol import BOOT_VERSION, send
+        from member_worker_relay import Relay, Service
+        from member_worker_relay_engine import Engine
+        from member_worker_relay_protocol import BOOT_VERSION, Refused, send
 
         for reason in ("generation-mismatch", "clock-not-acknowledged", "relay-stopping",
-                       "engine-unavailable", "engine-daemon-exited", "clock-readback"):
+                       "engine-unavailable", "engine-workspace-open", "engine-daemon-exited", "clock-readback"):
             with (self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory,
                   patch.object(control, "require_root_path"),
                   patch.object(control.os, "geteuid", return_value=0),
@@ -65,7 +73,19 @@ class BootstrapTests(unittest.TestCase):
                 if reason not in ("generation-mismatch", "clock-not-acknowledged"):
                     boot.phase = "ready"
                     boot.relay = SimpleNamespace(stopping=reason == "relay-stopping",
-                                                 engine=SimpleNamespace(available=reason != "engine-unavailable"))
+                                                 engine=SimpleNamespace(available=reason != "engine-unavailable",
+                                                                        failure=None))
+                if reason == "engine-workspace-open":
+                    with patch.object(Engine, "admit", return_value=None):
+                        engine = Engine(None, None, None)
+                    engine.available = True
+                    boot.relay = Relay(engine)
+                    with (patch("member_worker_relay.Workspace", side_effect=OSError("private detail")),
+                          self.assertRaisesRegex(Refused, "not-ready")):
+                        boot.relay.open_workspace({"workspaceId": "fixture", "memberKey": "fixture"})
+                    # A second failure during cleanup must not erase the initiating reason.
+                    boot.relay.close_workspace(SimpleNamespace(
+                        job=None, close=MagicMock(side_effect=OSError("private cleanup detail"))))
                 daemons = [SimpleNamespace(poll=lambda: 1)] if reason == "engine-daemon-exited" else []
                 service = Service(None, bootstrap=boot)
                 client, connection = socket.socketpair()
@@ -783,6 +803,7 @@ class BootstrapTests(unittest.TestCase):
                 stage = Path(directory).resolve() / "new-stage"
                 with patch.object(media.sys, "platform", "darwin"), \
                         patch.object(media.os, "getuid", return_value=501), \
+                        matching_service_engine_pin(), \
                         patch.object(media, "fetch_relay_sources", return_value=sources), \
                         patch.object(media.urllib.request, "urlopen") as network:
                     with self.assertRaisesRegex(ValueError, "exact live OCI image digest"):
@@ -856,6 +877,7 @@ class BootstrapTests(unittest.TestCase):
                         "PRODUCTION_PINS = " + repr({**admitted, "seccompSha256": "a" * 64}) + "\n")
                 with patch.object(media.sys, "platform", "darwin"), \
                         patch.object(media, "importlib", loader), \
+                        matching_service_engine_pin(), \
                         patch.object(media, "fetch_relay_sources", return_value=selected_sources), \
                         patch.object(prepare, "prepare",
                                      side_effect=RuntimeError("Native preparation boundary unavailable.")) as native, \

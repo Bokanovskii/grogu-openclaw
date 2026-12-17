@@ -673,7 +673,10 @@ class FramingTest(unittest.TestCase):
     def test_pressure_reclaims_warm_before_least_recent_idle_resident(self):
         for cleanup_fails in (False, True):
             with self.subTest(cleanup_fails=cleanup_fails):
-                engine = SimpleNamespace(available=True)
+                engine_class = sys.modules["member_worker_relay_engine"].Engine
+                with patch.object(engine_class, "admit", return_value=None):
+                    engine = engine_class(None, None, None)
+                engine.available = True
                 policy = SimpleNamespace(reclaiming=True, sample=MagicMock())
                 relay = relay_module.Relay(engine, memory_admission=policy, sdk_idle=MagicMock())
                 now = time.monotonic()
@@ -712,6 +715,7 @@ class FramingTest(unittest.TestCase):
                         with self.assertLogs(relay_module.LOG, level="ERROR"):
                             relay.close_workspace(warm)
                         self.assertFalse(engine.available)
+                        self.assertEqual(engine.failure, "engine-workspace-cleanup")
                     else:
                         relay.close_workspace(warm)
                         self.assertNotIn(warm.identity, relay.workspaces)

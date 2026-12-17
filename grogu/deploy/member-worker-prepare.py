@@ -310,6 +310,9 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
       [Journal]
       Storage=volatile
       RuntimeMaxUse=16M
+      # Carry PID 1's stop-post timeout to the kernel console without synchronous tty forwarding.
+      ForwardToKMsg=yes
+      MaxLevelKMsg=warning
   - path: /etc/grogu-member-worker-tmpfiles.conf
     owner: root:root
     permissions: '0644'

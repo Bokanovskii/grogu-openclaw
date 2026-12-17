@@ -24,7 +24,7 @@ import { ProtectedError, publicError } from "./errors.js";
 import { hasCandidateLaneSettings, withProtectedLoopbackOwner } from "./loopback-owner.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
-import { MemberWorkerFailure } from "./member-worker-contract.js";
+import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker-contract.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import { prepareNativeSparkyHeartbeat } from "./member-worker-native-sparky.js";
@@ -420,6 +420,23 @@ async function startProtectedRuntimeWithEntries({
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
     control: createMemberWorkerControl(settings.memberWorkerEndpoint),
+    onFence: (phase, error) => {
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "protected-script-broker-fenced",
+          phase,
+          code: publicError(error).code,
+          ...(error instanceof MemberWorkerFailure && {
+            workerReason: error.reason,
+            operation: error.operation,
+          }),
+          ...(error instanceof MemberWorkerConnectionLost && {
+            transport: "connection-lost",
+            operation: error.operation,
+          }),
+        })}\n`,
+      );
+    },
     onCleanupError: (error) => {
       if (error instanceof NativeSparePreparationFailure) {
         process.stderr.write(

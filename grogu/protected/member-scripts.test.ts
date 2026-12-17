@@ -4061,16 +4061,28 @@ test("a genuine closing network write failure remains reported despite a whole-w
   assert.ok(f.calls.some((call) => call.op === "workspace.close"));
 });
 
-test("uncertain network transport is not reclassified by probing a terminal status", async (t) => {
+test("uncertain network transport stays fenced until workspace settlement and healthy readiness", async (t) => {
   const f = fixture(async (request) => {
     if (request.op === "network.exchange") {
       throw new Error("Native transport EOF.");
+    }
+    if (request.op === "readiness.native") {
+      return { error: "capacity" };
     }
     return undefined;
   });
   t.after(() => f.broker.shutdown());
   await f.broker.start();
   const session = f.broker.openSession(invocation().scope);
+  const openNative = () =>
+    f.broker.openNativeCopilot(invocation().scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "grogu-journal",
+      github: null,
+      sparky: null,
+      historyOnly: true,
+    });
   await assert.rejects(
     session.bindings.execute({ language: "node", path: "script.js" }),
     /unavailable/u,
@@ -4078,7 +4090,14 @@ test("uncertain network transport is not reclassified by probing a terminal stat
   assert.equal(f.calls.filter((call) => call.op === "workspace.status").length, 0);
   assert.equal(f.broker.availability().available, false);
   assert.equal(f.errors.length, 1);
+  await f.broker.probeGuestReadiness(new AbortController().signal);
+  await assert.rejects(openNative(), { code: "script_unavailable" });
   await session.close();
+  await assert.rejects(openNative(), { code: "script_unavailable" });
+  await f.broker.probeGuestReadiness(new AbortController().signal);
+  await assert.rejects(openNative(), { reason: "capacity" });
+  assert.equal(f.calls.at(-1)?.op, "readiness.native");
+  assert.equal(f.broker.availability().available, true);
   assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 1);
   assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
 });
@@ -4863,6 +4882,8 @@ test("an uncertain execute is not replayed and unconfirmed cleanup never becomes
   assert.equal(f.calls.filter((request) => request.op === "workspace.execute").length, 1);
   await assert.rejects(session.close(), /unknown/u);
   assert.equal((await session.bindings.status()).settled, false);
+  await f.broker.probeGuestReadiness(new AbortController().signal);
+  assert.equal(f.broker.availability().available, false);
   await assert.rejects(f.broker.shutdown(), /did not settle/u);
 });
 

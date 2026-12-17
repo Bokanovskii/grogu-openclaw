@@ -4994,6 +4994,18 @@ test("native web and Playwright activity crosses the socket without host wrapper
   ];
   const browserFailures = [
     [
+      "browser_evaluate",
+      "### Error\nError: page.evaluate: ReferenceError: private-browser-marker is not defined",
+      "exception",
+      "ReferenceError",
+    ],
+    [
+      "browser_find",
+      "### Error\nThe browser returned a failed result for private-browser-marker.",
+      "error-result",
+      "other",
+    ],
+    [
       "browser_find",
       "### Error\nTimeoutError: browserBackend.callTool: Timeout 30000ms exceeded.",
       "backend-timeout",
@@ -5372,7 +5384,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
           },
         });
       }
-      for (const [index, [name, message]] of browserFailures.entries()) {
+      for (const [index, [name, message, cause]] of browserFailures.entries()) {
         const toolCallId = `browser-failure-${index}`;
         emit({
           type: "tool.execution_start",
@@ -5383,7 +5395,9 @@ test("native web and Playwright activity crosses the socket without host wrapper
           data: {
             toolCallId,
             success: false,
-            error: { code: "failure", message: `MCP server 'alcove_browser': ${message}` },
+            ...(cause === "error-result"
+              ? { result: { content: message } }
+              : { error: { code: "failure", message: `MCP server 'alcove_browser': ${message}` } }),
           },
         });
       }
@@ -5731,7 +5745,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
                   ? "page-unresponsive"
                   : name === "browser_type"
                     ? "sdk-error-not-reported"
-                    : "unknown",
+                    : "exception",
           pageState: ["browser_hover", "browser_evaluate"].includes(name) ? "closed" : "navigated",
           origin: "https://example.test",
           ...(name === "browser_snapshot" && {
@@ -5761,6 +5775,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
       browserFailure: { error: cause, errorClass },
     });
     assert.equal(event.browserFailure.errorMessage, undefined);
+    assert.doesNotMatch(JSON.stringify(event), /private-browser-marker/u);
   }
   assert.deepEqual(await receive(), {
     type: "reasoning",

@@ -168,6 +168,18 @@ export function applyProtectedAutomationLifecycleWrite(
         .set({ charged_bytes: 0 })
         .where("automation_id", "=", command.automationId),
     );
+  } else if (command.kind === "skip-empty-check") {
+    if (!write.check) {
+      throw new Error("Protected automation has no accepted next check.");
+    }
+    executeSqliteQuerySync(
+      db,
+      k
+        .updateTable("protected_automation_run_chats")
+        .set(protectedAutomationCheckColumns(write.check))
+        .where("automation_id", "=", command.automationId)
+        .where("profile_id", "=", command.profileId),
+    );
   } else if (command.kind === "queue" || command.kind === "refuse") {
     executeSqliteQuerySync(
       db,

@@ -7397,6 +7397,15 @@ void test("the reports grant returns only the member chat prefix they attached",
             inputBytes: 23,
             outputBytes: 45,
           },
+          {
+            tool: "recent_messages",
+            operation: "recent_messages",
+            status: "failed",
+            durationMs: 2,
+            failure: "tool_error",
+            toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
+            hostFailureDetail: "invalid-arguments",
+          },
         ],
       },
       reasoningSummaryChars: null,
@@ -7491,6 +7500,7 @@ void test("the reports grant returns only the member chat prefix they attached",
   assert.equal(requestHealth.landmarks.journalPublishSettled, 12);
   assert.deepEqual(requestHealth.tools, [
     { tool: "web_search", status: "done", durationMs: 4, inputBytes: 23, outputBytes: 45 },
+    { tool: "recent_messages", status: "failed", durationMs: 2, reason: "invalid_arguments" },
   ]);
   assert.equal(requestHealth.diagnostics, undefined);
   assert.equal(requestHealth.toolReceipts, undefined);
@@ -7519,6 +7529,14 @@ void test("the reports grant returns only the member chat prefix they attached",
     await call("admin", "/admin/health", { headers: ownerStorageHeaders }),
   );
   assert.ok(Array.isArray(ownerHealth.groups));
+  assert.ok(
+    ownerHealth.groups.some(
+      (group: { tool?: string; reason?: string; failed: number }) =>
+        group.tool === "recent_messages" &&
+        group.reason === "invalid_arguments" &&
+        group.failed === 1,
+    ),
+  );
   assert.deepEqual(ownerHealth.apiResponses.groups, [
     {
       method: "DELETE",

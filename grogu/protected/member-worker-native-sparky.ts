@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { ProtectedChatModelFallbackStatus } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Dispatcher } from "undici";
 import { readResponseWithLimit } from "../../src/infra/http-body.js";
+import { loadUndiciGlobalDispatcherDeps } from "../../src/infra/net/undici-runtime.js";
 import { sparkyMaxRequestBytes } from "../member-runtime/copilot-native-sparky.mjs";
 import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
@@ -23,6 +25,15 @@ const maxResponseBytes = 4 * 1024 * 1024;
 type ProviderFrame = Extract<NativeSessionFrame, { type: "sparkyResponse" }>;
 type ObserveTools = (names: string[] | null) => void;
 
+const inferenceDispatcher = {
+  dispatch(options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler) {
+    // Keep the configured dispatcher (including proxy routing), but let the turn own cancellation.
+    return loadUndiciGlobalDispatcherDeps()
+      .getGlobalDispatcher()
+      .dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler);
+  },
+};
+
 function parseSparkyRequest(body: string, model: string) {
   let input: unknown;
   try {
@@ -37,12 +48,6 @@ function parseSparkyRequest(body: string, model: string) {
   }
   const messages: unknown[] = input.messages;
   return { input, messages };
-}
-
-class NativeSparkyIdleTimeout extends Error {
-  constructor() {
-    super("The Sparky response stopped making progress.");
-  }
 }
 
 export type NativeSparkyRoute = {
@@ -296,6 +301,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
         redirect: "error",
         body: JSON.stringify(payload),
         signal: requestSignal,
+        ...(!heartbeat && { dispatcher: inferenceDispatcher }),
       });
     if (heartbeat) {
       if (
@@ -329,12 +335,6 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
       }
       throw heartbeatResult({ httpStatus, ...evidence });
     }
-    const idle = new AbortController();
-    const timer = setTimeout(() => {
-      idle.abort(new NativeSparkyIdleTimeout());
-    }, 5 * 60_000);
-    const progress = () => timer.refresh();
-    const dispose = () => clearTimeout(timer);
     try {
       if (observeTools) {
         const tools = "tools" in input ? input.tools : [];
@@ -359,24 +359,16 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
               },
             }
           : input,
-        AbortSignal.any([signal, idle.signal]),
+        signal,
         "text/event-stream, application/json",
       );
-      progress();
-      return { response, idle: idle.signal, progress, dispose };
+      return { response };
     } catch (error) {
-      dispose();
       signal.throwIfAborted();
-      if (idle.signal.aborted) {
-        throw idle.signal.reason;
-      }
       if (error instanceof TypeError) {
         return {
           response: new Response(null, { status: 502 }),
           fetchFailed: true,
-          idle: idle.signal,
-          progress,
-          dispose,
         };
       }
       throw error;
@@ -406,13 +398,9 @@ export async function* exchangeNativeSparkyResponse(
     if (openedAt !== undefined) {
       observeOutcome?.({}, openedAt);
     }
-    if (error instanceof NativeSparkyIdleTimeout && !signal.aborted) {
-      yield { ...envelope, phase: "idle" };
-      return;
-    }
     throw error;
   }
-  const { response, fetchFailed, idle, progress, dispose } = upstream;
+  const { response, fetchFailed } = upstream;
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");
@@ -422,7 +410,6 @@ export async function* exchangeNativeSparkyResponse(
     reader && (observeReply || observeOutcome)
       ? observeSparkyReply(media === "text/event-stream")
       : undefined;
-  let idleExpired = false;
   let reachedEof = false;
   let disconnected = false;
   let bytes = 0;
@@ -437,7 +424,6 @@ export async function* exchangeNativeSparkyResponse(
         }
       } catch (error) {
         signal.throwIfAborted();
-        idle.throwIfAborted();
         if (!(error instanceof TypeError)) {
           throw error;
         }
@@ -457,7 +443,6 @@ export async function* exchangeNativeSparkyResponse(
           return await reader.read();
         } catch (error) {
           signal.throwIfAborted();
-          idle.throwIfAborted();
           if (error instanceof TypeError) {
             // End the relayed response as a disconnect so the guest can continue the turn.
             disconnected = true;
@@ -469,9 +454,6 @@ export async function* exchangeNativeSparkyResponse(
       for (let next = first; !next.done; next = await readNext()) {
         const chunk = next.value;
         signal.throwIfAborted();
-        if (chunk.byteLength) {
-          progress();
-        }
         bytes += chunk.byteLength;
         if (bytes > maxResponseBytes) {
           throw new MemberWorkerFailure("execution-failed");
@@ -487,17 +469,9 @@ export async function* exchangeNativeSparkyResponse(
           };
         }
       }
-      idle.throwIfAborted();
       reachedEof = !disconnected && status === 200 && !signal.aborted;
     }
-  } catch (error) {
-    signal.throwIfAborted();
-    if (!idle.aborted) {
-      throw error;
-    }
-    idleExpired = true;
   } finally {
-    dispose();
     const facts = reply?.finish();
     if (facts?.repeat) {
       observeReply?.(facts.repeat);
@@ -523,7 +497,7 @@ export async function* exchangeNativeSparkyResponse(
       // An errored read already released the upstream transport.
       try {
         await reader.cancel().catch((error: unknown) => {
-          if (!idle.aborted && !signal.aborted && !(error instanceof TypeError)) {
+          if (!signal.aborted && !(error instanceof TypeError)) {
             throw error;
           }
         });
@@ -534,7 +508,7 @@ export async function* exchangeNativeSparkyResponse(
       await response.body?.cancel();
     }
   }
-  yield { ...envelope, phase: idleExpired ? "idle" : disconnected ? "disconnect" : "end" };
+  yield { ...envelope, phase: disconnected ? "disconnect" : "end" };
 }
 
 export function appendNativeSparkyRequest(

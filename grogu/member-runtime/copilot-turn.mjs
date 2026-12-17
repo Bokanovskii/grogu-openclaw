@@ -492,7 +492,6 @@ async function sendTurn(
     native,
     replayEmptySparkyResponse,
     recoverSparkyTurn,
-    sparkyExchangeInFlight,
     sparkyRelayStopped,
   },
 ) {
@@ -549,11 +548,9 @@ async function sendTurn(
   let firstModelTurnId;
   let sawText = false;
   const assistantStream = native ? createCopilotAssistantStream() : undefined;
-  let idleTimer;
   const activeTools = new Set();
-  const stalled = native || timeoutMs === undefined ? Promise.withResolvers() : undefined;
-  let idleFailure;
-  let idleInterruptedTool = false;
+  const disconnected = sparkyRelayStopped && Promise.withResolvers();
+  let relayInterruptedTool = false;
   const startedAt = performance.now();
   const stop = () => {
     abort ??= session.abort().then(
@@ -561,59 +558,41 @@ async function sendTurn(
       (error) => ({ ok: false, error }),
     );
   };
-  const expireIdle = (relayStop) => {
-    if (!stalled || idleFailure) {
-      return;
-    }
-    idleFailure =
-      relayStop === "disconnect"
+  const stopForRelayFailure = () => {
+    const error =
+      sparkyRelayStopped.reason === "disconnect"
         ? new NativeCopilotRequestFailure(
             "stream_disconnected",
             null,
             false,
             new Error("Sparky's connection dropped mid-response."),
           )
-        : new NativeCopilotRequestFailure(
+        : // An older host can still send its relay's idle verdict during a paired update.
+          new NativeCopilotRequestFailure(
             "timeout",
             null,
             false,
             new Error("The Copilot session stopped making progress."),
             5 * 60_000,
           );
-    if (!relayStop) {
-      idleFailure.sparkyExchangeInFlight = sparkyExchangeInFlight?.();
-    }
-    idleInterruptedTool = activeTools.size > 0;
-    stalled.resolve({ ok: false, error: idleFailure });
+    relayInterruptedTool = activeTools.size > 0;
+    disconnected.resolve({ ok: false, error });
     if (recoverSparkyTurn) {
       stop();
-    }
-  };
-  const refreshIdle = () => {
-    if (!stalled) {
-      return;
-    }
-    clearTimeout(idleTimer);
-    if (activeTools.size > 0) {
-      return;
-    }
-    if (!idleFailure) {
-      idleTimer = setTimeout(expireIdle, 5 * 60_000);
     }
   };
   const unsubscribe = session.on((event) => {
     if (signal.aborted || deliveryError) {
       return;
     }
-    if (stalled && !event.checkpoint) {
+    if (disconnected && !event.checkpoint) {
       if (event.type === "tool.execution_start") {
         activeTools.add(event.data.toolCallId);
-        idleInterruptedTool ||= Boolean(idleFailure);
+        relayInterruptedTool ||= sparkyRelayStopped.aborted;
       } else if (event.type === "tool.execution_complete") {
         activeTools.delete(event.data.toolCallId);
       }
     }
-    refreshIdle();
     if (event.type === "tool.execution_start" && !event.checkpoint) {
       startedTools.add(event.data.toolCallId);
       // A reply candidate that precedes tool work is narration, even if the
@@ -767,11 +746,9 @@ async function sendTurn(
     }
   });
   const cancellation = addAbortListener(signal, stop);
-  const relayExpiry =
-    sparkyRelayStopped &&
-    addAbortListener(sparkyRelayStopped, () => expireIdle(sparkyRelayStopped.reason));
-  refreshIdle();
-  // The pinned SDK chunks long waits. Infinity leaves turn expiry to the idle watchdog.
+  const relayFailure =
+    sparkyRelayStopped && addAbortListener(sparkyRelayStopped, stopForRelayFailure);
+  // Native turns wait for the provider, cancellation, or a transport failure.
   if (!commitFirstMessage) {
     onSdkSend?.();
   }
@@ -799,18 +776,18 @@ async function sendTurn(
           ...(clientTurnId !== undefined && { clientTurnId }),
           ...(attachments && { attachments }),
         },
-        stalled ? Infinity : timeoutMs,
+        native ? Infinity : (timeoutMs ?? Infinity),
       );
   const completion = sending.then(
     (message) => ({ ok: true, message }),
     (error) => ({ ok: false, error }),
   );
-  const outcome = await (stalled ? Promise.race([completion, stalled.promise]) : completion);
-  clearTimeout(idleTimer);
-  relayExpiry?.[Symbol.dispose]();
+  const outcome = await (disconnected
+    ? Promise.race([completion, disconnected.promise])
+    : completion);
+  relayFailure?.[Symbol.dispose]();
   const stopped = await abort;
   cancellation[Symbol.dispose]();
-  clearTimeout(idleTimer);
   unsubscribe();
   if (stopped?.ok === false) {
     throw stopped.error;
@@ -845,7 +822,7 @@ async function sendTurn(
       recoverSparkyTurn &&
       failure instanceof NativeCopilotRequestFailure &&
       ["timeout", "stall", "stream_disconnected"].includes(failure.reason) &&
-      !idleInterruptedTool &&
+      !relayInterruptedTool &&
       !assistantStream?.finish()?.trim()
     ) {
       const continuation = continuationWithoutAnswer();

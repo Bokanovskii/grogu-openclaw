@@ -1516,7 +1516,7 @@ final class WorkerService: VMOwner {
   private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
-  private var recoveringExpiredGeneration = false
+  private var recoveringGuestFault = false
   private let recordedDiskBoot: Bool
   var clockTransportAvailable: Bool { !hostSleeping && !guestResuming && vm.state == .running }
   override var starting: Bool { super.starting || !clockTransportAvailable || !startup.admitted }
@@ -1575,11 +1575,11 @@ final class WorkerService: VMOwner {
       guard let self else { return }
       self.finish(
         code: 69, message: "Guest kernel panic. Worker will restart on demand.",
-        kernelPanicSupersedesStop: self.recoveringExpiredGeneration)
+        kernelPanicSupersedesStop: self.recoveringGuestFault)
     }
     let recoverExpiredGeneration: @MainActor @Sendable () -> Void = { [weak self] in
       guard let self, self.startup.hasAdmitted, !self.finishing else { return }
-      self.recoveringExpiredGeneration = true
+      self.recoveringGuestFault = true
       self.finish(
         code: 69,
         message: "Guest service generation missed its cold-start deadline. Worker will restart on demand after a clean stop.",
@@ -1956,27 +1956,32 @@ final class WorkerService: VMOwner {
               self.refuseUnavailable(request, client: client)
             }
           case .finishVM(let error):
-            // Never replay a possibly executed job. Destroy the VM on uncertain settlement.
-            let reason = error.localizedDescription
             DispatchQueue.main.async {
-              guard !self.finishing else { return }
-              let exitCode: Int32 = 70
-              if request.op == "native.start" {
-                do {
-                  let reply = try request.nativeStartTermination(error, exitCode: exitCode)
-                  try FramedSocket(client, seconds: 1).writeFrame(reply)
-                } catch {
-                  workerLog.notice("Native start termination could not be delivered to its host client.")
-                }
-              }
-              self.finish(
-                code: exitCode,
-                message: "Guest exchange or job settlement is unconfirmed (\(request.op)): \(reason)")
+              self.finishUnsettledExchange(request, client: client, error: error)
             }
           }
         }
       }
     }
+  }
+
+  func finishUnsettledExchange(_ request: ControlRequest, client: Int32, error: Error) {
+    guard !finishing else { return }
+    let exitCode: Int32 = 70
+    if request.op == "native.start" {
+      do {
+        let reply = try request.nativeStartTermination(error, exitCode: exitCode)
+        try FramedSocket(client, seconds: 1).writeFrame(reply)
+      } catch {
+        workerLog.notice("Native start termination could not be delivered to its host client.")
+      }
+    }
+    // Revoke admission without replaying the request or discarding live filesystem writes.
+    recoveringGuestFault = true
+    finish(
+      code: exitCode,
+      message: "Guest exchange or job settlement is unconfirmed (\(request.op)): \(error.localizedDescription)",
+      graceful: true, preserveVMOnStopFailure: true)
   }
 
   private func reconnect(_ request: ControlRequest, client: Int32, stage: String) {

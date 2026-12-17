@@ -307,18 +307,18 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
           guestDeathConsole.beginShutdownObservation()
           try vm.requestStop()
           awaitingGuestStop = true
-          workerLog.notice("Virtualization accepted the guest release shutdown request.")
+          workerLog.notice("Virtualization accepted the guest shutdown request.")
           DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30)) {
             if self.awaitingGuestStop {
               let observation = self.guestDeathConsole.shutdownObservation()
-              workerLog.error("Release shutdown is still pending; leaving the VM owned. \(observation, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
+              workerLog.error("Guest shutdown is still pending; leaving the VM owned. \(observation, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
             }
           }
         } catch {
-          workerLog.error("Release shutdown request failed; leaving the VM owned.")
+          workerLog.error("Guest shutdown request failed; leaving the VM owned.")
         }
       } else {
-        workerLog.error("Release shutdown request unavailable; leaving the VM owned.")
+        workerLog.error("Guest shutdown request unavailable; leaving the VM owned.")
       }
       return
     }

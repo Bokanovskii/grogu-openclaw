@@ -229,6 +229,43 @@ do {
 
 let stage = URL(fileURLWithPath: CommandLine.arguments[1])
 let console = Pipe()
+if CommandLine.arguments.last == "workspace-open-eof" {
+  let identity = "11111111-1111-4111-8111-111111111111"
+  let request = try ControlRequest(JSONSerialization.data(withJSONObject: [
+    "version": workerVersion, "requestId": identity, "op": "workspace.open",
+    "workspaceId": identity, "memberKey": identity,
+  ]))
+  var sockets: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+  let guest = try FramedSocket(sockets[0], seconds: 1)
+  let peer = try FramedSocket(sockets[1], seconds: 1)
+  let outcome = request.exchangeWithGuest(
+    write: guest.writeFrame,
+    read: {
+      let sent = try peer.readFrame()
+      precondition(sent == request.bytes)
+      precondition(shutdown(sockets[1], SHUT_WR) == 0)
+      return try guest.readFrame()
+    },
+    toClient: -1, bootGeneration: identity
+  ) { _ in
+    fatalError("A lost guest reply reached admission.")
+  }
+  guard case .finishVM(let error) = outcome, error is FramedSocket.EndOfStream else {
+    fatalError("A post-dispatch EOF did not require settlement.")
+  }
+  let configuration = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console)
+  let worker = WorkerService(
+    configuration: configuration, listener: -1, disk: -1,
+    peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+  worker.proofStopped = { clean in
+    precondition(!clean, "A terminal VM error cannot earn a clean-stop receipt.")
+  }
+  worker.finishUnsettledExchange(request, client: -1, error: error)
+  worker.virtualMachine(worker.vm, didStopWithError: POSIXError(.EIO))
+  fatalError("A terminal VM event did not finish uncertain exchange recovery.")
+}
 let configuration = try makeConfiguration(
   stage: stage, disk: stage.appendingPathComponent("root.img"), console: console)
 try validateIsolation(configuration)

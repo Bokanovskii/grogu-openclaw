@@ -1139,8 +1139,12 @@ verifies installed custody and checks the source image before reserving a fresh
 disk. It exchanges the two files atomically without writing to the original
 image. The original inode stays under `state`'s root-only sibling directory
 `.quarantined-disk`, with read-only permissions. Host storage cleanup does not
-reclaim this custody. Do not retry over an existing directory: inspect which
-inode is live and which is quarantined after any interruption.
+reclaim this custody. On a later recovery, the installer renames a settled
+quarantine to `.quarantined-disk-<UTC timestamp>-<inode>` before it reserves a
+fresh disk. The rename does not copy, overwrite, or delete an image.
+If the installer finds an incomplete quarantine or a pending recovery, it
+refuses. After an interruption, inspect which inode is live and which is
+quarantined before you take any further action.
 
 Recovery persists a launchd inhibit before reserving the disk. If recovery is
 interrupted, leave the inhibit in place. Only successful recovery writes the

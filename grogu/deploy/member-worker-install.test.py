@@ -85,12 +85,13 @@ class WorkerCustodyTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin" and os.uname().machine == "arm64",
                          "Uses native disk reservation and atomic exchange.")
     def test_disk_recovery_preserves_original_inode_and_bytes(self):
-        for interrupted in (False, True):
-            with self.subTest(interrupted=interrupted):
-                self.check_disk_recovery(interrupted)
+        for interrupted, prior in ((False, None), (True, None), (False, "settled"),
+                                   (False, "unsettled")):
+            with self.subTest(interrupted=interrupted, prior=prior):
+                self.check_disk_recovery(interrupted, prior)
 
-    def check_disk_recovery(self, interrupted):
-        base = self.path / ("interrupted" if interrupted else "complete")
+    def check_disk_recovery(self, interrupted, prior):
+        base = self.path / (prior or ("interrupted" if interrupted else "complete"))
         base.mkdir(mode=0o700)
         state = base / "state"
         source = base / "source"
@@ -107,6 +108,13 @@ class WorkerCustodyTest(unittest.TestCase):
         original = disk.stat()
         quarantine = base / worker.DISK_QUARANTINE
         start = base / worker.MEDIA_START
+        older = quarantine / "disk.img"
+        older_bytes = b"previously recovered guest disk".ljust(size, b"\0")
+        if prior:
+            quarantine.mkdir(mode=0o700)
+            older.write_bytes(older_bytes)
+            older.chmod(0o400 if prior == "settled" else 0o600)
+            older_inode = older.stat().st_ino
 
         @contextlib.contextmanager
         def fixture_directory(path):
@@ -131,10 +139,18 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "loaded", return_value=False), \
                 patch.object(worker, "worker_disabled", side_effect=lambda: inhibited), \
                 patch.object(worker, "set_worker_disabled", side_effect=inhibit):
-            with self.assertRaisesRegex(worker.Refused, "named disk"):
-                worker.recover_disk(f"{original.st_dev}:{original.st_ino + 1}", pins)
-            self.assertFalse(quarantine.exists())
-            self.assertFalse(inhibited)
+            if not prior:
+                with self.assertRaisesRegex(worker.Refused, "named disk"):
+                    worker.recover_disk(f"{original.st_dev}:{original.st_ino + 1}", pins)
+                self.assertFalse(quarantine.exists())
+                self.assertFalse(inhibited)
+            if prior == "unsettled":
+                with self.assertRaisesRegex(worker.Refused, "Unexpected file custody"):
+                    worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+                self.assertFalse(inhibited)
+                self.assertEqual(older.stat().st_ino, older_inode)
+                self.assertEqual(disk.stat().st_ino, original.st_ino)
+                return
             if interrupted:
                 with self.assertRaisesRegex(worker.Refused, "Root image failed"):
                     worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
@@ -153,6 +169,15 @@ class WorkerCustodyTest(unittest.TestCase):
         self.assertEqual(retained.stat().st_mode & 0o777, 0o400)
         self.assertEqual(quarantine.stat().st_mode & 0o777, 0o700)
         self.assertEqual(disk.read_bytes(), pristine + bytes(size - len(pristine)))
+        if prior == "settled":
+            archives = list(base.glob(".quarantined-disk-*"))
+            self.assertEqual(len(archives), 1)
+            self.assertRegex(archives[0].name, r"^\.quarantined-disk-\d{8}T\d{6}Z-\d+$")
+            self.assertEqual(archives[0].stat().st_mode & 0o777, 0o700)
+            archived = archives[0] / "disk.img"
+            self.assertEqual(archived.stat().st_ino, older_inode)
+            self.assertEqual(archived.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(archived.read_bytes(), older_bytes)
 
     def test_guest_media_requires_a_reviewed_transition_before_the_host_lock(self):
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):

@@ -63,17 +63,7 @@ test("native chat opens use one shared session builder", async () => {
 });
 
 test("server Copilot enrollment primes a fresh worker; only interactive turns receive warm workers", async (t) => {
-  const usageStore = await import("../protected/usage-store.ts");
   const settlementOrder = [];
-  t.mock.module(new URL("../protected/usage-store.ts", import.meta.url).href, {
-    namedExports: {
-      ...usageStore,
-      recordProtectedUsage(...args) {
-        settlementOrder.push("feedback");
-        return usageStore.recordProtectedUsage(...args);
-      },
-    },
-  });
   const {
     admitSyntheticReply,
     createSharingFixture,
@@ -103,6 +93,9 @@ test("server Copilot enrollment primes a fresh worker; only interactive turns re
       storage.push({ worker: this, actor: message.actor, operation: "open" });
     } else if (message?.type === "execute" && message.input instanceof Uint8Array) {
       const { type: operation } = deserialize(message.input);
+      if (operation === "protectedUsage.record") {
+        settlementOrder.push("feedback");
+      }
       storage.push({ worker: this, actor: message.actor, operation });
     } else if (
       message?.input?.database?.path === storagePath &&

@@ -41,7 +41,7 @@ void test("Sparky reports usage for a reasoning-only response with no final answ
       model: "fixture",
       resolveCredential: async () => "synthetic",
     }),
-    JSON.stringify({ model: "fixture", stream: true, messages: [] }),
+    JSON.stringify({ model: "fixture", stream: true, messages: [], max_tokens: 91 }),
     { assertCurrent() {}, async revalidate() {} },
     signal,
     "turn",
@@ -53,7 +53,12 @@ void test("Sparky reports usage for a reasoning-only response with no final answ
   for await (const frame of frames) {
     if (frame.phase === "end") {
       assert.deepEqual(receipts, [
-        { finishReason: "length", promptTokens: 700, completionTokens: 91 },
+        {
+          finishReason: "length",
+          requestedOutputTokens: 91,
+          promptTokens: 700,
+          completionTokens: 91,
+        },
       ]);
     }
   }

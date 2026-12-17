@@ -49,8 +49,8 @@ PRODUCTION_PINS = {
     "worker": "29e866f5b2298736cc5f4426f059d03f7fcf2734e220027cb2bea33ebf370da7",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "d5da8ba29ace4b0fea87d05fb015ecb2bd55ed8ebda91dae0a5b2d58a6577ae5",
-    "control.iso": "8a473287b301444c4cdc66b2696d36944fea094acda22ba9acd6adc899639021",
+    "seed.iso": "d16173b6683ee925c031f065f3e340798fc9ce05218b0af94f6dfd6362f66935",
+    "control.iso": "d5a81561fc183889d8b0031ed84299d033c00a0876b040bca04448c297296401",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 # Replace guest media with the paired protected host.
@@ -59,8 +59,8 @@ MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "29e866f5b2298736cc5f4426f059d03f7fcf2734e220027cb2bea33ebf370da7",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "seed.iso": "4f36f96faf9237cb5f038f3af067af5c7388bfd45ff823125fd5410fe60a8ddc",
-    "control.iso": "0ee14aa5dc10616d5a2406c4cecb471dd01981f0389aea03c3d34213fdbccc30",
+    "seed.iso": "d5da8ba29ace4b0fea87d05fb015ecb2bd55ed8ebda91dae0a5b2d58a6577ae5",
+    "control.iso": "8a473287b301444c4cdc66b2696d36944fea094acda22ba9acd6adc899639021",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

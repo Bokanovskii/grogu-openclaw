@@ -1663,7 +1663,7 @@ export async function runNativeProtectedTurn(options: {
           turn.markStep("nativeSdkTimingReceived");
         }
         if (event.type !== "sdkTiming" || !turn.traceNativeSdk) {
-          await onEvent(event, selected);
+          await onEvent(event, selection);
         }
       },
       onToolExposure(snapshots) {
@@ -2104,9 +2104,12 @@ export async function runNativeProtectedTurn(options: {
                     target.thinking ?? "off",
                   ).effort
                 : undefined;
+              // Only an automation run owns this callback; a chat reply stays reply-only.
+              const resumeAutomation = turn.decideNotification !== undefined;
               const { automationReply, ...finalization } = automationReplyFinalization(
                 turn.pendingAutomationReply,
                 noteRecoveredPostRefusal,
+                resumeAutomation,
               );
               return {
                 ...finalization,
@@ -2115,6 +2118,7 @@ export async function runNativeProtectedTurn(options: {
                   github,
                   reasoningEffort,
                   ...(automationReply && { automationReply }),
+                  ...(resumeAutomation && { resumeAutomation: true }),
                 },
                 authority: {
                   signal: authority.signal,

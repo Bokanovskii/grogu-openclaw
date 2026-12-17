@@ -2839,6 +2839,11 @@ void test("member automation checks its followed Research topic on Run now", asy
           ).details;
           assert.ok(isRecord(checked));
           assert.equal(checked.serviceCount, 1);
+          assert.equal(turn.pendingAutomationReply?.(), undefined);
+          assert.equal(turn.pendingAutomationReply?.("recovery"), "decide");
+          assert.ok(turn.decideNotification);
+          turn.decideNotification(false);
+          assert.equal(turn.pendingAutomationReply?.("recovery"), undefined);
           manualCheck.resolve();
         } catch (error) {
           manualCheck.reject(error);

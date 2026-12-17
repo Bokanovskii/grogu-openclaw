@@ -102,6 +102,7 @@ export type NativeSettledTurnSelection = {
   github: NativeSessionCredential;
   reasoningEffort?: string;
   automationReply?: "decide" | "post";
+  resumeAutomation?: true;
 };
 
 export function nativeSessionCredential(

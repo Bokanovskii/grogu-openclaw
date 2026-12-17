@@ -1081,6 +1081,7 @@ export async function openMemberWorkerNativeSession(options: {
             if (!seatsOutput && seatsPending.length) {
               const { request, limited } = seatsPending.shift()!;
               const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
+              const recoveryAuthority = continuing?.authority;
               async function* refuseSeats(): AsyncGenerator<SeatsResponsePhase, void> {
                 yield { phase: "status", status: 429 };
                 yield { phase: "end" };
@@ -1095,13 +1096,17 @@ export async function openMemberWorkerNativeSession(options: {
                         if (current !== admitted) {
                           await current.revalidate();
                         }
+                        await recoveryAuthority?.revalidate();
                       },
                       assertCurrent() {
                         admitted.assertCurrent();
                         current.assertCurrent();
+                        recoveryAuthority?.assertCurrent();
                       },
                     },
-                    signal,
+                    recoveryAuthority
+                      ? AbortSignal.any([signal, recoveryAuthority.signal])
+                      : signal,
                     (call) => {
                       // Discovery does not spend a tool call or suppress model fallback.
                       replaySafe = false;
@@ -1354,14 +1359,14 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "pluginLoad":
-              if (continuationOffered) {
+              if (continuationOffered && !continuing?.selection.resumeAutomation) {
                 throw unexpected();
               }
               await input.onPluginLoad?.(event);
               break;
             case "seatsRequest": {
               if (
-                continuationOffered ||
+                (continuationOffered && !continuing?.selection.resumeAutomation) ||
                 !turn.seatsAero ||
                 !input.onSeatsAeroCall ||
                 seatsRequests.has(event.requestId) ||

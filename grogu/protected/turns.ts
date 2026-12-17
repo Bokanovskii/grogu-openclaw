@@ -150,7 +150,10 @@ export type ProtectedTurn = {
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;
-  pendingAutomationReply?: () => NativeSettledTurnSelection["automationReply"] | "post_unconfirmed";
+  /** Required settlement by default; recovery also guards optional notification effects. */
+  pendingAutomationReply?: (
+    scope?: "recovery",
+  ) => NativeSettledTurnSelection["automationReply"] | "post_unconfirmed";
   /** Server-bound to this run's automation; present only when its definition has `doneWhen`. */
   completeAutomation?: AutomationCompleteBindings["completeAutomation"];
   /**

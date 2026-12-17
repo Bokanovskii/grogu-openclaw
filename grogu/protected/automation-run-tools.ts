@@ -41,6 +41,7 @@ export function automationReplyFinalization(
     code: RecoveredPostRefusal,
     message: string,
   ) => void,
+  resumeAutomation = false,
 ) {
   const phase = pending?.();
   const automationReply = phase === "post_unconfirmed" ? undefined : phase;
@@ -51,9 +52,12 @@ export function automationReplyFinalization(
   return {
     automationReply,
     planTool(event: Extract<NativeSessionEvent, { type: "tool" }>) {
-      const remaining = pending?.();
+      const remaining = pending?.(resumeAutomation ? "recovery" : undefined);
       // The SDK retains the tools selected at recovery admission even as each duty settles.
-      if (automationReply === "decide" && event.name === NOTIFICATION_DECISION_TOOL_NAME) {
+      if (
+        event.name === NOTIFICATION_DECISION_TOOL_NAME &&
+        (automationReply === "decide" || resumeAutomation)
+      ) {
         return remaining === "decide"
           ? ("execute" as const)
           : skip(
@@ -62,15 +66,20 @@ export function automationReplyFinalization(
                 : "The notification decision was already recorded. Do not decide again.",
             );
       }
+      const args = event.arguments;
       if (
-        !automationReply ||
+        (!automationReply && !resumeAutomation) ||
         event.name !== "sessions_send" ||
-        !isRecord(event.arguments) ||
-        event.arguments.mode !== "post" ||
-        event.arguments.sessionKey !== "main" ||
-        event.arguments.contextId !== undefined
+        !isRecord(args) ||
+        typeof args.mode !== "string" ||
+        args.mode.trim() !== "post"
       ) {
-        return;
+        return resumeAutomation ? ("execute" as const) : undefined;
+      }
+      if (args.mode !== "post" || args.sessionKey !== "main" || args.contextId !== undefined) {
+        return resumeAutomation
+          ? skip('During recovery, use mode "post" and sessionKey "main" for the Main post.')
+          : undefined;
       }
       const refusePost = (code: RecoveredPostRefusal, message: string) => {
         notePostRefusal?.(event, code, message);

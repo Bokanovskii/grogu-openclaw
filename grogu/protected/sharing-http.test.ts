@@ -1152,7 +1152,11 @@ void test("Research checks unfinished topics after a release or worker outage wi
   );
   assert.ok(interrupted.finishedAtMs !== null);
   assert.ok(scheduled && "atMs" in scheduled);
-  assert.equal(scheduled.atMs, interrupted.finishedAtMs + 60_000);
+  assert.equal(
+    scheduled.atMs,
+    interrupted.finishedAtMs,
+    "Research is due as soon as the host restarts.",
+  );
   await scheduled.run();
   await restart();
   const afterOutage: unknown = await ok(await call("owner", `${item}/run-history`));

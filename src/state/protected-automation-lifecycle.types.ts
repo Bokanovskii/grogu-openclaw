@@ -148,7 +148,7 @@ export type ProtectedAutomationLifecycleCommand = {
             status: "failed" | "skipped";
             errorCode: ProtectedAutomationRunError;
             providerFailure?: ProtectedProviderFailure;
-            retryAtMinimum?: true;
+            retry?: "after-release" | "minimum";
           };
     }
   | {

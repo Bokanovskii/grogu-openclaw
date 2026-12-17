@@ -956,6 +956,32 @@ retained stage. Use the same admitted installer to run `resume-paired-release-me
 This command requires the exact promoted host and the exact retained guest media.
 It completes the guest switch without starting the worker or the protected runtime.
 
+For a predecessor with a known shutdown stall, stage the exact changed media
+and the pinned `root.img`. With the candidate prepared and Alcove in
+maintenance, run `prepare-cold-paired-release` instead of `stop-for-release`.
+If the worker stops cleanly, use `activate-paired-release`. If the stop
+deadline expires while the predecessor still owns the VM, the installer
+records the old host boot, volume UUID, disk inode, and candidate pins. It disables
+launchd startup for both predecessor services without forcing the VM off.
+
+Capture the stop log. Restart the host only after the installer reports
+`Cold release held` and an operator approves the restart. After the restart,
+reacquire the protected release lock in maintenance. Keep both services
+unloaded and inhibited. Run `activate-cold-paired-release` with the same
+admitted installer and staged inputs. Do not boot the predecessor. The
+installer reacquires the exclusive disk lock and runs the pinned read-only
+ext4 checker on the recorded inode. Only confirmed filesystem damage
+(`e2fsck` exit 4) permits replacement with the pinned fresh disk. The
+installer keeps the damaged disk and rotates any previous quarantine. A
+checker timeout or tool error leaves maintenance in place.
+
+If host or guest promotion stops partway through, keep the same inputs and
+use `resume-paired-release-media` only after confirming the host promotion.
+If the disk swap stops partway through, keep the checkpoint and both disks
+for administrator inspection. Do not remove a pending checkpoint or
+inhibit to make the old worker start. Start and qualify only the exact
+candidate host and guest after the installer commits both generations.
+
 Before the first guarded release, admit a worker that supports `stop-for-release`.
 Older workers cannot produce the clean shutdown record. Do not create a record
 for an older worker or use the ordinary `stop` command as a substitute. Pin the

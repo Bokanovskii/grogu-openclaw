@@ -32,11 +32,13 @@ SOCKET = SOCKET_DIR + "/control.sock"
 LEGACY_SOCKET = "/private/var/db/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
 PROTECTED_HOME = "/Users/groguProtected"
+PROTECTED_RUNTIME = "ai.grogu.protected.runtime"
 OWNER_XATTR = b"com.grogu.member-worker.vm-owner"
 CLEAN_STOP_XATTR = b"com.grogu.member-worker.clean-stop"
 FSCK_PATH = "/Library/PrivilegedHelperTools/" + LABEL + "-e2fsck"
 FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
+COLD_PAIR = ".cold-paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
@@ -549,6 +551,21 @@ def disk_identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
 
 
+def disk_volume_uuid(fd):
+    # Darwin's ATTR_VOL_INFO | ATTR_VOL_UUID returns a byte count and a uuid_t.
+    attributes = struct.pack("=HHIIIII", 5, 0, 0, 0x80040000, 0, 0, 0)
+    buffer = ctypes.create_string_buffer(20)
+    read = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).fgetattrlist
+    read.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
+    read.restype = ctypes.c_int
+    if read(fd, attributes, buffer, len(buffer), 0) != 0:
+        raise OSError(ctypes.get_errno(), "Cannot read the worker disk's volume UUID.")
+    length, raw = struct.unpack("=I16s", buffer.raw)
+    volume = uuid.UUID(bytes=raw)
+    require(length == len(buffer) and volume.int != 0, "The worker disk volume UUID is unavailable.")
+    return volume
+
+
 def confirm_clean_shutdown(fd, boot):
     info = os.fstat(fd)
     sec, ns = divmod(info.st_mtime_ns, 10**9)
@@ -556,6 +573,10 @@ def confirm_clean_shutdown(fd, boot):
     require(disk_xattr(fd, OWNER_XATTR) is None
             and disk_xattr(fd, CLEAN_STOP_XATTR) == boot + fingerprint,
             "No clean guest shutdown receipt for this disk and host boot. Retain maintenance.")
+
+
+class StoppedFilesystemDamaged(Refused):
+    """The pinned checker found uncorrected ext4 errors, not an operational error."""
 
 
 def check_stopped_filesystem(fd):
@@ -573,6 +594,8 @@ def check_stopped_filesystem(fd):
                      "LC_ALL": "C", "E2FSCK_CONFIG": "/dev/null"},
                 stdin=subprocess.DEVNULL, capture_output=True, check=False,
             )
+            if result.returncode == 4:
+                raise StoppedFilesystemDamaged("Read-only ext4 check failed (exit 4: uncorrected errors).")
             require(result.returncode == 0,
                     f"Read-only ext4 check failed (exit {result.returncode}). Retain maintenance.")
         finally:
@@ -662,18 +685,220 @@ def activate_paired_release():
         replace_guest_media(activate_host=activate_host, pair=prepared_pair())
 
 
+def checkpoint_cold_pair(fd, boot, pair):
+    # The still-running worker keeps its own disk lock. The durable inhibits
+    # prevent either predecessor service from reopening custody after restart.
+    require(prepared_pair() == pair and not worker_disabled()
+            and not service_disabled(PROTECTED_RUNTIME),
+            "The cold release cannot take over an existing launchd inhibit.")
+    info = os.fstat(fd)
+    with directory(BASE) as base, directory(BASE + "/state") as state:
+        require(not {COLD_PAIR, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base))
+                and disk_identity(info)[:3]
+                == disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False))[:3]
+                and disk_xattr(fd, OWNER_XATTR) == b"v2:" + boot,
+                "The timed-out predecessor no longer owns the admitted disk.")
+        host, archive = pair
+        line = f"{boot.decode('ascii')} {disk_volume_uuid(fd)} {info.st_ino} {host} {archive} "
+        write_replacement(
+            base, COLD_PAIR, (line + hashlib.sha256(installer_source()).hexdigest() + "\n").encode("ascii"), 0o600)
+        set_worker_disabled(True)
+        set_service_disabled(PROTECTED_RUNTIME, True)
+        require_paired_maintenance()
+    print("Cold release held. Capture the stop log and perform an approved host restart; do not boot the predecessor.")
+
+
+def prepare_cold_paired_release():
+    previous, pins, changed = media_replacement_contract()
+    require(MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST, "Cold cutover requires a paired release.")
+    admission(previous)
+    pair = prepared_pair()
+    with directory(INPUT) as source:
+        inspect(source, ROOT, 0o700, True)
+        require(set(os.listdir(source)) == changed | {"root.img"}, "Stage the exact cold release inputs.")
+        if "worker" in changed:
+            verify_native_worker(source, 0o600)
+        for name in changed | {"root.img"}:
+            fd = open_file(source, name, ROOT, 0o600)
+            try:
+                require(digest(fd, LIMITS[name]) == pins[name], "Cold release input failed its source pin.")
+            finally:
+                os.close(fd)
+    stop_for_release(on_timeout=lambda fd, boot: checkpoint_cold_pair(fd, boot, pair))
+
+
+def read_cold_pair(base):
+    value = read_small(base, COLD_PAIR, 0o600, limit=512).decode("ascii").split()
+    require(len(value) in (6, 7), "Invalid cold release checkpoint.")
+    boot, volume_text, inode, host, archive, installer = value[:6]
+    volume = uuid.UUID(volume_text)
+    require(str(uuid.UUID(boot)).upper() == boot and str(volume) == volume_text and volume.int != 0
+            and re.fullmatch(r"[1-9][0-9]*", inode)
+            and re.fullmatch(r"[a-f0-9]{40}", host) and re.fullmatch(r"[a-f0-9]{64}", archive)
+            and installer == hashlib.sha256(installer_source()).hexdigest(),
+            "Cold release checkpoint differs from the reviewed transition.")
+    require(current_host_boot() != boot.encode("ascii") and worker_disabled() and not loaded(),
+            "Cold release needs a new host boot and an unloaded, inhibited predecessor.")
+    if len(value) == 7:
+        require(re.fullmatch(r"[1-9][0-9]*", value[6]) and value[6] != inode,
+                "The cold replacement disk has no valid identity.")
+    replacement = (volume, int(value[6]), DISK_BYTES) if len(value) == 7 else None
+    return boot.encode("ascii"), (volume, int(inode), DISK_BYTES), (host, archive), replacement
+
+
+def clear_rebooted_owner(fd, old_boot):
+    owner = disk_xattr(fd, OWNER_XATTR)
+    if owner is None:
+        return
+    require(owner == b"v2:" + old_boot, "The stopped disk has a different VM owner.")
+    remove = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).fremovexattr
+    remove.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    remove.restype = ctypes.c_int
+    if remove(fd, OWNER_XATTR, 0) != 0:
+        raise OSError(ctypes.get_errno(), "Cannot retire the previous boot's disk owner.")
+    os.fsync(fd)
+
+
+def verify_cold_disk(state, fd, identity):
+    info = os.fstat(fd)
+    require(not loaded() and worker_disabled()
+            and (disk_volume_uuid(fd), info.st_ino, info.st_size) == identity
+            and disk_identity(info)
+            == disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False)),
+            "The cold release disk or worker changed while held.")
+    return info
+
+
+@contextlib.contextmanager
+def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recover):
+    with directory(BASE + "/state") as state, contextlib.ExitStack() as held:
+        fd = open_file(state, "disk.img", IDENTITY, 0o600)
+        held.callback(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        verify_disk(fd, MEDIA_METADATA_HEADROOM)
+        if replacement is not None:
+            identity = replacement
+            with directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
+                retained = open_file(quarantine, "disk.img", ROOT, 0o400)
+                try:
+                    info = os.fstat(retained)
+                    require((disk_volume_uuid(retained), info.st_ino, info.st_size) == old_identity
+                            and info.st_dev == os.fstat(fd).st_dev
+                            and disk_xattr(retained, OWNER_XATTR) is None,
+                            "Cold release does not hold the exact quarantined disk.")
+                finally:
+                    os.close(retained)
+        else:
+            identity = old_identity
+        before = verify_cold_disk(state, fd, identity)
+        require(disk_xattr(fd, OWNER_XATTR) in (None, b"v2:" + old_boot),
+                "The cold release disk names a different VM owner.")
+        try:
+            check_stopped_filesystem(fd)
+        except StoppedFilesystemDamaged:
+            require(recover and replacement is None,
+                    "The replacement disk failed its cold filesystem check. Keep maintenance.")
+            require(disk_identity(verify_cold_disk(state, fd, identity)) == disk_identity(before),
+                    "The old disk changed during the filesystem check.")
+            clear_rebooted_owner(fd, old_boot)
+            cleared = verify_cold_disk(state, fd, old_identity)
+            archive_disk_quarantine(base, cleared)
+            os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
+            os.fsync(base)
+            with directory(INPUT) as source, directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
+                inspect(source, ROOT, 0o700, True)
+                require_disk_reservation_space(state)
+                reserve_disk(quarantine, source, pins["root.img"])
+                fresh = open_file(quarantine, "disk.img", IDENTITY, 0o600)
+                held.callback(os.close, fresh)
+                fcntl.flock(fresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                verify_disk(fresh, MEDIA_METADATA_HEADROOM)
+                initial = os.fstat(fresh)
+                fresh_identity = (disk_volume_uuid(fresh), initial.st_ino, initial.st_size)
+                require(fresh_identity[0] == old_identity[0] and initial.st_dev == cleared.st_dev,
+                        "The cold replacement disk is not on the original volume.")
+                check_stopped_filesystem(fresh)
+                require(disk_identity(os.fstat(fresh)) == disk_identity(initial),
+                        "The replacement disk changed during the filesystem check.")
+                require(disk_identity(verify_cold_disk(state, fd, old_identity)) == disk_identity(cleared)
+                        and disk_xattr(fd, OWNER_XATTR) is None,
+                        "The old disk changed while the replacement was staged.")
+                checkpoint = read_small(base, COLD_PAIR, 0o600, limit=512).rstrip(b"\n")
+                write_replacement(base, COLD_PAIR,
+                                  checkpoint + f" {initial.st_ino}\n".encode("ascii"), 0o600)
+                quarantine_replaced_disk(state, quarantine, fd)
+                verify_cold_disk(state, fresh, fresh_identity)
+        else:
+            require(disk_identity(verify_cold_disk(state, fd, identity)) == disk_identity(before),
+                    "The disk changed during the filesystem check.")
+            clear_rebooted_owner(fd, old_boot)
+        yield
+
+
+def quarantine_replaced_disk(state, quarantine, fd):
+    rename_entries(state, "disk.img", quarantine, "disk.img", RENAME_SWAP)
+    os.fsync(state)
+    os.fsync(quarantine)
+    os.fchown(fd, ROOT, -1)
+    os.fchmod(fd, 0o400)
+    os.fsync(fd)
+
+
+def finish_cold_pair(base):
+    require_paired_maintenance()
+    require(read_small(base, MEDIA_START, 0o600) == b"start\n" and worker_disabled(),
+            "The new guest must be committed and inhibited before completing the cold release.")
+    if service_disabled(PROTECTED_RUNTIME):
+        set_service_disabled(PROTECTED_RUNTIME, False)
+    discard(base, COLD_PAIR)
+    os.fsync(base)
+
+
+def activate_cold_paired_release():
+    previous, pins, _ = media_replacement_contract()
+    with directory(BASE) as base:
+        old_boot, identity, pair, replacement = read_cold_pair(base)
+        require(prepared_pair() == pair and service_disabled(PROTECTED_RUNTIME),
+                "The prepared host or its cold release inhibit changed.")
+        admission(previous)
+        with cold_release_disk(base, pins, old_boot, identity, replacement, recover=True):
+            def activate_host():
+                require(prepared_pair() == pair and service_disabled(PROTECTED_RUNTIME),
+                        "The prepared host or its cold release inhibit changed.")
+                protected_release_phase("activate")
+
+            replace_guest_media(activate_host=activate_host, pair=pair, cold=True)
+            protected_release_phase("resume-check", *pair)
+            finish_cold_pair(base)
+
+
 def resume_paired_media():
     previous, pins, _ = media_replacement_contract()
     code = installer_source()
     pin = hashlib.sha256(code).hexdigest()
     installer = LABEL + "-install.py"
-    with stopped_release_disk(), directory(BASE) as base, directory(BASE + "/payload") as payload, \
-            directory("/Library/PrivilegedHelperTools") as helpers:
+    with directory(BASE) as base, directory(BASE + "/payload") as payload, \
+            directory("/Library/PrivilegedHelperTools") as helpers, contextlib.ExitStack() as disk:
         require_paired_maintenance()
         require(worker_disabled(), "Paired recovery requires a stopped, disabled worker.")
+        cold = COLD_PAIR in os.listdir(base)
+        if cold:
+            old_boot, identity, pair, replacement = read_cold_pair(base)
+            disk.enter_context(cold_release_disk(base, pins, old_boot, identity, replacement, recover=False))
+            if PAIRED_STAGE not in os.listdir(base):
+                require(MEDIA_STAGE not in os.listdir(base), "An incomplete guest stage needs inspection.")
+                admission(pins)
+                protected_release_phase("resume-check", *pair)
+                finish_cold_pair(base)
+                return
+            require(service_disabled(PROTECTED_RUNTIME),
+                    "The pending cold host switch lost its runtime inhibit.")
+        else:
+            disk.enter_context(stopped_release_disk())
         host, archive, staged_installer = read_small(base, PAIRED_STAGE, 0o600).decode("ascii").split()
         require(re.fullmatch("[a-f0-9]{40}", host) and re.fullmatch("[a-f0-9]{64}", archive)
-                and staged_installer == pin, "Retained paired release pins differ.")
+                and staged_installer == pin and (not cold or (host, archive) == pair),
+                "Retained paired release pins differ.")
         installed = plistlib.loads(read_small(base, "receipt.plist", 0o600))
         require(installed["contract"] == CONTRACT and installed["pins"] in (previous, pins),
                 "Installed receipt is neither reviewed guest generation.")
@@ -712,6 +937,8 @@ def resume_paired_media():
             discard_media_stage(base, pins)
         discard(base, PAIRED_STAGE)
         os.fsync(base)
+        if cold:
+            finish_cold_pair(base)
     print("Completed the pinned guest switch. Start and qualify separately.")
 
 
@@ -922,7 +1149,7 @@ def recover_disk(expected, pins):
             "Recovery requires an unloaded worker without a pending launchd inhibit.")
     admission(pins)
     with directory(BASE) as base, directory(BASE + "/state") as state, directory(INPUT) as source:
-        require(not {MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
+        require(not {COLD_PAIR, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
                 "Existing disk or release recovery needs administrator inspection.")
         inspect(source, ROOT, 0o700, True)
         require_disk_reservation_space(state)
@@ -945,12 +1172,7 @@ def recover_disk(expected, pins):
                         == disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False))
                         and disk_xattr(fd, OWNER_XATTR) is None,
                         "Worker custody changed during disk recovery. Retain the staged disk.")
-                rename_entries(state, "disk.img", quarantine, "disk.img", RENAME_SWAP)
-                os.fsync(state)
-                os.fsync(quarantine)
-                os.fchown(fd, ROOT, -1)
-                os.fchmod(fd, 0o400)
-                os.fsync(fd)
+                quarantine_replaced_disk(state, quarantine, fd)
         finally:
             os.close(fd)
         admission(pins)
@@ -959,20 +1181,28 @@ def recover_disk(expected, pins):
     print("Old disk quarantined. Fresh disk admitted; start and qualify separately.")
 
 
-def worker_disabled():
+def service_disabled(label):
     output = checked(["/bin/launchctl", "print-disabled", "system"])
     require(output.strip().startswith(b"disabled services = {") and output.strip().endswith(b"}"),
             "Cannot read launchd's persistent service state.")
-    matches = re.findall(rb'^[ \t]*"' + re.escape(LABEL.encode()) + rb'"[ \t]*=>[ \t]*(.*)$',
+    matches = re.findall(rb'^[ \t]*"' + re.escape(label.encode()) + rb'"[ \t]*=>[ \t]*(.*)$',
                          output, re.MULTILINE)
     require(matches in ([], [b"enabled"], [b"disabled"]),
             "Cannot determine the worker's persistent launchd state.")
     return matches == [b"disabled"]
 
 
+def set_service_disabled(label, disabled):
+    checked(["/bin/launchctl", "disable" if disabled else "enable", "system/" + label])
+    require(service_disabled(label) == disabled, "Launchd state change is unconfirmed.")
+
+
+def worker_disabled():
+    return service_disabled(LABEL)
+
+
 def set_worker_disabled(disabled):
-    checked(["/bin/launchctl", "disable" if disabled else "enable", "system/" + LABEL])
-    require(worker_disabled() == disabled, "Worker launchd state change is unconfirmed.")
+    set_service_disabled(LABEL, disabled)
 
 
 def discard_media_stage(base, pins, *, keep_marker=False):
@@ -985,14 +1215,23 @@ def discard_media_stage(base, pins, *, keep_marker=False):
         os.fsync(base)
 
 
-def replace_guest_media(reverse=False, *, activate_host=None, pair=None):
+def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=False):
     previous, pins, changed = media_replacement_contract(reverse)
     receipt = admission(previous)
     with directory(INPUT) as source, directory(BASE) as base, \
             directory(BASE + "/payload") as installed, \
             directory("/Library/PrivilegedHelperTools") as helpers:
         inspect(source, ROOT, 0o700, True)
-        expected = changed | {MEDIA_ROLLBACK_INSTALLER} if reverse else changed
+        has_root = "root.img" in os.listdir(source)
+        if cold or (activate_host is not None and has_root):
+            root = open_file(source, "root.img", ROOT, 0o600)
+            try:
+                require(digest(root, LIMITS["root.img"]) == pins["root.img"],
+                        "Staged replacement disk failed its source pin.")
+            finally:
+                os.close(root)
+        expected = changed | ({MEDIA_ROLLBACK_INSTALLER} if reverse else
+                              {"root.img"} if activate_host is not None and has_root else set())
         require(set(os.listdir(source)) == expected, "Unexpected guest-media input contents.")
         if reverse:
             code = read_small(source, MEDIA_ROLLBACK_INSTALLER, 0o600)
@@ -1013,11 +1252,12 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None):
         pending_start = MEDIA_START in entries
         require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries and (reverse or not pending_start),
                 "Previous media replacement needs recovery or start.")
+        require((COLD_PAIR in entries) == cold, "Guest media is reserved by a cold release.")
         if pending_start:
             require(read_small(base, MEDIA_START, 0o600) == b"start\n",
                     "Pending guest-media start marker is invalid.")
         was_disabled = worker_disabled()
-        require(not was_disabled or pending_start,
+        require(was_disabled if cold else not was_disabled or pending_start,
                 "Worker is already disabled by another operation.")
         os.mkdir(MEDIA_STAGE, 0o700, dir_fd=base)
         retain = False
@@ -1039,8 +1279,12 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None):
             if activate_host is not None:
                 require(not was_loaded, "The paired worker must remain unloaded.")
             retain = True
-            set_worker_disabled(True)
-            lifecycle("stop")
+            if cold:
+                require(worker_disabled() and not loaded(),
+                        "A cold release may not stop or start the predecessor.")
+            else:
+                set_worker_disabled(True)
+                lifecycle("stop")
             if activate_host is not None:
                 host, archive = pair
                 write_new(base, PAIRED_STAGE,
@@ -1196,7 +1440,7 @@ def lifecycle(action):
         raise Refused("Unknown fixed worker lifecycle operation.")
 
 
-def stop_for_release():
+def stop_for_release(*, on_timeout=None):
     with directory("/Library/LaunchDaemons") as daemons:
         verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
     with directory(BASE + "/state") as state:
@@ -1210,8 +1454,11 @@ def stop_for_release():
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    require(time.monotonic() < deadline,
-                            "Guest did not shut down cleanly in time. It was not forced off.")
+                    if time.monotonic() >= deadline:
+                        require(requested and on_timeout is not None,
+                                "Guest did not shut down cleanly in time. It was not forced off.")
+                        on_timeout(fd, boot)
+                        return
                     if not requested:
                         require(disk_xattr(fd, OWNER_XATTR) == b"v2:" + boot,
                                 "Running worker does not advertise safe release shutdown.")
@@ -1231,10 +1478,12 @@ def main(arguments):
                        and re.fullmatch(r"[0-9]+:[1-9][0-9]*", arguments[1]))
     require(recovering_disk or len(arguments) == 1 and arguments[0] in (
         "bootstrap", "verify", "start", "stop", "stop-for-release", "status", "replace-worker",
-        "activate-paired-release", "resume-paired-release-media", "replace-guest-media", "rollback-guest-media"),
+        "activate-paired-release", "prepare-cold-paired-release", "activate-cold-paired-release",
+        "resume-paired-release-media", "replace-guest-media", "rollback-guest-media"),
             "Usage: member-worker-install.py "
             "bootstrap|verify|start|stop|stop-for-release|status|replace-worker|"
-            "activate-paired-release|resume-paired-release-media|replace-guest-media|rollback-guest-media|"
+            "activate-paired-release|prepare-cold-paired-release|activate-cold-paired-release|"
+            "resume-paired-release-media|replace-guest-media|rollback-guest-media|"
             "recover-disk DEVICE:INODE")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
     if recovering_disk or arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
@@ -1242,7 +1491,8 @@ def main(arguments):
         if arguments[0] == "replace-worker":
             require(not MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST,
                     "This worker transition requires paired host activation.")
-    elif arguments[0] in ("activate-paired-release", "resume-paired-release-media",
+    elif arguments[0] in ("activate-paired-release", "prepare-cold-paired-release",
+                          "activate-cold-paired-release", "resume-paired-release-media",
                           "replace-guest-media", "rollback-guest-media"):
         previous, _, _ = media_replacement_contract(arguments[0] == "rollback-guest-media")
         if arguments[0] != "rollback-guest-media":
@@ -1258,7 +1508,7 @@ def main(arguments):
         if arguments[0] in ("verify", "start", "replace-worker"):
             with directory(BASE) as base:
                 entries = set(os.listdir(base))
-                require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries
+                require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries and COLD_PAIR not in entries
                         and (arguments[0] != "replace-worker" or MEDIA_START not in entries),
                         "Previous media replacement needs recovery.")
         if recovering_disk:
@@ -1269,6 +1519,10 @@ def main(arguments):
             replace_worker()
         elif arguments[0] == "activate-paired-release":
             activate_paired_release()
+        elif arguments[0] == "prepare-cold-paired-release":
+            prepare_cold_paired_release()
+        elif arguments[0] == "activate-cold-paired-release":
+            activate_cold_paired_release()
         elif arguments[0] == "resume-paired-release-media":
             resume_paired_media()
         elif arguments[0] == "stop-for-release":

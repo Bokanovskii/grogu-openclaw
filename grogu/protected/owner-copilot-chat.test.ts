@@ -18,6 +18,7 @@ import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { captureEnv } from "../../src/test-utils/env.js";
+import { ProtectedError } from "./errors.js";
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { managedResearchId } from "./managed-research.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
@@ -327,6 +328,7 @@ async function prepareNativeTurns(
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
   const sdkTimeoutDetail = "Invalid tool arguments: synthetic private argument";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
+  const unsettledPartialWorkspaces = new Set<string>();
   const fetchOriginal = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (String(input) === `${provider.baseUrl}/chat/completions`) {
@@ -513,6 +515,13 @@ async function prepareNativeTurns(
               messages: [],
             };
           case "workspace.close":
+            if (unsettledPartialWorkspaces.delete(request.workspaceId)) {
+              throw new ProtectedError(
+                503,
+                "script_unavailable",
+                "Synthetic worker close refusal.",
+              );
+            }
             if (scheduledWorkspace && request.workspaceId === scheduledWorkspace) {
               scheduledWorkspaceClosed = true;
             }
@@ -852,6 +861,7 @@ async function prepareNativeTurns(
                 }
                 if (copilotTurn.partial === "fail") {
                   copilotPending.delete(request.jobId);
+                  unsettledPartialWorkspaces.add(request.workspaceId);
                   throw new Error("Synthetic private transport detail.");
                 }
                 if (copilotTurn.secondCall) {
@@ -2943,7 +2953,6 @@ async function prepareNativeTurns(
     });
     assert.equal(partial.status, 200);
     const partialBody = await partial.text();
-    assert.equal(String(failure), "Error: Synthetic private transport detail.");
     failure = undefined;
     assert.match(partialBody, /Synthetic partial response\./u);
     assert.doesNotMatch(partialBody, /private transport detail/u);

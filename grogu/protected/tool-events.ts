@@ -259,6 +259,8 @@ const browserFailureLabels = {
   "mcp-timeout": "Browser MCP request timed out",
   "mcp-transport-closed": "Browser MCP connection closed",
   "mcp-error": "Browser MCP request failed",
+  exception: "Browser step raised an exception",
+  "error-result": "Browser returned an error result",
   "sdk-error-not-reported": "SDK did not report a browser error",
   unknown: "Browser step failed",
 } satisfies Record<NativeBrowserFailure["error"], string>;

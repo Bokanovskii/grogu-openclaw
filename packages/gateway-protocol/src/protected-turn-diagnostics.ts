@@ -171,6 +171,9 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
     Type.Union([
       Type.Literal("Error"),
       Type.Literal("TypeError"),
+      Type.Literal("SyntaxError"),
+      Type.Literal("ReferenceError"),
+      Type.Literal("RangeError"),
       Type.Literal("TimeoutError"),
       Type.Literal("AbortError"),
       Type.Literal("McpError"),
@@ -194,6 +197,8 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
     Type.Literal("mcp-timeout"),
     Type.Literal("mcp-transport-closed"),
     Type.Literal("mcp-error"),
+    Type.Literal("exception"),
+    Type.Literal("error-result"),
     Type.Literal("sdk-error-not-reported"),
     Type.Literal("unknown"),
   ]),

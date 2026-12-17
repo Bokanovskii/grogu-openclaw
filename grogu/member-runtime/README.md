@@ -126,6 +126,10 @@ Chromium's process group, and starts a new server with the saved `initialize` ha
 fails with "The browser stopped responding", and the next call works. A server
 that keeps answering pings is never restarted, however slow its pages are.
 
+Browser failure receipts keep a known cause when the SDK supplies one. Otherwise,
+they distinguish an exception, an error result, and a failure with no error
+details. The worker keeps known exception classes, not the browser error text.
+
 For the disposable headed renderer matrix, use
 `grogu/deploy/member-worker-renderer-proof-seed.py` as the unprivileged
 operator with a fresh private stage. Pass the SHA-256 of `manifest.json` inside

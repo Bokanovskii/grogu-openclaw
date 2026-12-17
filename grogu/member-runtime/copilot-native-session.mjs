@@ -1002,7 +1002,11 @@ function observeTools(
       const error =
         !success && browserCall
           ? (failureText.map((text) => browserFailureCode(text, browserCall.stage)).find(Boolean) ??
-            (failureText.length ? "unknown" : "sdk-error-not-reported"))
+            (failureText.length
+              ? typeof data.error?.message === "string" && data.error.message.trim()
+                ? "exception"
+                : "error-result"
+              : "sdk-error-not-reported"))
           : undefined;
       const rpcPhase = browserStartupPhases.get(failureText[0]?.replace(/^Error:\s*/u, ""));
       const errorClass = rpcPhase
@@ -1012,9 +1016,9 @@ function observeTools(
               .map((text) =>
                 /^(?:Error:\s*)?(?:McpError:|MCP error -\d+:)/u.test(text)
                   ? "McpError"
-                  : /^(?:Error:\s*(?=\w+Error:))?(TimeoutError|AbortError|TypeError|Error):/u.exec(
+                  : (/^(?:Error:\s*)?(?:[a-z]+\.[a-zA-Z]+:\s*)?(TimeoutError|AbortError|TypeError|SyntaxError|ReferenceError|RangeError|Error):/u.exec(
                       text,
-                    )?.[1],
+                    )?.[1] ?? (text.startsWith("Error:") ? "Error" : undefined)),
               )
               .find(Boolean) ?? "other")
           : undefined;

@@ -3571,7 +3571,14 @@ test("native backpressure retries on an independently prepared fallback only bef
 });
 
 test("native reply recovery settles stale notification calls without repeating writes", async (t) => {
-  for (const scenario of ["quiet", "post", "unconfirmed", "other-chat", "duplicate-id"] as const) {
+  for (const scenario of [
+    "quiet",
+    "post",
+    "unconfirmed",
+    "other-chat",
+    "duplicate-id",
+    "resume-objective",
+  ] as const) {
     await t.test(scenario, async (subtest) => {
       const { scope } = invocation();
       const sessionId = randomUUID();
@@ -3590,11 +3597,24 @@ test("native reply recovery settles stale notification calls without repeating w
         arguments: { mode: "post", sessionKey: scenario === "other-chat" ? "side" : "main" },
       };
       const quiet = scenario === "quiet";
+      const resumeAutomation = scenario === "resume-objective";
       const calls = [
+        ...(resumeAutomation
+          ? [{ callId: "topic-update", name: "research_topics", arguments: { action: "update" } }]
+          : []),
         decision("decision", !quiet),
         decision(scenario === "duplicate-id" ? "decision" : "repeat-decision", quiet),
         post,
         { ...post, callId: "repeat-post" },
+        ...(resumeAutomation
+          ? [
+              {
+                ...post,
+                callId: "repeat-post-spaced",
+                arguments: { mode: " post ", sessionKey: "main" },
+              },
+            ]
+          : []),
       ];
       let step = 0;
       let phase: "decide" | "post" | "post_unconfirmed" | undefined = "decide";
@@ -3602,6 +3622,8 @@ test("native reply recovery settles stale notification calls without repeating w
       const replies: string[] = [];
       const committed: string[] = [];
       const postRefusals: string[] = [];
+      const loaded: string[] = [];
+      let pluginTurnId: string | undefined;
       let closing = false;
       const { broker } = fixture(async (request) => {
         switch (request.op) {
@@ -3646,20 +3668,42 @@ test("native reply recovery settles stale notification calls without repeating w
                 frame: { type: "continuationReady", turnId: frame.turnId },
               };
             }
-            if (frame?.type === "continueSettledTurn" || frame?.type === "toolResult") {
-              if (frame.type === "continueSettledTurn") {
+            if (
+              frame?.type === "continueSettledTurn" ||
+              frame?.type === "toolResult" ||
+              (!frame && pluginTurnId)
+            ) {
+              if (frame?.type === "continueSettledTurn") {
+                if (resumeAutomation) {
+                  assert.equal(frame.selection?.resumeAutomation, true);
+                  assert.equal(frame.selection?.automationReply, undefined);
+                  pluginTurnId = frame.turnId;
+                  return {
+                    admitted: true,
+                    frame: {
+                      type: "pluginLoad",
+                      turnId: frame.turnId,
+                      plugin: "research",
+                      skill: "topics",
+                      phase: "requested",
+                    },
+                  };
+                }
                 assert.equal(frame.selection?.automationReply, "decide");
-              } else {
+              } else if (frame?.type === "toolResult") {
                 replies.push(frame.text);
               }
+              const turnId = frame?.turnId ?? pluginTurnId;
+              pluginTurnId = undefined;
+              assert.ok(turnId);
               const call = calls[step++];
               return {
                 admitted: true,
                 frame: call
-                  ? { type: "tool", turnId: frame.turnId, ...call }
+                  ? { type: "tool", turnId, ...call }
                   : {
                       type: "complete",
-                      turnId: frame.turnId,
+                      turnId,
                       text: "Recovered.",
                       continuationReplyEventId: replyEventId,
                     },
@@ -3687,7 +3731,7 @@ test("native reply recovery settles stale notification calls without repeating w
           model: "fixture",
           clientTurnId: randomUUID(),
           prompt: "Check for a useful update.",
-          tools: ["notification_decision", "sessions_send"].map((name) => ({
+          tools: ["notification_decision", "sessions_send", "research_topics"].map((name) => ({
             name,
             description: name,
             parameters: { type: "object" },
@@ -3695,22 +3739,31 @@ test("native reply recovery settles stale notification calls without repeating w
         },
         prepareContinuation(authority) {
           const { automationReply, ...finalization } = automationReplyFinalization(
-            () => phase,
+            (replyScope) => (!resumeAutomation || replyScope === "recovery" ? phase : undefined),
             (event, code) => postRefusals.push(`${event.callId}:${code}`),
+            resumeAutomation,
           );
           return {
             ...finalization,
-            selection: { model: "fixture", github, automationReply },
+            selection: {
+              model: "fixture",
+              github,
+              automationReply,
+              ...(resumeAutomation && { resumeAutomation: true }),
+            },
             authority,
             onStart() {},
           };
         },
         onEvent() {},
+        onPluginLoad(event) {
+          loaded.push(event.plugin);
+        },
         async onTool(event) {
           effects.push(event.callId);
           if (event.name === "notification_decision") {
             phase = quiet ? undefined : "post";
-          } else {
+          } else if (event.name === "sessions_send") {
             phase = scenario === "unconfirmed" ? "post_unconfirmed" : undefined;
           }
           return { type: "reply", text: "Recorded." };
@@ -3742,19 +3795,31 @@ test("native reply recovery settles stale notification calls without repeating w
       }
       assert.deepEqual(
         effects,
-        scenario === "post" || scenario === "unconfirmed"
-          ? ["decision", "main-post"]
-          : ["decision"],
+        resumeAutomation
+          ? ["topic-update", "decision", "main-post"]
+          : scenario === "post" || scenario === "unconfirmed"
+            ? ["decision", "main-post"]
+            : ["decision"],
       );
       if (scenario !== "duplicate-id") {
-        assert.match(replies[1] ?? "", /already recorded/i);
+        assert.match(replies[resumeAutomation ? 2 : 1] ?? "", /already recorded/i);
       }
-      assert.deepEqual(committed, scenario === "post" || quiet ? [replyEventId] : []);
+      if (resumeAutomation) {
+        assert.deepEqual(loaded, ["research"]);
+        assert.match(replies[4] ?? "", /No Main post remains due/u);
+        const reply = replies[5];
+        assert.ok(reply);
+        assert.match(JSON.parse(reply).reason, /sessionKey "main"/u);
+      }
+      assert.deepEqual(
+        committed,
+        scenario === "post" || quiet || resumeAutomation ? [replyEventId] : [],
+      );
       assert.deepEqual(
         postRefusals,
         quiet
           ? ["main-post:post_not_due", "repeat-post:post_not_due"]
-          : scenario === "post"
+          : scenario === "post" || resumeAutomation
             ? ["repeat-post:post_not_due"]
             : scenario === "unconfirmed"
               ? ["repeat-post:post_outcome_unconfirmed"]

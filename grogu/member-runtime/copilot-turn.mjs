@@ -1915,28 +1915,36 @@ export async function createNativeCopilotSession({
                   cause: error,
                 });
               }
-              finishOnly = true;
+              const resumeAutomation = sparkyTurn && fallback.resumeAutomation === true;
+              finishOnly = !resumeAutomation;
               publishGeneratedImages = undefined;
-              if (fallback.automationReply) {
-                finishToolNames.add("sessions_send");
-                if (fallback.automationReply === "decide") {
-                  finishToolNames.add("notification_decision");
+              if (!resumeAutomation) {
+                if (fallback.automationReply) {
+                  finishToolNames.add("sessions_send");
+                  if (fallback.automationReply === "decide") {
+                    finishToolNames.add("notification_decision");
+                  }
                 }
+                const finishTools = boundTools.filter(({ name }) => finishToolNames.has(name));
+                const mainPost = finishTools.find(({ name }) => name === "sessions_send");
+                if (mainPost) {
+                  mainPost.description =
+                    'Stage the marked automation report once using mode "post" and sessionKey "main". Do not use any other destination or contextId. Post only after a positive notification decision.';
+                }
+                if (finishTools.length !== finishToolNames.size) {
+                  throw new Error(
+                    "The automation recovery tools were not admitted for this turn.",
+                    {
+                      cause: error,
+                    },
+                  );
+                }
+                await session.setTools(finishTools);
               }
-              const finishTools = boundTools.filter(({ name }) => finishToolNames.has(name));
-              const mainPost = finishTools.find(({ name }) => name === "sessions_send");
-              if (mainPost) {
-                mainPost.description =
-                  'Stage the marked automation report once using mode "post" and sessionKey "main". Do not use any other destination or contextId. Post only after a positive notification decision.';
-              }
-              if (finishTools.length !== finishToolNames.size) {
-                throw new Error("The automation recovery tools were not admitted for this turn.", {
-                  cause: error,
-                });
-              }
-              await session.setTools(finishTools);
               await session.rpc.options.update({
-                tools: { availableTools: finishTools.map(({ name }) => `custom:${name}`) },
+                ...(!resumeAutomation && {
+                  tools: { availableTools: [...finishToolNames].map((name) => `custom:${name}`) },
+                }),
                 ...(sparkyTurn && { inference: { defaultProvider: null } }),
               });
               if (sparkyTurn) {
@@ -1970,11 +1978,12 @@ export async function createNativeCopilotSession({
               const reply = await sendTurn(session, {
                 clientTurnId: turn.clientTurnId,
                 finishWithCurrentHistory: true,
-                finishWithTools: finishTools.length > 0,
+                finishWithTools: resumeAutomation || finishToolNames.size > 0,
                 onContinuationReply: fallback.onReply,
                 native: true,
                 signal,
                 onOrderEvent: turn.onOrderEvent,
+                onEvent: resumeAutomation ? turn.onEvent : undefined,
                 onDelta: turn.onDelta,
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,

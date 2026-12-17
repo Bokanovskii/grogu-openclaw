@@ -2160,6 +2160,9 @@ test("Luna completes a managed notification decision and Main post after Sparky 
 test("Luna can decline a managed notification after Sparky truncation without posting", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: false }));
 
+test("Luna finishes the automation work before deciding whether to notify", (t) =>
+  checkSparkyLunaContinuation(t, true, { notify: false, resumeAutomation: true }));
+
 async function captureLunaResponses(t, answer, calls = [], { onSession } = {}) {
   const lunaRequests = [];
   const capi = createServer(async (req, res) => {
@@ -2545,7 +2548,11 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
 });
 
-async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify } = {}) {
+async function checkSparkyLunaContinuation(
+  t,
+  withTool,
+  { stall = false, notify, resumeAutomation = false } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const sessionId = randomUUID();
@@ -2553,8 +2560,9 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
   const prompt = "Use the synthetic fixture.";
   const resultText = "The fixture contains 42.";
   const answer = "The answer is 42.";
-  const calls =
-    notify === undefined
+  const calls = [
+    ...(resumeAutomation ? [{ name: "research_topics", arguments: { action: "update" } }] : []),
+    ...(notify === undefined
       ? []
       : [
           { name: "notification_decision", arguments: { notify } },
@@ -2571,7 +2579,8 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
                 },
               ]
             : []),
-        ];
+        ]),
+  ];
   const lunaRequests = await captureLunaResponses(t, answer, calls);
   const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
     retainedState: { directory, resume: false, journal: true },
@@ -2596,8 +2605,12 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
         ? [
             {
               name: "research_topics",
-              description: "Read the fixture.",
-              parameters: { type: "object", additionalProperties: false },
+              description: "Read or update the fixture.",
+              parameters: {
+                type: "object",
+                ...(resumeAutomation && { properties: { action: { type: "string" } } }),
+                additionalProperties: false,
+              },
             },
           ]
         : []),
@@ -2615,6 +2628,8 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
   let sparkyCalls = 0;
   const chunks = [];
   let final;
+  let continued = false;
+  let recoveredToolEvidence = false;
   for (;;) {
     const event = await receive();
     if (event.type === "firstMessageSaved") {
@@ -2688,7 +2703,7 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
       send({ ...frame, phase: "data", data: Buffer.from(wire).toString("base64") });
       send({ ...frame, phase: "end" });
     } else if (event.type === "tool") {
-      if (event.name === "research_topics") {
+      if (event.name === "research_topics" && !continued) {
         toolCalls++;
         send({ type: "toolResult", turnId, callId: event.callId, text: resultText });
       } else {
@@ -2697,6 +2712,7 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
       }
     } else if (event.type === "continuationReady") {
       assert.equal(toolCalls, withTool ? 1 : 0);
+      continued = true;
       if (stall) {
         assert.deepEqual(
           event.failure,
@@ -2716,6 +2732,7 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
           model: "gpt-6-luna",
           github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
           ...(notify !== undefined && { automationReply: "decide" }),
+          ...(resumeAutomation && { resumeAutomation: true }),
         },
       });
     } else if (event.type === "complete") {
@@ -2723,6 +2740,9 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
       break;
     } else {
       assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      if (continued && event.type === "activity" && event.name === "research_topics") {
+        recoveredToolEvidence ||= event.status === "done";
+      }
     }
   }
   send({ type: "close" });
@@ -2734,10 +2754,16 @@ async function checkSparkyLunaContinuation(t, withTool, { stall = false, notify 
   assert.equal(lunaRequests.length, 1 + calls.length);
   const [luna] = lunaRequests;
   assert.equal(luna.model, "gpt-6-luna");
-  assert.deepEqual(
-    (luna.tools ?? []).map(({ name }) => name).toSorted(),
-    notify === undefined ? [] : ["notification_decision", "sessions_send"],
-  );
+  const lunaTools = (luna.tools ?? []).map(({ name }) => name).toSorted();
+  if (resumeAutomation) {
+    assert.ok(lunaTools.includes("research_topics"));
+    assert.ok(recoveredToolEvidence);
+  } else {
+    assert.deepEqual(
+      lunaTools,
+      notify === undefined ? [] : ["notification_decision", "sessions_send"],
+    );
+  }
   if (withTool) {
     assert.match(JSON.stringify(luna.input), /The fixture contains 42/u);
   }

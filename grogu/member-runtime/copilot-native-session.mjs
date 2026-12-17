@@ -1403,6 +1403,9 @@ export async function runNativeCopilotSocket(
             (frame.selection?.model !== turn.finishReply.model ||
               (frame.selection.reasoningEffort !== undefined &&
                 !isId(frame.selection.reasoningEffort)) ||
+              (frame.selection.resumeAutomation !== undefined &&
+                (frame.selection.resumeAutomation !== true ||
+                  turn.finishReply.model !== "gpt-6-luna")) ||
               (frame.selection.automationReply !== undefined &&
                 !["decide", "post"].includes(frame.selection.automationReply))))
         ) {

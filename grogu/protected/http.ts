@@ -6499,19 +6499,29 @@ export function createProtectedHttp(options: {
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
-      ...(requiresStagedAlert &&
-        !notificationsDisabled && {
-          pendingAutomationReply: () => {
-            if (notify === undefined) {
-              return "decide";
-            }
-            if (notify && !mainPostStaged) {
-              // A lost staging receipt is not permission to submit a second post.
-              return mainPostAdmitted ? "post_unconfirmed" : "post";
-            }
-            return undefined;
-          },
-        }),
+      pendingAutomationReply: (scope) => {
+        if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {
+          return undefined;
+        }
+        if (scope === "recovery" && mainPostAdmitted) {
+          // A lost staging receipt is not permission to submit a second post.
+          return mainPostStaged ? undefined : "post_unconfirmed";
+        }
+        if (
+          notify === undefined &&
+          !notificationsDisabled &&
+          (scope !== "recovery" || !completed)
+        ) {
+          return "decide";
+        }
+        if (
+          !mainPostStaged &&
+          ((!notificationsDisabled && notify) || (scope === "recovery" && completed))
+        ) {
+          return mainPostAdmitted ? "post_unconfirmed" : "post";
+        }
+        return undefined;
+      },
       decideNotification: (decision) => {
         if (!decision && mainPostAdmitted) {
           throw new ProtectedError(

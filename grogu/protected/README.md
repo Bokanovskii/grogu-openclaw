@@ -3693,6 +3693,10 @@ exact source pages, not bare domains or shortened addresses. For a news
 briefing, state what happened in the headline and link to the page read in each
 story. Leave notes about briefing scope, setup, and comparison in run history.
 Do not add them to the headline, a story item, or the push preview.
+If Sparky stops without a final answer and its tools have settled, Luna can
+continue the same automation session with its admitted tools. The session keeps
+the original objective and prior tool results. The host still blocks repeated
+notification decisions and Main posts during recovery.
 When an automation notifies, the final answer encloses one report between
 `[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`. Each marker is on its own
 line. The same rule applies to the message in an automation's staged Main post.

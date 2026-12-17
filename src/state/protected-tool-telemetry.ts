@@ -23,6 +23,8 @@ const call = Type.Object(
     startedAtMs: Type.Optional(count),
     inputBytes: Type.Optional(count),
     outputBytes: Type.Optional(count),
+    // Size before a research lookup was fitted to the tool result budget.
+    fullOutputBytes: Type.Optional(count),
     httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
     browserFailure: Type.Optional(ProtectedBrowserFailureEvidenceSchema),
     fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),

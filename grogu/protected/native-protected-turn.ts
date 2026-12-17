@@ -1143,7 +1143,12 @@ export async function runNativeProtectedTurn(options: {
       researchReadAction === "lookup" &&
       Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES
     ) {
-      text = compactResearchLookupReply(result.details)?.text ?? text;
+      const fullOutputBytes = Buffer.byteLength(text);
+      const fitted = compactResearchLookupReply(result.details);
+      if (fitted) {
+        text = fitted.text;
+        toolEvidence?.note(evidenceId, { returnedCount: fitted.count, fullOutputBytes });
+      }
     }
     if (automation && isRecord(result.details) && typeof result.details.status === "string") {
       const { status, reason: refusalReason, error } = result.details;

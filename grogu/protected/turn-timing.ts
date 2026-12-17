@@ -359,6 +359,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
             | "httpStatus"
             | "requestedLimit"
             | "returnedCount"
+            | "fullOutputBytes"
             | "toolFailure"
             | "hostFailureDetail"
             | "postFailureCode"

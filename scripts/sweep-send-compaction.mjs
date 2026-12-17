@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readAlcoveOwnerProofHeaders } from "./lib/alcove-proof-transport.mjs";
+import { summarizeSendCompaction } from "./lib/sweep-send-compaction.mjs";
 
 const [fromText, toText] = process.argv.slice(2);
 const from = Number(fromText),
@@ -71,6 +72,7 @@ marker = "[protected-turn-timing] "
 earliest = None
 measured = {}
 started_unsettled = set()
+timed = set()
 with open("/Users/groguProtected/state/logs/runtime.stdout.log", encoding="utf-8", errors="replace") as log:
     limit = os.fstat(log.fileno()).st_size
     for line in log:
@@ -89,6 +91,7 @@ with open("/Users/groguProtected/state/logs/runtime.stdout.log", encoding="utf-8
         earliest = min(earliest, at) if earliest is not None else at
         if not from_ms - 1000 <= at * 1000 < to_ms + 1000:
             continue
+        timed.add(key)
         ms = row.get("sdkCompactionMs")
         if type(ms) is int and ms >= 0:
             if key in measured and measured[key] != ms:
@@ -98,9 +101,10 @@ with open("/Users/groguProtected/state/logs/runtime.stdout.log", encoding="utf-8
             started_unsettled.add(key)
     if os.fstat(log.fileno()).st_size < limit:
         raise ValueError("The live timing log was truncated during the sweep.")
-print(json.dumps({"earliest": earliest, "measured": measured, "unsettled": sorted(started_unsettled)}))
+print(json.dumps({"earliest": earliest, "measured": measured, "unsettled": sorted(started_unsettled),
+                  "timed": sorted(timed)}))
 `;
-const { earliest, measured, unsettled } = JSON.parse(
+const timing = JSON.parse(
   execFileSync(
     "/usr/bin/ssh",
     [
@@ -121,21 +125,12 @@ const { earliest, measured, unsettled } = JSON.parse(
     },
   ),
 );
-const samples = Object.entries(measured).filter(([id]) => runById.get(id) === "chat");
-samples.sort(([, a], [, b]) => a - b);
-const n = samples.length;
-const stats = {
-  metric: "sdkCompactionMs",
-  from,
-  to,
-  timingLogCoversStart: earliest !== null && earliest * 1000 <= from,
-  completedMeasuredSends: n,
-  unsettledInteractive: unsettled.filter(
-    (id) => !Object.hasOwn(measured, id) && runById.get(id) === "chat",
-  ).length,
-  unmatchedMeasurements: Object.keys(measured).filter((id) => !runById.has(id)).length,
-  p95Ms: n ? samples[Math.ceil(n * 0.95) - 1][1] : null,
-  maxMs: n ? samples.at(-1)[1] : null,
-  overOneSecond: samples.filter(([, ms]) => ms > 1000).map(([runId, ms]) => ({ runId, ms })),
-};
-console.log(JSON.stringify(stats));
+console.log(
+  JSON.stringify({
+    metric: "sdkCompactionMs",
+    from,
+    to,
+    timingLogCoversStart: timing.earliest !== null && timing.earliest * 1000 <= from,
+    ...summarizeSendCompaction(runById, timing),
+  }),
+);

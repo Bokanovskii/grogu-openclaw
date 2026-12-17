@@ -57,6 +57,27 @@ export function chatRow(database: OpenClawStateDatabase, automationId: string) {
   ).rows[0];
 }
 
+function updateScheduledChat(
+  db: DatabaseSync,
+  { command, check }: ProtectedAutomationLifecycleWrite,
+  stateCiphertext?: string,
+) {
+  if (!check && stateCiphertext === undefined) {
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    typed(db)
+      .updateTable("protected_automation_run_chats")
+      .set({
+        ...(check && protectedAutomationCheckColumns(check)),
+        ...(stateCiphertext !== undefined && { state_ciphertext: stateCiphertext }),
+      })
+      .where("automation_id", "=", command.automationId)
+      .where("profile_id", "=", command.profileId),
+  );
+}
+
 export function applyProtectedAutomationLifecycleWrite(
   database: OpenClawStateDatabase,
   write: ProtectedAutomationLifecycleWrite,
@@ -172,14 +193,7 @@ export function applyProtectedAutomationLifecycleWrite(
     if (!write.check) {
       throw new Error("Protected automation has no accepted next check.");
     }
-    executeSqliteQuerySync(
-      db,
-      k
-        .updateTable("protected_automation_run_chats")
-        .set(protectedAutomationCheckColumns(write.check))
-        .where("automation_id", "=", command.automationId)
-        .where("profile_id", "=", command.profileId),
-    );
+    updateScheduledChat(db, write);
   } else if (command.kind === "queue" || command.kind === "refuse") {
     executeSqliteQuerySync(
       db,
@@ -259,21 +273,11 @@ export function applyProtectedAutomationLifecycleWrite(
           .where("completed_at_ms", "is", null),
       );
     }
-    const stateCiphertext =
-      command.outcome.status === "succeeded" ? command.outcome.stateCiphertext : undefined;
-    if (write.check || stateCiphertext !== undefined) {
-      executeSqliteQuerySync(
-        db,
-        k
-          .updateTable("protected_automation_run_chats")
-          .set({
-            ...(write.check && protectedAutomationCheckColumns(write.check)),
-            ...(stateCiphertext !== undefined && { state_ciphertext: stateCiphertext }),
-          })
-          .where("automation_id", "=", command.automationId)
-          .where("profile_id", "=", command.profileId),
-      );
-    }
+    updateScheduledChat(
+      db,
+      write,
+      command.outcome.status === "succeeded" ? command.outcome.stateCiphertext : undefined,
+    );
     executeSqliteQuerySync(
       db,
       k

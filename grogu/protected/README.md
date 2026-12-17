@@ -1701,11 +1701,10 @@ records remain read-only, and automation authoring and scheduled turns cannot
 attach files.
 A busy chat returns `409 busy`; queue the batch in the tab for the next turn,
 never convert it to steering.
-`POST /chats` and first turns without attachments wait for other chat creation
-for the same profile, such as an automation that starts during readiness.
-Each request keeps its own chat or first-turn identity. On contention, first
-turns with attachments still return `409 busy` rather than keep uploads in
-memory.
+`POST /chats` and first turns wait for other chat creation for the same
+profile. Each request keeps its own chat or first-turn identity. The server
+processes one first-turn upload at a time through admission. Other uploads
+wait before parsing. A slow upload does not hold the chat creation gate.
 
 The server inspects PNG, JPEG, WebP, GIF, HEIC and HEIF images. It exposes
 matching UTF-8 `.txt`, `.md`/`.markdown`, `.csv`, and valid `.json` documents

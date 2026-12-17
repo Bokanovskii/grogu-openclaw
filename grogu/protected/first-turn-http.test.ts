@@ -188,6 +188,13 @@ void test("first turn admission at the member storage limit", async (t) => {
           await publish("Unrelated answer");
           return;
         }
+        if (turn.input.text === "Send during creation") {
+          const [attachment] = turn.availableAttachments ?? [];
+          assert.ok(attachment);
+          assert.equal((await turn.files.read(attachmentPath(attachment))).toString(), "synthetic");
+          await publish("Attachment received");
+          return;
+        }
         const [attachment, ...others] = turn.availableAttachments ?? [];
         assert.ok(attachment);
         assert.equal(others.length, 0);
@@ -516,6 +523,20 @@ void test("first turn admission at the member storage limit", async (t) => {
     return getReader();
   });
   const createdWhileHeld = app.fetch(createRequest);
+  const attachedInput = { ...lost, requestId: randomUUID(), text: "Send during creation" };
+  const uploadRequest = new Request(`${origin}/api/protected/v1/first-turns`, {
+    method: "POST",
+    headers: { origin, cookie: "alice", "x-grogu-profile": alice },
+    body: upload(attachedInput, new File(["synthetic"], "queued.txt")),
+  });
+  const uploadReaderStarted = createDeferred();
+  const uploadBody = uploadRequest.body!;
+  const pipeThrough = uploadBody.pipeThrough.bind(uploadBody);
+  t.mock.method(uploadBody, "pipeThrough", (...args: Parameters<typeof pipeThrough>) => {
+    uploadReaderStarted.resolve();
+    return pipeThrough(...args);
+  });
+  const uploadWhileHeld = app.fetch(uploadRequest);
   try {
     const other = await app.chatDisclosures.closeTrackedAdmission(
       { ownerProfileId: alice, chatId: chat.id },
@@ -524,14 +545,17 @@ void test("first turn admission at the member storage limit", async (t) => {
     assert.equal(other.status, "closed");
     other.reopen();
     assert.equal(drained, false, "The first input owns admission before a run is registered");
-    const uploadWhileHeld = await call(
-      "alice",
-      "/first-turns",
-      alice,
-      upload({ ...lost, requestId: randomUUID() }, new File(["synthetic"], "queued.txt")),
+    const observedUpload = await Promise.race([
+      uploadWhileHeld.then(
+        async (response) => `responded ${response.status}: ${await response.clone().text()}`,
+      ),
+      uploadReaderStarted.promise.then(() => setImmediate("waiting")),
+    ]);
+    assert.equal(
+      observedUpload,
+      "waiting",
+      "An attached first Send must wait for current admission",
     );
-    assert.equal(uploadWhileHeld.status, 409);
-    assert.equal(uploadWhileHeld.headers.get(protectedApiReasonHeader), "busy");
     const observed = await Promise.race([
       createdWhileHeld.then(
         async (response) => `responded ${response.status}: ${await response.clone().text()}`,
@@ -548,6 +572,18 @@ void test("first turn admission at the member storage limit", async (t) => {
   const { chat: independent } = await independentResponse.json();
   assert.equal(independent.title, "Independent chat");
   assert.notEqual(independent.id, lostTarget.chatId);
+  const attachedResponse = await uploadWhileHeld;
+  assert.equal(attachedResponse.status, 200, await attachedResponse.clone().text());
+  assert.match(await attachedResponse.text(), /"type":"done"/u);
+  const attachedChat = (
+    await (await call("alice", `/first-turns/${attachedInput.requestId}`, alice)).json()
+  ).chat;
+  assert.notEqual(attachedChat.id, lostTarget.chatId);
+  assert.notEqual(attachedChat.id, independent.id);
+  assert.deepEqual(
+    attachedChat.messages.map(({ text }: { text: string }) => text),
+    [attachedInput.text, "Attachment received"],
+  );
   assert.equal(lostResponse.status, 200);
   const lostReader = lostResponse.body!.getReader();
   const lostStart = JSON.parse(new TextDecoder().decode((await lostReader.read()).value));
@@ -592,7 +628,7 @@ void test("first turn admission at the member storage limit", async (t) => {
     afterDisconnect.messages.map((m: { text: string }) => m.text),
     ["Detached", "Still saved"],
   );
-  assert.equal(dispatches, 5);
+  assert.equal(dispatches, 6);
   // Before the next listener opens, an interrupted upload is either accepted or unowned.
   // Recreate both directory states and leave an unrelated file directory with no upload marker.
   const member = path.join(workspaceRoot.rootReal, memberDirectory);

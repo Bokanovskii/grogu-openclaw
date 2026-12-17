@@ -54,6 +54,15 @@ const toolFailureFields = {
     "unknown",
   ]),
   field: Type.Optional(Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_-]{0,63}$" })),
+  argumentIssue: Type.Optional(
+    node({
+      kind: Type.Enum(["empty_object", "malformed_json"]),
+      reportedBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+      finishReason: Type.Optional(
+        Type.Enum(["length", "stop", "tool_calls", "content_filter", "other"]),
+      ),
+    }),
+  ),
 };
 export const NativeSdkToolFailureSchema = node(toolFailureFields);
 export const ProtectedToolFailureEvidenceSchema = node({

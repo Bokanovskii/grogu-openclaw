@@ -113,6 +113,20 @@ void test("usage survives the report evidence deadline and still counts each run
         toolFailure: { stage: "host", errorClass: "Error", reason: "exception" },
       },
       {
+        tool: "research_topics",
+        operation: "research_topics",
+        status: "failed",
+        durationMs: 2,
+        inputBytes: 2,
+        failure: "sdk_error",
+        toolFailure: {
+          stage: "sdk",
+          errorClass: "other",
+          reason: "invalid_arguments",
+          argumentIssue: { kind: "malformed_json", reportedBytes: 31, finishReason: "length" },
+        },
+      },
+      {
         tool: "recent_messages",
         operation: "recent_messages",
         status: "failed",
@@ -194,6 +208,15 @@ void test("usage survives the report evidence deadline and still counts each run
   });
   const receipts = buildHealthDetail(ownerHealth, runId);
   assert.ok(receipts && "toolReceipts" in receipts);
+  assert.deepEqual(
+    receipts.toolReceipts?.calls.find(({ toolFailure }) => toolFailure?.argumentIssue)?.toolFailure,
+    {
+      stage: "sdk",
+      errorClass: "other",
+      reason: "invalid_arguments",
+      argumentIssue: { kind: "malformed_json", reportedBytes: 31, finishReason: "length" },
+    },
+  );
   assert.deepEqual(
     receipts.tools
       ?.filter(({ tool }) => tool === "browser_evaluate" || tool === "web_fetch")

@@ -1390,12 +1390,14 @@ export async function runNativeProtectedTurn(options: {
             nativeFetchFailureCode: event.nativeFetchFailureCode,
           }),
           ...(failure &&
-            !browserFailure && {
+            (!browserFailure || diagnostic?.argumentIssue) && {
               toolFailure: {
                 stage: "sdk",
                 errorClass: diagnostic?.errorClass ?? "other",
                 reason: diagnostic?.reason ?? (failure === "http_error" ? "http_error" : "unknown"),
                 ...(field && { field }),
+                ...(diagnostic?.reason === "invalid_arguments" &&
+                  diagnostic.argumentIssue && { argumentIssue: diagnostic.argumentIssue }),
               },
             }),
           ...(browserFailure && { browserFailure }),

@@ -4021,6 +4021,8 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
   const finalText = "Saved the synthetic research update.";
   let registered;
   let emit;
+  const malformedArguments = '{"action":"synthetic-private-\u00e9';
+  const parserMessage = "Unterminated string in JSON at position 29 (line 1 column 30)";
   const sdkResearchFailures = [
     [
       "research-unavailable",
@@ -4031,16 +4033,31 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
     [
       "research-validation",
       {
-        error: {
-          code: "failure",
-          message: "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
-        },
+        error: { code: "failure", message: parserMessage },
         result: {
-          content:
-            "The arguments for the tool call 'research_topics' were not valid JSON. The arguments have been cleared. Arguments: {synthetic-private-json. JSON parse error: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+          content: `The arguments for the tool call 'research_topics' were not valid JSON. The arguments have been cleared. Arguments: ${malformedArguments}. JSON parse error: ${parserMessage}`,
+        },
+        toolTelemetry: { properties: { wasSyntaxError: "true" } },
+      },
+      {
+        errorClass: "other",
+        reason: "invalid_arguments",
+        argumentIssue: {
+          kind: "malformed_json",
+          reportedBytes: Buffer.byteLength(malformedArguments),
+          finishReason: "length",
         },
       },
-      { errorClass: "other", reason: "invalid_arguments" },
+    ],
+    [
+      "research-empty",
+      { error: { code: "failure", message: "Missing required arguments: action" } },
+      {
+        errorClass: "other",
+        reason: "invalid_arguments",
+        field: "action",
+        argumentIssue: { kind: "empty_object", finishReason: "tool_calls" },
+      },
     ],
     [
       "research-opaque",
@@ -4095,6 +4112,21 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
         },
       );
       for (const [callId, failure, , name = "research_topics"] of sdkResearchFailures) {
+        emit({
+          type: "assistant.usage",
+          data: {
+            apiCallId: callId,
+            finishReason: callId === "research-validation" ? "length" : "tool_calls",
+          },
+        });
+        emit({
+          type: "assistant.message",
+          data: {
+            apiCallId: callId,
+            content: "",
+            toolRequests: [{ toolCallId: callId, name, arguments: {} }],
+          },
+        });
         sdkTool(
           callId,
           name,
@@ -5235,6 +5267,22 @@ test("native web and Playwright activity crosses the socket without host wrapper
           },
         },
       });
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "rejected-browser",
+          toolName: "alcove_browser-browser_navigate",
+          arguments: {},
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "rejected-browser",
+          success: false,
+          error: { message: "Missing required arguments: url" },
+        },
+      });
       for (const [index, [name, args]] of [
         ["browser_click", { element: "Log in", target: "e12" }],
         ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
@@ -5595,7 +5643,20 @@ test("native web and Playwright activity crosses the socket without host wrapper
   assert.deepEqual((await receiveActivity("failed")).event, {
     ...missingArgument,
     status: "failed",
-    toolFailure: { errorClass: "other", reason: "invalid_arguments", field: "fixtureInput" },
+    toolFailure: {
+      errorClass: "other",
+      reason: "invalid_arguments",
+      field: "fixtureInput",
+      argumentIssue: { kind: "empty_object" },
+    },
+  });
+  assert.equal((await receiveActivity("running")).event.callId, "rejected-browser");
+  const rejectedBrowser = (await receiveActivity("failed")).event;
+  assert.equal(rejectedBrowser.callId, "rejected-browser");
+  assert.deepEqual(rejectedBrowser.toolFailure, {
+    errorClass: "other",
+    reason: "invalid_arguments",
+    argumentIssue: { kind: "empty_object" },
   });
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],

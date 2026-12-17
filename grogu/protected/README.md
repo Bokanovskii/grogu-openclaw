@@ -216,8 +216,9 @@ Opening a saved journal starts a separate worker for that exact
 history; it does not take the empty session. These reads neither use a
 delegated account nor wait for preparation. Member warm-up also prepares the
 shared chat database's reader and writer without creating a chat or transcript.
-A successful interactive turn can start warming its newly committed journal
-after the turn settles, without waiting for the chat to reopen or displacing
+An interactive turn can start warming its newly committed journal as soon
+as it saves the reply outcome, before feedback and publication work finishes.
+It does not wait for the chat to reopen or displace
 another chat's prepared history.
 Both Send routes can claim a
 compatible worker without a prior `/chat-warm`
@@ -4110,6 +4111,10 @@ These are not additive to Send latency: use `nativeHotLookupStarted` to
 `nativeWarmStartToLookupMs` and `nativeWarmStartToReadyMs` count from when the
 broker starts that worker. `new_worker_starting` and `exact_worker_starting`
 measure only the time Send waits for an already-opening worker in that slot.
+`nativeWarmWaitRetirementMs` measures the wait for a replaced worker to settle.
+`nativeWarmWaitBeforeSdkMs` and `nativeWarmWaitSdkOpenMs` measure the portions
+of the wait before and during SDK open. SDK open includes GitHub discovery and
+tool validation. These notes do not attribute the entire wait to GitHub.
 `nativeWarmStartToWorkspaceMs`, `nativeWarmStartToNativeStartMs`, and
 `nativeWarmStartToWorkerReadyMs` separate workspace allocation, job acceptance,
 and worker admission before SDK preparation.

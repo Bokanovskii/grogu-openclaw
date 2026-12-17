@@ -516,6 +516,11 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     "A background refill must not displace the requested history.",
   );
   assert.ok(timingNotes.includes("exact_worker_starting"));
+  assert.equal(
+    timingNotes.filter((name) => name === "nativeWarmWaitSdkOpenMs").length,
+    2,
+    "Both Sends joined their own unfinished SDK open, not a second workspace.",
+  );
   const { session } = hot;
   try {
     assert.ok(session.restoredJournal);
@@ -628,7 +633,16 @@ test("reopened Send joins a replacement queued behind a cancelled history open",
     },
     true,
   );
-  const lookup = broker.takeReadyHot(scope, "binding", "fixture", github, undefined, generation);
+  const timingNotes: string[] = [];
+  const lookup = broker.takeReadyHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    generation,
+    (name) => timingNotes.push(name),
+  );
   let lookupSettled = false;
   void lookup.then(() => (lookupSettled = true));
   await setImmediate();
@@ -636,6 +650,7 @@ test("reopened Send joins a replacement queued behind a cancelled history open",
   assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
   refuse.resolve();
   assert.deepEqual(await lookup, { outcome: "no-lease", reason: "capacity" });
+  assert.ok(timingNotes.includes("nativeWarmWaitRetirementMs"));
   await setImmediate();
   const openedIds = calls.flatMap((request) =>
     request.op === "workspace.open" ? [request.workspaceId] : [],

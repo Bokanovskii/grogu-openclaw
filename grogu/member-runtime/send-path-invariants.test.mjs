@@ -63,6 +63,17 @@ test("native chat opens use one shared session builder", async () => {
 });
 
 test("server Copilot enrollment primes a fresh worker; only interactive turns receive warm workers", async (t) => {
+  const usageStore = await import("../protected/usage-store.ts");
+  const settlementOrder = [];
+  t.mock.module(new URL("../protected/usage-store.ts", import.meta.url).href, {
+    namedExports: {
+      ...usageStore,
+      recordProtectedUsage(...args) {
+        settlementOrder.push("feedback");
+        return usageStore.recordProtectedUsage(...args);
+      },
+    },
+  });
   const {
     admitSyntheticReply,
     createSharingFixture,
@@ -148,7 +159,12 @@ test("server Copilot enrollment primes a fresh worker; only interactive turns re
       await turn.delta("PONG");
       await publish("PONG");
     },
-    canPrimeNativeChatWarm: () => true,
+    canPrimeNativeChatWarm(_member, generation, prime) {
+      if (generation && prime === "idle" && !settlementOrder.includes("warm committed history")) {
+        settlementOrder.push("warm committed history");
+      }
+      return true;
+    },
     requestNativeChatWarm(invocation, _binding, model, credential, _trace, provider, journal) {
       invocation.assertCurrent();
       if (journal?.generation) {
@@ -249,6 +265,7 @@ test("server Copilot enrollment primes a fresh worker; only interactive turns re
     await settledWarm.promise,
     "The completed turn must warm its committed history without a chat-open or warm request.",
   );
+  assert.deepEqual(settlementOrder, ["warm committed history", "feedback"]);
 
   const { automation } = await fixture.ok(
     await fixture.call("owner", "/automations", {

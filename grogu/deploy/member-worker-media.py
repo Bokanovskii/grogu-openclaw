@@ -67,7 +67,7 @@ SERVICE_RELAY_SOURCE = (
 )
 COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
 OWNER_SERVICE_RELAY_SOURCE = (
-    "1fab89c0ad18f0bdbf66273fe5a67b2b66576c70",
+    "1b14326db0dc482bb48fae9bc0f4b213fb528086",
     {
         **SERVICE_RELAY_SOURCE[1],
         "member_worker_relay.py": "961d73ae8aab02a4d6ba1384d371dc3df4bb5c45b2c297b18f7bfb140c54b7ff",
@@ -80,8 +80,8 @@ OWNER_SERVICE_RELAY_SOURCE = (
     },
 )
 OWNER_SERVICE_OCI = (
-    "sha256:dcccd1942a4e686e978ce13c2314604e1cdbcc02c178849fe38e7ae7dd999c88",
-    "8f7cd75d3358b591f3f78859ae4ec2ddd6f4b74dc4727dc79319cbd87404a9d9",
+    "sha256:20f6c1a8b35ec5ea62fd1ed5e7dbab44edf84bacc0be2e53ed32456f9eda6587",
+    "110f36703f5ac21a758b3e90ff2feae91ac735f3bd87164e28188ab5f664a1a7",
 )
 
 

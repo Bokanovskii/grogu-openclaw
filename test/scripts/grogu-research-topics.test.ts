@@ -507,11 +507,22 @@ describe("research_topics v2", () => {
         attemptId: stringField(attempts[0]?.details, "attemptId"),
         outcome: "skipped",
       });
-      await tool.execute("check", {
+      const check = {
         action: "record_check",
         id: "topic",
         expectedRevision: 1,
         operationId: "unit-1",
+      };
+      await expect(
+        tool.execute("overlong-check", { ...check, observation: "x".repeat(1_001) }),
+      ).rejects.toThrow(
+        /Summarize only the outcome, the strongest supporting evidence or blocker/u,
+      );
+      const routine = { ...check, observation: "No change." };
+      await tool.execute("check", { ...routine, newInformation: false });
+      expect((await tool.execute("check-replay", routine)).details).toMatchObject({
+        serviceCount: 1,
+        replayed: true,
       });
       active = false;
       await expect(

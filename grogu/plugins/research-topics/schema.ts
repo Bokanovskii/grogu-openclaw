@@ -37,6 +37,8 @@ const notesLimit = 2_000;
 export const researchBatchLimit = 20;
 const observationLimit = 1_000;
 const observationGuidance = `Use one nonblank observation string of at most ${observationLimit} characters, or omit it if there is no observation. Do not send null, a list, or an object.`;
+const checkObservationGuidance =
+  "Summarize only the outcome, the strongest supporting evidence or blocker, and the next step. Do not paste source excerpts or repeat the topic brief.";
 const updateShape = "{updates: [{id, expectedRevision, changes: {...}}]}";
 const observation = Type.Optional(
   Type.String({ ...nonblank(observationLimit), description: observationGuidance }),
@@ -128,8 +130,18 @@ export const requestSchema = Type.Union([
     id,
     expectedRevision: revision,
     operationId: nonblank(128),
-    observation,
-    newInformation: Type.Optional(Type.Literal(true)),
+    observation: Type.Optional(
+      Type.String({
+        ...nonblank(observationLimit),
+        description: `${observationGuidance} ${checkObservationGuidance}`,
+      }),
+    ),
+    newInformation: Type.Optional(
+      Type.Boolean({
+        description:
+          "True only with an observation describing a new finding; false or omitted otherwise.",
+      }),
+    ),
     ...scheduling,
   }),
   object({
@@ -877,6 +889,9 @@ export function describeInvalidRequest(value: unknown, showUnknownNames = true):
     [...invalid.keys()].some((field) => field === "observation" || field.endsWith(".observation"))
   ) {
     parts.push(observationGuidance);
+    if (action === "record_check") {
+      parts.push(checkObservationGuidance);
+    }
   }
   if (action === "update" && (missing.includes("updates") || invalid.has("updates"))) {
     parts.push(`Send ${updateShape}. Put each topic's changed fields inside changes.`);

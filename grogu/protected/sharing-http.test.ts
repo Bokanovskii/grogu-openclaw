@@ -3318,6 +3318,39 @@ void test("scheduled Personal Connections keeps its notification decision and st
   );
 });
 
+void test("Research restores the next check after a scheduled check finds no due topics", async (t) => {
+  const { app, call, id, ok, restart } = await createSharingFixture(t, async () => {
+    assert.fail("An empty Research check must not call a model.");
+  });
+  const automationId = managedResearchId(id("owner"));
+  const schedule = GatewayScheduler.prototype.schedule;
+  const wallNow = Date.now.bind(Date);
+  let offset = 0;
+  let wake: Extract<Parameters<GatewayScheduler["schedule"]>[0], { atMs: number }> | undefined;
+  t.mock.method(Date, "now", () => wallNow() + offset);
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automationId}` || !("atMs" in input)) {
+        return schedule.call(this, input);
+      }
+      wake = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.startAutomations(() => {});
+  assert.ok(wake);
+  offset = wake.atMs - wallNow();
+  await wake.run();
+  const next = new Date(wake.atMs).toISOString();
+  const route = `/automations/${automationId}`;
+  assert.equal((await ok(await call("owner", route))).automation.nextCheckAt, next);
+  await restart();
+  assert.equal((await ok(await call("owner", route))).automation.nextCheckAt, next);
+  assert.deepEqual((await ok(await call("owner", `${route}/run-history`))).runs, []);
+});
+
 // Cold fixture/provider preparation needs a separate 90-second allowance.
 void test(
   "protected managed Research admits one native record and preserves pause across restart",

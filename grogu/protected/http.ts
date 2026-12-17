@@ -7475,8 +7475,37 @@ export function createProtectedHttp(options: {
         revalidate: memberAuthority.revalidate,
       });
       if (!hasDueTopics) {
+        const definition = automation.definition;
+        let nextCheck: ProtectedAutomationCheckDecision | undefined;
+        if (definition.pacing && definition.schedule.kind === "every") {
+          const { lifecycle } = createAutomationPublicationAuthority(memberAuthority);
+          const skipped = await writeProtectedAutomationLifecycle(
+            options.stateDir,
+            {
+              kind: "skip-empty-check",
+              profileId: member.profileId,
+              automationId: automation.id,
+              definitionRevision: automation.definitionRevision,
+              scheduledAtMs,
+              now: Math.max(scheduledAtMs, Date.now()),
+            },
+            {
+              ...lifecycle,
+              assertCurrent: () => {
+                assertAdmission();
+                lifecycle.assertCurrent();
+              },
+            },
+          ).finally(reconcileUncertainAutomationStorage);
+          if (skipped.status !== "committed" || !skipped.check) {
+            throw new Error(
+              `Protected Research empty check could not advance (${skipped.status}).`,
+            );
+          }
+          nextCheck = skipped.check;
+        }
         process.stderr.write("Protected Research skipped an empty eligible queue.\n");
-        return { runId: null, completion: Promise.resolve(undefined) };
+        return { runId: null, completion: Promise.resolve(nextCheck) };
       }
     }
     // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.

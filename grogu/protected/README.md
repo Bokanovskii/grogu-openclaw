@@ -3339,7 +3339,8 @@ quiet hours. They may also run Personal Connections now. Other definition change
 deletion, and publication return 409 `research_managed`.
 Before admitting a scheduled Research run, the host checks the existing fair due
 queue in each lane. Empty queues call no model and create no run or result.
-The scheduler plans the next check and records the skipped check in its log.
+For paced Research, the host saves the next check so a restart does not repeat
+the empty check. The host also records the skip in its log.
 Research uses [model-chosen checks](#scheduling-and-lifecycle-controls) with
 `pacing: { minMs: 60000, maxMs: 1200000 }`. Each scheduled pass can propose its
 next check with `next_check`. Without a proposal, and after an empty queue, the

@@ -1998,6 +1998,7 @@ with the same window and Grogubot SSH access. It reports measured SDK compaction
 p95 and maximum for interactive Sends, flags samples above 1 second, and reports
 no measurement rather than zero when there are no samples. It counts Sends
 with missing timing records separately from Sends with no SDK compaction event.
+The timing record uses the retained run ID when the client supplies no request ID.
 Timing records without a match in the report grant count as unmatched. They do
 not enter the Send totals.
 

@@ -300,6 +300,7 @@ async function prepareNativeTurns(
   };
   const reviseSetup = "Keep everything else, but change the schedule to 9 AM.";
   const editSavedSetup = "Rename the saved automation to Morning release check.";
+  const bookingConfirmation = "I already booked the synthetic workshop.";
   let savedSetup: { id: string; version: string } | undefined;
   let setupProposalJob: string | undefined;
   let onCopilotTurn: (() => Promise<void>) | undefined;
@@ -1177,6 +1178,29 @@ async function prepareNativeTurns(
                 }
                 assert.doesNotMatch(frame.prompt, /Travel dashboard: Plan a trip/u);
                 assert.ok(!frame.tools.some(({ name }) => name === "skills_read"));
+                if (frame.prompt.includes(bookingConfirmation)) {
+                  const research = frame.tools.find(({ name }) => name === "research_topics");
+                  assert.ok(research);
+                  assert.match(
+                    research.description,
+                    /member says they already booked[^.]+lookup[^.]+matching active topic/u,
+                  );
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "booking-lookup",
+                      name: "research_topics",
+                      arguments: {
+                        action: "lookup",
+                        queries: ["synthetic workshop"],
+                        status: "active",
+                      },
+                    },
+                  };
+                }
                 if (frame.prompt.includes("Add a research topic in this side chat.")) {
                   return {
                     ...base,
@@ -1189,7 +1213,8 @@ async function prepareNativeTurns(
                       arguments: {
                         action: "add",
                         id: "native-research",
-                        title: "Synthetic native research",
+                        title: "Synthetic workshop seat watch",
+                        completionRule: "The member confirms they booked the synthetic workshop.",
                       },
                     },
                   };
@@ -1399,6 +1424,58 @@ async function prepareNativeTurns(
                       },
                 };
               }
+              if (frame?.type === "toolResult" && frame.callId === "booking-lookup") {
+                const { topics } = JSON.parse(frame.text);
+                const matches = topics.filter(
+                  ({ title }: { title: string }) =>
+                    title === "Synthetic workshop seat watch updated",
+                );
+                assert.equal(matches.length, 1);
+                assert.equal(matches[0].id, "native-research");
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "booking-get",
+                    name: "research_topics",
+                    arguments: { action: "get", id: matches[0].id },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "booking-get") {
+                const { id, revision, completionRule } = JSON.parse(frame.text);
+                assert.match(completionRule, /member confirms they booked/u);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "booking-complete",
+                    name: "research_topics",
+                    arguments: {
+                      action: "complete",
+                      id,
+                      expectedRevision: revision,
+                      reason: bookingConfirmation,
+                    },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "booking-complete") {
+                assert.equal(JSON.parse(frame.text).status, "completion_pending");
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: "The workshop is booked and the seat watch has stopped.",
+                  },
+                };
+              }
               if (frame?.type === "toolResult" && frame.callId === "native-research-topic") {
                 const { id, revision } = JSON.parse(frame.text);
                 assert.equal(id, "native-research");
@@ -1441,7 +1518,7 @@ async function prepareNativeTurns(
                         {
                           id: firstBatchTopic.id,
                           expectedRevision: firstBatchTopic.revision,
-                          changes: { title: "Synthetic first topic updated" },
+                          changes: { title: "Synthetic workshop seat watch updated" },
                         },
                         {
                           id,
@@ -1460,7 +1537,7 @@ async function prepareNativeTurns(
                 assert.match(frame.text, /^\{"topics":/u);
                 const { topics } = JSON.parse(frame.text);
                 assert.equal(topics.length, 2);
-                assert.equal(topics[0].title, "Synthetic first topic updated");
+                assert.equal(topics[0].title, "Synthetic workshop seat watch updated");
                 assert.equal(topics[1].title, "Synthetic second topic updated");
                 assert.equal(topics[1].expiresAtMs, secondBatchExpiry);
                 return {
@@ -3541,6 +3618,25 @@ async function prepareNativeTurns(
     });
     assert.equal(cleared.status, 403);
     assert.equal(await fixture.errorCode(cleared), "model_account_grant_unavailable");
+
+    const { chatId: ownerMainId } = await ok(await call("admin", "/conversations/main", {}));
+    const booked = await call("admin", `/chats/${ownerMainId}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: bookingConfirmation,
+        requestId: randomUUID(),
+      },
+    });
+    const bookedStream = await booked.text();
+    assert.ifError(failure);
+    assert.equal(booked.status, 200);
+    assert.match(bookedStream, /the seat watch has stopped/u);
+    const { topic: bookedTopic } = await ok(
+      await call("admin", "/research/topics/native-research?lane=member", {}),
+    );
+    assert.equal(bookedTopic.status, "completion_pending");
 
     const enabledVersion = (await ok(await call("admin", "/research", {}))).version;
     const disabled = await patchResearch(enabledVersion, false);

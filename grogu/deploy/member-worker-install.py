@@ -1145,8 +1145,8 @@ def archive_disk_quarantine(base, live_disk):
 
 
 def recover_disk(expected, pins):
-    require(not loaded() and not worker_disabled(),
-            "Recovery requires an unloaded worker without a pending launchd inhibit.")
+    require(not loaded(), "Recovery requires an unloaded worker.")
+    inhibited = worker_disabled()
     admission(pins)
     with directory(BASE) as base, directory(BASE + "/state") as state, directory(INPUT) as source:
         require(not {COLD_PAIR, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
@@ -1157,23 +1157,36 @@ def recover_disk(expected, pins):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             before = os.fstat(fd)
-            require(f"{before.st_dev}:{before.st_ino}" == expected and before.st_size == DISK_BYTES
-                    and disk_xattr(fd, OWNER_XATTR) is None,
+            owner = disk_xattr(fd, OWNER_XATTR)
+            require(f"{before.st_dev}:{before.st_ino}" == expected and before.st_size == DISK_BYTES,
                     "The named disk is not the stopped, settled worker disk.")
+            if inhibited:
+                require(owner is not None
+                        and re.fullmatch(rb"v2:[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", owner)
+                        and owner != b"v2:" + current_host_boot(),
+                        "Inhibited recovery requires the worker disk's previous host boot owner.")
+            else:
+                require(owner is None, "The named disk still has a VM owner.")
             # A staged clone can retain the build user's ownership.
             os.close(open_file(source, "root.img", ROOT, 0o600))
+            require(not loaded() and worker_disabled() == inhibited,
+                    "Worker startup state changed during recovery.")
             archive_disk_quarantine(base, before)
-            set_worker_disabled(True)
+            if not inhibited:
+                set_worker_disabled(True)
             require(not loaded(), "Worker was loaded during recovery. Retain the launchd inhibit.")
             os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
             os.fsync(base)
             with directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
                 reserve_disk(quarantine, source, pins["root.img"])
-                require(not loaded() and disk_identity(before) == disk_identity(os.fstat(fd))
+                require(not loaded() and worker_disabled()
+                        and disk_identity(before) == disk_identity(os.fstat(fd))
                         and disk_identity(before)
                         == disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False))
-                        and disk_xattr(fd, OWNER_XATTR) is None,
+                        and disk_xattr(fd, OWNER_XATTR) == owner,
                         "Worker custody changed during disk recovery. Retain the staged disk.")
+                if owner is not None:
+                    clear_rebooted_owner(fd, owner[3:])
                 quarantine_replaced_disk(state, quarantine, fd)
         finally:
             os.close(fd)

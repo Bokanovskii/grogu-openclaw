@@ -86,12 +86,13 @@ class WorkerCustodyTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin" and os.uname().machine == "arm64",
                          "Uses native disk reservation and atomic exchange.")
     def test_disk_recovery_preserves_original_inode_and_bytes(self):
-        for interrupted, prior in ((False, None), (True, None), (False, "settled"),
-                                   (False, "unsettled")):
-            with self.subTest(interrupted=interrupted, prior=prior):
-                self.check_disk_recovery(interrupted, prior)
+        for interrupted, prior, rebooted in ((False, None, False), (True, None, False),
+                                             (False, "settled", False), (False, "unsettled", False),
+                                             (False, "rebooted", True)):
+            with self.subTest(interrupted=interrupted, prior=prior, rebooted=rebooted):
+                self.check_disk_recovery(interrupted, prior, rebooted)
 
-    def check_disk_recovery(self, interrupted, prior):
+    def check_disk_recovery(self, interrupted, prior, rebooted):
         base = self.path / (prior or ("interrupted" if interrupted else "complete"))
         base.mkdir(mode=0o700)
         state = base / "state"
@@ -111,7 +112,7 @@ class WorkerCustodyTest(unittest.TestCase):
         start = base / worker.MEDIA_START
         older = quarantine / "disk.img"
         older_bytes = b"previously recovered guest disk".ljust(size, b"\0")
-        if prior:
+        if prior and not rebooted:
             quarantine.mkdir(mode=0o700)
             older.write_bytes(older_bytes)
             older.chmod(0o400 if prior == "settled" else 0o600)
@@ -127,6 +128,14 @@ class WorkerCustodyTest(unittest.TestCase):
 
         pins = {"root.img": "0" * 64 if interrupted else hashlib.sha256(pristine).hexdigest()}
         inhibited = False
+        current_boot = b"2D803CFE-6643-4789-A641-F0FA26CC4F13"
+        previous_boot = b"BE9FB726-2916-4686-B2B6-FB0F8D1D1127"
+
+        def mark_owner(boot):
+            subprocess.run(
+                ["/usr/bin/xattr", "-w", worker.OWNER_XATTR.decode(), "v2:" + boot.decode(), disk],
+                check=True,
+            )
 
         def inhibit(disabled):
             nonlocal inhibited
@@ -138,8 +147,21 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "directory", fixture_directory), \
                 patch.object(worker, "admission"), \
                 patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "current_host_boot", return_value=current_boot), \
                 patch.object(worker, "worker_disabled", side_effect=lambda: inhibited), \
                 patch.object(worker, "set_worker_disabled", side_effect=inhibit):
+            if rebooted:
+                marker = f"{original.st_dev}:{original.st_ino}"
+                mark_owner(previous_boot)
+                with self.assertRaises(worker.Refused):
+                    worker.recover_disk(marker, pins)
+                inhibited = True
+                mark_owner(current_boot)
+                with self.assertRaises(worker.Refused):
+                    worker.recover_disk(marker, pins)
+                self.assertFalse(quarantine.exists())
+                self.assertFalse(start.exists())
+                mark_owner(previous_boot)
             if not prior:
                 with self.assertRaisesRegex(worker.Refused, "named disk"):
                     worker.recover_disk(f"{original.st_dev}:{original.st_ino + 1}", pins)
@@ -177,6 +199,8 @@ class WorkerCustodyTest(unittest.TestCase):
         self.assertEqual(retained.stat().st_ino, original.st_ino)
         self.assertEqual(retained.read_bytes(), damaged)
         self.assertEqual(retained.stat().st_mode & 0o777, 0o400)
+        with retained.open("rb") as file:
+            self.assertIsNone(worker.disk_xattr(file.fileno(), worker.OWNER_XATTR))
         self.assertEqual(quarantine.stat().st_mode & 0o777, 0o700)
         self.assertEqual(disk.read_bytes(), pristine + bytes(size - len(pristine)))
         if prior == "settled":

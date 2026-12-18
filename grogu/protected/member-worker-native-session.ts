@@ -230,10 +230,14 @@ export class NativeJournalOpenFailure extends ProtectedError {
     readonly sdkSummary: string,
   ) {
     const resuming = sdkFailure.phase === "resume";
+    const identity = sdkFailure.identityFailure;
+    const auth = identity?.kind === "http" && [401, 403].includes(identity.httpStatus);
     super(
       503,
       resuming ? "main_journal_resume_failed" : "main_journal_open_failed",
-      `The SDK could not ${resuming ? "reopen" : "create"} Main history. ${sdkSummary} No model request was sent.`,
+      auth
+        ? "GitHub did not authorize the Copilot connection. Reconnect GitHub Copilot or ask the account owner to check its permissions. No model request was sent."
+        : `The SDK could not ${resuming ? "reopen" : "create"} Main history. ${sdkSummary} No model request was sent.`,
     );
   }
 }
@@ -624,6 +628,7 @@ export async function openMemberWorkerNativeSession(options: {
           rpcCode: event.rpcCode,
           sdkCode: event.sdkCode,
           httpStatus: event.httpStatus,
+          identityFailure: event.identityFailure,
         })}\n`,
       );
       throw new NativeJournalOpenFailure(event, message);

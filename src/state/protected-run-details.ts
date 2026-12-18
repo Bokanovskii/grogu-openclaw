@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedSdkIdentityFailureSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 
 export const protectedHealthRunLimit = 250;
 
@@ -64,6 +65,9 @@ export const protectedRunDetailsSchema = Type.Object(
         Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
         { maxProperties: 160 },
       ),
+    ),
+    sdkIdentityFailures: Type.Optional(
+      Type.Array(ProtectedSdkIdentityFailureSchema, { minItems: 1, maxItems: 2 }),
     ),
     journalFailure: Type.Optional(
       Type.Object(

@@ -592,6 +592,57 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   };
 }
 
+function sdkIdentityOpenFailure(message) {
+  const detail =
+    /^Request session\.(?:create|resume) failed with message: Standalone managed telemetry preparation failed: ([\s\S]*)$/u.exec(
+      message,
+    )?.[1];
+  if (!detail) {
+    return;
+  }
+  const response = /^Failed to fetch Copilot user info: ([45]\d\d)(?:[^:\r\n]*): ([\s\S]*)$/u.exec(
+    detail,
+  );
+  if (response) {
+    const body = response[2];
+    let bodyMessage = body;
+    if (body.length <= 1_024 && body.startsWith("{")) {
+      try {
+        bodyMessage = JSON.parse(body)?.message;
+      } catch {
+        // A malformed upstream body is not safe to copy into the receipt.
+      }
+    }
+    const bodyCode = {
+      "Bad credentials": "bad_credentials",
+      "Requires authentication": "requires_authentication",
+      "Resource not accessible by personal access token": "token_not_permitted",
+      "Resource not accessible by integration": "integration_not_permitted",
+      "Internal Server Error": "internal_server_error",
+      "Service Unavailable": "service_unavailable",
+      "Bad Gateway": "bad_gateway",
+      "Gateway Timeout": "gateway_timeout",
+    };
+    return {
+      endpoint: "copilot_user",
+      kind: "http",
+      httpStatus: Number(response[1]),
+      bodyBytes: Math.min(1_024, Buffer.byteLength(body)),
+      ...(typeof bodyMessage === "string" &&
+        Object.hasOwn(bodyCode, bodyMessage) && { bodyCode: bodyCode[bodyMessage] }),
+    };
+  }
+  if (
+    detail.startsWith("network fetch failed:") &&
+    /\/copilot_internal\/user(?:[)\s]|$)/u.test(detail)
+  ) {
+    return {
+      endpoint: "copilot_user",
+      kind: /\b(?:timeout|timed out|deadline exceeded)\b/iu.test(detail) ? "timeout" : "network",
+    };
+  }
+}
+
 function nativeFetchErrorDetails(data) {
   const bounded = (value) => (typeof value === "string" ? value.slice(0, 8192).trim() : "");
   const results = [data.result?.content, data.result?.detailedContent]
@@ -1274,19 +1325,22 @@ export async function runNativeCopilotSocket(
             writeFrame(socket, { type: "prepareFailed", phase: error.phase });
           } else if (retainedState?.journal) {
             const message = error instanceof Error ? error.message : "";
-            const reason = /Default BYOK provider .* not registered/u.test(message)
-              ? "provider_registry"
-              : /copilot_internal\/user|Standalone managed telemetry preparation failed:/u.test(
-                    message,
-                  )
-                ? "github_identity"
-                : /\bmodel\b.{0,120}\b(?:not found|not available|not registered|not supported)\b/iu.test(
+            const identityFailure = sdkIdentityOpenFailure(message);
+            const reason = identityFailure
+              ? "github_identity"
+              : /Default BYOK provider .* not registered/u.test(message)
+                ? "provider_registry"
+                : /copilot_internal\/user|Standalone managed telemetry preparation failed:/u.test(
                       message,
                     )
-                  ? "model_admission"
-                  : /\b(?:events\.jsonl|workspace\.yaml|transcript|journal)\b/iu.test(message)
-                    ? "journal_state"
-                    : "unexpected";
+                  ? "github_identity"
+                  : /\bmodel\b.{0,120}\b(?:not found|not available|not registered|not supported)\b/iu.test(
+                        message,
+                      )
+                    ? "model_admission"
+                    : /\b(?:events\.jsonl|workspace\.yaml|transcript|journal)\b/iu.test(message)
+                      ? "journal_state"
+                      : "unexpected";
             writeFrame(socket, {
               type: "journalOpenFailed",
               phase: retainedState.resume ? "resume" : "create",
@@ -1313,6 +1367,7 @@ export async function runNativeCopilotSocket(
                 error.data.statusCode <= 599 && {
                   httpStatus: error.data.statusCode,
                 }),
+              ...(identityFailure && { identityFailure }),
             });
           } else if (
             frame.github &&

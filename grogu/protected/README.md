@@ -1426,6 +1426,18 @@ An eligible early Sparky refusal can switch models using the exact committed
 first input. Output, tool execution, or unconfirmed worker retirement prevents
 this retry.
 
+If GitHub's identity check times out, fails to connect, or returns HTTP 5xx
+before a scheduled run creates its SDK session, the host waits briefly and tries
+once with a fresh workspace. It does not retry if the first workspace could not
+be closed, the run lost authority, or GitHub returned 401 or 403. This does not
+apply to manual runs, interactive chats, or journal resumes.
+
+Run Health shows the owner the identity endpoint, HTTP status or transport
+failure, and any recognized error code, even when the retry succeeds. It records
+the response size reported by the SDK up to 1 KiB, not the response text.
+Older runs cannot recover details that were not recorded. This change requires
+matching host and guest worker releases.
+
 Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 `ownerCopilotChat` applies only to interactive chats; scheduled runs always get
 a new chat ID. Only a scheduled occurrence using the owner's own Copilot account

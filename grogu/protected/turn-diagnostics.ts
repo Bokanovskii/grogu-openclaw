@@ -23,7 +23,10 @@ import {
   MemberWorkerFailure,
   MemberWorkerRetirementError,
 } from "./member-worker-contract.js";
-import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
+import {
+  NativeJournalOpenFailure,
+  type NativeWorkerRequestFailure,
+} from "./member-worker-native-session.js";
 import { nativeBrowserFailureReason } from "./tool-events.js";
 
 type Issue = ProtectedTurnIssue;
@@ -275,6 +278,21 @@ export function turnErrorIssue(
   const primary = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
   if (primary instanceof MemberWorkerConnectionLost) {
     return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
+  }
+  if (primary instanceof NativeJournalOpenFailure && primary.sdkFailure.identityFailure) {
+    const failure = primary.sdkFailure.identityFailure;
+    if (failure.kind === "http") {
+      return {
+        phase: "sdk_session",
+        reason: [401, 403].includes(failure.httpStatus) ? "auth" : "http_error",
+        summary: primary.message,
+      };
+    }
+    return {
+      phase: "sdk_session",
+      reason: failure.kind === "timeout" ? "timeout" : "sdk_error",
+      summary: primary.message,
+    };
   }
   if (
     cause instanceof MemberWorkerFailure &&

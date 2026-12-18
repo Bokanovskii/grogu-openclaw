@@ -7,6 +7,7 @@ import {
   NativeSdkToolFailureSchema,
   ProtectedBrowserFailureEvidenceSchema,
   ProtectedFetchOutcomeSchema,
+  ProtectedSdkIdentityFailureSchema,
   ProtectedWorkerAdmissionTerminationSchema,
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
@@ -732,6 +733,7 @@ const nativeEvent = Type.Union([
         ]),
       ),
       httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
+      identityFailure: Type.Optional(ProtectedSdkIdentityFailureSchema),
       reason: Type.Union([
         Type.Literal("provider_registry"),
         Type.Literal("github_identity"),

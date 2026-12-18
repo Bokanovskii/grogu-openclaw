@@ -12,6 +12,7 @@ import { Type, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
 import type { ProtectedToolFailureEvidence } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
@@ -1840,7 +1841,36 @@ export async function runNativeProtectedTurn(options: {
         );
       }
     }
-    const session = claimed ?? (await openSession());
+    const openWithIdentityRecovery = async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await openSession();
+        } catch (error) {
+          const primary = error instanceof MemberWorkerRetirementError ? error.primary : error;
+          if (
+            !(primary instanceof NativeJournalOpenFailure) ||
+            !primary.sdkFailure.identityFailure
+          ) {
+            throw error;
+          }
+          const { identityFailure, phase } = primary.sdkFailure;
+          turn.noteSdkIdentityFailure?.(identityFailure);
+          if (
+            attempt > 0 ||
+            turn.automationTrigger !== "scheduled" ||
+            primary !== error ||
+            phase !== "create" ||
+            (identityFailure.kind === "http" && identityFailure.httpStatus < 500)
+          ) {
+            throw error;
+          }
+          // A direct open refusal means the broker has settled the failed workspace.
+          await sleepWithAbort(500, turn.signal);
+          await attemptAuthority.revalidate();
+        }
+      }
+    };
+    const session = claimed ?? (await openWithIdentityRecovery());
     if (claimed) {
       try {
         const prepared = generation === null ? claimed.freshJournal : claimed.restoredJournal;

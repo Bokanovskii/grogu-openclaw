@@ -8,6 +8,7 @@ import {
   parseProtectedToolEvidence,
 } from "../../src/state/protected-tool-telemetry.js";
 import { publicError } from "./errors.js";
+import { NativeJournalOpenFailure } from "./member-worker-native-session.js";
 import {
   boundedNativeReplyFailure,
   JournalProjectionMismatch,
@@ -145,6 +146,25 @@ void test("a history mismatch is storable and names where fields diverged withou
       journal,
     }),
   );
+});
+
+void test("shared diagnostics describe an identity refusal without revealing its exact status", () => {
+  const failure = new NativeJournalOpenFailure(
+    {
+      type: "journalOpenFailed",
+      phase: "create",
+      reason: "github_identity",
+      identityFailure: { endpoint: "copilot_user", kind: "http", httpStatus: 403, bodyBytes: 61 },
+    },
+    "The SDK could not establish its GitHub identity.",
+  );
+  const response = publicError(failure);
+  assert.match(response.message, /Reconnect GitHub Copilot/u);
+  assert.deepEqual(turnErrorIssue(response, "sdk_session", failure), {
+    phase: "sdk_session",
+    reason: "auth",
+    summary: response.message,
+  });
 });
 
 void test("a Sparky rate limit stays specific without a model request receipt", () => {

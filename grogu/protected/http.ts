@@ -106,6 +106,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected-model-defaults.js";
 import {
   serializeProtectedWorkerStartFailure,
+  type ProtectedSdkIdentityFailure,
   type ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
@@ -3329,6 +3330,7 @@ export function createProtectedHttp(options: {
     automationRunId?: string;
     automationName?: string;
     automationContextAccess?: "isolated" | "member";
+    automationTrigger?: ProtectedTurn["automationTrigger"];
     automationState?: AutomationStateBinding;
     changeResearchTopicFollow?: (id: string, follow: boolean) => boolean;
     proposeNextCheck?: (delayMs: number) => void;
@@ -4653,6 +4655,7 @@ export function createProtectedHttp(options: {
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
           let nativeSdkFailure: RetainedSdkFailure | undefined;
+          const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
           let diagnostics: ProtectedTurnDiagnostics | undefined;
           let phase: ProtectedTurnIssue["phase"] = "admission";
@@ -5002,6 +5005,7 @@ export function createProtectedHttp(options: {
                         }
                       : {}),
                     automationContextAccess: context.automationContextAccess,
+                    automationTrigger: context.automationTrigger,
                     automationState: context.automationState,
                     pendingAutomationReply: context.pendingAutomationReply,
                     ...(decideNotification
@@ -5154,6 +5158,11 @@ export function createProtectedHttp(options: {
                     },
                     nativeErrorDiagnostic: (diagnostic) => {
                       errorDiagnostic = diagnostic;
+                    },
+                    noteSdkIdentityFailure: (failure) => {
+                      if (sdkIdentityFailures.length < 2) {
+                        sdkIdentityFailures.push(failure);
+                      }
                     },
                     nativeTurnFailure: (issue, diagnostic, sdkFailure) => {
                       providerFailure = diagnostic;
@@ -5653,6 +5662,7 @@ export function createProtectedHttp(options: {
                     ? { conversation: "side-chat" }
                     : {}),
                 landmarks: timingMetrics.landmarks,
+                ...(sdkIdentityFailures.length && { sdkIdentityFailures }),
                 ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
               },
               profileId: profile.id,
@@ -6574,6 +6584,7 @@ export function createProtectedHttp(options: {
         : {}),
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
+      automationTrigger: trigger,
       fallbackModel: definition.fallbackModel,
       pendingAutomationReply: (scope) => {
         if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {

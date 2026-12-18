@@ -10,6 +10,7 @@ import type {
 } from "@openclaw/gateway-protocol/protected";
 import type { ProtectedProviderFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import type {
+  ProtectedSdkIdentityFailure,
   ProtectedTurnIssue,
   ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
@@ -131,6 +132,7 @@ export type ProtectedTurn = {
     revalidateAccount?: () => Promise<void>;
   };
   automationContextAccess?: "isolated" | "member";
+  automationTrigger?: "scheduled" | "manual";
   target: {
     agentId: string;
     sessionKey: string;
@@ -202,6 +204,7 @@ export type ProtectedTurn = {
     issue?: ProtectedTurnIssue,
   ) => void;
   nativeErrorDiagnostic?: (message: string) => void;
+  noteSdkIdentityFailure?: (failure: ProtectedSdkIdentityFailure) => void;
   nativeTurnFailure?: (
     issue: ProtectedTurnIssue,
     failure?: ProtectedProviderFailure,

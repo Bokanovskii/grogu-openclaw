@@ -455,6 +455,7 @@ export async function canonicalProtectedTurns(
   };
   const turns = createNativeProtectedTurns({ ...turnOptions, scripts });
   return {
+    scripts,
     requests,
     modelBaseUrl: config.models.providers?.sparky?.baseUrl,
     get completedRequests() {

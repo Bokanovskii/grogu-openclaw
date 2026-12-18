@@ -862,13 +862,33 @@ async function prepareNativeTurns(
                 return {
                   ...base,
                   admitted: true,
-                  frame: {
-                    type: "usage",
-                    turnId: frame.turnId,
-                    inputTokens: 100,
-                    cacheReadTokens: 30,
-                    outputTokens: 10,
-                  },
+                  frame: frame.traceWarmSdk
+                    ? {
+                        type: "sdkTiming",
+                        turnId: frame.turnId,
+                        report: frame.prompt.includes("Check warm settings: traced Main.")
+                          ? { status: "boundaries", sendMs: 0, sdkSendMs: 2, spans: [] }
+                          : {
+                              status: "recorded",
+                              sendMs: 40,
+                              sdkSendStartMs: 42,
+                              spans: [
+                                {
+                                  phase: "session.timing.model_http_to_response_headers",
+                                  startMs: 45,
+                                  durationMs: 60,
+                                  stage: "send",
+                                },
+                              ],
+                            },
+                      }
+                    : {
+                        type: "usage",
+                        turnId: frame.turnId,
+                        inputTokens: 100,
+                        cacheReadTokens: 30,
+                        outputTokens: 10,
+                      },
                 };
               }
               const copilotTurn = copilotPending.get(request.jobId);
@@ -1690,6 +1710,8 @@ async function prepareNativeTurns(
   const warmedTargets: string[] = [];
   const claimedRequests = new Set<string>();
   const joinedRequests = new Set<string>();
+  const outboundTraceRequests = new Set<string>();
+  const traceBoundaries = new Map<string, number>();
   let failure: unknown;
   fixture.useCanonicalTurns({
     ...turns,
@@ -1708,6 +1730,25 @@ async function prepareNativeTurns(
       try {
         const result = await turns.run({
           ...turn,
+          noteNativeSdkTiming(report, selectedProvider, selectedModel) {
+            if (
+              turn.input.requestId &&
+              report.status === "boundaries" &&
+              report.sdkSendMs !== undefined
+            ) {
+              traceBoundaries.set(turn.input.requestId, report.sdkSendMs);
+            }
+            if (
+              turn.input.requestId &&
+              report.status === "recorded" &&
+              report.spans.some(
+                ({ phase }) => phase === "session.timing.model_http_to_response_headers",
+              )
+            ) {
+              outboundTraceRequests.add(turn.input.requestId);
+            }
+            turn.noteNativeSdkTiming?.(report, selectedProvider, selectedModel);
+          },
           markStep(step) {
             if (step === "nativeHotLookupPending" && turn.input.requestId) {
               joinedRequests.add(turn.input.requestId);
@@ -1910,6 +1951,7 @@ async function prepareNativeTurns(
       assert.match(traceStream, /"type":"done"/u);
       assert.ok(claimedRequests.has(traceId), "Traced Send must claim its prepared worker.");
       assert.ok(turnsOnClaimedJobs.has(traceId), "Traced Send must use the claimed job.");
+      assert.ok(outboundTraceRequests.has(traceId), "Traced Send must retain its HTTP span.");
       const tracedChatId = warmedTargets.at(-1);
       assert.ok(tracedChatId);
       assert.equal((await call("admin", `/chats/${tracedChatId}`)).status, 404);
@@ -1950,6 +1992,15 @@ async function prepareNativeTurns(
         assert.match(stream, /"type":"done"/u);
         assert.ok(claimedRequests.has(requestId), `${label} Send must claim its prepared worker.`);
         assert.ok(turnsOnClaimedJobs.has(requestId), `${label} Send must use the claimed job.`);
+        if (label === "traced Main") {
+          assert.equal(traceBoundaries.get(requestId), 2);
+          assert.equal(outboundTraceRequests.has(requestId), false);
+        } else {
+          assert.ok(
+            outboundTraceRequests.has(requestId),
+            `${label} Send must retain its HTTP span.`,
+          );
+        }
       }
       return;
     }

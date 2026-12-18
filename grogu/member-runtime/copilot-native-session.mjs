@@ -1172,6 +1172,7 @@ export async function runNativeCopilotSocket(
     }
     runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry);
     let journalClosing = false;
+    let journalFlushedForTiming = false;
     let historyOnly = false;
     let compaction;
     let compacted = false;
@@ -1191,7 +1192,7 @@ export async function runNativeCopilotSocket(
         if (retainedState?.journal && (!session || turn || pendingImages)) {
           throw new Error("The native journal still has unsettled writes.");
         }
-        if (retainedState?.journal && session) {
+        if (retainedState?.journal && session && !journalFlushedForTiming) {
           await session.flushJournal();
         }
         journalClosing = true;
@@ -1695,12 +1696,14 @@ export async function runNativeCopilotSocket(
         continue;
       }
       const sparkyTurn = typeof frame.model === "string" && frame.model.startsWith("sparky/");
+      const traceJournal = Boolean(retainedState?.journal && frame.traceWarmSdk === true);
+      const flushTiming = traceSdk || traceJournal;
       if (
         frame.type !== "turn" ||
         historyOnly ||
         turn ||
         tracingSettled ||
-        frame.traceWarmSdk !== (bufferedWarm ? true : undefined) ||
+        frame.traceWarmSdk !== (bufferedWarm || traceJournal ? true : undefined) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
         (frame.loadedPlugins !== undefined &&
@@ -1918,13 +1921,21 @@ export async function runNativeCopilotSocket(
         lifetime.signal.throwIfAborted();
         writeFrame(socket, { type: "sdkTiming", turnId: accepted.id, report });
       };
-      const finishOwnerTiming = async () => {
+      const finishOwnerTiming = async (completed) => {
         tracingSettled = true;
         let report;
         try {
+          if (completed && retainedState?.journal) {
+            await session.flushJournal();
+            journalFlushedForTiming = true;
+          }
           // The SDK flushes the local exporter when the owned runtime stops.
           await session.close();
-          report = await sdkTiming?.report(sendMs, bufferedWarm, publicationTiming());
+          report = await sdkTiming?.report(
+            sendMs,
+            bufferedWarm || traceJournal,
+            publicationTiming(),
+          );
         } catch {
           report = undefined;
         }
@@ -2008,7 +2019,7 @@ export async function runNativeCopilotSocket(
             onPluginLoad(event) {
               writeFrame(socket, { type: "pluginLoad", turnId: accepted.id, ...event });
             },
-            ...(!traceSdk &&
+            ...(!flushTiming &&
               sdkTiming && {
                 async onBeforeFailureClose() {
                   failureTiming = await readTurnTiming();
@@ -2150,8 +2161,8 @@ export async function runNativeCopilotSocket(
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
             await seatsEndpoint?.waitForEnd(accepted.id);
-            if (traceSdk) {
-              await finishOwnerTiming();
+            if (flushTiming) {
+              await finishOwnerTiming(true);
             } else if (sdkTiming) {
               const report = await readTurnTiming(true);
               if (report) {
@@ -2189,8 +2200,8 @@ export async function runNativeCopilotSocket(
             if (lifetime.signal.aborted) {
               throw error;
             }
-            if (traceSdk) {
-              await finishOwnerTiming();
+            if (flushTiming) {
+              await finishOwnerTiming(false);
             } else if (failureTiming) {
               publishTiming(failureTiming);
             }

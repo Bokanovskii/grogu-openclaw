@@ -4282,9 +4282,10 @@ reports the elapsed time of a WebSocket attempt that fell back during that call.
 The runtime omits measurements that it does not receive.
 
 Native SDK turns report timing when worker scratch is available, even when
-the turn is fast. An authenticated owner test request can add
-`X-Alcove-Native-SDK-Timing: 1` to collect a flushed trace for one native GitHub
-Copilot turn, including warm-up when it uses a prepared spare.
+the turn is fast. For one authenticated owner test of a native GitHub Copilot
+turn, send `X-Alcove-Native-SDK-Timing: 1` on Send. It uses the same worker
+claim path as a normal Send and flushes the trace after saving the reply in
+the SDK journal. Use `turn-timings REQUEST_ID` to read the result.
 Neither report changes the transport, tools, or model settings. The SDK
 writes without content capture to memory-backed scratch private to that worker.
 The worker removes the raw trace and sends only fixed phase names and elapsed times.

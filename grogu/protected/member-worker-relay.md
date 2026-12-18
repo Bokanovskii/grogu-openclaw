@@ -99,6 +99,8 @@ together before enabling this receipt.
 At startup the relay can remove a short scratch image left by an interrupted
 allocation only if the file passes the existing custody checks and has neither
 a mountpoint nor a loop attachment.
+The guest permits one loop selection and attach at a time. A competing open
+receives `capacity` after its own partial allocation is removed.
 
 ## Trusted per-boot adapter
 

@@ -228,24 +228,35 @@ export function readProtectedOwnerReportTelemetry(
                 nativeFetchFailureCode,
                 researchFailureCode,
                 postFailureCode,
-              }) => ({
-                tool,
-                status,
-                durationMs,
-                startedAtMs,
-                inputBytes,
-                outputBytes,
-                httpStatus,
-                reason:
-                  browserFailure?.cause ??
-                  nativeFetchFailureCode ??
-                  (ownsRun ? (researchFailureCode ?? postFailureCode) : undefined) ??
-                  (isMessagesReadTool(tool) &&
-                  toolFailure?.reason === "error_result" &&
-                  hostFailureDetail === "invalid-arguments"
-                    ? "invalid_arguments"
-                    : toolFailure?.reason),
-              }),
+              }) => {
+                const errorClass = browserFailure?.errorClass;
+                const browserReason =
+                  browserFailure?.cause === "exception" &&
+                  (errorClass === "TypeError" ||
+                    errorClass === "SyntaxError" ||
+                    errorClass === "ReferenceError" ||
+                    errorClass === "RangeError")
+                    ? `browser-js:${errorClass}`
+                    : browserFailure?.cause;
+                return {
+                  tool,
+                  status,
+                  durationMs,
+                  startedAtMs,
+                  inputBytes,
+                  outputBytes,
+                  httpStatus,
+                  reason:
+                    browserReason ??
+                    nativeFetchFailureCode ??
+                    (ownsRun ? (researchFailureCode ?? postFailureCode) : undefined) ??
+                    (isMessagesReadTool(tool) &&
+                    toolFailure?.reason === "error_result" &&
+                    hostFailureDetail === "invalid-arguments"
+                      ? "invalid_arguments"
+                      : toolFailure?.reason),
+                };
+              },
             ),
             owned: ownsRun,
           },

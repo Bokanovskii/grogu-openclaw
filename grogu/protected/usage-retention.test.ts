@@ -143,6 +143,22 @@ void test("usage survives the report evidence deadline and still counts each run
         failure: "sdk_error",
         browserFailure: { stage: "evaluate", cause: "mcp-timeout", errorClass: "McpError" },
       },
+      {
+        tool: "browser_evaluate",
+        operation: "browser_evaluate",
+        status: "failed",
+        durationMs: 2,
+        failure: "sdk_error",
+        browserFailure: { stage: "evaluate", cause: "exception", errorClass: "ReferenceError" },
+      },
+      {
+        tool: "browser_evaluate",
+        operation: "browser_evaluate",
+        status: "failed",
+        durationMs: 2,
+        failure: "sdk_error",
+        browserFailure: { stage: "evaluate", cause: "network-error", errorClass: "TypeError" },
+      },
       ...fetchFailures.map(([nativeFetchFailureCode]) => ({
         tool: "web_fetch",
         operation: "web_fetch",
@@ -246,7 +262,12 @@ void test("usage survives the report evidence deadline and still counts each run
     receipts.tools
       ?.filter(({ tool }) => tool === "browser_evaluate" || tool === "web_fetch")
       .map(({ reason }) => reason),
-    ["mcp-timeout", ...fetchFailures.map(([code]) => code)],
+    [
+      "mcp-timeout",
+      "browser-js:ReferenceError",
+      "network-error",
+      ...fetchFailures.map(([code]) => code),
+    ],
   );
   assert.deepEqual(
     receipts.toolReceipts?.calls

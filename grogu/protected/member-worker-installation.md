@@ -1184,11 +1184,18 @@ The directory is the ownership claim and prevents an automatic retry from overwr
 An incomplete bootstrap does not produce a completion receipt.
 Do not delete identities or reset the disk to force a retry.
 
-### Recover a stopped disk that cannot be mounted
+### Recover a stopped worker disk
 
-Use this only after the native root check reports that it cannot safely repair
-the disk. Keep the worker unloaded and exclude concurrent releases. Confirm
-that the host holds the published chat files and journal checkpoints; in-flight
+Use this after the native root check reports that it cannot safely repair
+the disk, or when an operator explicitly authorizes replacing a disk that
+still cannot serve member work after reboot. Keep the worker unloaded and
+exclude concurrent releases. For an unconfirmed shutdown, disable the fixed
+`system/ai.grogu.member-worker` launchd service before reboot so it cannot
+reclaim the disk. Leave that inhibit in place: recovery requires the exact
+disk identity from the new host boot and an ownership record from a previous
+boot. Never remove the record by hand.
+
+Confirm that the host holds the published chat files and journal checkpoints; in-flight
 work not published to the host may remain accessible only on the damaged disk.
 
 Stage the original `root.img` from the exact approved media in the fixed
@@ -1207,8 +1214,10 @@ launchd. Use the reviewed installer with the **currently
 installed** worker and media pins. Run `recover-disk DEVICE:INODE` with the
 identified stopped disk's decimal device and inode numbers. The installer
 verifies installed custody and checks the source image before reserving a fresh
-disk. It exchanges the two files atomically without writing to the original
-image. The original inode stays under `state`'s root-only sibling directory
+disk. For an inhibited worker it retires the previous boot's ownership record
+under the exclusive disk lock just before exchange. It exchanges the two files
+atomically without changing the original image bytes. The original inode
+stays under `state`'s root-only sibling directory
 `.quarantined-disk`, with read-only permissions. Host storage cleanup does not
 reclaim this custody. On a later recovery, the installer renames a settled
 quarantine to `.quarantined-disk-<UTC timestamp>-<inode>` before it reserves a

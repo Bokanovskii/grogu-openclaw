@@ -3343,6 +3343,11 @@ storage and quota admission. Ordinary conversation bindings cannot deliver or
 complete goals without native delivery operations. Managed passes use the
 result-scoped staging contract below. The ordinary binding does not provision
 or schedule managed Research.
+When a member confirms in chat that they already booked, including in a reply
+to an alert, Grogu looks up the specific watch before answering. It requests
+completion when the booking meets that topic's rule, or ends the watch when it
+is no longer needed. If the member's message and the quoted alert do not identify
+one matching topic, Grogu asks rather than changing a topic by guesswork.
 
 Service startup provisions Research for approved member profiles, including the
 isolated owner-test profile. `GET /me` does not create or recover Research or

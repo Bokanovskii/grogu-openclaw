@@ -1101,6 +1101,10 @@ export const memberToolDescription =
   lookupDescription +
   "Use list/get/due; category filters lookup/due by exact tag. " +
   "Get the full brief before adding a distinct goal or updating a matching goal. If duplicate goals already exist, use the best match, leave the others unchanged, and do not report skipped consolidation. " +
+  "When the member says they already booked in the current chat message, use lookup to find the matching active topic before replying, including in replies to alerts. " +
+  "Read its full goal and confirm the same item and dates; a quoted post is context, not confirmation by the member. " +
+  "If the booking satisfies the completion rule, use complete with the member's confirmation as evidence. If it only makes the watch unnecessary, set expiresAtMs to now and record why. " +
+  "If the match is ambiguous, ask which topic they mean and leave the topics unchanged. " +
   sharedEditingDescription +
   "New sessionRefs must be the host-bound originating conversation; existing refs survive updates. " +
   "Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +

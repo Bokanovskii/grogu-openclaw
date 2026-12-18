@@ -146,6 +146,26 @@ export function stagePublication(
     if (topic.completionId !== post.topic.completionId) {
       throw new ResearchCheckRefusal("publicationCompletionChanged");
     }
+    if (
+      source.kind === "automation" &&
+      executeSqliteQuerySync(
+        r.db,
+        r.query
+          .selectFrom("research_publications")
+          .select("operationId")
+          .where("runId", "=", source.runId)
+          .where("automationId", "=", source.automationId)
+          .where("topicId", "=", topic.id)
+          .where("topicCreatedAtMs", "=", topic.createdAtMs)
+          .where("completionId", topic.completionId === null ? "is" : "=", topic.completionId)
+          .where("kind", "=", destination.kind)
+          .where("sessionKey", "=", destination.sessionKey)
+          .where("sessionId", "=", destination.sessionId)
+          .limit(1),
+      ).rows.length !== 0
+    ) {
+      throw new ResearchCheckRefusal("publicationAlreadyStaged");
+    }
   }
   executeSqliteQuerySync(
     r.db,

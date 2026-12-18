@@ -301,6 +301,8 @@ const researchCheckRefusals = {
     "Use the Main reference for the recorded Main completion destination.",
   publicationOperationConflict:
     "Result publication operation already describes a different request.",
+  publicationAlreadyStaged:
+    "This run already staged this topic's update for this destination. Do not send it again.",
   publicationInvalid: "Result staging requires its bounded host-owned source and destination.",
   inactive:
     "Research completion is pending. Content is frozen; explicitly reopen for an owner correction, confirm/finalize, or explicitly forget.",

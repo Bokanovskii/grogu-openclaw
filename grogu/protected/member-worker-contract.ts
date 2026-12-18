@@ -898,6 +898,12 @@ export type MemberWorkerRequest =
       expectedBootGeneration?: string;
     });
 
+export type MemberWorkerWarmControl = {
+  id: string;
+  background: boolean;
+  noteControlWait?(milliseconds: number): void;
+};
+
 /** Implemented only by the fixed authenticated native transport, never an exec fallback. */
 export type MemberWorkerControl = {
   supportsNetworklessExecution?: (
@@ -910,7 +916,7 @@ export type MemberWorkerControl = {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
-    context?: { id: string; background: boolean } | { healthProbe: true },
+    context?: MemberWorkerWarmControl | { healthProbe: true },
   ) => Promise<unknown>;
 };
 

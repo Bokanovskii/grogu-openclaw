@@ -29,6 +29,7 @@ import {
   readFields,
   statusFields,
   type MemberWorkerControl,
+  type MemberWorkerWarmControl,
   type MemberWorkerRequest,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
@@ -397,7 +398,7 @@ export function createProtectedScriptBroker(options: {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
-    warmLease?: { id: string; background: boolean },
+    warmLease?: MemberWorkerWarmControl,
   ) {
     if (!options.control) {
       unavailable();
@@ -2299,6 +2300,7 @@ export function createProtectedScriptBroker(options: {
             throw error;
           }
         }
+        let warmControlWaitMs: number | undefined;
         const session = await openMemberWorkerNativeSession({
           opening: {
             ...frame,
@@ -2338,7 +2340,15 @@ export function createProtectedScriptBroker(options: {
                   operationSignal,
                   onDispatch,
                   scope.warm
-                    ? { id: scope.warm, background: operation.op !== "native.claim" }
+                    ? {
+                        id: scope.warm,
+                        background: operation.op !== "native.claim",
+                        ...(noteSetup && {
+                          noteControlWait(milliseconds) {
+                            warmControlWaitMs = (warmControlWaitMs ?? 0) + milliseconds;
+                          },
+                        }),
+                      }
                     : undefined,
                 ),
               );
@@ -2347,6 +2357,9 @@ export function createProtectedScriptBroker(options: {
         });
         if (warm) {
           scope.warmPrepared = true;
+          if (warmControlWaitMs !== undefined) {
+            noteSetup?.("nativeWarmControlWaitMs", warmControlWaitMs);
+          }
         }
         if (!warm && !session.holdResident) {
           return session;

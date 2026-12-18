@@ -4120,6 +4120,8 @@ tool validation. These notes do not attribute the entire wait to GitHub.
 `nativeWarmStartToWorkspaceMs`, `nativeWarmStartToNativeStartMs`, and
 `nativeWarmStartToWorkerReadyMs` separate workspace allocation, job acceptance,
 and worker admission before SDK preparation.
+`nativeWarmControlWaitMs` records time the prepared worker's exchanges spent
+waiting for the host's foreground control reserve to clear.
 `nativeHotLookupPending` marks a lookup that joined an open in progress.
 `nativeHotMissNoLeaseAfterClaim` marks an empty slot since its last claim.
 The other `nativeHotMiss*` marks describe a mismatch, refusal, or a different

@@ -4926,6 +4926,34 @@ test("an uncertain execute is not replayed and unconfirmed cleanup never becomes
   await assert.rejects(f.broker.shutdown(), /did not settle/u);
 });
 
+test("retained scratch fails its close without fencing another script workspace", async (t) => {
+  const retained = new Set<string>();
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.close" && retained.has(request.workspaceId)) {
+      return { error: "workspace-scratch-retained" };
+    }
+    return undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const first = f.broker.openSession(invocation().scope);
+  await first.bindings.execute({ language: "bash", path: "prepared.sh" });
+  const execution = f.calls.find((request) => request.op === "workspace.execute");
+  assert.ok(execution?.op === "workspace.execute");
+  retained.add(execution.workspaceId);
+
+  await assert.rejects(first.close(), { reason: "workspace-scratch-retained" });
+  const status = await first.bindings.status();
+  assert.equal(status.executionSettled, true);
+  assert.equal(status.settled, false);
+  assert.equal(status.workspaceClosed, false);
+
+  const second = f.broker.openSession(invocation().scope);
+  await second.bindings.execute({ language: "bash", path: "prepared.sh" });
+  assert.equal(f.calls.filter((request) => request.op === "workspace.execute").length, 2);
+  await second.close();
+});
+
 test("script output stays inert and is never projected as an artifact", async (t) => {
   const f = fixture();
   t.after(() => f.broker.shutdown());

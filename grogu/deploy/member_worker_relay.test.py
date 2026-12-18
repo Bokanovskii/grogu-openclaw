@@ -1418,7 +1418,7 @@ class FramingTest(unittest.TestCase):
             if copilot:
                 workspace = object.__new__(engine_module.Workspace)
                 workspace.__dict__.update(
-                    fields, lock=threading.RLock(), scratch_released=False,
+                    fields, lock=threading.RLock(), scratch_released=False, scratch_retirement_failure=None,
                     image_path=Path(directory) / "scratch.img", loop="/dev/loop0",
                 )
                 workspace.image_path.touch()
@@ -1809,9 +1809,9 @@ class IdleLifecycleTest(unittest.TestCase):
         self.relay.workspaces[WORKSPACE_ID] = self.workspace
         close_workspace = self.relay.close_workspace
 
-        def observe_cleanup(workspace):
+        def observe_cleanup(workspace, **options):
             try:
-                close_workspace(workspace)
+                close_workspace(workspace, **options)
             finally:
                 self.cleaned.set()
 
@@ -1979,6 +1979,77 @@ class IdleLifecycleTest(unittest.TestCase):
 
 
 class WorkspaceCustodyTest(unittest.TestCase):
+    def test_native_close_retains_failed_scratch_without_fencing_unrelated_work(self):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = engine_module.Workspace.__new__(engine_module.Workspace)
+            workspace.identity = WORKSPACE_ID
+            workspace.group = root / "cgroup"
+            workspace.staging_group = workspace.group / "staging"
+            workspace.staging_group.mkdir(parents=True)
+            (workspace.group / "cgroup.events").write_text("populated 0\n")
+            workspace.mount = root / "mount"
+            workspace.mount.mkdir()
+            workspace.image_path = root / "scratch.img"
+            workspace.image_path.touch()
+            workspace.worker = None
+            workspace.loop = "/dev/loop0"
+            workspace.lock = threading.RLock()
+            workspace.closing = workspace.settled = workspace.scratch_released = False
+            workspace.scratch_retirement_failure = None
+            workspace.retiring_group = False
+            workspace.last_used = time.monotonic()
+            with patch.object(engine_module.Engine, "admit"):
+                engine = engine_module.Engine("synthetic", None, None, native_network=True)
+            engine.available = engine.native_network = True
+            diagnostics = []
+            relay = relay_module.Relay(engine, workspace_open_receipt=diagnostics.append)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            workspace.job = job = engine_module.Job(
+                engine, workspace,
+                request("native.start", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID),
+                networkless=True,
+            )
+            close = request("workspace.close", workspaceId=WORKSPACE_ID)
+
+            def refuse_unmount(args, **_):
+                self.assertEqual(args, ["umount", str(workspace.mount)])
+                raise protocol.Refused("internal-error")
+
+            def run_cleanup(thread):
+                thread.run()
+
+            with self.assertLogs(level="ERROR"), \
+                    patch.object(engine_module, "command", side_effect=refuse_unmount), \
+                    patch.object(threading.Thread, "start", run_cleanup), \
+                    patch.object(threading.Thread, "join"):
+                job.request_cancel()
+                job.run()
+                receipt = relay.dispatch(close)
+
+            self.assertEqual(receipt["error"], "workspace-scratch-retained")
+            self.assertNotIn("settled", receipt)
+            self.assertEqual(diagnostics, ["GROGU_WORKSPACE_CLOSE:unmount:refused:retained"])
+            self.assertEqual(relay.dispatch(request("readiness.native")).get("ready"), True)
+            self.assertEqual(relay.dispatch(request(
+                "workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+            ))["error"], "conflict")
+            self.assertTrue(workspace.image_path.exists())
+            other = SimpleNamespace(identity=REQUEST_ID, job=None, closing=False, settled=False)
+            other.close = lambda: setattr(other, "settled", True)
+            with patch.object(relay_module, "Workspace", return_value=other):
+                self.assertTrue(relay.dispatch(request(
+                    "workspace.open", workspaceId=REQUEST_ID, memberKey=REQUEST_ID,
+                ))["opened"])
+
+            # The fixture's cgroup.events is a regular file, unlike the kernel's control file.
+            (workspace.group / "cgroup.events").unlink()
+            with patch.object(threading.Thread, "join"), \
+                    patch.object(engine_module, "command", return_value=b'{"loopdevices":[]}'):
+                self.assertTrue(relay.shutdown())
+            self.assertFalse(workspace.image_path.exists())
+
     def test_boot_warmup_settles_when_boot_authority_is_revoked_after_create(self):
         engine = sys.modules["member_worker_relay_engine"]
         worker = engine.Engine.__new__(engine.Engine)

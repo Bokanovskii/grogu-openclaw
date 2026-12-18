@@ -66,6 +66,7 @@ FIELDS = {
 ERROR_CODES = {
     "invalid-request", "capacity", "not-found", "conflict", "not-ready",
     "execution-failed", "internal-error", "workspace-missing", "workspace-open-failed",
+    "workspace-scratch-retained",
 }
 
 

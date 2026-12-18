@@ -876,7 +876,8 @@ struct ControlRequest {
         [
           "invalid-request", "capacity", "not-found", "conflict", "not-ready",
           "execution-failed", "internal-error", "workspace-missing",
-        ].contains(error) || (op == "workspace.open" && error == "workspace-open-failed"),
+        ].contains(error) || (op == "workspace.open" && error == "workspace-open-failed")
+          || (op == "workspace.close" && error == "workspace-scratch-retained"),
         "Unknown guest error.")
       if let termination = result["admissionTermination"] as? [String: Any] {
         keys.insert("admissionTermination")

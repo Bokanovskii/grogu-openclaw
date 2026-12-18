@@ -87,7 +87,7 @@ def report_workspace_open(receipt):
     try:
         write_console_line(receipt)
     except OSError:
-        print("Guest workspace open receipt did not reach the native console.", file=sys.stderr)
+        print("Guest workspace receipt did not reach the native console.", file=sys.stderr)
 
 
 def require_root_path(path, directory=False, mode=None):

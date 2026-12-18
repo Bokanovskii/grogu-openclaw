@@ -189,7 +189,7 @@ class FileWorker:
             try:
                 self.close()
             except (OSError, subprocess.TimeoutExpired):
-                raise WorkspaceOpenUnsettled(workspace_open_diagnostic("file-worker", failure)) from failure
+                raise WorkspaceOpenUnsettled(workspace_diagnostic("file-worker", failure)) from failure
             raise
 
     def result(self, deadline):
@@ -348,7 +348,13 @@ class WorkspaceOpenUnsettled(Refused):
         self.diagnostic = diagnostic
 
 
-def workspace_open_diagnostic(stage, failure):
+class ScratchRetirementRefused(Refused):
+    def __init__(self, diagnostic):
+        super().__init__("not-ready")
+        self.diagnostic = diagnostic
+
+
+def workspace_diagnostic(stage, failure):
     if isinstance(failure, TaskBudgetRefused) and isinstance(failure.__cause__, OSError):
         failure = failure.__cause__
     if isinstance(failure, OSError) and type(failure.errno) is int and 0 < failure.errno < 256:
@@ -409,6 +415,7 @@ class Workspace:
         self.settled = False
         self.retiring_group = False
         self.scratch_released = False
+        self.scratch_retirement_failure = None
         self.lock = threading.RLock()
         group = staging = image = mount = attach_started = False
         stage = "cgroup"
@@ -466,7 +473,7 @@ class Workspace:
             raise
         except (OSError, ValueError, Refused, subprocess.TimeoutExpired) as failure:
             diagnostic = (None if isinstance(failure, WorkspaceOpenRefused)
-                          else workspace_open_diagnostic(stage, failure))
+                          else workspace_diagnostic(stage, failure))
             if isinstance(failure, LeafSetupUnsettled):
                 raise WorkspaceOpenUnsettled(diagnostic) from failure
             try:
@@ -493,25 +500,53 @@ class Workspace:
                 reason = "capacity"
             raise WorkspaceOpenRefused(reason, diagnostic) from None
 
-    def close(self):
+    def close(self, *, retry_retirement=False):
         with self.lock:
-            self.release_scratch()
+            self.release_scratch(retry_retirement=retry_retirement)
             self.settled = True
 
-    def release_scratch(self):
+    def release_scratch(self, *, retry_retirement=False):
         with self.lock:
             if self.scratch_released:
                 return
-            if self.worker is not None:
-                self.worker.close()
-            wait_empty(self.group)
-            self.staging_group.rmdir()
-            command(["umount", str(self.mount)], seconds=WORKSPACE_UNMOUNT_SECONDS)
-            command(["losetup", "--detach", self.loop])
-            self.image_path.unlink()
-            self.mount.rmdir()
-            self.retiring_group = True
-            self.group.rmdir()
+            previous = self.scratch_retirement_failure
+            if previous is None:
+                if self.worker is not None:
+                    self.worker.close()
+                wait_empty(self.group)
+            elif not retry_retirement:
+                raise ScratchRetirementRefused(previous[1])
+            # With all writers gone, retain this workspace if retirement fails.
+            # Keep the image until last so prior-boot recovery can find partial custody.
+            stage = previous[0] if previous is not None else "staging"
+            try:
+                if stage == "staging":
+                    self.staging_group.rmdir()
+                    stage = "unmount"
+                if stage in ("unmount", "loop-detach"):
+                    if previous is not None:
+                        # A failed command can still change a mount or loop attachment.
+                        deadline = time.monotonic() + 4
+                        loops = workspace_loops(self.image_path, deadline=deadline)
+                        detach_workspace_loop(self.image_path, self.mount, loops, deadline=deadline)
+                    else:
+                        command(["umount", str(self.mount)], seconds=WORKSPACE_UNMOUNT_SECONDS)
+                        stage = "loop-detach"
+                        command(["losetup", "--detach", self.loop])
+                    stage = "mountpoint"
+                if stage == "mountpoint":
+                    self.mount.rmdir()
+                    stage = "cgroup"
+                if stage == "cgroup":
+                    self.retiring_group = True
+                    self.group.rmdir()
+                    stage = "image-unlink"
+                self.image_path.unlink(missing_ok=previous is not None)
+            except (OSError, ValueError, Refused, subprocess.SubprocessError) as failure:
+                diagnostic = workspace_diagnostic(stage, failure)
+                self.scratch_retirement_failure = stage, diagnostic
+                raise ScratchRetirementRefused(diagnostic) from failure
+            self.scratch_retirement_failure = None
             self.scratch_released = True
 
 
@@ -995,7 +1030,10 @@ class Job:
                 if (self.copilot_proof or self.native_session) and not keep_journal:
                     # These workspaces are single-use. Keep only bounded output in memory
                     # so the caller can finish draining it after the disk is released.
-                    self.workspace.release_scratch()
+                    try:
+                        self.workspace.release_scratch()
+                    except ScratchRetirementRefused:
+                        failed = True
                 receipt = None
                 discard = None
                 with self.lock:

@@ -146,6 +146,13 @@ receipt preserves the first cause: browser task budget, job cleanup, workspace
 creation, or workspace cleanup. Host reconnect logs name the failed handshake stage.
 Neither log includes request data or exception text.
 
+If scratch cleanup fails after all workspace processes stop, look for
+`GROGU_WORKSPACE_CLOSE:<stage>:<error>:retained` in the host unified log.
+Close returns `workspace-scratch-retained`. The guest keeps that workspace
+reserved, and other workspaces can continue within the remaining capacity.
+On planned shutdown, the guest makes one bounded attempt to finish removing the
+scratch. If it cannot, prior-boot recovery checks the remaining resources.
+
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
 On SIGTERM or SIGINT the host stops admitting work first. It gives the guest up to 25 seconds to power

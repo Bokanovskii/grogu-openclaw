@@ -292,15 +292,26 @@ class BootstrapTransportTest(unittest.TestCase):
             attached = False
             mounted = False
             clock = [100]
+            raced = False
+            selecting = False
             image = root / "images" / (GUEST_ID + ".img")
             mount = root / "mounts" / GUEST_ID
 
             def command(args, **_):
-                nonlocal mkfs_failed, mount_failed, attached, mounted
+                nonlocal mkfs_failed, mount_failed, attached, mounted, raced, selecting
                 if args[0] == "mkfs.ext4" and not mkfs_failed:
                     mkfs_failed = True
                     raise protocol.Refused("internal-error")
                 if args[:2] == ["losetup", "--find"]:
+                    self.assertFalse(selecting, "overlapping loop selection")
+                    if not raced:
+                        raced = True
+                        selecting = True
+                        competing = self.exchange(adapter, boot, {**open_request, "workspaceId": BOOT_ID})
+                        selecting = False
+                        self.assertTrue(self.read(competing)["ready"])
+                        self.assertEqual(self.read(competing)["error"], "capacity")
+                        self.assertFalse((root / "images" / (BOOT_ID + ".img")).exists())
                     self.assertFalse(attached)
                     attached = True
                     return b"/dev/loop42\n"
@@ -330,7 +341,7 @@ class BootstrapTransportTest(unittest.TestCase):
                     patch.object(engine_module, "create_leaf", side_effect=create_group), \
                     patch.object(engine_module, "task_budget_custody"), \
                     patch.object(engine_module.os, "posix_fallocate", create=True,
-                                 side_effect=[OSError(errno.ENOSPC, "private path"), None, None, None]), \
+                                 side_effect=[OSError(errno.ENOSPC, "private path"), None, None, None, None]), \
                     patch.object(engine_module.os, "chown"), \
                     patch.object(engine_module, "command", side_effect=command), \
                     patch.object(engine_module, "FileWorker"):

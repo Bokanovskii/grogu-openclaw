@@ -40,6 +40,7 @@ ROOT = GUEST_ROOT / "relay"
 LABEL = "ai.grogu.member-relay=v1"
 NATIVE_BOOT_JOB = "grogu-proof-native-boot"
 WORKSPACE_UNMOUNT_SECONDS = 30
+WORKSPACE_LOOP_ALLOCATION = threading.Lock()
 SDK_IDLE_TTL = 120
 SDK_IDLE_SLOTS = 4
 MAX_WORKSPACE_CUSTODY = 16
@@ -402,9 +403,15 @@ class Workspace:
             mount = True
             command(["mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal",
                      "-E", "lazy_itable_init=0", str(self.image_path)], deadline=deadline)
-            attach_started = True
-            self.loop = command(["losetup", "--find", "--show", "--direct-io=on", str(self.image_path)],
-                                deadline=deadline).decode().strip()
+            # losetup --find does not reserve the selected device before attaching it.
+            if not WORKSPACE_LOOP_ALLOCATION.acquire(blocking=False):
+                raise WorkspaceOpenRefused("capacity")
+            try:
+                attach_started = True
+                self.loop = command(["losetup", "--find", "--show", "--direct-io=on", str(self.image_path)],
+                                    deadline=deadline).decode().strip()
+            finally:
+                WORKSPACE_LOOP_ALLOCATION.release()
             if not self.loop.startswith("/dev/loop") or not self.loop[9:].isdigit():
                 raise Refused("not-ready")
             command(["mount", "-t", "ext4", "-o", "nosuid,nodev,noexec", self.loop, str(self.mount)],
@@ -437,8 +444,11 @@ class Workspace:
                 self.staging_group.rmdir()
             if group:
                 self.group.rmdir()
-            reason = ("capacity" if isinstance(failure, OSError) and failure.errno == errno.ENOSPC
-                      else "workspace-open-failed")
+            reason = "workspace-open-failed"
+            if isinstance(failure, WorkspaceOpenRefused):
+                reason = failure.code
+            elif isinstance(failure, OSError) and failure.errno == errno.ENOSPC:
+                reason = "capacity"
             raise WorkspaceOpenRefused(reason) from None
 
     def close(self):

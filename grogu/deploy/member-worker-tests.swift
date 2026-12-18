@@ -801,6 +801,21 @@ func checkNativeReplyIsolation() throws {
   }
   let request = try ControlRequest(json(binding.merging(["frame": NSNull()]) { _, new in new }))
   let response = binding.merging(["admitted": true]) { _, new in new }
+  let identityRefusal: [String: Any] = [
+    "endpoint": "copilot_user", "kind": "http", "httpStatus": 503, "bodyBytes": 33,
+    "bodyCode": "service_unavailable",
+  ]
+  func identityRefusalReply(_ receipt: [String: Any]) throws -> Data {
+    try json(response.merging(["frame": [
+      "type": "journalOpenFailed", "phase": "create", "reason": "github_identity",
+      "identityFailure": receipt,
+    ]]) { _, newer in newer })
+  }
+  try request.validateResponse(identityRefusalReply(identityRefusal))
+  expectRefusal {
+    let bad = identityRefusal.merging(["body": "synthetic raw upstream body"]) { _, newer in newer }
+    try request.validateResponse(identityRefusalReply(bad))
+  }
   let eventKinds = [
     "ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
     "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "compaction",

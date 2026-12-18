@@ -111,6 +111,7 @@ import {
 } from "./managed-research.js";
 import { openProtectedMemberFilesRoot } from "./member-files.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
+import { NativeJournalOpenFailure } from "./member-worker-native-session.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
@@ -1180,6 +1181,106 @@ void test("Research checks unfinished topics after a release or worker outage wi
     ["succeeded", "failed", "failed"],
   );
   assert.equal(researchTurns, 3);
+});
+
+void test("a scheduled identity refusal recovers before inference and stays visible in run Health", async (t) => {
+  const { app, call, ok, stateDir, id, useCanonicalTurns } = await createSharingFixture(t);
+  const canonical = await canonicalProtectedTurns(t, stateDir, "active", (_body, respond) => {
+    respond({ content: "Synthetic scheduled reply." }, true);
+  });
+  const create = canonical.scripts.openNativeCopilot;
+  const sessionIds: string[] = [];
+  const rejected = createDeferredCore<void>();
+  const identityFailure = {
+    endpoint: "copilot_user",
+    kind: "http",
+    httpStatus: 503,
+    bodyBytes: 33,
+    bodyCode: "service_unavailable",
+  } as const;
+  t.mock.method(canonical.scripts, "openNativeCopilot", (...args: Parameters<typeof create>) => {
+    sessionIds.push(args[1].sessionId);
+    if (sessionIds.length === 1) {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      rejected.resolve();
+      return Promise.reject(
+        new NativeJournalOpenFailure(
+          {
+            type: "journalOpenFailed",
+            phase: "create",
+            reason: "github_identity",
+            errorClass: "error",
+            rpcCode: -32603,
+            identityFailure,
+          },
+          "The SDK could not establish its GitHub identity.",
+        ),
+      );
+    }
+    return create.apply(canonical.scripts, args);
+  });
+  useCanonicalTurns(canonical.turns);
+  await connectSyntheticCopilot(stateDir, id("admin"));
+  const { automation } = await ok(
+    await call("admin", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic identity admission",
+        instructions: "Return the synthetic result.",
+        whenToNotify: "Never",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        thinking: "medium",
+        contextAccess: "isolated",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    }),
+    201,
+  );
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}`) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.startAutomations(() => {});
+  const item = `/automations/${automation.id}`;
+  await ok(
+    await call("admin", item, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.ok(scheduled && "atMs" in scheduled);
+  const execution = scheduled.run();
+  await Promise.race([rejected.promise, execution]);
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  if (sessionIds.length) {
+    t.mock.timers.tick(500);
+    t.mock.timers.reset();
+  }
+  await execution;
+  const history: unknown = await ok(await call("admin", `${item}/run-history`, {}));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  assert.equal(history.runs.length, 1);
+  const [run] = history.runs;
+  assert.ok(run);
+  assert.equal(run.status, "succeeded", JSON.stringify({ run, errors: canonical.errors }));
+  assert.equal(sessionIds.length, 2);
+  assert.notEqual(sessionIds[0], sessionIds[1]);
+  assert.equal(canonical.completedRequests, 1);
+  const health = await ok(await call("admin", `/admin/health?requestId=${run.id}`));
+  assert.deepEqual(health.sdkFailure?.identity, [identityFailure]);
 });
 
 void test("a failed scheduled turn records its normal failure with a source write still pending", async (t) => {

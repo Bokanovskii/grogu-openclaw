@@ -1285,6 +1285,98 @@ test("native Copilot attaches the generated image once and does not publish a pr
   await worker;
 });
 
+test("native identity admission can reopen after a fake 503 and never copies private bodies", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-identity-admission-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let response;
+  let identityRequests = 0;
+  const server = createServer((request, reply) => {
+    if (request.url !== "/copilot_internal/user") {
+      reply.writeHead(404).end();
+      return;
+    }
+    identityRequests += 1;
+    reply.writeHead(response.status, { "content-type": "application/json" });
+    reply.end(JSON.stringify(response.body));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => {
+      server.close(resolve);
+    });
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  for (const key of ["COPILOT_DEBUG_GITHUB_API_URL", "GITHUB_API_URL", "COPILOT_API_URL"]) {
+    const previous = process.env[key];
+    process.env[key] = origin;
+    t.after(() => {
+      if (previous === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = previous;
+      }
+    });
+  }
+  for (const [index, next] of [
+    {
+      status: 503,
+      body: { message: "Service Unavailable", private: "private-upstream-marker" },
+      bodyCode: "service_unavailable",
+    },
+    {
+      status: 200,
+      body: { login: "synthetic-identity", copilot_plan: "individual", endpoints: { api: origin } },
+    },
+    {
+      status: 403,
+      body: { message: "Resource not accessible by personal access token" },
+      bodyCode: "token_not_permitted",
+    },
+  ].entries()) {
+    response = next;
+    const before = identityRequests;
+    const { send, receive, disconnect, worker } = await nativeSocketFixture(t, {
+      retainedState: { directory: root, journal: true },
+      timingScratch: root,
+    });
+    const retired =
+      next.status === 200 ? worker : assert.rejects(worker, /did not receive a close request/u);
+    send({
+      type: "open",
+      sessionId: randomUUID(),
+      model: "sparky/fixture",
+      github: { kind: "member-oauth", token: `gho_syntheticidentity${index}` },
+      sparky: { model: "fixture" },
+    });
+    const frame = await receive();
+    assert.ok(identityRequests > before);
+    if (next.status === 200) {
+      assert.equal(frame.type, "ready", JSON.stringify(frame));
+      send({ type: "close" });
+      await retired;
+      continue;
+    }
+    assert.deepEqual(frame, {
+      type: "journalOpenFailed",
+      phase: "create",
+      reason: "github_identity",
+      errorClass: "error",
+      rpcCode: -32603,
+      identityFailure: {
+        endpoint: "copilot_user",
+        kind: "http",
+        httpStatus: response.status,
+        bodyBytes: Buffer.byteLength(JSON.stringify({ message: response.body.message })),
+        bodyCode: next.bodyCode,
+      },
+    });
+    disconnect();
+    await retired;
+  }
+});
+
 test("Main journal open exposes only a bounded SDK reason, not the exception text", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});

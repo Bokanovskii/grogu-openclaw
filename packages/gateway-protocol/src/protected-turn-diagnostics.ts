@@ -218,6 +218,32 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
 });
 export type ProtectedBrowserFailureEvidence = Static<typeof ProtectedBrowserFailureEvidenceSchema>;
 
+export const ProtectedSdkIdentityFailureSchema = Type.Union([
+  node({
+    endpoint: Type.Literal("copilot_user"),
+    kind: Type.Literal("http"),
+    httpStatus: Type.Integer({ minimum: 400, maximum: 599 }),
+    bodyBytes: Type.Integer({ minimum: 0, maximum: 1_024 }),
+    bodyCode: Type.Optional(
+      Type.Enum([
+        "bad_credentials",
+        "requires_authentication",
+        "token_not_permitted",
+        "integration_not_permitted",
+        "internal_server_error",
+        "service_unavailable",
+        "bad_gateway",
+        "gateway_timeout",
+      ]),
+    ),
+  }),
+  node({
+    endpoint: Type.Literal("copilot_user"),
+    kind: Type.Enum(["network", "timeout"]),
+  }),
+]);
+export type ProtectedSdkIdentityFailure = Static<typeof ProtectedSdkIdentityFailureSchema>;
+
 export const ProtectedTurnIssueSchema = node({
   phase: Type.Union([
     Type.Literal("admission"),

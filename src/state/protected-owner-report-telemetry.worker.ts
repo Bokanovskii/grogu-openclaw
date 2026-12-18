@@ -207,7 +207,12 @@ export function readProtectedOwnerReportTelemetry(
                 : row.origin,
             landmarks: details?.landmarks,
             ...(ownsRun &&
-              details?.journalFailure && { sdkFailure: { journal: details.journalFailure } }),
+              (details?.journalFailure || details?.sdkIdentityFailures) && {
+                sdkFailure: {
+                  journal: details.journalFailure,
+                  identity: details.sdkIdentityFailures,
+                },
+              }),
             tools: (toolCalls ?? parseProtectedToolEvidence(row.tool_calls_json))?.calls.map(
               ({
                 tool,

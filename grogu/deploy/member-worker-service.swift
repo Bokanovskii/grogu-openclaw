@@ -1115,6 +1115,29 @@ struct ControlRequest {
             if let httpStatus = frame["httpStatus"] {
               _ = try boundedInteger(httpStatus, maximum: 599, minimum: 100)
             }
+            if let identity = frame["identityFailure"] {
+              guard let failure = identity as? [String: Any],
+                failure["endpoint"] as? String == "copilot_user",
+                frame["reason"] as? String == "github_identity"
+              else { throw WorkerError.refused("Invalid SDK identity failure.") }
+              switch failure["kind"] as? String {
+              case "http":
+                try require(Set(failure.keys).isSubset(of: ["endpoint", "kind", "httpStatus", "bodyBytes", "bodyCode"]),
+                  "Invalid SDK identity HTTP failure.")
+                _ = try boundedInteger(failure["httpStatus"], maximum: 599, minimum: 400)
+                _ = try boundedInteger(failure["bodyBytes"], maximum: 1024, minimum: 0)
+                if let bodyCode = failure["bodyCode"] {
+                  try require(["bad_credentials", "requires_authentication", "token_not_permitted",
+                    "integration_not_permitted", "internal_server_error", "service_unavailable",
+                    "bad_gateway", "gateway_timeout"].contains(bodyCode as? String ?? ""),
+                    "Invalid SDK identity error code.")
+                }
+              case "network", "timeout":
+                try require(Set(failure.keys) == ["endpoint", "kind"], "Invalid SDK identity transport failure.")
+              default:
+                try require(false, "Invalid SDK identity failure kind.")
+              }
+            }
           }
           if type == "prepareFailed" {
             try require(["session", "model-catalog", "github-catalog", "github-auth", "github-tools"]

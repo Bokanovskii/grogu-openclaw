@@ -1639,7 +1639,9 @@ final class WorkerService: VMOwner {
       }, onExpiredGeneration: {
         DispatchQueue.main.async(execute: recoverExpiredGeneration)
       }) {
-        if report.hasPrefix("GROGU_") {
+        if report.hasPrefix("GROGU_STORAGE_") {
+          workerLog.fault("Guest storage diagnostic: \(report, privacy: .public)")
+        } else if report.hasPrefix("GROGU_") {
           workerLog.notice("Guest diagnostic: \(report, privacy: .public)")
         } else {
           workerLog.error("Guest death receipt: \(report, privacy: .public)")

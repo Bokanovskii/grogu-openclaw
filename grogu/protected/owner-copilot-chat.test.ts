@@ -46,17 +46,30 @@ import { createSharingFixture } from "./sharing-fixture.test-support.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 
-for (const [name, warmOnly] of [
+for (const [suite, name, warmOnly, workspaceFailureOnly] of [
   [
+    "native warm worker fixture",
     "prepared native workers serve fresh, resumed, provider, model, reasoning, context, side and Main turns",
     true,
+    false,
   ],
-  ["native turns preserve chat history and read owner connectors as ordinary tools", false],
+  [
+    "native workspace failure fixture",
+    "owner Health records a workspace image I/O failure before inference",
+    true,
+    true,
+  ],
+  [
+    "native owner fixture",
+    "native turns preserve chat history and read owner connectors as ordinary tools",
+    false,
+    false,
+  ],
 ] as const) {
-  describe(warmOnly ? "native warm worker fixture" : "native owner fixture", () => {
+  describe(suite, () => {
     const cleanup = new AsyncDisposableStack();
     cleanup.defer(() => mock.reset());
-    let exercise: () => Promise<void>;
+    let exercise: (workspaceFailureOnly?: boolean) => Promise<void>;
     beforeSuite(async () => {
       exercise = await prepareNativeTurns(
         { mock, after: (callback) => cleanup.defer(callback) },
@@ -64,7 +77,7 @@ for (const [name, warmOnly] of [
       );
     });
     after(() => cleanup.disposeAsync());
-    test(name, () => exercise());
+    test(name, () => exercise(workspaceFailureOnly));
   });
 }
 
@@ -394,6 +407,7 @@ async function prepareNativeTurns(
   const journalEvent = (type: string, data: object) =>
     Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`);
   let workspaceOpenError: Error | undefined;
+  let workspaceOpenDeadline: AbortController | undefined;
   const releaseStreamEntered = Promise.withResolvers<void>();
   let releaseDuringResearch = false;
   let releaseStreamJob: string | undefined;
@@ -492,6 +506,14 @@ async function prepareNativeTurns(
           case "workspace.open":
             if (workspaceOpenError) {
               throw workspaceOpenError;
+            }
+            if (workspaceOpenDeadline && request.priority !== "warm") {
+              workspaceOpenDeadline.abort(new DOMException("Workspace deadline", "TimeoutError"));
+              return {
+                ...base,
+                error: "workspace-open-failed",
+                workspaceOpenDiagnostic: "image-open:errno-5",
+              };
             }
             return { ...base, opened: true };
           case "workspace.write":
@@ -1792,7 +1814,47 @@ async function prepareNativeTurns(
       },
     }),
   });
-  return async function exercise() {
+  return async function exercise(workspaceFailureOnly = false) {
+    if (workspaceFailureOnly) {
+      const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+      const requestId = randomUUID();
+      workspaceOpenDeadline = new AbortController();
+      const originalTimeout = AbortSignal.timeout;
+      const timeoutMock = t.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
+        milliseconds === 15_000 && workspaceOpenDeadline
+          ? workspaceOpenDeadline.signal
+          : originalTimeout(milliseconds),
+      );
+      try {
+        const response = await call("admin", `/chats/${chat.id}/turns`, {
+          method: "POST",
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            account: "server",
+            text: "Synthetic scratch image open failure.",
+            requestId,
+          },
+        });
+        assert.equal(response.status, 200);
+        assert.match(await response.text(), /"code":"script_worker_failed"/u);
+        const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
+        assert.equal(health.phase, "worker");
+        assert.equal(health.reason, "worker_error");
+        assert.deepEqual(health.workerFailure, {
+          operation: "workspace.open",
+          refusalReason: "workspace-open-failed",
+          errorClass: "worker_refusal",
+          workspaceOpenDiagnostic: "image-open:errno-5",
+        });
+        assert.deepEqual(health.attempts, []);
+      } finally {
+        failure = undefined;
+        workspaceOpenDeadline = undefined;
+        timeoutMock.mock.restore();
+      }
+      return;
+    }
     if (warmOnly) {
       assert.equal(
         warmedTargets.length,

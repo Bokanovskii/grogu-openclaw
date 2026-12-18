@@ -328,6 +328,7 @@ export function turnErrorIssue(
           };
     case "script_unavailable":
     case "script_transport_unavailable":
+    case "worker_busy":
       return {
         phase: "worker",
         reason: "worker_unavailable",

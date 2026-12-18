@@ -132,8 +132,10 @@ final class GuestDeathConsole: @unchecked Sendable {
   ].joined(separator: "|") + ")"
   private static let relayError = "(refused|timeout|io|errno-[1-9][0-9]{0,2}|value-error|overflow)"
   private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:\(relayFailure)$"
+  static let workspaceOpenFault =
+    #"(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)"#
   private static let workspaceOpenDiagnostic =
-    #"^GROGU_WORKSPACE_OPEN:(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused):(settled|unsettled)$"#
+    #"^GROGU_WORKSPACE_OPEN:\#(workspaceOpenFault):(settled|unsettled)$"#
   private static let exitDiagnostic =
     "^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)(:\(relayFailure))?$"
   private static let deathDiagnostic =

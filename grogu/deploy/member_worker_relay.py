@@ -94,7 +94,10 @@ class Relay:
         except Refused as error:
             termination = ({"admissionTermination": error.admission_termination}
                            if error.admission_termination is not None else {})
-            return response(request, error=external_error(error), **termination)
+            workspace_open = ({"workspaceOpenDiagnostic": error.diagnostic}
+                              if isinstance(error, WorkspaceOpenRefused)
+                              and error.code == "workspace-open-failed" else {})
+            return response(request, error=external_error(error), **termination, **workspace_open)
         except FileNotFoundError:
             return response(request, error="not-found")
         except (OSError, ValueError):

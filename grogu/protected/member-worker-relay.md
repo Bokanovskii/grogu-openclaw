@@ -41,6 +41,9 @@ Errors contain one fixed `error` code instead of success fields:
 `invalid-request`, `capacity`, `not-found`, `workspace-missing`, `conflict`,
 `not-ready`, `execution-failed`, `internal-error`, or `workspace-open-failed`
 (`workspace.open` only).
+`workspace-open-failed` also carries `workspaceOpenDiagnostic`, a fixed setup
+stage and a bounded reason such as `image-open:errno-5`. Release the host, Swift
+service, and guest relay together when introducing this response field.
 Malformed frames without an admitted envelope close the connection.
 
 Native Sparky replies use `sparkyResponse` frames bound to the turn and request.
@@ -96,6 +99,10 @@ Workspace setup and rollback have a separate, bounded exchange deadline.
 The host can retry that open within the caller's admission deadline. An uncertain
 cleanup or lost reply still blocks replay. Ship the worker and guest relay
 together before enabling this receipt.
+If the last refusal before the deadline is a settled setup failure, Health
+shows it instead of a capacity timeout. An `image-open:errno-5` failure means
+the guest received an I/O error while opening the scratch image, before the
+SDK or model started.
 At startup the relay can remove a short scratch image left by an interrupted
 allocation only if the file passes the existing custody checks and has neither
 a mountpoint nor a loop attachment.

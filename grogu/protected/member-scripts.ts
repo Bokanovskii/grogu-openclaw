@@ -712,6 +712,7 @@ export function createProtectedScriptBroker(options: {
     }
     markSetup?.("nativeWorkspaceQueued");
     pendingNativeOpens.push(turn);
+    let lastRefusal: MemberWorkerFailure | undefined;
     try {
       await racePromiseWithAbortSignal(turn.promise, signal);
       markSetup?.("nativeWorkspaceDequeued");
@@ -729,6 +730,9 @@ export function createProtectedScriptBroker(options: {
               },
             );
           } catch (error) {
+            if (workspaceOpenRefused(error)) {
+              lastRefusal = error;
+            }
             if (!refused && error instanceof MemberWorkerFailure && error.reason === "capacity") {
               refused = true;
               markSetup?.("nativeWorkspaceCapacityRefused");
@@ -749,6 +753,9 @@ export function createProtectedScriptBroker(options: {
         deadline.aborted &&
         (error === deadline.reason || (error instanceof Error && error.cause === deadline.reason))
       ) {
+        if (lastRefusal?.reason === "workspace-open-failed") {
+          throw lastRefusal;
+        }
         throw new ProtectedError(503, "worker_busy", "The worker is still busy. Try again.");
       }
       throw error;

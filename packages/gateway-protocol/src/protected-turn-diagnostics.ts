@@ -83,6 +83,10 @@ export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("execution-failed"),
   Type.Literal("internal-error"),
 ]);
+export const WorkspaceOpenDiagnosticSchema = Type.String({
+  pattern:
+    "^(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)$",
+});
 export const ProtectedWorkerTerminationSchema = node({
   exitCode: Type.Integer({ minimum: 1, maximum: 255 }),
   errorClass: Type.Union([
@@ -102,6 +106,12 @@ const startupOperation = Type.Union([
 ]);
 // Report-reader evidence, separate from the member-facing issue schema.
 export const protectedWorkerStartFailureSchema = Type.Union([
+  node({
+    operation: Type.Literal("workspace.open"),
+    refusalReason: Type.Literal("workspace-open-failed"),
+    errorClass: Type.Literal("worker_refusal"),
+    workspaceOpenDiagnostic: WorkspaceOpenDiagnosticSchema,
+  }),
   node({
     operation: Type.Literal("native.start"),
     refusalReason: Type.Literal("execution-failed"),

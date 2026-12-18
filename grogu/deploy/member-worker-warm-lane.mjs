@@ -207,7 +207,12 @@ try {
       config,
     ],
     (line) => {
-      if (line.includes("[protected-turn-timing] ") || line.includes("nativeWarm")) {
+      if (line.startsWith("[protected-turn-timing] ")) {
+        const observedEpochMs = Math.ceil(performance.timeOrigin + performance.now());
+        appendFileSync(path.join(gate, "host-timing.log"), `${observedEpochMs} ${line}\n`, {
+          mode: 0o600,
+        });
+      } else if (line.includes("nativeWarm")) {
         appendFileSync(path.join(gate, "host-timing.log"), `${line}\n`, { mode: 0o600 });
       }
     },

@@ -766,6 +766,9 @@ export type MemberCommittedBytes = {
 };
 
 const actionSchemas = requestSchema.anyOf;
+const declaredArgumentNames = new Set(
+  actionSchemas.flatMap(({ properties }) => Object.keys(properties)),
+);
 const categoryHint = "it only filters lookup and due; label a topic with tags";
 const unknownNameLimit = 8;
 const unknownNameLength = 64;
@@ -774,12 +777,14 @@ const unknownNameLength = 64;
 // The validator stops after a few errors per call and a flat call with many wrong fields uses them all
 // before it reports the summary, so missing and unknown fields come from the action's own property list
 // and every field is validated alone.
-export function describeInvalidRequest(value: unknown, showUnknownNames = true): string {
+export function describeInvalidRequest(
+  value: unknown,
+  audience: "request" | "member-reply" | "telemetry" = "request",
+): string {
   const input = typeof value === "object" && value !== null ? value : undefined;
   const action = input && "action" in input ? input.action : undefined;
-  const schemas = showUnknownNames
-    ? actionSchemas
-    : [...actionSchemas, ...topicFollowRequest.anyOf];
+  const schemas =
+    audience === "request" ? actionSchemas : [...actionSchemas, ...topicFollowRequest.anyOf];
   const schema = schemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = actionSchemas.map((candidate) => candidate.properties.action.const);
@@ -792,19 +797,25 @@ export function describeInvalidRequest(value: unknown, showUnknownNames = true):
   const invalid = new Map<string, string[]>();
   const join = (...parts: string[]) => parts.filter(Boolean).join(".");
   const addUnknown = (where: string, names: string[]) => {
-    if (!showUnknownNames) {
-      unknown.push(`${names.length} unexpected field${names.length === 1 ? "" : "s"}`);
-      return;
-    }
-    for (const name of names.slice(0, unknownNameLimit)) {
+    const visible =
+      audience === "request"
+        ? names
+        : audience === "member-reply"
+          ? names.filter((name) => declaredArgumentNames.has(name))
+          : [];
+    for (const name of visible.slice(0, unknownNameLimit)) {
       const shown =
         name.length > unknownNameLength ? `${name.slice(0, unknownNameLength)}...` : name;
       unknown.push(
         name === "category" ? `${join(where, shown)} (${categoryHint})` : join(where, shown),
       );
     }
-    if (names.length > unknownNameLimit) {
-      unknown.push(`and ${names.length - unknownNameLimit} more${where ? ` in ${where}` : ""}`);
+    const hidden = names.length - visible.length;
+    if (hidden > 0) {
+      unknown.push(`${hidden} unexpected field${hidden === 1 ? "" : "s"}`);
+    }
+    if (visible.length > unknownNameLimit) {
+      unknown.push(`and ${visible.length - unknownNameLimit} more${where ? ` in ${where}` : ""}`);
     }
   };
   const check = (field: TSchema, fieldValue: unknown, where: string) => {
@@ -1034,9 +1045,13 @@ const personalSessionsDescription =
   "provider budgets, not conversations. No claims: overlapping research is allowed. " +
   "Intake runs bounded new-evidence passes; only the research worker advances old topics. ";
 
+const checkInputDescription =
+  "record_check takes action, id, current expectedRevision, and a unique operationId per check. Put the result and next step in observation, not in separate fields. Use update for topic edits; do not send edit or completion fields with record_check. ";
+
 const sharedSchedulingDescription = (observationActions: string) =>
-  "due orders least-served first, then priority and oldest waiting. record_check uses expectedRevision " +
-  "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
+  "due orders least-served first, then priority and oldest waiting. " +
+  checkInputDescription +
+  "A check preserves content and keeps unfinished work ready. " +
   "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
   "Use the goal's actual natural deadline or a concrete completionRule. Topics Grogu starts close at the earlier of their natural deadline and 14 days after their last new information; give news and one-off events a short expiresAtMs tied to the event, and set expiresAtMs to now when a topic is no longer relevant. An owner topic without either closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
   `On ${observationActions}: ${observationGuidance} Record what the source checked or found and the next useful step; put update observations inside each item's changes. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
@@ -1102,7 +1117,8 @@ export const memberProducerToolDescription =
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Use the goal's actual deadline or a concrete completionRule. The member ledger supplies a 14-day inactivity rule when a new goal has neither. Do not invent a deadline. " +
   `${observationGuidance} Record what this run checked, what it found, and when Research can usefully check again. For update, put the observation inside the item's changes. The host records the automation identity and time. ` +
-  "To record a check, send action, id, current expectedRevision, and a unique operationId. Only set newInformation:true alongside an observation with a new finding. If get shows workState monitoring, send workState monitoring to keep its schedule. Do not send monitoringReason or nextDueAtMs unless changing the schedule. " +
+  checkInputDescription +
+  "Only set newInformation:true alongside an observation with a new finding. If get shows workState monitoring, send workState monitoring to keep its schedule. Do not send monitoringReason or nextDueAtMs unless changing the schedule. " +
   "Use the shared web tools directly for public search and fetch. " +
   sourceBudgetDescription +
   "Record actual outcomes, never invent evidence. " +

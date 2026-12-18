@@ -1333,6 +1333,8 @@ async function prepareNativeTurns(
                       expectedRevision: 1,
                       operationId: "synthetic-check",
                       observation: "x".repeat(1_001),
+                      reason: "Synthetic value that should not be echoed.",
+                      syntheticPrivateKey: "Synthetic private value.",
                     },
                   },
                 };
@@ -1346,6 +1348,11 @@ async function prepareNativeTurns(
                   /Use one nonblank observation string of at most 1000 characters, or omit it/u,
                 );
                 assert.doesNotMatch(frame.text, /x{100}/u);
+                assert.match(frame.text, /Unknown: reason, 1 unexpected field/u);
+                assert.doesNotMatch(
+                  frame.text,
+                  /syntheticPrivateKey|Synthetic (?:private )?value/u,
+                );
                 scheduledResearchTurn = frame.turnId;
                 return {
                   ...base,

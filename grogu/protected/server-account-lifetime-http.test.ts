@@ -203,11 +203,13 @@ test("invalid research arguments name the failing field of the requested action"
   const update = {
     action: "update",
     updates: [{ id: "topic-1", expectedRevision: 1, changes: { observation: "x".repeat(1_001) } }],
+    reason: "Synthetic rejected value.",
   };
   assert.equal(invalidToolArgumentField(memberToolSchema, update), "updates");
-  const detail = describeInvalidRequest(update, false);
+  const detail = describeInvalidRequest(update, "telemetry");
   assert.match(detail, /updates\.0\.changes\.observation.{0,55}1000/u);
-  assert.doesNotMatch(detail, /topic-1|x{100}/u);
+  assert.match(detail, /Unknown: 1 unexpected field\./u);
+  assert.doesNotMatch(detail, /\breason\b|Synthetic rejected value|topic-1|x{100}/u);
   assert.equal(
     invalidToolArgumentField(memberToolSchema, { action: "lookup", queries: [] }),
     "queries",

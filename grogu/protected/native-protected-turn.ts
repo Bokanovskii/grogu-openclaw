@@ -993,7 +993,7 @@ export async function runNativeProtectedTurn(options: {
       if (!tool || !admittedArguments) {
         const field = parameters && invalidToolArgumentField(parameters, toolInput);
         const researchValidation =
-          research && tool ? describeInvalidRequest(toolInput, false) : undefined;
+          research && tool ? describeInvalidRequest(toolInput, "telemetry") : undefined;
         noteFailure(
           tool ? "invalid_arguments" : "unavailable",
           "ToolInputError",
@@ -1012,8 +1012,8 @@ export async function runNativeProtectedTurn(options: {
         }
         if (research) {
           return failResearch(
-            researchValidation
-              ? truncateUtf8Prefix(researchValidation, 1024)
+            tool
+              ? truncateUtf8Prefix(describeInvalidRequest(toolInput, "member-reply"), 1024)
               : "Research is not available in this run.",
           );
         }

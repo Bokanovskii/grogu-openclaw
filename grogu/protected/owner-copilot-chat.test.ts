@@ -1211,6 +1211,16 @@ async function prepareNativeTurns(
                   assert.ok("properties" in parameters);
                   const { properties } = parameters;
                   assert.ok(properties && typeof properties === "object");
+                  assert.ok("observation" in properties);
+                  const observation = properties.observation;
+                  assert.ok(observation && typeof observation === "object");
+                  assert.ok(
+                    "description" in observation && typeof observation.description === "string",
+                  );
+                  assert.match(
+                    observation.description,
+                    /For record_check: Summarize only the outcome, the strongest supporting evidence or blocker, and the next step/u,
+                  );
                   assert.match(JSON.stringify(properties), /"record_check"/u);
                   for (const field of ["id", "expectedRevision", "operationId"]) {
                     assert.ok(Object.hasOwn(properties, field), field);

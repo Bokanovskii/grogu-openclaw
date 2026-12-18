@@ -922,9 +922,15 @@ bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" \
   bash "$PAIRED_ACTIVATION_SCRIPT"
 ```
 
+Stage the reviewed installer in a dedicated root-owned directory under the
+canonical `/private/var/db` path, with directory mode `0700` and installer
+mode `0600`. Check this before entering maintenance and keep the same installer
+through activation. A private directory under `/private/var/tmp` is not
+sufficient: the installer rejects a writable ancestor.
+
 The worker recovery and owner alert release changes only the native worker
 and host code. It keeps the guest OCI, seed, and control media unchanged.
-Its predecessor uses the pins from `fbaf6b9b21c841aaa813df5811a599935283e949`.
+Its predecessor uses the pins from `929b58204af9647252ea0b1e233514ebdff5b567`.
 Stage only the signed `worker` for this paired transition. The retained-disk
 proof uses the exact installer pins for both boots. The installer refuses
 standalone replacement for this release.

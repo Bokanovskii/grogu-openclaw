@@ -42,7 +42,10 @@ const checkObservationGuidance =
   "Summarize only the outcome, the strongest supporting evidence or blocker, and the next step. Do not paste source excerpts or repeat the topic brief.";
 const updateShape = "{updates: [{id, expectedRevision, changes: {...}}]}";
 const observation = Type.Optional(
-  Type.String({ ...nonblank(observationLimit), description: observationGuidance }),
+  Type.String({
+    ...nonblank(observationLimit),
+    description: `${observationGuidance} For record_check: ${checkObservationGuidance}`,
+  }),
 );
 const newInformationField = Type.Optional(
   Type.Boolean({
@@ -137,12 +140,7 @@ export const requestSchema = Type.Union([
     id,
     expectedRevision: revision,
     operationId: nonblank(128),
-    observation: Type.Optional(
-      Type.String({
-        ...nonblank(observationLimit),
-        description: `${observationGuidance} ${checkObservationGuidance}`,
-      }),
-    ),
+    observation,
     newInformation: newInformationField,
     ...scheduling,
   }),

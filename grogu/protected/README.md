@@ -2073,6 +2073,8 @@ keeps a recognized SDK category, such as `query`. The category does not change
 retry or fallback behavior.
 When a Sparky response starts and its body read then fails at the transport,
 Alcove records a disconnect separately from an idle timeout or worker failure.
+A private worker disconnect stays a worker failure in both the model attempt
+and the turn, even if the host cannot confirm workspace cleanup afterward.
 Time-window queries omit member rows whose chat link was removed.
 
 The human owner can read `/api/protected/v1/admin/health`. An authenticated

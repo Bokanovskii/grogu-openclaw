@@ -471,6 +471,76 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     await Promise.allSettled(exchanges);
     await settleHeldReplies();
   }
+  await t.test("a busy control socket does not discard an admitted warm worker", async () => {
+    heldReplies.length = 0;
+    holdReply = true;
+    const saturated = Promise.withResolvers<void>();
+    replyArrived = () => {
+      if (heldReplies.length === 2) {
+        saturated.resolve();
+      }
+    };
+    const workspaceId = "00000000-0000-4000-8000-000000000004";
+    const jobId = "00000000-0000-4000-8000-000000000005";
+    const poll = {
+      ...warmRequest,
+      requestId: "00000000-0000-4000-8000-000000000009",
+      workspaceId,
+      jobId,
+      op: "native.exchange",
+      frame: null,
+    } as const;
+    const claim = {
+      ...warmRequest,
+      requestId: "00000000-0000-4000-8000-000000000010",
+      workspaceId,
+      jobId,
+      op: "native.claim",
+    } as const;
+    reply = (request) => {
+      switch (request.op) {
+        case "native.exchange":
+          return { ...request, admitted: true, frame: null };
+        case "native.claim":
+          return { ...request, claimed: true };
+        default:
+          return { ...request, ready: true };
+      }
+    };
+    const lifetime = new AbortController();
+    const operations = Array.from({ length: 2 }, () =>
+      control.exchange(warmRequest, assertCurrent, lifetime.signal),
+    );
+    try {
+      await saturated.promise;
+      const waits: number[] = [];
+      const admission = control.exchange(poll, assertCurrent, lifetime.signal, undefined, {
+        id: leaseId,
+        background: true,
+        noteControlWait: (milliseconds) => waits.push(milliseconds),
+      });
+      void admission.catch(() => {});
+      operations.push(admission);
+      holdReply = false;
+      await control.exchange(warmRequest, assertCurrent, lifetime.signal);
+      assert.ok(!requests.some(({ requestId }) => requestId === poll.requestId));
+      heldReplies[0]?.end();
+      assert.deepEqual(await admission, { ...poll, admitted: true, frame: null });
+      assert.equal(waits.length, 1);
+      assert.ok(waits.every((milliseconds) => milliseconds > 0));
+      assert.deepEqual(
+        await control.exchange(claim, assertCurrent, lifetime.signal, undefined, {
+          id: leaseId,
+          background: false,
+        }),
+        { ...claim, claimed: true },
+      );
+    } finally {
+      lifetime.abort();
+      await Promise.allSettled(operations);
+      await settleHeldReplies();
+    }
+  });
   await t.test("full control load keeps health ready and queues new work", async () => {
     heldReplies.length = 0;
     holdReply = true;

@@ -226,6 +226,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
   const gid = process.getgid?.();
   let active = 0;
   const queue = new Set<symbol>();
+  const warmExchanges = new Set<symbol>();
   let released = Promise.withResolvers<void>();
   const wakeQueue = () => {
     released.resolve();
@@ -318,17 +319,27 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
       const closing = request.op === "workspace.close";
       // The serialized health sampler checks the endpoint, not work admission.
       if (!healthProbe) {
-        if (warmLease?.background && !closing && (active >= workControlSlots - 1 || queue.size)) {
+        const background = warmLease?.background && !closing;
+        const keepWarm = background && request.op === "native.exchange";
+        const warmSlotAvailable = () => active < workControlSlots - 1 && queue.size === 0;
+        if (background && !keepWarm && !warmSlotAvailable()) {
           const error = new MemberWorkerFailure("capacity");
           reportFailure(error);
           throw error;
         }
-        if (active >= workControlSlots || queue.size) {
+        // An exchange already has a worker. Wait instead of throwing away its preparation.
+        // Keep the foreground reserve and let queued foreground work go first.
+        const waiting = keepWarm ? warmExchanges : queue;
+        const slotAvailable = keepWarm ? warmSlotAvailable : () => active < workControlSlots;
+        const blocked = !slotAvailable();
+        const warmWaitStarted =
+          keepWarm && blocked && warmLease.noteControlWait ? performance.now() : undefined;
+        if (blocked || waiting.size) {
           const ticket = Symbol("worker control request");
-          queue.add(ticket);
+          waiting.add(ticket);
           try {
             for (;;) {
-              if (active < workControlSlots && queue.values().next().value === ticket) {
+              if (slotAvailable() && waiting.values().next().value === ticket) {
                 break;
               }
               const availability = released.promise;
@@ -338,11 +349,14 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
               admitted();
             }
           } finally {
-            queue.delete(ticket);
+            waiting.delete(ticket);
             if (active < workControlSlots) {
               wakeQueue();
             }
           }
+        }
+        if (warmWaitStarted !== undefined) {
+          warmLease?.noteControlWait?.(performance.now() - warmWaitStarted);
         }
         active++;
       }

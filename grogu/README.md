@@ -680,6 +680,10 @@ signal, the helper settles the stage and removes it. If a child process still
 holds the lease, the five-minute job removes the stage after that process
 exits. Scheduled and release sweeps cover the operator and `groguQualification`
 scratch roots under their respective accounts, including abandoned stages.
+The host sweep defers deletions during a release, worker recovery, or when
+Alcove is not ready. It also waits until the native installer has retained the
+verified vendor root for the current worker pin. That single pristine image
+contains no member data and is not proof media or a worker-disk backup.
 Do not create scratch elsewhere. The job also retires the old
 `~/member-sdk-image-d5a6274b` SDK scratch and the verified
 `~/grogu-wm-096e4cf1` window-manager proof when no process has them open.

@@ -40,6 +40,7 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 COLD_PAIR = ".cold-paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
+RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
@@ -287,6 +288,27 @@ def copy_payload(source, destination, name, pin, mode, target=None, *, source_mo
             os.close(output)
 
 
+def retain_recovery_root(base, source, pin):
+    try:
+        retained = open_file(base, RECOVERY_ROOT, ROOT, 0o400)
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            if digest(retained, LIMITS["root.img"]) == pin:
+                return
+        finally:
+            os.close(retained)
+    temporary = "." + RECOVERY_ROOT + ".next"
+    discard(base, temporary)
+    try:
+        copy_payload(source, base, "root.img", pin, 0o400, target=temporary)
+        os.rename(temporary, RECOVERY_ROOT, src_dir_fd=base, dst_dir_fd=base)
+        os.fsync(base)
+    finally:
+        discard(base, temporary)
+
+
 def command(arguments, timeout=15):
     return subprocess.run(
         arguments, env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/empty"},
@@ -466,16 +488,17 @@ def available_disk_bytes(fd):
     return volume.f_bavail * volume.f_frsize
 
 
-def require_disk_reservation_space(fd):
+def require_disk_reservation_space(fd, *, extra=0):
     available = available_disk_bytes(fd)
-    required = DISK_BYTES + DISK_FREE_FLOOR
+    required = DISK_BYTES + DISK_FREE_FLOOR + extra
     require(available >= required,
             f"Not enough free host space for a fresh worker disk. "
             f"The worker volume needs {required:,} free bytes but has {available:,}.")
 
 
-def reserve_disk(state, source, pin):
-    root = open_file(source, "root.img", ROOT, 0o600)
+def reserve_disk(state, source, pin, *, retained=False):
+    root = open_file(source, RECOVERY_ROOT if retained else "root.img",
+                     ROOT, 0o400 if retained else 0o600)
     disk = None
     try:
         require(digest(root, LIMITS["root.img"]) == pin, "Root image failed its source pin.")
@@ -713,7 +736,7 @@ def prepare_cold_paired_release():
     require(MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST, "Cold cutover requires a paired release.")
     admission(previous)
     pair = prepared_pair()
-    with directory(INPUT) as source:
+    with directory(INPUT) as source, directory(BASE) as base:
         inspect(source, ROOT, 0o700, True)
         require(set(os.listdir(source)) == changed | {"root.img"}, "Stage the exact cold release inputs.")
         if "worker" in changed:
@@ -724,6 +747,7 @@ def prepare_cold_paired_release():
                 require(digest(fd, LIMITS[name]) == pins[name], "Cold release input failed its source pin.")
             finally:
                 os.close(fd)
+        retain_recovery_root(base, source, pins["root.img"])
     stop_for_release(on_timeout=lambda fd, boot: checkpoint_cold_pair(fd, boot, pair))
 
 
@@ -966,10 +990,12 @@ def bootstrap():
     with directory(INPUT) as source:
         inspect(source, ROOT, 0o700, True)
         require(set(os.listdir(source)) == set(LIMITS), "Unexpected production payload contents.")
+        install_bytes = MEDIA_METADATA_HEADROOM
         for name, pin in pins.items():
             fd = open_file(source, name, ROOT, 0o600)
             try:
                 require(digest(fd, LIMITS[name]) == pin, "Production input failed its source pin.")
+                install_bytes += os.fstat(fd).st_size
             finally:
                 os.close(fd)
         verify_native_worker(source, 0o600)
@@ -980,7 +1006,7 @@ def bootstrap():
             for parent, name in ((db, LABEL), (helpers, LABEL + "-control"),
                                  (helpers, LABEL + "-install.py"), (daemons, LABEL + ".plist")):
                 require(name not in os.listdir(parent), "Existing worker custody requires its owner.")
-            require_disk_reservation_space(db)
+            require_disk_reservation_space(db, extra=install_bytes)
             # This directory is the one-time ownership claim. Failures retain it for inspection.
             os.mkdir(LABEL, 0o700, dir_fd=db)
             with directory(BASE) as base:
@@ -997,7 +1023,8 @@ def bootstrap():
                         if name == "root.img":
                             continue
                         copy_payload(source, payload, name, pin, 0o550 if name == "worker" else 0o440)
-                    reserve_disk(state, source, pins["root.img"])
+                    retain_recovery_root(base, source, pins["root.img"])
+                    reserve_disk(state, base, pins["root.img"], retained=True)
                     os.mkdir("control", 0o700, dir_fd=state)
                     os.chown("control", IDENTITY, GROUP_ID, dir_fd=state, follow_symlinks=False)
                     for fd in (payload, state):
@@ -1019,6 +1046,12 @@ def bootstrap():
                          follow_symlinks=False)
                 receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
                 receipt["helperSHA256"] = hashlib.sha256(wrapper).hexdigest()
+                with directory(BASE + "/state") as state:
+                    disk = open_file(state, "disk.img", IDENTITY, 0o600)
+                    try:
+                        verify_disk(disk)
+                    finally:
+                        os.close(disk)
                 write_new(base, "receipt.plist", plistlib.dumps(receipt, sort_keys=True))
                 os.fchown(base, ROOT, GROUP_ID)
                 os.fchmod(base, 0o750)
@@ -1148,10 +1181,9 @@ def recover_disk(expected, pins):
     require(not loaded(), "Recovery requires an unloaded worker.")
     inhibited = worker_disabled()
     admission(pins)
-    with directory(BASE) as base, directory(BASE + "/state") as state, directory(INPUT) as source:
+    with directory(BASE) as base, directory(BASE + "/state") as state:
         require(not {COLD_PAIR, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
                 "Existing disk or release recovery needs administrator inspection.")
-        inspect(source, ROOT, 0o700, True)
         require_disk_reservation_space(state)
         fd = open_file(state, "disk.img", IDENTITY, 0o600)
         try:
@@ -1167,9 +1199,21 @@ def recover_disk(expected, pins):
                         "Inhibited recovery requires the worker disk's previous host boot owner.")
             else:
                 require(owner is None, "The named disk still has a VM owner.")
-            # A staged clone can retain the build user's ownership.
-            os.close(open_file(source, "root.img", ROOT, 0o600))
-            require(not loaded() and worker_disabled() == inhibited,
+            try:
+                root = open_file(base, RECOVERY_ROOT, ROOT, 0o400)
+            except FileNotFoundError:
+                with directory(INPUT) as source:
+                    inspect(source, ROOT, 0o700, True)
+                    retain_recovery_root(base, source, pins["root.img"])
+            else:
+                try:
+                    require(digest(root, LIMITS["root.img"]) == pins["root.img"],
+                            "Retained recovery root failed its installed pin.")
+                finally:
+                    os.close(root)
+            require_disk_reservation_space(state)
+            require(not loaded() and worker_disabled() == inhibited
+                    and disk_xattr(fd, OWNER_XATTR) == owner,
                     "Worker startup state changed during recovery.")
             archive_disk_quarantine(base, before)
             if not inhibited:
@@ -1178,7 +1222,7 @@ def recover_disk(expected, pins):
             os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
             os.fsync(base)
             with directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
-                reserve_disk(quarantine, source, pins["root.img"])
+                reserve_disk(quarantine, base, pins["root.img"], retained=True)
                 require(not loaded() and worker_disabled()
                         and disk_identity(before) == disk_identity(os.fstat(fd))
                         and disk_identity(before)
@@ -1248,6 +1292,8 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=Fa
         expected = changed | ({MEDIA_ROLLBACK_INSTALLER} if reverse else
                               {"root.img"} if activate_host is not None and has_root else set())
         require(set(os.listdir(source)) == expected, "Unexpected guest-media input contents.")
+        if has_root and "root.img" in expected:
+            retain_recovery_root(base, source, pins["root.img"])
         if reverse:
             code = read_small(source, MEDIA_ROLLBACK_INSTALLER, 0o600)
             require(hashlib.sha256(code).hexdigest() == MEDIA_ROLLBACK_INSTALLER_SHA256,
@@ -1494,14 +1540,16 @@ def main(arguments):
     require(recovering_disk or len(arguments) == 1 and arguments[0] in (
         "bootstrap", "verify", "start", "stop", "stop-for-release", "status", "replace-worker",
         "activate-paired-release", "prepare-cold-paired-release", "activate-cold-paired-release",
-        "resume-paired-release-media", "replace-guest-media", "rollback-guest-media"),
+        "resume-paired-release-media", "replace-guest-media", "rollback-guest-media",
+        "retain-recovery-root"),
             "Usage: member-worker-install.py "
             "bootstrap|verify|start|stop|stop-for-release|status|replace-worker|"
             "activate-paired-release|prepare-cold-paired-release|activate-cold-paired-release|"
             "resume-paired-release-media|replace-guest-media|rollback-guest-media|"
-            "recover-disk DEVICE:INODE")
+            "retain-recovery-root|recover-disk DEVICE:INODE")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
-    if recovering_disk or arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
+    if recovering_disk or arguments[0] in (
+            "bootstrap", "verify", "start", "replace-worker", "retain-recovery-root"):
         production_pins()
         if arguments[0] == "replace-worker":
             require(not MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST,
@@ -1528,6 +1576,13 @@ def main(arguments):
                         "Previous media replacement needs recovery.")
         if recovering_disk:
             recover_disk(arguments[1], production_pins())
+        elif arguments[0] == "retain-recovery-root":
+            pins = production_pins()
+            admission(pins)
+            with directory(BASE) as base, directory(INPUT) as source:
+                inspect(source, ROOT, 0o700, True)
+                retain_recovery_root(base, source, pins["root.img"])
+            print("Verified pristine recovery root retained under installed worker custody.")
         elif arguments[0] == "bootstrap":
             bootstrap()
         elif arguments[0] == "replace-worker":

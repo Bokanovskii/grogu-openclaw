@@ -1,5 +1,5 @@
 import errno
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -27,6 +27,20 @@ class HostStorageCleanup(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
+        self.worker = self.home / "ai.grogu.member-worker"
+        self.worker.mkdir()
+        self.worker_lock = self.worker.with_name(self.worker.name + ".lock")
+        self.worker_lock.touch(mode=0o600)
+        self.recovery_root = self.worker / "recovery-root.img"
+        self.recovery_root.write_bytes(b"synthetic pinned vendor root")
+        self.recovery_root.chmod(0o400)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(cleanup, "HOST_DB", self.home))
+        stack.enter_context(patch.object(cleanup, "PROTECTED", self.home / "protected"))
+        stack.enter_context(patch.object(cleanup, "protected_entry_ready", return_value=True))
+        stack.enter_context(patch.object(cleanup.subprocess, "check_output",
+                                         return_value=b'disabled services = {\n}\n'))
         reader = patch.object(cleanup, "READER_RELEASES", self.home / "reader-releases")
         reader.start()
         self.addCleanup(reader.stop)
@@ -133,6 +147,65 @@ class HostStorageCleanup(unittest.TestCase):
                      f"ai.grogu.matched-{'c' * 8}-measurement", f"ai.grogu.aiare-timeout-{'d' * 8}"):
             self.old_media(db / name)
         return db, state, retiring, roles
+
+    def test_sweep_leaves_recovery_media_until_production_and_custody_are_ready(self):
+        state = self.home / "state"
+        state.mkdir()
+        run = self.home / ("ai.grogu.media-" + "a" * 40 + "-xxxxxxxx")
+        self.old_media(run)
+        (run / cleanup.MEDIA_LEASE).touch()
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        scratch = {"removed": [], "kept": [], "failures": []}
+        with (patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "operator_account", side_effect=KeyError("no qualification account")),
+              patch.object(cleanup, "as_user", return_value=json.dumps(scratch).encode()),
+              patch.object(cleanup, "release_commits", return_value={"live": ["a" * 40]})):
+            with patch.object(cleanup, "protected_entry_ready", side_effect=ConnectionRefusedError):
+                self.assertEqual(cleanup.cleanup(user, True)["deferred"], "protected entry is not ready")
+            checkpoint = self.worker / ".cold-paired-host"
+            checkpoint.touch()
+            self.assertEqual(cleanup.cleanup(user, True)["deferred"], "worker recovery is unsettled")
+            checkpoint.unlink()
+            with cleanup.lease(self.worker_lock, os.O_RDONLY):
+                self.assertEqual(cleanup.cleanup(user, True)["deferred"],
+                                 "worker installer or recovery holds custody")
+            with patch.object(cleanup.subprocess, "check_output", return_value=(
+                    b'disabled services = {\n "ai.grogu.member-worker" => disabled\n}\n')):
+                self.assertEqual(cleanup.cleanup(user, True)["deferred"], "worker restart is inhibited")
+            self.assertTrue(run.exists())
+            pristine = self.recovery_root.read_bytes()
+            self.recovery_root.unlink()
+            self.assertEqual(cleanup.cleanup(user, True)["deferred"],
+                             "verified worker recovery image is unavailable")
+            self.assertTrue(run.exists())
+            self.recovery_root.write_bytes(pristine)
+            self.recovery_root.chmod(0o400)
+            record = cleanup.cleanup(user, True)
+        self.assertNotIn("deferred", record)
+        self.assertFalse(run.exists())
+        self.assertEqual(self.recovery_root.read_bytes(), pristine)
+
+    def test_repair_release_preflight_defers_cleanup_but_still_enforces_space(self):
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        with (patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "operator_account", return_value=user),
+              patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "protected_entry_ready", return_value=False),
+              patch.object(cleanup, "worker_alerts", side_effect=ConnectionRefusedError),
+              patch.object(cleanup, "publish") as publish,
+              patch.object(cleanup.shutil, "disk_usage", return_value=SimpleNamespace(free=100))):
+            with patch.object(cleanup, "BUILD_FLOOR", 100):
+                cleanup.driver("operator", "release")
+                record = publish.call_args.args[0]
+                self.assertEqual(record["deferred"], "protected entry is not ready")
+                self.assertEqual(record["failures"], [])
+            with patch.object(cleanup, "BUILD_FLOOR", 101), self.assertRaises(SystemExit):
+                cleanup.driver("operator", "release")
+            self.assertEqual(publish.call_args.args[0]["failures"][0]["path"], "release build floor")
 
     def old_media(self, path):
         path.mkdir()

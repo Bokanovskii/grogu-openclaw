@@ -162,6 +162,10 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertFalse(quarantine.exists())
                 self.assertFalse(start.exists())
                 mark_owner(previous_boot)
+                with fixture_directory(str(base)) as base_fd, fixture_directory(str(source)) as source_fd:
+                    worker.retain_recovery_root(base_fd, source_fd, pins["root.img"])
+                (source / "root.img").unlink()
+                source.rmdir()
             if not prior:
                 with self.assertRaisesRegex(worker.Refused, "named disk"):
                     worker.recover_disk(f"{original.st_dev}:{original.st_ino + 1}", pins)
@@ -183,11 +187,28 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertEqual(older.stat().st_ino, older_inode)
                 self.assertEqual(disk.stat().st_ino, original.st_ino)
                 image.chmod(0o600)
-            if interrupted:
-                with self.assertRaisesRegex(worker.Refused, "Root image failed"):
+                with fixture_directory(str(base)) as base_fd, fixture_directory(str(source)) as source_fd:
+                    worker.retain_recovery_root(base_fd, source_fd, pins["root.img"])
+                image.unlink()
+                source.rmdir()
+                recovery_root = base / worker.RECOVERY_ROOT
+                recovery_root.chmod(0o600)
+                recovery_root.write_bytes(b"wrong root")
+                recovery_root.chmod(0o400)
+                with self.assertRaisesRegex(worker.Refused, "Retained recovery root failed its installed pin"):
                     worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
-                self.assertTrue(inhibited)
+                self.assertFalse(inhibited)
+                self.assertEqual(older.stat().st_ino, older_inode)
+                recovery_root.chmod(0o600)
+                recovery_root.write_bytes(pristine)
+                recovery_root.chmod(0o400)
+            if interrupted:
+                with self.assertRaisesRegex(worker.Refused, "Payload does not match"):
+                    worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+                self.assertFalse(inhibited)
                 self.assertFalse(start.exists())
+                self.assertFalse((base / worker.RECOVERY_ROOT).exists())
+                self.assertFalse(quarantine.exists())
                 self.assertEqual(disk.stat().st_ino, original.st_ino)
                 self.assertEqual(disk.read_bytes(), damaged)
                 return
@@ -203,6 +224,9 @@ class WorkerCustodyTest(unittest.TestCase):
             self.assertIsNone(worker.disk_xattr(file.fileno(), worker.OWNER_XATTR))
         self.assertEqual(quarantine.stat().st_mode & 0o777, 0o700)
         self.assertEqual(disk.read_bytes(), pristine + bytes(size - len(pristine)))
+        recovery_root = base / worker.RECOVERY_ROOT
+        self.assertEqual(recovery_root.read_bytes(), pristine)
+        self.assertEqual(recovery_root.stat().st_mode & 0o777, 0o400)
         if prior == "settled":
             archives = list(base.glob(".quarantined-disk-*"))
             self.assertEqual(len(archives), 1)
@@ -956,6 +980,11 @@ class WorkerCustodyTest(unittest.TestCase):
             installed = roots["db"] / worker.LABEL
             with patch.object(worker.os, "fstatvfs",
                               return_value=SimpleNamespace(f_bavail=1, f_frsize=1)):
+                with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
+                    worker.bootstrap()
+            old_floor = worker.DISK_BYTES + worker.DISK_FREE_FLOOR
+            with patch.object(worker.os, "fstatvfs",
+                              return_value=SimpleNamespace(f_bavail=old_floor, f_frsize=1)):
                 with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
                     worker.bootstrap()
             self.assertFalse(installed.exists())

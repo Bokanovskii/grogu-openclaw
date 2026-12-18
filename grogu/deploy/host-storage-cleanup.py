@@ -597,9 +597,11 @@ def cleanup(user, apply):
     home = Path(user.pw_dir)
     record = {"at": int(time.time()), "apply": apply, "freeBefore": shutil.disk_usage(home).free,
               "removed": [], "kept": [], "failures": [], "unmanaged": []}
-    with release_lock(apply) as acquired:
+    with release_lock(apply) as acquired, cleanup_admission(apply and acquired) as reason:
         if not acquired:
             record["deferred"] = "protected release lock is held"
+        elif reason:
+            record["deferred"] = reason
         else:
             sweep_account(user, f"~/{MANAGED}", apply, record)
             qualification_label = f"~{QUALIFICATION_USER}/{MANAGED}"
@@ -636,6 +638,72 @@ def cleanup(user, apply):
     return record
 
 
+@contextmanager
+def cleanup_admission(apply):
+    if not apply:
+        yield None
+        return
+    if protected_release_pending():
+        yield "protected release is unsettled"
+        return
+    with ExitStack() as held:
+        worker = HOST_DB / "ai.grogu.member-worker"
+        try:
+            fd = held.enter_context(lease(worker.with_name(worker.name + ".lock"), os.O_RDONLY))
+        except BlockingIOError:
+            yield "worker installer or recovery holds custody"
+            return
+        except (OSError, ValueError):
+            yield "worker recovery custody is unavailable"
+            return
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            yield "worker recovery custody is invalid"
+            return
+        try:
+            inhibited = worker_restart_inhibited(worker.name)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            yield "worker launchd state is unavailable"
+            return
+        if inhibited:
+            yield "worker restart is inhibited"
+            return
+        if any(os.path.lexists(worker / name) for name in
+               (".cold-paired-host", ".paired-host", ".payload-media-next", ".guest-media-start")):
+            yield "worker recovery is unsettled"
+            return
+        try:
+            ready = protected_entry_ready()
+        except (OSError, http.client.HTTPException):
+            ready = False
+        if not ready:
+            yield "protected entry is not ready"
+            return
+        # The installer verifies the pin before publishing this root-only file.
+        try:
+            root = (worker / "recovery-root.img").lstat()
+        except OSError:
+            yield "verified worker recovery image is unavailable"
+            return
+        if (not stat.S_ISREG(root.st_mode) or root.st_uid != os.geteuid()
+                or stat.S_IMODE(root.st_mode) != 0o400 or root.st_nlink != 1 or not root.st_size):
+            yield "worker recovery image custody is invalid"
+            return
+        yield None
+
+
+def worker_restart_inhibited(label):
+    output = subprocess.check_output(
+        ["/bin/launchctl", "print-disabled", "system"], timeout=5).strip()
+    if not output.startswith(b"disabled services = {") or not output.endswith(b"}"):
+        raise ValueError("Invalid launchd persistent service state.")
+    matches = re.findall(rb'^[ \t]*"' + re.escape(label.encode()) + rb'"[ \t]*=>[ \t]*(.*)$',
+                         output, re.MULTILINE)
+    if matches not in ([], [b"enabled"], [b"disabled"]):
+        raise ValueError("Invalid worker launchd state.")
+    return matches == [b"disabled"]
+
+
 def publish(record):
     line = json.dumps(record, sort_keys=True) + "\n"
     fd = os.open(TELEMETRY, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
@@ -652,6 +720,8 @@ def publish(record):
     for failure in record["failures"]:
         print(f"Host storage cleanup failure: {failure['path']}: {failure['reason']}",
               file=sys.stderr, flush=True)
+    if "deferred" in record:
+        print(f"Host storage cleanup deferred: {record['deferred']}.", flush=True)
 
 
 def save(receipt, filename="state.json"):
@@ -812,7 +882,8 @@ def driver(operator, mode):
         local = time.localtime(now)
         day = time.strftime("%Y-%m-%d", local)
         free = record["freeAfter"]
-        if ((local.tm_hour, local.tm_min) >= (3, 15) and receipt.get("pruned") != day
+        if "deferred" not in record and (
+                (local.tm_hour, local.tm_min) >= (3, 15) and receipt.get("pruned") != day
                 or free < CLEANUP_FLOOR and now - receipt.get("prunedAt", 0) >= PRUNE_RETRY):
             try:
                 as_user(user, [sys.executable, "-I", "-S", script, "prune"], timeout=1800)
@@ -821,27 +892,30 @@ def driver(operator, mode):
                 save(receipt)
             except (subprocess.SubprocessError, OSError) as error:
                 record["failures"].append(entry("operator package caches", f"prune failed: {error}"))
-        try:
-            maintain_protected_store(receipt, day, receipt.get("pruned") == day
-                                     and receipt.get("protectedPruned") != day)
-        except (subprocess.SubprocessError, OSError, ValueError, KeyError,
-                http.client.HTTPException) as error:
-            record["failures"].append(entry("protected pnpm store", f"prune failed: {error}"))
+        if "deferred" not in record:
+            try:
+                maintain_protected_store(receipt, day, receipt.get("pruned") == day
+                                         and receipt.get("protectedPruned") != day)
+            except (subprocess.SubprocessError, OSError, ValueError, KeyError,
+                    http.client.HTTPException) as error:
+                record["failures"].append(entry("protected pnpm store", f"prune failed: {error}"))
         record["freeAfter"] = shutil.disk_usage(Path(user.pw_dir)).free
         record["freedBytes"] = record["freeAfter"] - record["freeBefore"]
-        sent, due = tiers(record["freeAfter"], set(receipt["sent"]))
-        try:
-            if not alert(receipt, sent, due):
-                record["failures"].append(entry("host storage alert", "push dispatch failed"))
-        except OSError as error:
-            record["failures"].append(entry("host storage alert", f"state not saved: {error}"))
-        try:
-            if not worker_alerts(receipt):
-                record["failures"].append(entry("worker storage alert", "push dispatch failed"))
-        except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
-            record["failures"].append(entry("worker storage alert", f"check failed: {error}"))
-        if mode == "release" and "deferred" in record:
-            record["failures"].append(entry("release cleanup", "protected release lock is held"))
+        if mode != "release" or "deferred" not in record:
+            sent, due = tiers(record["freeAfter"], set(receipt["sent"]))
+            try:
+                if not alert(receipt, sent, due):
+                    record["failures"].append(entry("host storage alert", "push dispatch failed"))
+            except OSError as error:
+                record["failures"].append(entry("host storage alert", f"state not saved: {error}"))
+            try:
+                if not worker_alerts(receipt):
+                    record["failures"].append(entry("worker storage alert", "push dispatch failed"))
+            except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+                record["failures"].append(entry("worker storage alert", f"check failed: {error}"))
+        # A repair release may need to proceed without reclamation. The build floor still applies.
+        if mode == "release" and record.get("deferred") == "protected release lock is held":
+            record["failures"].append(entry("release cleanup", record["deferred"]))
         if mode == "release" and record["freeAfter"] < BUILD_FLOOR:
             record["failures"].append(entry("release build floor", (
                 f"free space {record['freeAfter'] // 1024:,} KiB is below "

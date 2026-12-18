@@ -998,8 +998,19 @@ retained stage. Use the same admitted installer to run `resume-paired-release-me
 This command requires the exact promoted host and the exact retained guest media.
 It completes the guest switch without starting the worker or the protected runtime.
 
-For a predecessor with a known shutdown stall, stage the exact changed media
-and the pinned, [root-owned `root.img`](#recover-a-stopped-disk-that-cannot-be-mounted).
+For a predecessor with a known shutdown stall, stage the inputs **before**
+entering maintenance using the helper from the exact reviewed release:
+
+```bash
+/usr/bin/python3 -B -I -S grogu/deploy/member-worker-stage-cold-inputs.py \
+  "$reviewed_installer" "$installer_sha256" "$proof_media_dir" \
+  "$recovery_root" "$new_private_input_dir"
+```
+
+The helper takes the changed media from the reviewed installer's replacement
+contract and adds the pinned, [root-owned `root.img`](#recover-a-stopped-disk-that-cannot-be-mounted).
+For a worker-only release that means only `worker` and `root.img`, even if the
+proof media contains seed and control images.
 With the candidate prepared and Alcove in
 maintenance, run `prepare-cold-paired-release` instead of `stop-for-release`.
 If the worker stops cleanly, use `activate-paired-release`. If the stop

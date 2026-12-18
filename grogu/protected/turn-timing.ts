@@ -570,7 +570,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           accessValidationMs: Math.round(accessValidationMs),
           outcome,
           ...(requestId && { requestId }),
-          ...(requestId && evidenceRunId && requestId !== evidenceRunId && { evidenceRunId }),
+          ...(evidenceRunId && requestId !== evidenceRunId && { evidenceRunId }),
           ...(issue && { failurePhase: issue.phase, failureReason: issue.reason }),
           ...(outcome === "failed" && sdkFailure && { sdkFailure }),
           ...(workerFailure && { workerFailure }),

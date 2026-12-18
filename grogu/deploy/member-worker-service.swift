@@ -1584,7 +1584,7 @@ final class WorkerService: VMOwner {
       self.finish(
         code: 69,
         message: "Guest service generation missed its cold-start deadline. Worker will restart on demand after a clean stop.",
-        graceful: true, preserveVMOnStopFailure: true)
+        graceful: true, stopFailurePolicy: .retainVM)
     }
     let stopForFilesystem: @MainActor @Sendable (RootCheckConsole.Result) -> Void = { [weak self] result in
       self?.finish(code: 69, message: "Guest root check failed (\(result.rawValue)). Disk recovery is required.")
@@ -1987,11 +1987,10 @@ final class WorkerService: VMOwner {
       }
     }
     // Revoke admission without replaying the request or discarding live filesystem writes.
-    recoveringGuestFault = true
     finish(
       code: exitCode,
       message: "Guest exchange or job settlement is unconfirmed (\(request.op)): \(error.localizedDescription)",
-      graceful: true, preserveVMOnStopFailure: true)
+      graceful: true, stopFailurePolicy: .recoverExchange)
   }
 
   private func reconnect(_ request: ControlRequest, client: Int32, stage: String) {
@@ -2125,7 +2124,7 @@ final class WorkerService: VMOwner {
           source.setEventHandler {
             if number == SIGUSR2 {
               service.finish(code: 0, message: "Worker release shutdown requested.", graceful: true,
-                             preserveVMOnStopFailure: true)
+                             stopFailurePolicy: .retainVM)
             } else {
               service.finish(code: 128 + number, message: "Worker interrupted.", graceful: true)
             }

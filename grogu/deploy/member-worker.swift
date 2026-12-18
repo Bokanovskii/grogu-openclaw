@@ -236,6 +236,10 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
     case disposable, installed
   }
 
+  enum StopFailurePolicy {
+    case exitWorker, retainVM, recoverExchange
+  }
+
   private enum ForcedStopReason: String {
     case immediate
     case guestDeadline = "guest-shutdown-deadline"
@@ -253,8 +257,17 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   var message = "Worker failed."
   private var gracefulStopDeadline: DispatchTime?
   private var awaitingGuestStop = false
-  private var preserveVMOnStopFailure = false
+  private var stopFailurePolicy: StopFailurePolicy = .exitWorker
+  private var recoveryForceStopPending = false
   private(set) var guestShutdownCompleted = false
+  #if MEMBER_WORKER_TEST
+  var proofVMStop: (
+    state: () -> VZVirtualMachine.State,
+    request: () throws -> Void,
+    force: (@escaping (Error?) -> Void) -> Void,
+    schedule: (@escaping () -> Void) -> Void
+  )?
+  #endif
 
   init(configuration: VZVirtualMachineConfiguration, diskCustody: DiskCustody = .disposable) {
     vm = VZVirtualMachine(configuration: configuration)
@@ -284,20 +297,20 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   func settle() { exit(exitCode) }
 
   func finish(code: Int32, message: String, graceful: Bool = false,
-              preserveVMOnStopFailure: Bool = false, kernelPanicSupersedesStop: Bool = false) {
-    let superseding = finishing && self.preserveVMOnStopFailure && kernelPanicSupersedesStop
+              stopFailurePolicy: StopFailurePolicy = .exitWorker, kernelPanicSupersedesStop: Bool = false) {
+    let superseding = finishing && self.stopFailurePolicy == .retainVM && kernelPanicSupersedesStop
     guard !finishing || superseding else { return }
     if superseding { awaitingGuestStop = false }
     finishing = true
     exitCode = code
     self.message = message
-    self.preserveVMOnStopFailure = preserveVMOnStopFailure
+    self.stopFailurePolicy = stopFailurePolicy
     // launchd discards worker stderr; unified logging keeps the bounded failure reason.
     workerLog.error("Worker finishing with \(code, privacy: .public): \(message, privacy: .public)")
     if !superseding { interruptIO() }
     let stopDeadline = DispatchTime.now() + .seconds(graceful ? 25 : 0)
     gracefulStopDeadline = graceful ? stopDeadline : nil
-    if !preserveVMOnStopFailure {
+    if stopFailurePolicy == .exitWorker {
       watchStop(until: stopDeadline + .seconds(5))
     }
     if !vmStartPending { stopAfterStart() }
@@ -312,27 +325,61 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
     }
   }
 
+  private var vmStopState: VZVirtualMachine.State {
+    #if MEMBER_WORKER_TEST
+    if let proofVMStop { return proofVMStop.state() }
+    #endif
+    return vm.state
+  }
+
+  private func scheduleStopDeadline(_ deadline: DispatchTime, _ action: @escaping () -> Void) {
+    #if MEMBER_WORKER_TEST
+    if let proofVMStop { proofVMStop.schedule(action); return }
+    #endif
+    DispatchQueue.main.asyncAfter(deadline: deadline, execute: action)
+  }
+
   private func stopAfterStart() {
-    if preserveVMOnStopFailure {
-      if vm.state == .stopped || vm.state == .error {
+    if stopFailurePolicy != .exitWorker {
+      if vmStopState == .stopped || vmStopState == .error {
         settle()
-      } else if vm.canRequestStop {
+        return
+      }
+      var requestStop: (() throws -> Void)? = vm.canRequestStop ? vm.requestStop : nil
+      #if MEMBER_WORKER_TEST
+      if let proofVMStop { requestStop = proofVMStop.request }
+      #endif
+      if let requestStop {
         do {
           guestDeathConsole.beginShutdownObservation()
-          try vm.requestStop()
+          try requestStop()
           awaitingGuestStop = true
           workerLog.notice("Virtualization accepted the guest shutdown request.")
-          DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30)) {
+          scheduleStopDeadline(.now() + .seconds(30)) {
             if self.awaitingGuestStop {
               let observation = self.guestDeathConsole.shutdownObservation()
-              workerLog.error("Guest shutdown is still pending; leaving the VM owned. \(observation, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
+              if self.stopFailurePolicy == .recoverExchange {
+                self.awaitingGuestStop = false
+                workerLog.error("Guest shutdown exceeded its grace period. \(observation, privacy: .public)")
+                self.forceStop(reason: .guestDeadline)
+              } else {
+                workerLog.error("Guest shutdown is still pending; leaving the VM owned. \(observation, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
+              }
             }
           }
         } catch {
-          workerLog.error("Guest shutdown request failed; leaving the VM owned.")
+          if stopFailurePolicy == .recoverExchange {
+            forceStop(reason: .guestRequestFailed)
+          } else {
+            workerLog.error("Guest shutdown request failed; leaving the VM owned.")
+          }
         }
       } else {
-        workerLog.error("Guest shutdown request unavailable; leaving the VM owned.")
+        if stopFailurePolicy == .recoverExchange {
+          forceStop(reason: .guestRequestUnavailable)
+        } else {
+          workerLog.error("Guest shutdown request unavailable; leaving the VM owned.")
+        }
       }
       return
     }
@@ -362,30 +409,61 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   }
 
   private func forceStop(reason: ForcedStopReason) {
-    let state = vm.state
+    let state = vmStopState
     if state == .stopped || state == .error {
       settle()
       return
     }
     let now = DispatchTime.now()
-    if let deadline = gracefulStopDeadline, now < deadline {
+    let retainOnFailure = stopFailurePolicy == .recoverExchange
+    if !retainOnFailure, let deadline = gracefulStopDeadline, now < deadline {
       watchStop(until: now + .seconds(5))
     }
-    let canStop = vm.canStop
-    let decision = canStop ? "requested" : "unavailable"
+    var stop: ((@escaping (Error?) -> Void) -> Void)? = vm.canStop ? vm.stop(completionHandler:) : nil
+    #if MEMBER_WORKER_TEST
+    if let proofVMStop { stop = proofVMStop.force }
+    #endif
+    let decision = stop != nil ? "requested" : "unavailable"
     workerLog.error("GROGU_VM_STOP:phase=virtualization reason=\(reason.rawValue, privacy: .public) decision=\(decision, privacy: .public) custody=\(self.diskCustody.rawValue, privacy: .public) vm-state=\(state.rawValue, privacy: .public) exit-code=\(self.exitCode, privacy: .public)")
-    guard canStop else { return }
-    vm.stop { error in
+    guard let stop else {
+      if retainOnFailure { reportUnconfirmedRecovery("force-stop-unavailable") }
+      return
+    }
+    if retainOnFailure {
+      recoveryForceStopPending = true
+      scheduleStopDeadline(now + .seconds(5)) {
+        guard self.recoveryForceStopPending else { return }
+        self.reportUnconfirmedRecovery("force-stop-deadline")
+      }
+    }
+    stop { error in
       guard error == nil else {
+        if retainOnFailure {
+          if self.recoveryForceStopPending {
+            self.recoveryForceStopPending = false
+            self.reportUnconfirmedRecovery("force-stop-failed")
+          }
+          return
+        }
         FileHandle.standardError.write(Data("VM stop failed. Retain disk custody.\n".utf8))
         exit(70)
+      }
+      if retainOnFailure {
+        guard self.recoveryForceStopPending
+          && (self.vmStopState == .stopped || self.vmStopState == .error) else { return }
+        self.recoveryForceStopPending = false
       }
       self.settle()
     }
   }
 
+  private func reportUnconfirmedRecovery(_ reason: String) {
+    workerLog.error("GROGU_VM_STOP:phase=recovery reason=\(reason, privacy: .public) decision=operator-reboot custody=\(self.diskCustody.rawValue, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
+  }
+
   func guestDidStop(_ virtualMachine: VZVirtualMachine) {
-    if awaitingGuestStop || preserveVMOnStopFailure {
+    if awaitingGuestStop || stopFailurePolicy != .exitWorker {
+      recoveryForceStopPending = false
       guestShutdownCompleted = awaitingGuestStop
       awaitingGuestStop = false
       settle()
@@ -395,7 +473,8 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   }
 
   func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
-    if awaitingGuestStop || preserveVMOnStopFailure {
+    if awaitingGuestStop || stopFailurePolicy != .exitWorker {
+      recoveryForceStopPending = false
       awaitingGuestStop = false
       workerLog.error("VM failed during guest shutdown.")
       settle()

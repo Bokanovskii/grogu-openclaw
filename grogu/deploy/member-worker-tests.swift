@@ -279,12 +279,29 @@ if CommandLine.arguments.last == "workspace-open-eof" {
   let worker = WorkerService(
     configuration: configuration, listener: -1, disk: -1,
     peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+  var state = VZVirtualMachine.State.running
+  var guestStopRequests = 0
+  var finishForcedStop: ((Error?) -> Void)?
+  var deadlines: [() -> Void] = []
+  worker.vmStartPending = false
+  worker.proofVMStop = (
+    state: { state },
+    request: { guestStopRequests += 1 },
+    force: { finishForcedStop = $0 },
+    schedule: { deadlines.append($0) }
+  )
   worker.proofStopped = { clean in
-    precondition(!clean, "A terminal VM error cannot earn a clean-stop receipt.")
+    precondition(state == .stopped && !clean, "Only a terminal stop can release custody, without a clean receipt.")
   }
   worker.finishUnsettledExchange(request, client: -1, error: error)
-  worker.virtualMachine(worker.vm, didStopWithError: POSIXError(.EIO))
-  fatalError("A terminal VM event did not finish uncertain exchange recovery.")
+  precondition(guestStopRequests == 1 && deadlines.count == 1 && finishForcedStop == nil)
+  worker.finish(code: 69, message: "Guest kernel panic.", kernelPanicSupersedesStop: true)
+  deadlines.removeFirst()()
+  precondition(deadlines.count == 1 && finishForcedStop != nil, "A stalled graceful stop must escalate once.")
+  deadlines.removeFirst()()
+  state = .stopped
+  finishForcedStop?(nil)
+  fatalError("A terminal forced stop did not finish uncertain exchange recovery.")
 }
 let configuration = try makeConfiguration(
   stage: stage, disk: stage.appendingPathComponent("root.img"), console: console)
@@ -1803,7 +1820,7 @@ final class TerminalStopProbe: VMOwner {
 
 for failed in [false, true] {
   let owner = TerminalStopProbe(configuration: production)
-  owner.finish(code: 69, message: "Fixture recovery", graceful: true, preserveVMOnStopFailure: true)
+  owner.finish(code: 69, message: "Fixture recovery", graceful: true, stopFailurePolicy: .retainVM)
   precondition(!owner.settled, "The owner must keep custody before a terminal VM event.")
   if failed {
     owner.virtualMachine(owner.vm, didStopWithError: POSIXError(.EIO))

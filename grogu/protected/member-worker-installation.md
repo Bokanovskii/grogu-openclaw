@@ -962,6 +962,14 @@ disk is installed or disposable. `decision=requested` records an attempt,
 not a completed stop. `decision=exit-worker` records an unconfirmed stop
 at the watchdog deadline. Neither record grants permission to reuse a disk.
 
+After an unsettled member exchange, the worker gives the guest 30 seconds to
+shut down before requesting a forced stop. Only a terminal Virtualization
+state releases disk custody. The next launch checks the filesystem before
+mounting; a forced stop never earns a clean-stop receipt. If Virtualization
+cannot confirm the stop, `decision=operator-reboot` identifies the reason.
+The worker retains custody until a terminal event or operator recovery.
+Release shutdown does not use this escalation.
+
 Stage the reviewed guest inputs at the fixed input path. Use
 `activate-paired-release` instead of calling host `activate` and
 `replace-guest-media` separately. The installer holds an exclusive lock on

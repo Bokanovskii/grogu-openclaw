@@ -1994,12 +1994,15 @@ Use `--health` to summarize recent failures and Sparky status. Add `--from` or
 to read one record with the same grant. These modes require the Health API.
 Exact host tool validation receipts show the declared field, failed rule, and
 any measured size and limit without including submitted values.
+Exact Gmail tool failures in the operator report include a bounded reason for
+the failed read, such as a timeout or HTTP status, not provider error text.
 
 For each operator sweep, run `node scripts/sweep-send-compaction.mjs FROM_MS TO_MS`
 with the same window and Grogubot SSH access. It reports measured SDK compaction
 p95 and maximum for interactive Sends, flags samples above 1 second, and reports
 no measurement rather than zero when there are no samples. It counts Sends
 with missing timing records separately from Sends with no SDK compaction event.
+The timing record uses the retained run ID when the client supplies no request ID.
 Timing records without a match in the report grant count as unmatched. They do
 not enter the Send totals.
 
@@ -2910,6 +2913,9 @@ records use a bounded SDK error class when available. They also retain up to
 1 KiB of scrubbed error text from the SDK error or MCP error section, not the
 page snapshot. The user-facing summary uses fixed labels. Deploy the host
 reader before the worker that emits these fields.
+Health groups generic browser exceptions by their recorded JavaScript class
+when it is specific. A known network, timeout, or navigation reason still
+takes precedence. This grouping uses no error text or page data.
 
 Native replies replace an unfinished status for the latest script job with the
 worker's terminal receipt after workspace close. The receipt keeps the exit

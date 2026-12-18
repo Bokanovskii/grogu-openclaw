@@ -44,19 +44,19 @@ RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "e7c02bd682dfc0a2d9adabe0fee31368bb1f235d1d672357638f49b714bd71c1"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "887ab23d36ec9eff04900c6d3ee9c2870d76abe592bf0c6ebdbcb8665985a855"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "control.iso": "fcacaa4ff37a7dd2d5f112af8865c75e93593d58537662c9f36668a50c873c6f",
+    "control.iso": "5c7d9cde82813ffb63cdb14c2c6bffd3bc2c218d72edd56fb6b9aab8468f329f",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "942936c5eb94484197c7dd86e9a705ce39a808901f1e3b91cec0c81e016ec863",
-    "worker": "887ab23d36ec9eff04900c6d3ee9c2870d76abe592bf0c6ebdbcb8665985a855",
+    "seed.iso": "cb2d7ca6370c2f30184216f2d001070734739d43885f3e852208c1097293c84e",
+    "worker": "c3d1d6200850e90610493d5f5b8d9922e957b3d518c8bc350299968207d561ce",
 }
 # Replace guest media with the paired protected host.
 MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
@@ -66,7 +66,7 @@ MEDIA_REPLACEMENT_FROM_PINS = {
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
     "seed.iso": "942936c5eb94484197c7dd86e9a705ce39a808901f1e3b91cec0c81e016ec863",
-    "worker": "e7c02bd682dfc0a2d9adabe0fee31368bb1f235d1d672357638f49b714bd71c1",
+    "worker": "887ab23d36ec9eff04900c6d3ee9c2870d76abe592bf0c6ebdbcb8665985a855",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
 MEDIA_ROLLBACK_INSTALLER_SHA256 = None

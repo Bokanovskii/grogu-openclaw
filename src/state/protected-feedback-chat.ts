@@ -29,6 +29,8 @@ import {
 } from "./protected-feedback.js";
 import { isProtectedRunDetails } from "./protected-run-details.js";
 import {
+  isGmailReadFailureCode,
+  isGmailReadTool,
   isMessagesReadFailureCode,
   isProtectedToolEvidence,
   type ProtectedToolCall,
@@ -96,9 +98,12 @@ export function describeDeletedChatDiagnostics(
 }
 
 function contentFreeToolCall({ hostFailureDetail, ...call }: ProtectedToolCall): ProtectedToolCall {
-  // Messages-read details are fixed failure codes; every other detail is free host text.
+  // Only fixed connector failure codes survive chat deletion, never free host text.
   return contentFreeBrowserFailure(
-    isMessagesReadFailureCode(hostFailureDetail) ? { ...call, hostFailureDetail } : call,
+    isMessagesReadFailureCode(hostFailureDetail) ||
+      (isGmailReadTool(call.tool) && isGmailReadFailureCode(hostFailureDetail))
+      ? { ...call, hostFailureDetail }
+      : call,
   );
 }
 

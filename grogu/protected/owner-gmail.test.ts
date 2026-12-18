@@ -177,6 +177,7 @@ async function exerciseOwnerGmail(
     return new Response(null);
   });
   let oversized = false;
+  let gmailHttpFailure = false;
   let approvalRequired = false;
   let mainRead = false;
   let expectedSearchPage: { query: string; pageToken?: string } | undefined;
@@ -193,6 +194,13 @@ async function exerciseOwnerGmail(
     calls.push(options.url);
     assert.equal(options.url, "https://gmailmcp.googleapis.com/mcp/v1");
     assert.equal(new Headers(options.init?.headers).get("authorization"), `Bearer ${bearer}`);
+    if (gmailHttpFailure) {
+      return {
+        response: Response.json({ error: { message: "private provider detail" } }, { status: 503 }),
+        finalUrl: options.url,
+        release: async () => {},
+      };
+    }
     const requestBody = options.init?.body;
     assert.ok(typeof requestBody === "string");
     const { id, params } = JSON.parse(requestBody);
@@ -688,6 +696,11 @@ async function exerciseOwnerGmail(
       { kind: "read", threadId },
     ]);
     threadRead = undefined;
+    gmailHttpFailure = true;
+    await assert.rejects(mainInbox.read(), {
+      gmailReadFailure: "gmail-read-http-503",
+    });
+    gmailHttpFailure = false;
     oversized = true;
     await assert.rejects(mainInbox.read(), {
       message: "Gmail answered with a response that could not be read. Try again.",

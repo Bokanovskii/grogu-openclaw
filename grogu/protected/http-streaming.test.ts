@@ -192,7 +192,7 @@ void test("protected chunks publish without remote access work and stop at local
     turn.markTiming("providerRequestStartMs");
     turn.markTiming("firstProviderOutputMs");
     turn.modelRequest({
-      requestId: "synthetic-request",
+      requestId: randomUUID(),
       provider: "sparky",
       model: "synthetic",
       workClass: null,
@@ -252,6 +252,17 @@ void test("protected chunks publish without remote access work and stop at local
   assert.equal(timingLogs.length, 1);
   const timing: unknown = JSON.parse(timingLogs[0]!);
   assert.ok(isRecord(timing));
+  {
+    using reader = new DatabaseSync(resolveOpenClawStateSqlitePath(process.env), {
+      readOnly: true,
+    });
+    const retained = reader
+      .prepare("SELECT id, request_id FROM protected_feedback_runs WHERE profile_id = ?")
+      .get(smooth.profileId);
+    assert.ok(retained);
+    assert.equal(retained.request_id, null);
+    assert.equal(timing.evidenceRunId, retained.id);
+  }
   assert.deepEqual(
     Object.keys(timing).toSorted(),
     [
@@ -264,6 +275,7 @@ void test("protected chunks publish without remote access work and stop at local
       "accessChecks",
       "accessValidationMs",
       "outcome",
+      "evidenceRunId",
       "turnOrdinal",
       "finishedAtSec",
       "activeTurns",
@@ -280,6 +292,7 @@ void test("protected chunks publish without remote access work and stop at local
       "toolCalls",
       "toolMs",
       "fetchMs",
+      "replyEndToDoneMs",
       ...processLoadNotes,
       "marks",
     ].toSorted(),
@@ -331,9 +344,15 @@ void test("protected chunks publish without remote access work and stop at local
     "runnerStarting",
     "firstReasoning",
     "resultRead",
+    "replyLastDelta",
+    "doneSent",
   ]);
   let reached = 0;
-  for (const value of Object.values(marks)) {
+  for (const [step, value] of Object.entries(marks)) {
+    if (step === "replyLastDelta") {
+      assert.ok(typeof value === "number" && value <= reached);
+      continue;
+    }
     assert.ok(typeof value === "number" && value >= reached);
     reached = value;
   }

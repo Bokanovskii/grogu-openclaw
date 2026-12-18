@@ -430,7 +430,18 @@ for (const [reopened, label, selected] of warmClaimSends) {
           case "session.model.list":
             return { list: [model, "claude-haiku-5.5", "sparky/fixture"].map((id) => ({ id })) };
           case "session.mcp.list":
-            return { servers: [] };
+            return { servers: [{ name: "github-mcp-server", status: "connected" }] };
+          case "session.tools.getCurrentMetadata":
+            return {
+              tools: [
+                {
+                  name: "web_search",
+                  mcpServerName: "github-mcp-server",
+                  mcpToolName: "web_search",
+                  deferLoading: false,
+                },
+              ],
+            };
           case "session.model.switchTo":
             appliedSettings = params;
             return { modelId: params.modelId };

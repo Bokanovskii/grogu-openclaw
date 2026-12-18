@@ -60,6 +60,8 @@ On the networked native route, the SDK owns `web_fetch` and `web_search`.
 front. The session can also search public pages through its
 guest browser. Before a GitHub-backed spare reports ready, it initializes the
 SDK's MCP host and tool catalog, which takes about 1.5 seconds.
+On reopen, the worker also checks that GitHub MCP connected and that the
+initialized catalog includes eager `web_search` before it reports ready.
 Moving it out of preparation added about two seconds to the first Send in
 live fresh chats, even when a warm worker was available.
 This preparation does not send a model request or attach optional connectors.

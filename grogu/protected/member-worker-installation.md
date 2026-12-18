@@ -1198,20 +1198,25 @@ boot. Never remove the record by hand.
 Confirm that the host holds the published chat files and journal checkpoints; in-flight
 work not published to the host may remain accessible only on the damaged disk.
 
-Stage the original `root.img` from the exact approved media in the fixed
-root-only input directory. Confirm that the destination does not already
-exist, then install it as root with mode `0600`. On macOS, `cp -c` can
-preserve the build user's ownership.
+The installer retains one pristine vendor root under installed worker custody,
+outside disposable proof media. It populates the slot during bootstrap or
+paired activation with a staged root. This is not a copy of the running disk.
+For an existing installation without a retained root, stage the approved
+`root.img` in the fixed root-only input directory. Confirm that the destination
+does not already exist. On macOS, `cp -c` can preserve the build user's ownership.
 
 ```sh
 sudo /usr/bin/install -o root -g wheel -m 0600 "$APPROVED_ROOT_IMAGE" \
   /private/var/db/ai.grogu.member-worker-payload/root.img
 ```
 
-Verify the staged image against the reviewed SHA-256 pin. The installer
-rejects invalid file custody before it moves a quarantine or inhibits
-launchd. Use the reviewed installer with the **currently
-installed** worker and media pins. Run `recover-disk DEVICE:INODE` with the
+Run the installed owner's `retain-recovery-root` before releasing the proof
+lease. It verifies the staged image against the installed SHA-256 pin and
+publishes the retained file. There is no need to download or stage it again for
+recovery. If no retained root exists at recovery time, the installer tries the
+fixed input and verifies it before it moves a quarantine or inhibits launchd.
+Use the reviewed installer with the **currently installed** worker and media
+pins. Run `recover-disk DEVICE:INODE` with the
 identified stopped disk's decimal device and inode numbers. The installer
 verifies installed custody and checks the source image before reserving a fresh
 disk. For an inhibited worker it retires the previous boot's ownership record

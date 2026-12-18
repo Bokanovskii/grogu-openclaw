@@ -3694,8 +3694,10 @@ storage budgets. Runs use the owner's protected turn and one dedicated
 chat per automation. At most 50 runs and results per automation and 200 inbox
 entries per recipient are retained, oldest first. An inbox
 delivery that cannot fit remains pending for retry.
-Every new run gets the run-bound `notification_decision` tool. A successful
-scheduled user automation alerts by default, including when it omits that
+Every new run gets the run-bound `notification_decision` tool.
+Managed runs that still owe a Main post receive that next step in the decision
+tool's reply. The positive decision alone does not stage the post.
+A successful scheduled user automation alerts by default, including when it omits that
 decision. It may decline when the member's notification rule says to stay
 quiet. Manual runs follow the member's notification rule and require a positive
 decision. An explicit request to report every run applies even when the result

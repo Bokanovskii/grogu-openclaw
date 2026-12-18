@@ -77,6 +77,7 @@ import { automationRunTools } from "./automation-run-tools.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createAutomationStateTool } from "./automations-chat/automation-state.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
+import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { canonicalProtectedTurns, priorResearchMarker } from "./canonical-turns.test-support.js";
 import {
   createStorageAdmission,
@@ -3240,10 +3241,20 @@ void test("scheduled Personal Connections keeps its notification decision and st
     async (turn) => {
       prompts.push(turn.input.text);
       pending.push(turn.pendingAutomationReply?.());
-      assert.ok(turn.decideNotification);
-      turn.decideNotification(notify);
+      const controls = automationRunTools(turn, turn.assertCurrent);
+      assert.ok(controls);
+      const decision = createNotificationDecisionTool({
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { [AUTOMATIONS_CHAT_PLUGIN_ID]: controls.bindings },
+      });
+      assert.ok(decision);
+      const result = await decision.execute("personal-connections-decision", { notify });
       pending.push(turn.pendingAutomationReply?.());
       if (notify) {
+        assert.match(
+          JSON.stringify(result.details),
+          /sessions_send.*mode.*post.*sessionKey.*main.*before writing/u,
+        );
         const post = turn.sessionAccess.postResult;
         assert.ok(post);
         const receipt = await post({
@@ -3255,6 +3266,8 @@ void test("scheduled Personal Connections keeps its notification decision and st
         });
         assert.equal(receipt.status, "staged");
         pending.push(turn.pendingAutomationReply?.());
+      } else {
+        assert.deepEqual(result.details, { status: "decided", notify: false, writeApplied: false });
       }
     },
     undefined,

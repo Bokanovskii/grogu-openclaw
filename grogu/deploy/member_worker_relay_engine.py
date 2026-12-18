@@ -588,12 +588,24 @@ class Job:
         self.thread.join(timeout=timeout)
         return self.status()["settled"]
 
-    def _require_current(self, workspace, identity):
+    def current_refusal(self, workspace, identity):
         if (workspace is not self.workspace or workspace.job is not self
-                or identity != self.identity or identity != self.request["jobId"]
-                or workspace.closing or workspace.settled or self.cancel.is_set()
-                or self.settled or self.state != "running" or not self.engine.available
-                or self.expired()):
+                or identity != self.identity or identity != self.request["jobId"]):
+            return "job-mismatch"
+        if workspace.closing or workspace.settled:
+            return "workspace-retired"
+        if self.cancel.is_set():
+            return "job-cancelled"
+        if self.settled or self.state != "running":
+            return "job-settled"
+        if not self.engine.available:
+            return "engine-unavailable"
+        if self.expired():
+            return "job-expired"
+        return None
+
+    def _require_current(self, workspace, identity):
+        if self.current_refusal(workspace, identity) is not None:
             raise Refused("not-ready")
 
     def _bind_browser_profile(self, workspace, identity):

@@ -133,7 +133,8 @@ class Relay:
                                "native.start")
             identity = request["workspaceId"]
             if op == "native.claim":
-                return {"claimed": self.claim_native(identity, request["jobId"])}
+                refusal = self.claim_native(identity, request["jobId"])
+                return {"claimed": False, "refusal": refusal} if refusal else {"claimed": True}
             absent = ("workspace-missing" if op in (
                 "workspace.keepalive", "workspace.read", "workspace.write", "workspace.edit",
                 "workspace.execute", "workspace.executeLocal") else "not-found")
@@ -314,25 +315,31 @@ class Relay:
 
     def claim_native(self, identity, job_id):
         workspace = self.workspaces.get(identity)
-        job = workspace.job if workspace is not None else None
+        if workspace is None:
+            return "workspace-missing"
+        job = workspace.job
         warm = self.warm.get(identity)
         if job is None or not job.native_session:
-            return False
+            return "native-job-missing"
         with job.lock:
             now = time.monotonic()
             resident = job.sdk_park_resident and job.sdk_parked
-            if (now >= workspace.last_used + IDLE_SECONDS
-                    or not (resident or (warm is not None and warm.sdk_ready))):
-                return False
-            try:
-                job._require_current(workspace, job_id)
-            except Refused:
-                return False
+            if warm is not None and warm.preempted:
+                return "preempted"
+            if now >= workspace.last_used + IDLE_SECONDS:
+                return "idle-expired"
+            if not resident:
+                if warm is None:
+                    return "not-warm"
+                if not warm.sdk_ready:
+                    return "not-prepared"
+            if refusal := job.current_refusal(workspace, job_id):
+                return refusal
             if job.native_channel is None or not job.native_channel.admitted:
-                return False
+                return "channel-unavailable"
             # A spare cannot send before claim, so apply the active job rules here.
             if self.job_conflicts(workspace, job.request):
-                return False
+                return "conflicting-job"
             if resident:
                 job.sdk_park_turn = None
                 job.sdk_park_resident = False
@@ -340,7 +347,7 @@ class Relay:
             else:
                 del self.warm[identity]
             workspace.last_used = now
-            return True
+            return None
 
     def native_exchange(self, request):
         with self.lock:

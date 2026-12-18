@@ -15,6 +15,7 @@ import {
 import {
   maxNativeSparkyRequestToolLists,
   nativeSdkTurnOrderLimit,
+  type NativeClaimRefusal,
   type NativeSdkTiming,
   type NativeSdkTurnOrder,
   type NativeToolExposure,
@@ -34,6 +35,25 @@ type Phase =
   | "firstProviderOutputMs"
   | "firstClientVisibleOutputMs";
 export type ProtectedTurnTiming = Record<Phase, number | null> & { completionMs: number };
+
+export const nativeClaimRefusalMarks = {
+  "workspace-missing": "nativeHotMissClaimWorkspaceMissing",
+  "native-job-missing": "nativeHotMissClaimNativeJobMissing",
+  "idle-expired": "nativeHotMissClaimIdleExpired",
+  "not-warm": "nativeHotMissClaimNotWarm",
+  "not-prepared": "nativeHotMissClaimNotPrepared",
+  preempted: "nativeHotMissClaimPreempted",
+  "job-mismatch": "nativeHotMissClaimJobMismatch",
+  "workspace-retired": "nativeHotMissClaimWorkspaceRetired",
+  "job-cancelled": "nativeHotMissClaimJobCancelled",
+  "job-settled": "nativeHotMissClaimJobSettled",
+  "job-expired": "nativeHotMissClaimJobExpired",
+  "engine-unavailable": "nativeHotMissClaimEngineUnavailable",
+  "channel-unavailable": "nativeHotMissClaimChannelUnavailable",
+  "conflicting-job": "nativeHotMissClaimConflictingJob",
+  "warm-authority-revoked": "nativeHotMissClaimWarmAuthorityRevoked",
+  "worker-boot-replaced": "nativeHotMissClaimWorkerBootReplaced",
+} as const satisfies Record<NativeClaimRefusal, string>;
 
 /**
  * Fixed steps of a request, in the order they normally happen. A step records milliseconds
@@ -107,6 +127,7 @@ export const protectedTurnMarks = [
   "nativeHotMissBindingMismatchModel",
   "nativeHotMissPending",
   "nativeHotMissGuestRefused",
+  ...Object.values(nativeClaimRefusalMarks),
   "executionQueued",
   "executionAdmitted",
   "runnerEntered",

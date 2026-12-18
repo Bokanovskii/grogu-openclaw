@@ -22,10 +22,12 @@ import {
   MemberWorkerNativeAdmissionTimeout,
   MemberWorkerRetirementError,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
+  guestNativeClaimRefusalSchema,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
   statusFields,
   type MemberWorkerControl,
+  type NativeClaimRefusal,
   type NativeHistoryImportMessage,
   type NativeSessionEvent,
   type NativeSessionFrame,
@@ -176,6 +178,7 @@ export type NativeSession = {
   claim(
     current: Authority,
     resolveSparkyCredential?: NativeSparkyRoute["resolveCredential"],
+    noteRefusal?: (refusal: NativeClaimRefusal) => void,
   ): Promise<boolean>;
   close(): Promise<void>;
   park?(): Promise<string | undefined>;
@@ -832,7 +835,7 @@ export async function openMemberWorkerNativeSession(options: {
         return (await closeAndWait(parked.current, parked.signal)).sdkCacheReceipt;
       },
     }),
-    async claim(current, resolveSparkyCredential) {
+    async claim(current, resolveSparkyCredential, noteRefusal) {
       if (claimed || claiming) {
         throw unexpected();
       }
@@ -874,7 +877,18 @@ export async function openMemberWorkerNativeSession(options: {
           dispatched = true;
         });
         assertCurrent();
-        claimed = parseMemberWorkerResponse(request, { claimed: Type.Boolean() }, response).claimed;
+        const result = parseMemberWorkerResponse(
+          request,
+          { claimed: Type.Boolean(), refusal: Type.Optional(guestNativeClaimRefusalSchema) },
+          response,
+        );
+        if (result.claimed === (result.refusal !== undefined)) {
+          throw new MemberWorkerFailure("invalid-native-reply", request.op);
+        }
+        claimed = result.claimed;
+        if (result.refusal) {
+          noteRefusal?.(result.refusal);
+        }
         if (claimed) {
           exchangeAuthority = current;
           resolveCredential = resolveSparkyCredential;
@@ -891,6 +905,7 @@ export async function openMemberWorkerNativeSession(options: {
           current.signal.throwIfAborted();
           await current.revalidate();
           current.assertCurrent();
+          noteRefusal?.("warm-authority-revoked");
           return false;
         }
         throw error;

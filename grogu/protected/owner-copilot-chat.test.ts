@@ -372,6 +372,7 @@ async function prepareNativeTurns(
   type WorkerTurn = Extract<NativeSessionFrame, { type: "turn" }>;
   const sentWarmSettings = new Map<string, WorkerTurn>();
   const claimedJobs = new Set<string>();
+  let refuseNextWarmClaim = false;
   const turnsOnClaimedJobs = new Set<string>();
   const warmSparkyJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
@@ -444,6 +445,10 @@ async function prepareNativeTurns(
           }
           case "native.claim":
             assert.ok(journalJobs.has(request.jobId));
+            if (refuseNextWarmClaim) {
+              refuseNextWarmClaim = false;
+              return { ...base, claimed: false, refusal: "preempted" };
+            }
             claimedJobs.add(request.jobId);
             return { ...base, claimed: true };
           case "native.journal.restore": {
@@ -2002,6 +2007,38 @@ async function prepareNativeTurns(
           );
         }
       }
+      const requestId = randomUUID();
+      const ownerHeaders = {
+        "x-test-login": "owner-test",
+        "x-grogu-profile": fixture.id("development"),
+      };
+      await ok(
+        await call("admin", "/chat-warm", {
+          method: "POST",
+          headers: ownerHeaders,
+          body: { provider: "github-copilot", model: copilotModel, draftRequestId: requestId },
+        }),
+        204,
+      );
+      refuseNextWarmClaim = true;
+      const recovered = await call("admin", "/first-turns", {
+        method: "POST",
+        headers: ownerHeaders,
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          requestId,
+          text: "Check warm settings: preempted worker.",
+        },
+      });
+      assert.match(await recovered.text(), /"type":"done"/u);
+      assert.ifError(failure);
+      assert.equal(refuseNextWarmClaim, false);
+      const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
+      assert.equal(health.status, "complete");
+      assert.equal(typeof health.landmarks.nativeHotMissClaimPreempted, "number");
+      assert.equal(health.landmarks.nativeHotClaimed, undefined);
       return;
     }
     assert.equal(heartbeatSignal?.aborted, false);

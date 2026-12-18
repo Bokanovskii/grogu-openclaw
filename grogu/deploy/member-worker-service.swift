@@ -921,7 +921,17 @@ struct ControlRequest {
         }
       case "native.claim":
         keys.insert("claimed")
-        _ = try boolean(result["claimed"])
+        if try !boolean(result["claimed"]) {
+          keys.insert("refusal")
+          try require(
+            [
+              "workspace-missing", "native-job-missing", "idle-expired", "not-warm",
+              "not-prepared", "preempted", "job-mismatch", "workspace-retired",
+              "job-cancelled", "job-settled", "job-expired", "engine-unavailable",
+              "channel-unavailable", "conflicting-job",
+            ].contains(result["refusal"] as? String ?? ""),
+            "Invalid native claim refusal.")
+        }
       case "workspace.open":
         keys.insert("opened")
         try require(try boolean(result["opened"]), "Workspace was not opened.")

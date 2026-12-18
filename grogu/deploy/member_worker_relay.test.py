@@ -16,7 +16,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, PropertyMock, mock_open, patch
 
 
 HERE = Path(__file__).parent
@@ -505,6 +505,74 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(relay.dispatch({
             **start, "op": "native.exchange", "jobId": TRANSFER_ID, "frame": None,
         })["error"], "not-ready")
+
+    def test_claim_refusal_names_the_guest_state_without_consuming_the_spare(self):
+        for reason in (
+                "workspace-missing", "native-job-missing", "idle-expired", "not-warm",
+                "not-prepared", "preempted", "job-mismatch", "workspace-retired",
+                "job-cancelled", "job-settled", "job-expired", "engine-unavailable", "channel-unavailable",
+                "conflicting-job"):
+            with self.subTest(reason=reason):
+                engine = SimpleNamespace(available=True, native_network="fixture")
+                relay = relay_module.Relay(engine)
+                now = 1000
+                workspace = SimpleNamespace(
+                    identity=WORKSPACE_ID, member_key=REQUEST_ID, closing=False,
+                    settled=False, last_used=now - 77,
+                )
+                start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
+                with patch.object(time, "monotonic", return_value=now - 78):
+                    job = relay_module.Job(engine, workspace, start, networkless=True)
+                workspace.job = job
+                job.native_channel = SimpleNamespace(admitted=True)
+                relay.workspaces[WORKSPACE_ID] = workspace
+                spare = relay_module.WarmWorkspace(REQUEST_ID, now - 80, sdk_ready=True)
+                relay.warm[WORKSPACE_ID] = spare
+                claim = {**start, "op": "native.claim"}
+                if reason == "workspace-missing":
+                    del relay.workspaces[WORKSPACE_ID]
+                elif reason == "native-job-missing":
+                    workspace.job = None
+                elif reason == "idle-expired":
+                    workspace.last_used = now - protocol.IDLE_SECONDS
+                elif reason == "not-warm":
+                    del relay.warm[WORKSPACE_ID]
+                elif reason == "not-prepared":
+                    spare.sdk_ready = False
+                elif reason == "preempted":
+                    spare.preempted = True
+                    workspace.closing = True
+                elif reason == "job-mismatch":
+                    claim["jobId"] = TRANSFER_ID
+                elif reason == "workspace-retired":
+                    workspace.closing = True
+                elif reason == "job-cancelled":
+                    job.cancel.set()
+                elif reason == "job-settled":
+                    job.settled = True
+                elif reason == "engine-unavailable":
+                    engine = MagicMock(native_network="fixture")
+                    type(engine).available = PropertyMock(side_effect=[True, False])
+                    relay.engine = job.engine = engine
+                elif reason == "job-expired":
+                    job.native_channel.admitted = False
+                elif reason == "channel-unavailable":
+                    job.started = now - 1
+                    job.native_channel = None
+                elif reason == "conflicting-job":
+                    relay.workspaces[TRANSFER_ID] = SimpleNamespace(
+                        identity=TRANSFER_ID, member_key=REQUEST_ID,
+                        job=SimpleNamespace(
+                            request={"op": "workspace.executeLocal"},
+                            status=lambda: {"settled": False},
+                        ),
+                    )
+                with patch.object(time, "monotonic", return_value=now):
+                    self.assertEqual(relay.dispatch(claim), {
+                        **claim, "claimed": False, "refusal": reason,
+                    })
+                if reason != "not-warm":
+                    self.assertIs(relay.warm.get(WORKSPACE_ID), spare)
 
     def test_warm_journal_claims_fresh_or_restored_state_once(self):
         for restore in (False, True):

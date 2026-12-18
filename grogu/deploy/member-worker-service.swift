@@ -1601,8 +1601,12 @@ final class WorkerService: VMOwner {
           DispatchQueue.main.async { stopForFilesystem(result) }
         }
       }
-      for report in guestDeath.consume(bytes, onPanic: { reason in
+      for report in guestDeath.consume(bytes, onPanic: { reason, initExitCode in
         workerLog.fault("Guest kernel panic classification: \(reason.rawValue, privacy: .public)")
+        if let initExitCode {
+          let status = String(format: "0x%08x", initExitCode)
+          workerLog.fault("Guest PID 1 wait status: \(status, privacy: .public)")
+        }
         if let receiptDisk {
           do {
             try WorkerDiskBoot.recordPanic(

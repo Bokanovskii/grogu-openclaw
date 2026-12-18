@@ -1053,12 +1053,16 @@ const personalSessionsDescription =
   "provider budgets, not conversations. No claims: overlapping research is allowed. " +
   "Intake runs bounded new-evidence passes; only the research worker advances old topics. ";
 
-const checkInputDescription =
-  "record_check takes action, id, current expectedRevision, and a unique operationId per check. Put the result and next step in observation, not in separate fields. Use update for topic edits; do not send edit or completion fields with record_check. ";
+const checkInputDescription = (member: boolean) =>
+  "record_check takes action, id, and current expectedRevision. " +
+  (member
+    ? "The host supplies operationId when omitted. "
+    : "Supply a unique operationId per check. ") +
+  "Put the result and next step in observation, not in separate fields. Use update for topic edits; do not send edit or completion fields with record_check. ";
 
-const sharedSchedulingDescription = (observationActions: string) =>
+const sharedSchedulingDescription = (observationActions: string, member = false) =>
   "due orders least-served first, then priority and oldest waiting. " +
-  checkInputDescription +
+  checkInputDescription(member) +
   "A check preserves content and keeps unfinished work ready. " +
   "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
   "Use the goal's actual natural deadline or a concrete completionRule. Topics Grogu starts close at the earlier of their natural deadline and 14 days after their last new information; give news and one-off events a short expiresAtMs tied to the event, and set expiresAtMs to now when a topic is no longer relevant. An owner topic without either closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
@@ -1102,7 +1106,7 @@ export const memberToolDescription =
   "New sessionRefs must be the host-bound originating conversation; existing refs survive updates. " +
   "Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
   "No claims: overlapping research is allowed. " +
-  sharedSchedulingDescription("add, update, or record_check") +
+  sharedSchedulingDescription("add, update, or record_check", true) +
   "Use the shared web tools directly for public search and fetch. They need no Research source budget. " +
   sourceBudgetDescription +
   "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
@@ -1125,7 +1129,7 @@ export const memberProducerToolDescription =
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Use the goal's actual deadline or a concrete completionRule. The member ledger supplies a 14-day inactivity rule when a new goal has neither. Do not invent a deadline. " +
   `${observationGuidance} Record what this run checked, what it found, and when Research can usefully check again. For update, put the observation inside the item's changes. The host records the automation identity and time. ` +
-  checkInputDescription +
+  checkInputDescription(true) +
   "Only set newInformation:true alongside an observation with a new finding. If get shows workState monitoring, send workState monitoring to keep its schedule. Do not send monitoringReason or nextDueAtMs unless changing the schedule. " +
   "Use the shared web tools directly for public search and fetch. " +
   sourceBudgetDescription +

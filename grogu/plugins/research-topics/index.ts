@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import {
   definePluginEntry,
@@ -289,11 +290,42 @@ export function createResearchTopicsTool(
   const ledger = "member" in binding ? () => binding.member.ledger : binding.personal;
   const resultScope = member?.resultScope;
   const canComplete = Boolean(member?.producerMainSession);
+  const memberCheckRunId = member?.checkRunId;
   return {
     ...declareResearchTopicsTool(
       member ? resolveResearchMemberToolPolicy(member) : { kind: "personal" },
     ),
     label: "Research topics",
+    ...(memberCheckRunId && {
+      prepareArguments(value: unknown) {
+        if (
+          !value ||
+          typeof value !== "object" ||
+          !("action" in value) ||
+          value.action !== "record_check" ||
+          Object.hasOwn(value, "operationId") ||
+          !("id" in value) ||
+          typeof value.id !== "string" ||
+          !("expectedRevision" in value) ||
+          typeof value.expectedRevision !== "number"
+        ) {
+          return value;
+        }
+        return {
+          ...value,
+          operationId: `host-check:${createHash("sha256")
+            .update(
+              JSON.stringify([
+                context.sessionId,
+                memberCheckRunId,
+                value.id,
+                value.expectedRevision,
+              ]),
+            )
+            .digest("hex")}`,
+        };
+      },
+    }),
     execute: async (_callId, value) => {
       const assertCurrent = () => {
         assertActive();

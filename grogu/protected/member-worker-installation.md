@@ -947,6 +947,12 @@ does not prove a stall. Virtualization's forced stop cannot provide a
 clean-stop receipt. A disposable retained-disk proof rejects a forced VM stop
 even if the earlier Send succeeded.
 
+For other shutdowns, look for `GROGU_VM_STOP` in the worker's unified log.
+The host records why it considered a forced stop, the phase, and whether the
+disk is installed or disposable. `decision=requested` records an attempt,
+not a completed stop. `decision=exit-worker` records an unconfirmed stop
+at the watchdog deadline. Neither record grants permission to reuse a disk.
+
 Stage the reviewed guest inputs at the fixed input path. Use
 `activate-paired-release` instead of calling host `activate` and
 `replace-guest-media` separately. The installer holds an exclusive lock on

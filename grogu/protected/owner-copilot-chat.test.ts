@@ -393,11 +393,14 @@ async function prepareNativeTurns(
   const journalEvent = (type: string, data: object) =>
     Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`);
   let workspaceOpenError: Error | undefined;
+  const releaseStreamEntered = Promise.withResolvers<void>();
+  let releaseDuringResearch = false;
+  let releaseStreamJob: string | undefined;
   const scripts = createProtectedScriptBroker({
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
     control: {
-      async exchange(request, assertCurrent) {
+      async exchange(request, assertCurrent, signal) {
         assertCurrent();
         const base = {
           version: request.version,
@@ -618,6 +621,25 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              if (releaseDuringResearch && frame?.type === "turn" && activeResearchPass) {
+                releaseStreamJob = request.jobId;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "delta", turnId: frame.turnId, text: "Synthetic partial answer." },
+                };
+              }
+              if (frame === null && request.jobId === releaseStreamJob) {
+                assert.ok(signal);
+                releaseStreamEntered.resolve();
+                await new Promise<never>((_, reject) => {
+                  signal.addEventListener(
+                    "abort",
+                    () => reject(new Error("Native exchange closed during maintenance")),
+                    { once: true },
+                  );
+                });
+              }
               if (frame?.type === "turn" && frame.prompt === settledSparkyPrompt) {
                 assert.equal(frame.model, "sparky/synthetic");
                 assert.ok(frame.tools.some(({ name }) => name === "recent_messages"));
@@ -1176,6 +1198,10 @@ async function prepareNativeTurns(
                 if (scheduleMessagesRead) {
                   const researchTool = frame.tools.find(({ name }) => name === "research_topics");
                   assert.ok(researchTool);
+                  assert.match(
+                    researchTool.description,
+                    /observation string of at most 1000 characters/u,
+                  );
                   const { parameters } = researchTool;
                   assert.ok("properties" in parameters);
                   const { properties } = parameters;
@@ -1352,7 +1378,7 @@ async function prepareNativeTurns(
                       id: "synthetic-topic",
                       expectedRevision: 1,
                       operationId: "synthetic-check",
-                      observation: "x".repeat(1_001),
+                      observation: "🔎".repeat(1_001),
                       reason: "Synthetic value that should not be echoed.",
                       syntheticPrivateKey: "Synthetic private value.",
                     },
@@ -1367,7 +1393,11 @@ async function prepareNativeTurns(
                   frame.text,
                   /Use one nonblank observation string of at most 1000 characters, or omit it/u,
                 );
-                assert.doesNotMatch(frame.text, /x{100}/u);
+                assert.match(
+                  frame.text,
+                  /observation was 1001 characters; shorten it to at most 1000 characters and retry/u,
+                );
+                assert.doesNotMatch(frame.text, /🔎/u);
                 assert.match(frame.text, /Unknown: reason, 1 unexpected field/u);
                 assert.doesNotMatch(
                   frame.text,
@@ -3227,5 +3257,35 @@ async function prepareNativeTurns(
     });
     assert.equal(cleared.status, 403);
     assert.equal(await fixture.errorCode(cleared), "model_account_grant_unavailable");
+
+    const enabledVersion = (await ok(await call("admin", "/research", {}))).version;
+    const disabled = await patchResearch(enabledVersion, false);
+    await patchResearch(disabled.automation.version, true);
+    const releaseRun = scheduled.get(`protected-automation:${researchId}`);
+    assert.ok(releaseRun && "atMs" in releaseRun);
+    releaseDuringResearch = true;
+    const running = Promise.resolve(releaseRun.run());
+    await Promise.race([
+      releaseStreamEntered.promise,
+      running.then(() => assert.fail("Research never entered the in-flight provider exchange.")),
+    ]);
+    await Promise.all([fixture.app.drainUserRequests(undefined, "release"), running]);
+    await fixture.restart({ ...connectors, startAutomations: false });
+    const { runs: releasedRuns } = await ok(
+      await call("admin", `/automations/${researchId}/run-history`, {}),
+    );
+    const released = releasedRuns.find(
+      ({ diagnostics }: { diagnostics?: ProtectedTurnDiagnostics }) =>
+        diagnostics?.issue.summary ===
+        "Stopped by an Alcove update before the automation could finish.",
+    );
+    assert.ok(released);
+    assert.deepEqual(
+      (released.diagnostics as ProtectedTurnDiagnostics).attempts.map(({ issue }) => [
+        issue?.reason,
+        issue?.summary,
+      ]),
+      [["interrupted", "Stopped by an Alcove update before the automation could finish."]],
+    );
   };
 }

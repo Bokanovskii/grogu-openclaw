@@ -2189,7 +2189,12 @@ export async function runNativeProtectedTurn(options: {
   } catch (error) {
     sendFailed = true;
     if (started > 0) {
-      if (error instanceof NativeWorkerRequestFailure) {
+      const phase =
+        emittedAnswer || reasoning.length || firstModelOutputMs !== null ? "stream" : "sdk_session";
+      const abortReason = turn.signal.reason;
+      if (abortReason instanceof ProtectedError && abortReason.code === "release") {
+        record("interrupted", turnErrorIssue(abortReason, phase));
+      } else if (error instanceof NativeWorkerRequestFailure) {
         const issue = recordFailure(error.failure);
         turn.nativeTurnFailure?.(
           issue,
@@ -2235,13 +2240,7 @@ export async function runNativeProtectedTurn(options: {
         throw new ProtectedError(502, "provider_failed", issue.summary);
       } else {
         const publicIssue = publicError(error);
-        const issue = turnErrorIssue(
-          publicIssue,
-          emittedAnswer || reasoning.length || firstModelOutputMs !== null
-            ? "stream"
-            : "sdk_session",
-          error,
-        );
+        const issue = turnErrorIssue(publicIssue, phase, error);
         record("error", issue);
         let sdkFailure: ReturnType<typeof retainedNativeSdkFailure>;
         if (!turn.signal.aborted) {

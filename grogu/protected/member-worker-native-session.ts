@@ -114,6 +114,7 @@ type SettledContinuation = {
 };
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
+  traceSdk?: true;
   prepareContinuation?(authority: Authority): SettledContinuation | undefined;
   images?: NativeImages;
   authority: Authority;
@@ -1014,12 +1015,15 @@ export async function openMemberWorkerNativeSession(options: {
           ? reasoningSummary
           : undefined;
       const streamReasoning = streamReasoningAvailable && requestedReasoning;
+      const traceJournal = Boolean(journal && input.traceSdk);
+      const flushTiming = traceSdk || traceJournal;
+      const stagedTiming = (warm && traceSdk) || traceJournal;
       let outbound: NativeSessionFrame | null = {
         ...turn,
         tools: definitions,
         ...(summary && { reasoningSummary: summary }),
         ...(streamReasoning && { streamReasoning }),
-        ...(warm && traceSdk && { traceWarmSdk: true }),
+        ...(stagedTiming && { traceWarmSdk: true }),
         ...(images.length > 0 && { imageCount: images.length }),
         ...(firstMessagePending && { commitFirstMessage: true }),
         type: "turn",
@@ -1299,11 +1303,10 @@ export async function openMemberWorkerNativeSession(options: {
               const { report } = event;
               if (
                 timingReceived ||
-                (!traceSdk && (report.status === "unavailable" || report.sendMs !== 0)) ||
-                (report.status === "boundaries" && traceSdk) ||
+                (!flushTiming && (report.status === "unavailable" || report.sendMs !== 0)) ||
                 ((report.status === "recorded" || report.status === "truncated") &&
                   report.spans.some((span) =>
-                    warm && traceSdk
+                    stagedTiming
                       ? span.stage !== (span.startMs < report.sendMs ? "warm" : "send")
                       : span.stage !== undefined,
                   ))

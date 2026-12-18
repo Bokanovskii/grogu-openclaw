@@ -212,7 +212,17 @@ export async function createNativeSdkTiming(scratch) {
           boundary.imageCompactionSettledMs = imageCompactionSettledMs - windowStart;
         }
       }
-      const noSpans = turnWindow ? { status: "boundaries", ...boundary, spans: [] } : unavailable;
+      const noSpans =
+        turnWindow || boundary.sdkSendMs !== undefined
+          ? {
+              status: "boundaries",
+              // Without spans the wire format uses Send, not worker startup, as zero.
+              ...Object.fromEntries(
+                Object.entries(boundary).map(([field, at]) => [field, at - sendOffset]),
+              ),
+              spans: [],
+            }
+          : unavailable;
       const read = async () => {
         const file = await open(
           filePath,

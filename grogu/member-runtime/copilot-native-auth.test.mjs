@@ -177,10 +177,16 @@ test("a promoted SDK report separates buffered warm-up from Send without exporti
     "The first in-turn HTTP span must survive a full preparation span window.",
   );
   await timing.discard();
-  assert.deepEqual(
-    await timing.report(60, false, { sdkSendMs: 64, firstPublicDeltaMs: 98, turnWindow: true }),
-    { status: "boundaries", sendMs: 0, sdkSendMs: 4, firstPublicDeltaMs: 38, spans: [] },
-  );
+  for (const turnWindow of [true, false]) {
+    assert.deepEqual(
+      await timing.report(60, !turnWindow, {
+        sdkSendMs: 64,
+        firstPublicDeltaMs: 98,
+        turnWindow,
+      }),
+      { status: "boundaries", sendMs: 0, sdkSendMs: 4, firstPublicDeltaMs: 38, spans: [] },
+    );
+  }
   await timing.dispose();
 });
 
@@ -2104,6 +2110,7 @@ test("native journal saves an image-only first message before inference and cont
     type: "turn",
     turnId,
     clientTurnId,
+    traceWarmSdk: true,
     resumeFirstMessage: true,
     model: "sparky/fallback",
     prompt,
@@ -2122,7 +2129,7 @@ test("native journal saves an image-only first message before inference and cont
   assert.equal(fallbackPayload.split(image).length, 2);
   assert.equal(JSON.parse(fallbackPayload).model, "fallback");
   const resumedTiming = await complete(resumed.send, resumed.receive, request.requestId);
-  assert.ok(Number.isInteger(resumedTiming?.sdkSendStartMs));
+  assert.ok(Number.isInteger(resumedTiming?.sdkSendStartMs), JSON.stringify(resumedTiming));
   assert.equal(resumedTiming.sdkSendStartMs, resumedTiming.firstMessageContinuationMs);
   resumed.send({ type: "close" });
   await resumed.worker;

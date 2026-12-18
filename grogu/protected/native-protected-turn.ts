@@ -1477,6 +1477,7 @@ export async function runNativeProtectedTurn(options: {
     resumeFirstGeneration?: string,
   ) => {
     const sparky = selected.provider === "sparky";
+    const traceSdk = !sparky && selected === selection ? turn.traceNativeSdk : undefined;
     const githubTools = sparky ? await turn.prepareNativeGithubTools?.() : undefined;
     const attemptAuthority = {
       ...authority,
@@ -1583,6 +1584,7 @@ export async function runNativeProtectedTurn(options: {
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
     const input: Send = {
       turn: request,
+      traceSdk,
       images,
       authority: attemptAuthority,
       async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
@@ -1670,9 +1672,7 @@ export async function runNativeProtectedTurn(options: {
         if (event.type === "sdkTiming") {
           turn.markStep("nativeSdkTimingReceived");
         }
-        if (event.type !== "sdkTiming" || !turn.traceNativeSdk) {
-          await onEvent(event, selection);
-        }
+        await onEvent(event, selected);
       },
       onToolExposure(snapshots) {
         turn.noteNativeToolExposure?.(snapshots);

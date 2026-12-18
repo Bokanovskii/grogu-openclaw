@@ -968,7 +968,8 @@ This command requires the exact promoted host and the exact retained guest media
 It completes the guest switch without starting the worker or the protected runtime.
 
 For a predecessor with a known shutdown stall, stage the exact changed media
-and the pinned `root.img`. With the candidate prepared and Alcove in
+and the pinned, [root-owned `root.img`](#recover-a-stopped-disk-that-cannot-be-mounted).
+With the candidate prepared and Alcove in
 maintenance, run `prepare-cold-paired-release` instead of `stop-for-release`.
 If the worker stops cleanly, use `activate-paired-release`. If the stop
 deadline expires while the predecessor still owns the VM, the installer
@@ -1182,7 +1183,18 @@ that the host holds the published chat files and journal checkpoints; in-flight
 work not published to the host may remain accessible only on the damaged disk.
 
 Stage the original `root.img` from the exact approved media in the fixed
-root-only input directory. Use the reviewed installer with the **currently
+root-only input directory. Confirm that the destination does not already
+exist, then install it as root with mode `0600`. On macOS, `cp -c` can
+preserve the build user's ownership.
+
+```sh
+sudo /usr/bin/install -o root -g wheel -m 0600 "$APPROVED_ROOT_IMAGE" \
+  /private/var/db/ai.grogu.member-worker-payload/root.img
+```
+
+Verify the staged image against the reviewed SHA-256 pin. The installer
+rejects invalid file custody before it moves a quarantine or inhibits
+launchd. Use the reviewed installer with the **currently
 installed** worker and media pins. Run `recover-disk DEVICE:INODE` with the
 identified stopped disk's decimal device and inode numbers. The installer
 verifies installed custody and checks the source image before reserving a fresh

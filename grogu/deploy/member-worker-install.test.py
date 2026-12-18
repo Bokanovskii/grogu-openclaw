@@ -152,6 +152,15 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertEqual(older.stat().st_ino, older_inode)
                 self.assertEqual(disk.stat().st_ino, original.st_ino)
                 return
+            if prior == "settled":
+                image = source / "root.img"
+                image.chmod(0o644)
+                with self.assertRaisesRegex(worker.Refused, "Unexpected file custody"):
+                    worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+                self.assertFalse(inhibited)
+                self.assertEqual(older.stat().st_ino, older_inode)
+                self.assertEqual(disk.stat().st_ino, original.st_ino)
+                image.chmod(0o600)
             if interrupted:
                 with self.assertRaisesRegex(worker.Refused, "Root image failed"):
                     worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)

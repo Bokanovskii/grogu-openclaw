@@ -22,7 +22,9 @@ export const AUTOMATIONS_CHAT_TOOL_NAMES = [
 export const NEXT_CHECK_TOOL_NAME = "next_check";
 export const NOTIFICATION_DECISION_TOOL_NAME = "notification_decision";
 export const NotificationDecisionParametersSchema = node({ notify: Type.Boolean() });
-export type NotificationDecisionBindings = { decideNotification: (notify: boolean) => void };
+export type NotificationDecisionBindings = {
+  decideNotification: (notify: boolean) => "post" | void;
+};
 export function isNotificationDecisionParameters(
   value: unknown,
 ): value is Static<typeof NotificationDecisionParametersSchema> {

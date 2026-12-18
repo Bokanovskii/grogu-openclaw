@@ -116,7 +116,11 @@ export function automationReplyFinalization(
 
 type AutomationControls = Pick<
   ProtectedTurn,
-  "proposeNextCheck" | "decideNotification" | "completeAutomation" | "automationState"
+  | "proposeNextCheck"
+  | "decideNotification"
+  | "pendingAutomationReply"
+  | "completeAutomation"
+  | "automationState"
 >;
 
 export function automationRunTools(turn: AutomationControls, assertCurrent: () => void) {
@@ -141,9 +145,10 @@ export function automationRunTools(turn: AutomationControls, assertCurrent: () =
         : {}),
       ...(notify
         ? {
-            decideNotification: (decision: boolean) => {
+            decideNotification: (decision: boolean): "post" | undefined => {
               assertCurrent();
               notify(decision);
+              return decision && turn.pendingAutomationReply?.() === "post" ? "post" : undefined;
             },
           }
         : {}),

@@ -185,11 +185,11 @@ class FileWorker:
         try:
             if self.result(min(deadline, time.monotonic() + 4)) != {"ready": True}:
                 raise Refused("not-ready")
-        except (OSError, ValueError, Refused):
+        except (OSError, ValueError, Refused) as failure:
             try:
                 self.close()
-            except (OSError, subprocess.TimeoutExpired) as cleanup:
-                raise subprocess.SubprocessError("File worker setup did not settle") from cleanup
+            except (OSError, subprocess.TimeoutExpired):
+                raise WorkspaceOpenUnsettled(workspace_open_diagnostic("file-worker", failure)) from failure
             raise
 
     def result(self, deadline):
@@ -337,6 +337,32 @@ class IdleSdkState:
 class WorkspaceOpenRefused(Refused):
     """Setup failed, but the request's partial resources were settled."""
 
+    def __init__(self, code, diagnostic=None):
+        super().__init__(code)
+        self.diagnostic = diagnostic
+
+
+class WorkspaceOpenUnsettled(Refused):
+    def __init__(self, diagnostic):
+        super().__init__("not-ready")
+        self.diagnostic = diagnostic
+
+
+def workspace_open_diagnostic(stage, failure):
+    if isinstance(failure, TaskBudgetRefused) and isinstance(failure.__cause__, OSError):
+        failure = failure.__cause__
+    if isinstance(failure, OSError) and type(failure.errno) is int and 0 < failure.errno < 256:
+        reason = f"errno-{failure.errno}"
+    elif isinstance(failure, (CommandRefused, TimeoutError, subprocess.TimeoutExpired)):
+        reason = "timeout"
+    elif isinstance(failure, OSError):
+        reason = "io"
+    elif isinstance(failure, ValueError):
+        reason = "value-error"
+    else:
+        reason = "refused"
+    return f"{stage}:{reason}"
+
 
 def workspace_loops(image, *, deadline=None):
     return json.loads(command(["losetup", "--json", "--list", "--associated", str(image),
@@ -385,6 +411,7 @@ class Workspace:
         self.scratch_released = False
         self.lock = threading.RLock()
         group = staging = image = mount = attach_started = False
+        stage = "cgroup"
         try:
             self.group = create_leaf(self.name)
             group = True
@@ -392,17 +419,22 @@ class Workspace:
             self.staging_group = self.group / "staging"
             self.staging_group.mkdir()
             staging = True
+            stage = "image-open"
             fd = os.open(self.image_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600)
             image = True
             try:
+                stage = "fallocate"
                 os.posix_fallocate(fd, 0, SCRATCH_BYTES)
             finally:
                 os.close(fd)
+            stage = "mountpoint"
             self.mount.mkdir(mode=0o700)
             mount = True
+            stage = "mkfs"
             command(["mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal",
                      "-E", "lazy_itable_init=0", str(self.image_path)], deadline=deadline)
+            stage = "loop"
             # losetup --find does not reserve the selected device before attaching it.
             if not WORKSPACE_LOOP_ALLOCATION.acquire(blocking=False):
                 raise WorkspaceOpenRefused("capacity")
@@ -414,42 +446,52 @@ class Workspace:
                 WORKSPACE_LOOP_ALLOCATION.release()
             if not self.loop.startswith("/dev/loop") or not self.loop[9:].isdigit():
                 raise Refused("not-ready")
+            stage = "mount"
             command(["mount", "-t", "ext4", "-o", "nosuid,nodev,noexec", self.loop, str(self.mount)],
                     deadline=deadline)
             # The mounted ext4 root replaces the private mountpoint inode.
+            stage = "ownership"
             self.mount.chmod(0o700)
-            work, stage = self.mount / "work", self.mount / "stage"
+            work, stage_dir = self.mount / "work", self.mount / "stage"
             work.mkdir(mode=0o700)
             os.chown(work, UID, GID)
-            stage.mkdir(mode=0o700)
+            stage_dir.mkdir(mode=0o700)
             for name in ("home", "tmp"):
                 path = work / name
                 path.mkdir(mode=0o700)
                 os.chown(path, UID, GID)
+            stage = "file-worker"
             self.worker = FileWorker(self.group, deadline)
-        except LeafSetupUnsettled:
+        except WorkspaceOpenUnsettled:
             raise
         except (OSError, ValueError, Refused, subprocess.TimeoutExpired) as failure:
-            if attach_started:
-                settlement_deadline = started + 9
-                loops = workspace_loops(self.image_path, deadline=settlement_deadline)
-                detach_workspace_loop(self.image_path, self.mount, loops, deadline=settlement_deadline)
-                if workspace_loops(self.image_path, deadline=settlement_deadline)["loopdevices"]:
-                    raise Refused("not-ready")
-            if mount:
-                self.mount.rmdir()
-            if image:
-                self.image_path.unlink()
-            if staging:
-                self.staging_group.rmdir()
-            if group:
-                self.group.rmdir()
+            diagnostic = (None if isinstance(failure, WorkspaceOpenRefused)
+                          else workspace_open_diagnostic(stage, failure))
+            if isinstance(failure, LeafSetupUnsettled):
+                raise WorkspaceOpenUnsettled(diagnostic) from failure
+            try:
+                if attach_started:
+                    settlement_deadline = started + 9
+                    loops = workspace_loops(self.image_path, deadline=settlement_deadline)
+                    detach_workspace_loop(self.image_path, self.mount, loops, deadline=settlement_deadline)
+                    if workspace_loops(self.image_path, deadline=settlement_deadline)["loopdevices"]:
+                        raise Refused("not-ready")
+                if mount:
+                    self.mount.rmdir()
+                if image:
+                    self.image_path.unlink()
+                if staging:
+                    self.staging_group.rmdir()
+                if group:
+                    self.group.rmdir()
+            except (OSError, ValueError, Refused, subprocess.SubprocessError):
+                raise WorkspaceOpenUnsettled(diagnostic or f"{stage}:refused") from failure
             reason = "workspace-open-failed"
             if isinstance(failure, WorkspaceOpenRefused):
                 reason = failure.code
             elif isinstance(failure, OSError) and failure.errno == errno.ENOSPC:
                 reason = "capacity"
-            raise WorkspaceOpenRefused(reason) from None
+            raise WorkspaceOpenRefused(reason, diagnostic) from None
 
     def close(self):
         with self.lock:

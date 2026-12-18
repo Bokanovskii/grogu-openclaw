@@ -18,7 +18,9 @@ if __name__ == "__main__":
         sys.exit("Private member relay unavailable. Source custody is not admitted.")
     sys.path.insert(0, str(library))
 
-from member_worker_relay_engine import MAX_WORKSPACE_CUSTODY, Job, Workspace, WorkspaceOpenRefused
+from member_worker_relay_engine import (
+    MAX_WORKSPACE_CUSTODY, Job, Workspace, WorkspaceOpenRefused, WorkspaceOpenUnsettled,
+)
 from member_worker_relay_files import NativeJournalTransfer
 from member_worker_relay_protocol import (
     BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
@@ -68,11 +70,12 @@ def external_error(error):
 
 class Relay:
     def __init__(self, engine, *, copilot_proof=False, sdk_idle=None,
-                 memory_admission=None):
+                 memory_admission=None, workspace_open_receipt=None):
         self.engine = engine
         self.copilot_proof = copilot_proof
         self.sdk_idle = sdk_idle
         self.memory_admission = memory_admission
+        self.workspace_open_receipt = workspace_open_receipt
         self.next_memory_sample = 0
         self.memory_sample_failed = False
         self.workspaces = {}
@@ -539,10 +542,13 @@ class Relay:
         try:
             try:
                 workspace = Workspace(identity, request["memberKey"])
-            except WorkspaceOpenRefused:
+            except WorkspaceOpenRefused as refusal:
+                self.report_workspace_open_failure(refusal, "settled")
                 raise
-            except (OSError, ValueError, Refused, subprocess.SubprocessError):
+            except (OSError, ValueError, Refused, subprocess.SubprocessError) as failure:
                 self.engine.fence("engine-workspace-open")
+                if isinstance(failure, WorkspaceOpenUnsettled):
+                    self.report_workspace_open_failure(failure, "unsettled")
                 raise Refused("not-ready") from None
             with self.lock:
                 self.workspaces[identity] = workspace
@@ -559,6 +565,13 @@ class Relay:
                 if warm and identity not in self.workspaces:
                     self.warm.pop(identity, None)
                 self.capacity_changed.notify_all()
+
+    def report_workspace_open_failure(self, failure, settlement):
+        if failure.diagnostic is not None:
+            receipt = f"GROGU_WORKSPACE_OPEN:{failure.diagnostic}:{settlement}"
+            LOG.warning("%s", receipt)
+            if self.workspace_open_receipt is not None:
+                self.workspace_open_receipt(receipt)
 
     def _reserve_workspace(self, request, identity, warm):
         if self.stopping or not self.engine.available:

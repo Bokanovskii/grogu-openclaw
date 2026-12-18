@@ -1992,6 +1992,8 @@ to include reviewed reports. Use `--cursor` with `nextCursor` to read the next p
 Use `--health` to summarize recent failures and Sparky status. Add `--from` or
 `--to` in Unix milliseconds to set the window. Use `--request RUN_OR_REQUEST_ID`
 to read one record with the same grant. These modes require the Health API.
+Exact host tool validation receipts show the declared field, failed rule, and
+any measured size and limit without including submitted values.
 
 For each operator sweep, run `node scripts/sweep-send-compaction.mjs FROM_MS TO_MS`
 with the same window and Grogubot SSH access. It reports measured SDK compaction

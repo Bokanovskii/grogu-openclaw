@@ -9,9 +9,13 @@ import {
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
+import { Guard } from "typebox/guard";
 import { Value } from "typebox/value";
 import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
-import type { ProtectedToolFailureEvidence } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
+  ProtectedToolValidationRuleSchema,
+  type ProtectedToolFailureEvidence,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
@@ -367,20 +371,85 @@ export async function retireNativeSession(
   });
 }
 
-/** Names the declared top-level field that failed validation, within the requested action's branch. */
-export function invalidToolArgumentField(parameters: TSchema, input: unknown) {
+/** Projects the rejected schema rule without copying submitted names or values. */
+export function describeHostToolValidation(
+  parameters: TSchema,
+  input: unknown,
+): Pick<ProtectedToolFailureEvidence, "field" | "validationIssue"> {
   const branch = actionBranch(parameters, input);
-  return Value.Errors(branch, input)
-    .flatMap((error) => {
-      const property = error.instancePath.split("/")[1];
-      return property
-        ? [property]
-        : error.keyword === "required"
-          ? error.params.requiredProperties
-          : [];
-    })
-    .map((property) => declaredToolField(branch, property))
-    .find(Boolean);
+  const issues = Value.Errors(branch, input).filter((error) =>
+    Value.Check(ProtectedToolValidationRuleSchema, error.keyword),
+  );
+  const fields = issues.map((error) => {
+    const [property] = Value.Pointer.Indices(error.instancePath);
+    const candidates = property
+      ? [property]
+      : error.keyword === "required"
+        ? error.params.requiredProperties
+        : [];
+    return candidates.map((candidate) => declaredToolField(branch, candidate)).find(Boolean);
+  });
+  const index = fields.findIndex(Boolean);
+  const field = fields[index];
+  const first = issues[index === -1 ? 0 : index];
+  const error =
+    first?.keyword === "const"
+      ? (issues.find(
+          (issue) => issue.keyword === "anyOf" && issue.instancePath === first.instancePath,
+        ) ?? first)
+      : first;
+  const rule = error?.keyword;
+  if (!error || !Value.Check(ProtectedToolValidationRuleSchema, rule)) {
+    return { validationIssue: { rule: "other" } };
+  }
+  const parts = Value.Pointer.Indices(error.schemaPath.slice(1));
+  const schemaFields: string[] = [];
+  for (let cursor = 0; cursor < parts.length - 1; cursor++) {
+    if (parts[cursor] === "properties") {
+      const property = parts[++cursor];
+      if (property && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(property)) {
+        schemaFields.push(property);
+      }
+    }
+  }
+  if (error.keyword === "required" && schemaFields.length) {
+    const required = error.params.requiredProperties.find((property) =>
+      /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(property),
+    );
+    if (required) {
+      schemaFields.push(required);
+    }
+  }
+  const fieldPath = schemaFields.join(".");
+  const value = Value.Pointer.Get(input, error.instancePath);
+  const size =
+    error.keyword === "additionalProperties"
+      ? error.params.additionalProperties.length
+      : (rule === "minLength" || rule === "maxLength") && typeof value === "string"
+        ? Guard.CodePointCount(value)
+        : (rule === "minItems" || rule === "maxItems") && Array.isArray(value)
+          ? value.length
+          : (rule === "minProperties" || rule === "maxProperties") && isRecord(value)
+            ? Object.keys(value).length
+            : undefined;
+  const limit =
+    rule === "additionalProperties"
+      ? 0
+      : "limit" in error.params && Number.isFinite(error.params.limit)
+        ? error.params.limit
+        : undefined;
+  return {
+    ...(field && { field }),
+    validationIssue: {
+      rule,
+      ...(field &&
+        schemaFields[0] === field &&
+        schemaFields.length > 1 &&
+        fieldPath.length <= 255 && { fieldPath }),
+      ...(size !== undefined && { size }),
+      ...(limit !== undefined && { limit }),
+    },
+  };
 }
 
 /** Narrows `{ action }` discriminated tool schemas to the requested action's branch. */
@@ -858,7 +927,7 @@ export async function runNativeProtectedTurn(options: {
     const noteFailure = (
       failureReason?: ProtectedToolFailureEvidence["reason"],
       errorClass: ProtectedToolFailureEvidence["errorClass"] = "Error",
-      field?: ProtectedToolFailureEvidence["field"],
+      validation?: Pick<ProtectedToolFailureEvidence, "field" | "validationIssue">,
       detail?: string,
       postFailureCode?: string,
       researchFailureCode?: string,
@@ -876,7 +945,7 @@ export async function runNativeProtectedTurn(options: {
             stage: "host",
             errorClass,
             reason: failureReason ?? "unknown",
-            ...(field && { field }),
+            ...validation,
           },
         });
         specificToolFailure ||= specific;
@@ -993,13 +1062,13 @@ export async function runNativeProtectedTurn(options: {
         });
       }
       if (!tool || !admittedArguments) {
-        const field = parameters && invalidToolArgumentField(parameters, toolInput);
+        const validation = tool && parameters && describeHostToolValidation(parameters, toolInput);
         const researchValidation =
           research && tool ? describeInvalidRequest(toolInput, "telemetry") : undefined;
         noteFailure(
           tool ? "invalid_arguments" : "unavailable",
           "ToolInputError",
-          field,
+          validation,
           researchValidation,
           resultPost ? (tool ? "post_invalid_arguments" : "post_unavailable") : undefined,
         );

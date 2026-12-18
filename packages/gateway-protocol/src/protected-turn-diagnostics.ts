@@ -65,9 +65,41 @@ const toolFailureFields = {
   ),
 };
 export const NativeSdkToolFailureSchema = node(toolFailureFields);
+export const ProtectedToolValidationRuleSchema = Type.Enum([
+  "required",
+  "additionalProperties",
+  "type",
+  "const",
+  "enum",
+  "anyOf",
+  "oneOf",
+  "pattern",
+  "format",
+  "minLength",
+  "maxLength",
+  "minItems",
+  "maxItems",
+  "minProperties",
+  "maxProperties",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "other",
+]);
 export const ProtectedToolFailureEvidenceSchema = node({
   stage: Type.Enum(["sdk", "host"]),
   ...toolFailureFields,
+  validationIssue: Type.Optional(
+    node({
+      rule: ProtectedToolValidationRuleSchema,
+      fieldPath: Type.Optional(
+        Type.String({ maxLength: 255, pattern: "^[A-Za-z_][A-Za-z0-9_.-]*$" }),
+      ),
+      size: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+      limit: Type.Optional(Type.Number()),
+    }),
+  ),
 });
 export type ProtectedToolFailureEvidence = Static<typeof ProtectedToolFailureEvidenceSchema>;
 

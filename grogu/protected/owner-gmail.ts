@@ -66,18 +66,20 @@ type GmailReadRecord = ReturnType<
 const reconnect = "Reconnect Gmail in Alcove Settings.";
 
 /** A plain reason built only from fixed provider codes, never from mail or provider text. */
-export function ownerGmailReadFailureMessage(
-  outcome: string | undefined,
-  record: GmailReadRecord,
-): string {
+function ownerGmailReadFailure(outcome: string | undefined, record: GmailReadRecord) {
+  const refusal = (gmailReadFailure: string, message: string) =>
+    Object.assign(connectorReadFailure("read-failed", message), { gmailReadFailure });
   if (outcome === "disconnected") {
-    return `Gmail is not connected. ${reconnect}`;
+    return refusal("gmail-connection-unavailable", `Gmail is not connected. ${reconnect}`);
   }
   if (outcome === "reauthorization-required") {
-    return `Google did not renew the Gmail sign-in. ${reconnect}`;
+    return refusal(
+      "gmail-reauthorization-required",
+      `Google did not renew the Gmail sign-in. ${reconnect}`,
+    );
   }
   if (record.timeout === "provider") {
-    return "Gmail did not answer within the time limit. Try again.";
+    return refusal("gmail-read-timeout", "Gmail did not answer within the time limit. Try again.");
   }
   const status = record.providerHttpStatus;
   if (status !== undefined) {
@@ -88,12 +90,21 @@ export function ownerGmailReadFailureMessage(
           ? ` (${record.providerErrorStatus})`
           : "";
     const next = status === 401 || status === 403 ? ` ${reconnect}` : " Try again.";
-    return `Gmail refused the inbox read with HTTP ${status}${reason}.${next}`;
+    return refusal(
+      `gmail-read-http-${status}`,
+      `Gmail refused the inbox read with HTTP ${status}${reason}.${next}`,
+    );
   }
   if (record.responseParse === "unusable" || record.stage === "preview-projection") {
-    return "Gmail answered with a response that could not be read. Try again.";
+    return refusal(
+      "gmail-read-unusable",
+      "Gmail answered with a response that could not be read. Try again.",
+    );
   }
-  return `The Gmail inbox read stopped at ${record.providerStage ?? record.stage}. Try again.`;
+  return refusal(
+    `gmail-read-${record.providerTransport ?? record.providerStage ?? "not-confirmed"}`,
+    `The Gmail inbox read stopped at ${record.providerStage ?? record.stage}. Try again.`,
+  );
 }
 
 type OwnerGmailPreparePhase = "admission" | "revalidate" | "grant" | "pin";
@@ -232,7 +243,17 @@ export function createOwnerGmail({
     const refreshFailure = () => {
       const last = lastRefreshFailure;
       return last && last.at >= startedAt
-        ? connectorReadFailure("refresh-failed", ownerGmailRefreshFailureMessage(last.failure))
+        ? Object.assign(
+            connectorReadFailure("refresh-failed", ownerGmailRefreshFailureMessage(last.failure)),
+            {
+              gmailReadFailure:
+                last.failure.outcome === "reauthorization_required"
+                  ? "gmail-reauthorization-required"
+                  : last.failure.httpStatus === undefined
+                    ? "gmail-refresh-failed"
+                    : `gmail-refresh-http-${last.failure.httpStatus}`,
+            },
+          )
         : undefined;
     };
     let version: string | undefined;
@@ -323,7 +344,7 @@ export function createOwnerGmail({
         if (outcome !== "completed" || released === undefined) {
           const record = diagnostic.finish("unavailable");
           signal.throwIfAborted();
-          throw connectorReadFailure("read-failed", ownerGmailReadFailureMessage(outcome, record));
+          throw ownerGmailReadFailure(outcome, record);
         }
         diagnostic.finish("result");
         signal.throwIfAborted();
@@ -363,9 +384,9 @@ export function createOwnerGmail({
             reason: error instanceof Error ? error.message.slice(0, 160) : "none",
           })}\n`,
         );
-        throw connectorReadFailure(
-          "credential-unavailable",
-          ownerGmailPrepareFailureMessage(phase),
+        throw Object.assign(
+          connectorReadFailure("credential-unavailable", ownerGmailPrepareFailureMessage(phase)),
+          { gmailReadFailure: `gmail-prepare-${phase}` },
         );
       }
     },

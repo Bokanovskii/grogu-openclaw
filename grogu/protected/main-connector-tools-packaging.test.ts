@@ -79,6 +79,13 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     async read(name, args) {
       lastReadArgs = args;
       if (name === "gmail_read_thread") {
+        if ("threadId" in args && args.threadId === "fixture-unavailable") {
+          return {
+            status: "unavailable",
+            message: "Gmail did not answer.",
+            gmailReadFailure: "gmail-read-timeout",
+          };
+        }
         return {
           status: "ok",
           text: JSON.stringify({
@@ -116,6 +123,18 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.ok(typeof output.result === "string");
   assert.match(output.result, /EXTERNAL_UNTRUSTED_CONTENT/u);
   assert.match(output.result, /Synthetic thread body\./u);
+  const unavailable = await gmail.execute("fixture-refusal", { threadId: "fixture-unavailable" });
+  assert.deepEqual(unavailable.details, {
+    status: "unavailable",
+    message: "Gmail did not answer.",
+    gmailReadFailure: "gmail-read-timeout",
+  });
+  const refusal = unavailable.content[0];
+  assert.ok(refusal?.type === "text");
+  assert.deepEqual(JSON.parse(refusal.text), {
+    status: "unavailable",
+    message: "Gmail did not answer.",
+  });
   for (const [name, returnedCount] of [
     ["gmail_search_threads", 2],
     ["recent_messages", 0],

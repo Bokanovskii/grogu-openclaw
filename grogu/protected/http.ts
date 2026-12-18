@@ -144,6 +144,8 @@ import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
 import { protectedRatingStorageEntry } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import {
+  isGmailReadFailureCode,
+  isGmailReadTool,
   isMessagesReadFailureCode,
   isMessagesReadTool,
 } from "../../src/state/protected-tool-telemetry.js";
@@ -1754,7 +1756,11 @@ export function createProtectedHttp(options: {
         const reader = readers.get(name);
         try {
           if (!reader) {
-            return { status: "unavailable", message: `The ${name} connection is not set up.` };
+            return {
+              status: "unavailable",
+              message: `The ${name} connection is not set up.`,
+              ...(isGmailReadTool(name) && { gmailReadFailure: "gmail-connection-unavailable" }),
+            };
           }
           let selection = args;
           let recordSource: ((text: string) => void) | undefined;
@@ -1817,9 +1823,21 @@ export function createProtectedHttp(options: {
           );
           signal.throwIfAborted();
           authority.assertCurrent();
+          const ownerGmailReason =
+            error instanceof Error && "gmailReadFailure" in error
+              ? error.gmailReadFailure
+              : undefined;
+          const gmailReadFailure = isGmailReadTool(name)
+            ? isGmailReadFailureCode(ownerGmailReason)
+              ? ownerGmailReason
+              : stage === "invalid-request" || stage === "connection-unavailable"
+                ? `gmail-${stage}`
+                : "gmail-read-not-confirmed"
+            : undefined;
           return {
             status: "unavailable",
             message,
+            ...(gmailReadFailure && { gmailReadFailure }),
             ...(isMessagesReadTool(name) &&
               isMessagesReadFailureCode(stage) && { messagesReadFailure: stage }),
           };

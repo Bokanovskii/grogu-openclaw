@@ -45,6 +45,11 @@ precondition(
     == ["GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused", "GROGU_FSCK_INODE:88540", "GROGU_FSCK_EXIT:1"])
 let relayConsole = GuestDeathConsole()
 let closeDiagnostic = "GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused"
+let workspaceConsole = GuestDeathConsole()
+let workspaceDiagnostic = "GROGU_WORKSPACE_OPEN:fallocate:errno-28:settled"
+precondition(workspaceConsole.consume(Data("\(workspaceDiagnostic)\n".utf8)) == [workspaceDiagnostic])
+precondition(workspaceConsole.consume(Data("\(workspaceDiagnostic):private path\n".utf8)).isEmpty)
+precondition(workspaceConsole.consume(Data("GROGU_WORKSPACE_OPEN:loop:errno-256:unsettled\n".utf8)).isEmpty)
 let burst = String(repeating: "\(closeDiagnostic)\n", count: 70)
 precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])

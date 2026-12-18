@@ -101,6 +101,10 @@ allocation only if the file passes the existing custody checks and has neither
 a mountpoint nor a loop attachment.
 The guest permits one loop selection and attach at a time. A competing open
 receives `capacity` after its own partial allocation is removed.
+For setup errors, the guest records the setup stage, a numeric errno if
+available, and whether scratch cleanup settled. The native worker retains only
+these bounded fields from the console. It does not retain names, paths, or
+subprocess output.
 
 ## Trusted per-boot adapter
 

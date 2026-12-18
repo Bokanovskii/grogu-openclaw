@@ -171,11 +171,11 @@ def create_leaf(name, capacity_trial=False, *, browser=False):
         for key, value in limits.items():
             (group / key).write_text(value)
         (group / "cgroup.subtree_control").write_text("+cpu +memory +pids +io")
-    except OSError:
+    except OSError as failure:
         try:
             group.rmdir()
         except OSError as cleanup:
-            raise LeafSetupUnsettled() from cleanup
+            raise LeafSetupUnsettled(failure.errno, "Workspace cgroup setup did not settle") from cleanup
         raise
     return group
 

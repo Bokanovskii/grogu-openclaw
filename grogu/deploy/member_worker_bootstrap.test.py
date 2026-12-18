@@ -9,12 +9,13 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import member_worker_relay as service_module
 import member_worker_relay_engine as engine_module
 import member_worker_relay_protocol as protocol
+import member_worker_resources as resources
 
 
 guest_spec = importlib.util.spec_from_file_location(
@@ -270,7 +271,7 @@ class BootstrapTransportTest(unittest.TestCase):
         adapter = guest_module.GuestBoot({}, death=MagicMock())
         adapter.boot_id, adapter.guest_id = BOOT_ID, GUEST_ID
         adapter.phase, adapter.sample = "ready", SAMPLE
-        adapter.relay = service_module.Relay(engine)
+        adapter.relay = service_module.Relay(engine, workspace_open_receipt=guest_module.report_workspace_open)
         open_request = {
             **member_request(), "op": "workspace.open", "workspaceId": GUEST_ID,
             "memberKey": BOOT_ID,
@@ -278,7 +279,7 @@ class BootstrapTransportTest(unittest.TestCase):
         boot = boot_request("ready", guestBootId=GUEST_ID, control=True)
 
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             for name in ("images", "mounts", "cgroups"):
                 (root / name).mkdir()
 
@@ -286,6 +287,14 @@ class BootstrapTransportTest(unittest.TestCase):
                 group = root / "cgroups" / name
                 group.mkdir()
                 return group
+
+            first_group = True
+
+            def task_custody(group):
+                nonlocal first_group
+                if first_group:
+                    first_group = False
+                    return resources.task_budget_custody(group)
 
             mkfs_failed = False
             mount_failed = False
@@ -335,17 +344,19 @@ class BootstrapTransportTest(unittest.TestCase):
                 return b""
 
             with patch.object(guest_module.os, "geteuid", return_value=0), \
+                    patch.object(guest_module, "write_console_line") as written, \
                     patch.object(service_module, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
                     patch.object(protocol, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
                     patch.object(engine_module, "ROOT", root), \
                     patch.object(engine_module, "create_leaf", side_effect=create_group), \
-                    patch.object(engine_module, "task_budget_custody"), \
+                    patch.object(resources, "CGROUP", root / "cgroups"), \
+                    patch.object(engine_module, "task_budget_custody", side_effect=task_custody), \
                     patch.object(engine_module.os, "posix_fallocate", create=True,
                                  side_effect=[OSError(errno.ENOSPC, "private path"), None, None, None, None]), \
                     patch.object(engine_module.os, "chown"), \
                     patch.object(engine_module, "command", side_effect=command), \
                     patch.object(engine_module, "FileWorker"):
-                for reason in ("capacity", "workspace-open-failed", "workspace-open-failed"):
+                for reason in ("workspace-open-failed", "capacity", "workspace-open-failed", "workspace-open-failed"):
                     client = self.exchange(adapter, boot, open_request)
                     self.assertTrue(self.read(client)["ready"])
                     self.assertEqual(self.read(client)["error"], reason)
@@ -357,6 +368,12 @@ class BootstrapTransportTest(unittest.TestCase):
                 self.assertTrue(self.read(client)["ready"])
                 self.assertTrue(self.read(client)["opened"])
                 adapter.death.record_failure.assert_not_called()
+                self.assertEqual(written.call_args_list, [
+                    call(f"GROGU_WORKSPACE_OPEN:cgroup:errno-{errno.ENOENT}:settled"),
+                    call(f"GROGU_WORKSPACE_OPEN:fallocate:errno-{errno.ENOSPC}:settled"),
+                    call("GROGU_WORKSPACE_OPEN:mkfs:refused:settled"),
+                    call("GROGU_WORKSPACE_OPEN:mount:refused:settled"),
+                ])
 
     def test_bootstrap_shutdown_owns_custody_and_legacy_main_stays_disabled(self):
         for settled in (True, False):

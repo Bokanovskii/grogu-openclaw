@@ -83,6 +83,13 @@ def report_shutdown(phase):
         print(f"Guest shutdown phase did not reach the native console: {phase}", file=sys.stderr)
 
 
+def report_workspace_open(receipt):
+    try:
+        write_console_line(receipt)
+    except OSError:
+        print("Guest workspace open receipt did not reach the native console.", file=sys.stderr)
+
+
 def require_root_path(path, directory=False, mode=None):
     info = path.lstat()
     require(path.resolve() == path and info.st_uid == 0
@@ -1467,13 +1474,13 @@ class GuestBoot:
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:
-                    self.relay = relay_type(engine, copilot_proof=True,
+                    self.relay = relay_type(engine, copilot_proof=True, workspace_open_receipt=report_workspace_open,
                                             sdk_idle=engine.sdk_idle if engine.native_network else None,
                                             memory_admission=engine.memory_admission)
                 elif COPILOT_CONTROL_PROOF:
-                    self.relay = relay_type(engine, copilot_proof=True)
+                    self.relay = relay_type(engine, copilot_proof=True, workspace_open_receipt=report_workspace_open)
                 else:
-                    self.relay = relay_type(engine)
+                    self.relay = relay_type(engine, workspace_open_receipt=report_workspace_open)
                 if death is not None:
                     death.stage = "ready"
                 END = float("inf")

@@ -157,15 +157,26 @@ def job_policy(name, capacity_trial=False, browser=False):
     return ({**LEAF_LIMITS, "pids.max": str(BROWSER_TASKS)} if browser else LEAF_LIMITS), 64
 
 
+class LeafSetupUnsettled(OSError):
+    """The cgroup created by this request could not be removed."""
+
+
 def create_leaf(name, capacity_trial=False, *, browser=False):
     if browser and not name.startswith("grogu-proof-"):
         raise ValueError("Member workspaces must acquire their browser task budget at launch.")
     limits, _ = job_policy(name, capacity_trial, browser=browser)
     group = CGROUP / name
     group.mkdir()
-    for key, value in limits.items():
-        (group / key).write_text(value)
-    (group / "cgroup.subtree_control").write_text("+cpu +memory +pids +io")
+    try:
+        for key, value in limits.items():
+            (group / key).write_text(value)
+        (group / "cgroup.subtree_control").write_text("+cpu +memory +pids +io")
+    except OSError:
+        try:
+            group.rmdir()
+        except OSError as cleanup:
+            raise LeafSetupUnsettled() from cleanup
+        raise
     return group
 
 

@@ -39,7 +39,8 @@ Responses echo `version`, `requestId`, `op`, and the workspace/job handles prese
 They do not echo `memberKey`.
 Errors contain one fixed `error` code instead of success fields:
 `invalid-request`, `capacity`, `not-found`, `workspace-missing`, `conflict`,
-`not-ready`, `execution-failed`, or `internal-error`.
+`not-ready`, `execution-failed`, `internal-error`, or `workspace-open-failed`
+(`workspace.open` only).
 Malformed frames without an admitted envelope close the connection.
 
 Native Sparky replies use `sparkyResponse` frames bound to the turn and request.
@@ -89,8 +90,15 @@ execution rules for ordinary scripts.
 When a native chat fails to start or close, the host keeps ownership of any
 possibly open workspace until the worker confirms settlement. The next
 workspace admission retries that close if needed; it never replays the failed
-start or model turn. A capacity refusal occurs before allocation and needs no
-cleanup.
+start or model turn. The relay returns `capacity` or `workspace-open-failed`
+only when no workspace was published and any partial allocation is gone.
+Workspace setup and rollback have a separate, bounded exchange deadline.
+The host can retry that open within the caller's admission deadline. An uncertain
+cleanup or lost reply still blocks replay. Ship the worker and guest relay
+together before enabling this receipt.
+At startup the relay can remove a short scratch image left by an interrupted
+allocation only if the file passes the existing custody checks and has neither
+a mountpoint nor a loop attachment.
 
 ## Trusted per-boot adapter
 

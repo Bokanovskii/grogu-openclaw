@@ -1129,6 +1129,7 @@ export function parseMemberWorkerResponse<T extends TProperties>(
   );
   if ("error" in result) {
     if (
+      (result.error === "workspace-open-failed" && operation.op !== "workspace.open") ||
       !Value.Check(
         Type.Object(
           {

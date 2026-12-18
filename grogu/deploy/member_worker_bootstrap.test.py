@@ -1,10 +1,12 @@
 """Synthetic bootstrap transport proof, not clock, Engine, or native admission."""
 
+import errno
 import importlib.util
 import json
 from pathlib import Path
 import socket
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -260,6 +262,90 @@ class BootstrapTransportTest(unittest.TestCase):
             "member-write:engine-workspace-open:refused")
         self.assertTrue(any("reason=engine-workspace-open" in entry for entry in logs.output))
         self.assertFalse(any("private path" in entry for entry in logs.output))
+
+    def test_scratch_allocation_failure_settles_and_replies_before_retry(self):
+        with patch.object(engine_module.Engine, "admit"):
+            engine = engine_module.Engine("synthetic", "/synthetic/seccomp", "synthetic")
+        engine.available = True
+        adapter = guest_module.GuestBoot({}, death=MagicMock())
+        adapter.boot_id, adapter.guest_id = BOOT_ID, GUEST_ID
+        adapter.phase, adapter.sample = "ready", SAMPLE
+        adapter.relay = service_module.Relay(engine)
+        open_request = {
+            **member_request(), "op": "workspace.open", "workspaceId": GUEST_ID,
+            "memberKey": BOOT_ID,
+        }
+        boot = boot_request("ready", guestBootId=GUEST_ID, control=True)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("images", "mounts", "cgroups"):
+                (root / name).mkdir()
+
+            def create_group(name):
+                group = root / "cgroups" / name
+                group.mkdir()
+                return group
+
+            mkfs_failed = False
+            mount_failed = False
+            attached = False
+            mounted = False
+            clock = [100]
+            image = root / "images" / (GUEST_ID + ".img")
+            mount = root / "mounts" / GUEST_ID
+
+            def command(args, **_):
+                nonlocal mkfs_failed, mount_failed, attached, mounted
+                if args[0] == "mkfs.ext4" and not mkfs_failed:
+                    mkfs_failed = True
+                    raise protocol.Refused("internal-error")
+                if args[:2] == ["losetup", "--find"]:
+                    self.assertFalse(attached)
+                    attached = True
+                    return b"/dev/loop42\n"
+                if args[:2] == ["losetup", "--json"]:
+                    loops = [{"name": "/dev/loop42", "back-file": str(image)}] if attached else []
+                    return json.dumps({"loopdevices": loops}).encode()
+                if args[0] == "mount" and not mount_failed:
+                    mount_failed = mounted = True
+                    raise protocol.Refused("not-ready")
+                if args[0] == "findmnt":
+                    filesystems = [{"target": str(mount), "fstype": "ext4"}] if mounted else []
+                    return json.dumps({"filesystems": filesystems}).encode()
+                if args[0] == "umount":
+                    self.assertTrue(image.exists())
+                    # The rollback completes after the ordinary frame deadline.
+                    clock[0] += 6
+                    mounted = False
+                if args[:2] == ["losetup", "--detach"]:
+                    self.assertFalse(mounted)
+                    attached = False
+                return b""
+
+            with patch.object(guest_module.os, "geteuid", return_value=0), \
+                    patch.object(service_module, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                    patch.object(protocol, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                    patch.object(engine_module, "ROOT", root), \
+                    patch.object(engine_module, "create_leaf", side_effect=create_group), \
+                    patch.object(engine_module, "task_budget_custody"), \
+                    patch.object(engine_module.os, "posix_fallocate", create=True,
+                                 side_effect=[OSError(errno.ENOSPC, "private path"), None, None, None]), \
+                    patch.object(engine_module.os, "chown"), \
+                    patch.object(engine_module, "command", side_effect=command), \
+                    patch.object(engine_module, "FileWorker"):
+                for reason in ("capacity", "workspace-open-failed", "workspace-open-failed"):
+                    client = self.exchange(adapter, boot, open_request)
+                    self.assertTrue(self.read(client)["ready"])
+                    self.assertEqual(self.read(client)["error"], reason)
+                    self.assertFalse(attached)
+                    self.assertFalse(mounted)
+                    for name in ("images", "mounts", "cgroups"):
+                        self.assertEqual(list((root / name).iterdir()), [])
+                client = self.exchange(adapter, boot, open_request)
+                self.assertTrue(self.read(client)["ready"])
+                self.assertTrue(self.read(client)["opened"])
+                adapter.death.record_failure.assert_not_called()
 
     def test_bootstrap_shutdown_owns_custody_and_legacy_main_stays_disabled(self):
         for settled in (True, False):

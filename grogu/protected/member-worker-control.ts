@@ -28,7 +28,9 @@ const frameLimit = 96 * 1024;
 // WorkerControls admits four sockets; keep one available for the serialized health sampler.
 const workControlSlots = 3;
 const phaseMilliseconds = 5000;
-const responseMilliseconds = 3 * phaseMilliseconds;
+const ordinaryResponseMilliseconds = 3 * phaseMilliseconds;
+// Includes VZ connect, boot proof, workspace setup/rollback, and the host reply.
+const workspaceOpenResponseMilliseconds = 30_000;
 const legacyControlRefusal = Type.Object(
   { version: Type.Literal(MEMBER_WORKER_VERSION), error: Type.Literal("invalid-request") },
   { additionalProperties: false },
@@ -258,6 +260,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
     supportsOrchestrationProof: (assertCurrent, signal) =>
       supports("readiness.orchestration", assertCurrent, signal),
     async exchange(request, assertCurrent, signal, onDispatch, context) {
+      const responseMilliseconds =
+        request.op === "workspace.open"
+          ? workspaceOpenResponseMilliseconds
+          : ordinaryResponseMilliseconds;
       const healthProbe = context && "healthProbe" in context;
       const warmLease = context && "id" in context ? context : undefined;
       const refuse: TransportRefusal = (reason, message) =>

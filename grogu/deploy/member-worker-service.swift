@@ -325,6 +325,7 @@ struct ControlRequest {
   enum GuestExchange {
     case settled(delivered: Bool)
     case refuseClient
+    case closeUnconfirmed(reason: String, replyWaitMs: UInt64)
     case finishVM(Error)
   }
 
@@ -774,6 +775,11 @@ struct ControlRequest {
       options: [.sortedKeys])
   }
 
+  func closeUnconfirmed() throws -> Data {
+    try JSONSerialization.data(
+      withJSONObject: refusal("workspace-close-unconfirmed"), options: [.sortedKeys])
+  }
+
   private func refusal(_ reason: String) -> [String: Any] {
     var result: [String: Any] = ["version": workerVersion, "error": reason]
     for key in ["requestId", "op", "workspaceId", "jobId", "channelId", "networkVersion"] {
@@ -843,12 +849,23 @@ struct ControlRequest {
     do {
       // Any part of the member frame can cross the transport once its write starts.
       try write(bytes)
+      let replyStarted = DispatchTime.now().uptimeNanoseconds
       let response: Data
       do {
         response = try read()
       } catch FramedSocket.EndOfStream.beforeFrame where isOptionalReadiness {
         // Older guest relays close on unknown operations.
         response = try notReady()
+      } catch where op == "workspace.close" {
+        let reason: String
+        switch error {
+        case FramedSocket.EndOfStream.beforeFrame: reason = "peer-closed"
+        case let interruption as FramedSocket.Interruption: reason = interruption.rawValue
+        default: throw error
+        }
+        return .closeUnconfirmed(
+          reason: reason,
+          replyWaitMs: (DispatchTime.now().uptimeNanoseconds - replyStarted) / 1_000_000)
       }
       return .settled(delivered: try forwardResponse(
         response, toClient: client, bootGeneration: bootGeneration, onValidated: onValidated))
@@ -1252,15 +1269,30 @@ final class FramedSocket {
 
   enum EndOfStream: Error { case beforeFrame }
 
+  enum Interruption: String, LocalizedError {
+    case deadline = "deadline"
+    case pollFailed = "poll-failed"
+    case peerClosed = "peer-closed"
+
+    var errorDescription: String? {
+      switch self {
+      case .deadline: return "Private control deadline expired."
+      case .pollFailed: return "Private control poll failed."
+      case .peerClosed: return "Private control peer closed."
+      }
+    }
+  }
+
   func transfer(_ bytes: inout [UInt8], writing: Bool, readingHeader: Bool = false, offset: Int = 0) throws {
     var offset = offset
     while offset < bytes.count {
       let now = DispatchTime.now().uptimeNanoseconds
-      try require(now < end, "Private control deadline expired.")
+      guard now < end else { throw Interruption.deadline }
       var descriptor = pollfd(fd: fd, events: Int16(writing ? POLLOUT : POLLIN), revents: 0)
       let result = poll(&descriptor, 1, Int32(min((end - now) / 1_000_000 + 1, 65000)))
       if result < 0 && errno == EINTR { continue }
-      try require(result > 0, "Private control peer closed or expired.")
+      if result == 0 { throw Interruption.deadline }
+      if result < 0 { throw Interruption.pollFailed }
       let size = bytes.count - offset
       let count = bytes.withUnsafeMutableBytes {
         writing
@@ -1269,7 +1301,7 @@ final class FramedSocket {
       }
       if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
       if count == 0 && readingHeader && offset == 0 { throw EndOfStream.beforeFrame }
-      try require(count > 0, "Private control peer closed.")
+      guard count > 0 else { throw Interruption.peerClosed }
       offset += count
     }
   }
@@ -1982,6 +2014,13 @@ final class WorkerService: VMOwner {
               guard !self.finishing else { return }
               self.guests.removeValue(forKey: client)?.close()
               self.refuseUnavailable(request, client: client)
+            }
+          case .closeUnconfirmed(let reason, let replyWaitMs):
+            workerLog.error("Workspace close unconfirmed: phase=reply reason=\(reason, privacy: .public) waitMs=\(replyWaitMs) requestId=\(request.requestId, privacy: .public) boot=\(boot.bootId, privacy: .public)")
+            DispatchQueue.main.async {
+              guard !self.finishing else { return }
+              self.guests.removeValue(forKey: client)?.close()
+              self.controls.reply(client, payload: request.closeUnconfirmed) { self.complete(client) }
             }
           case .finishVM(let error):
             DispatchQueue.main.async {

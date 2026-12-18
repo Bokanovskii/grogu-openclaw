@@ -153,14 +153,19 @@ do {
 
 do {
   let identity = "11111111-1111-4111-8111-111111111111"
-  for op in ["readiness", "workspace.open", "readiness.native"] {
+  for op in ["readiness", "workspace.open", "workspace.close", "readiness.native"] {
     var object = ["version": workerVersion, "requestId": identity, "op": op]
     if op == "workspace.open" {
       object["workspaceId"] = identity
       object["memberKey"] = identity
     }
+    if op == "workspace.close" {
+      object["workspaceId"] = identity
+    }
     let request = try ControlRequest(JSONSerialization.data(withJSONObject: object))
-    for reply in [nil, Data("{}".utf8)] {
+    let replies: [Data?] = op == "workspace.close"
+      ? [nil, Data(), Data("{}".utf8)] : [nil, Data("{}".utf8)]
+    for reply in replies {
       var sockets: [Int32] = [0, 0]
       precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
       defer {
@@ -175,7 +180,11 @@ do {
           let sent = try peer.readFrame()
           precondition(sent == request.bytes)
           if let reply {
-            try peer.writeFrame(reply)
+            if reply.isEmpty {
+              precondition(shutdown(sockets[1], SHUT_WR) == 0)
+            } else {
+              try peer.writeFrame(reply)
+            }
             return try guest.readFrame()
           }
           return try FramedSocket(sockets[0], seconds: 0).readFrame()
@@ -187,8 +196,17 @@ do {
       switch outcome {
       case .refuseClient:
         precondition(op == "readiness", "Work or admission lost its VM teardown.")
+      case .closeUnconfirmed(let reason, _):
+        precondition(op == "workspace.close" && (reply == nil || reply?.isEmpty == true))
+        precondition(reason == (reply == nil ? "deadline" : "peer-closed"))
+        let refusal = try privateJSONObject(request.closeUnconfirmed())
+        precondition(refusal["workspaceId"] as? String == identity)
+        precondition(refusal["requestId"] as? String == identity)
+        precondition(refusal["error"] as? String == "workspace-close-unconfirmed")
+        precondition(refusal["settled"] == nil)
       case .finishVM(let error):
         precondition(op != "readiness", "Plain readiness tried to stop the VM.")
+        precondition(op != "workspace.close" || reply?.isEmpty == false)
         let expected = reply == nil
           ? "Private control deadline expired." : "Guest response binding differs."
         precondition(error.localizedDescription == expected)
@@ -197,6 +215,11 @@ do {
       }
     }
   }
+}
+
+if CommandLine.arguments.last == "guest-exchange-policy" {
+  print("Missing workspace close replies retained workspace custody; invalid replies still refused.")
+  exit(0)
 }
 
 do {

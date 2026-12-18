@@ -18,7 +18,11 @@ import {
 import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
 import { NOTIFICATION_DECISION_TOOL_NAME } from "./automations-chat/contract.js";
 import { ProtectedError } from "./errors.js";
-import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker-contract.js";
+import {
+  MemberWorkerConnectionLost,
+  MemberWorkerFailure,
+  MemberWorkerRetirementError,
+} from "./member-worker-contract.js";
 import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
 import { nativeBrowserFailureReason } from "./tool-events.js";
 
@@ -268,7 +272,8 @@ export function turnErrorIssue(
   phase: Issue["phase"],
   cause?: unknown,
 ): Issue {
-  if (cause instanceof MemberWorkerConnectionLost) {
+  const primary = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
+  if (primary instanceof MemberWorkerConnectionLost) {
     return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
   }
   if (

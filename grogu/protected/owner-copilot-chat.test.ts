@@ -295,6 +295,8 @@ async function prepareNativeTurns(
   let scheduledResearchTurn: string | undefined;
   let sawIsolatedTurn = false;
   let activeResearchPass = false;
+  let firstBatchTopic: { id: string; revision: number } | undefined;
+  let secondBatchExpiry: number | undefined;
   let sawManagedResearchTurn = false;
   let managedResearchDueCount: number | undefined;
   let managedResearchCheck:
@@ -1358,7 +1360,69 @@ async function prepareNativeTurns(
                 };
               }
               if (frame?.type === "toolResult" && frame.callId === "native-research-topic") {
-                assert.match(frame.text, /"id":"native-research"/u);
+                const { id, revision } = JSON.parse(frame.text);
+                assert.equal(id, "native-research");
+                assert.equal(typeof revision, "number");
+                firstBatchTopic = { id, revision };
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "native-research-batch-topic",
+                    name: "research_topics",
+                    arguments: {
+                      action: "add",
+                      id: "native-research-batch",
+                      title: "Synthetic second topic",
+                    },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "native-research-batch-topic") {
+                const { id, revision, expiresAtMs } = JSON.parse(frame.text);
+                assert.equal(id, "native-research-batch");
+                assert.equal(typeof revision, "number");
+                assert.equal(typeof expiresAtMs, "number");
+                assert.ok(firstBatchTopic);
+                secondBatchExpiry = expiresAtMs;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "native-research-batch-update",
+                    name: "research_topics",
+                    arguments: {
+                      action: "update",
+                      updates: [
+                        {
+                          id: firstBatchTopic.id,
+                          expectedRevision: firstBatchTopic.revision,
+                          changes: { title: "Synthetic first topic updated" },
+                        },
+                        {
+                          id,
+                          expectedRevision: revision,
+                          changes: {
+                            title: "Synthetic second topic updated",
+                            newInformation: false,
+                          },
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "native-research-batch-update") {
+                assert.match(frame.text, /^\{"topics":/u);
+                const { topics } = JSON.parse(frame.text);
+                assert.equal(topics.length, 2);
+                assert.equal(topics[0].title, "Synthetic first topic updated");
+                assert.equal(topics[1].title, "Synthetic second topic updated");
+                assert.equal(topics[1].expiresAtMs, secondBatchExpiry);
                 return {
                   ...base,
                   admitted: true,

@@ -47,6 +47,12 @@ const observation = Type.Optional(
     description: `${observationGuidance} For record_check: ${checkObservationGuidance}`,
   }),
 );
+const newInformationField = Type.Optional(
+  Type.Boolean({
+    description:
+      "True only with an observation describing a new finding; false or omitted otherwise.",
+  }),
+);
 const scheduling = {
   workState: Type.Optional(workState),
   monitoringReason: Type.Optional(text(1_000)),
@@ -105,7 +111,7 @@ export const requestSchema = Type.Union([
       object({
         id,
         expectedRevision: revision,
-        changes: object({ ...topicFields, newInformation: Type.Optional(Type.Literal(true)) }),
+        changes: object({ ...topicFields, newInformation: newInformationField }),
       }),
       { minItems: 1, maxItems: researchBatchLimit },
     ),
@@ -135,12 +141,7 @@ export const requestSchema = Type.Union([
     expectedRevision: revision,
     operationId: nonblank(128),
     observation,
-    newInformation: Type.Optional(
-      Type.Boolean({
-        description:
-          "True only with an observation describing a new finding; false or omitted otherwise.",
-      }),
-    ),
+    newInformation: newInformationField,
     ...scheduling,
   }),
   object({

@@ -525,7 +525,9 @@ global generation tokens.
 | `findingsRef`      | Optional private artifact reference up to 1,000 characters; default empty                                                  |
 
 Ordinary updates replace only explicitly supplied scalar fields, aliases, tags,
-and provider links. Session links are append-only unions of retained and
+and provider links. In an update item's `changes`, `newInformation: false`
+is equivalent to omitting it. Use `true` only with an observation describing
+a new finding. Session links are append-only unions of retained and
 caller-authorized references. Adds and merges deduplicate links. Merge unions
 both topics' aliases, tags, session references, and provider IDs with the supplied
 changes. Oversized unions fail without partial writes. The target ID remains

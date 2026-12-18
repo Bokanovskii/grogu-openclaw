@@ -2908,6 +2908,9 @@ records use a bounded SDK error class when available. They also retain up to
 1 KiB of scrubbed error text from the SDK error or MCP error section, not the
 page snapshot. The user-facing summary uses fixed labels. Deploy the host
 reader before the worker that emits these fields.
+Health groups generic browser exceptions by their recorded JavaScript class
+when it is specific. A known network, timeout, or navigation reason still
+takes precedence. This grouping uses no error text or page data.
 
 Native replies replace an unfinished status for the latest script job with the
 worker's terminal receipt after workspace close. The receipt keeps the exit

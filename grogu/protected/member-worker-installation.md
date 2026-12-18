@@ -931,12 +931,11 @@ mode `0600`. Check this before entering maintenance and keep the same installer
 through activation. A private directory under `/private/var/tmp` is not
 sufficient: the installer rejects a writable ancestor.
 
-The worker recovery and owner alert release changes only the native worker
-and host code. It keeps the guest OCI, seed, and control media unchanged.
-Its predecessor uses the pins from `929b58204af9647252ea0b1e233514ebdff5b567`.
-Stage only the signed `worker` for this paired transition. The retained-disk
-proof uses the exact installer pins for both boots. The installer refuses
-standalone replacement for this release.
+A paired native-worker-only release keeps the guest OCI, seed, and control
+media unchanged. The installer pins identify the exact predecessor and signed
+replacement worker. Stage only `worker` for the normal paired activation.
+The retained-disk proof uses the installer pins for both boots. The installer
+refuses standalone replacement for this transition.
 
 The paired activation command prepares the host generation and puts Alcove
 in maintenance. It stops the protected runtime and keeps the release lock. Use

@@ -1127,6 +1127,16 @@ from the separate root-owned directory required by the retained-disk driver.
 Give the qualification account read access through its proof group.
 Use the reviewed predecessor media for both baseline boots. For the candidate,
 use that same predecessor for the first boot and the replacement for the second.
+Build and verify the backend artifacts before acquiring either proof media
+lease. After media is sealed, let the native media producer run
+`python3 -B -I -S grogu/deploy/proof-media-consumer.py`. The root comparison
+controller touches `consumer.heartbeat` inside each exact media lease while it
+still needs that media. Renew at least once a minute and touch `consumer.done`
+after the last use, including aborts. The producer exits if it sees no fresh
+renewal for five minutes so native cleanup can reclaim abandoned media.
+Keep the baseline lease until the comparison is sealed; do not extend a lease
+for an off-host build that has not yet produced both inputs.
+
 The host owner supplies `owner-binding.json` with only the Access issuer,
 audience, owner subject, and private repository sentinel. Supply only the owner's
 authorized Copilot delegation credential as `home/secrets/copilot-requests-pat`

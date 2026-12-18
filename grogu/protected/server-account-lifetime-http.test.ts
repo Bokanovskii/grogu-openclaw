@@ -12,7 +12,8 @@ import {
 } from "../plugins/research-topics/schema.js";
 import { ProtectedError } from "./errors.js";
 import { MemberWorkerControlTimeout, MemberWorkerFailure } from "./member-worker-contract.js";
-import { invalidToolArgumentField, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
+import { describeHostToolValidation, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
+import { ScriptExecuteSchema } from "./script-tools/contract.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
 
 test("native send diagnostics retain useful metadata without copying input or stack paths", () => {
@@ -205,13 +206,52 @@ test("invalid research arguments name the failing field of the requested action"
     updates: [{ id: "topic-1", expectedRevision: 1, changes: { observation: "x".repeat(1_001) } }],
     reason: "Synthetic rejected value.",
   };
-  assert.equal(invalidToolArgumentField(memberToolSchema, update), "updates");
+  assert.deepEqual(describeHostToolValidation(memberToolSchema, update), {
+    field: "updates",
+    validationIssue: {
+      rule: "maxLength",
+      fieldPath: "updates.changes.observation",
+      size: 1001,
+      limit: 1000,
+    },
+  });
+  assert.deepEqual(
+    describeHostToolValidation(memberToolSchema, {
+      action: "update",
+      updates: [{ id: "topic-1", changes: { observation: "ok" } }],
+    }),
+    {
+      field: "updates",
+      validationIssue: { rule: "required", fieldPath: "updates.expectedRevision" },
+    },
+  );
   const detail = describeInvalidRequest(update, "telemetry");
   assert.match(detail, /updates\.0\.changes\.observation.{0,55}1000/u);
   assert.match(detail, /Unknown: 1 unexpected field\./u);
   assert.doesNotMatch(detail, /\breason\b|Synthetic rejected value|topic-1|x{100}/u);
-  assert.equal(
-    invalidToolArgumentField(memberToolSchema, { action: "lookup", queries: [] }),
-    "queries",
+  assert.deepEqual(
+    describeHostToolValidation(memberToolSchema, { action: "lookup", queries: [] }),
+    {
+      field: "queries",
+      validationIssue: { rule: "minItems", size: 0, limit: 1 },
+    },
+  );
+});
+
+test("script validation records the rule and size without retaining arguments", () => {
+  assert.deepEqual(
+    describeHostToolValidation(ScriptExecuteSchema, {
+      language: "bash",
+      path: "\u{1f512}".repeat(1025),
+    }),
+    { field: "path", validationIssue: { rule: "maxLength", size: 1025, limit: 1024 } },
+  );
+  assert.deepEqual(
+    describeHostToolValidation(ScriptExecuteSchema, {
+      language: "bash",
+      path: "example.sh",
+      privateExtension: "omitted",
+    }),
+    { validationIssue: { rule: "additionalProperties", size: 1, limit: 0 } },
   );
 });

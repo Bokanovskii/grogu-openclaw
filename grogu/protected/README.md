@@ -1992,6 +1992,8 @@ to include reviewed reports. Use `--cursor` with `nextCursor` to read the next p
 Use `--health` to summarize recent failures and Sparky status. Add `--from` or
 `--to` in Unix milliseconds to set the window. Use `--request RUN_OR_REQUEST_ID`
 to read one record with the same grant. These modes require the Health API.
+Exact host tool validation receipts show the declared field, failed rule, and
+any measured size and limit without including submitted values.
 Exact Gmail tool failures in the operator report include a bounded reason for
 the failed read, such as a timeout or HTTP status, not provider error text.
 

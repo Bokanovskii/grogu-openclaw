@@ -138,6 +138,14 @@ function protectedToolCallRejection(input: unknown): string | undefined {
     return "researchFailureCode";
   }
   if (
+    toolFailure?.validationIssue &&
+    (status !== "failed" ||
+      toolFailure.stage !== "host" ||
+      toolFailure.reason !== "invalid_arguments")
+  ) {
+    return "validationIssue";
+  }
+  if (
     nativeFetchFailureCode !== undefined &&
     (tool !== "web_fetch" || status !== "failed" || toolFailure?.stage !== "sdk")
   ) {

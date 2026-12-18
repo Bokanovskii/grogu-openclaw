@@ -3791,6 +3791,13 @@ admits the staging write, the run cannot withdraw that decision. A quiet run
 keeps its final result in run history. The alert names the automation and
 explains the finding without internal scheduling or delivery details.
 
+A Personal Connections topic alert in private Main must cite a successful Gmail
+thread or single-message read bound to that topic in the current run. Gmail
+search previews, unbound reads, and reads from other runs do not qualify. The
+host holds the source receipt in memory and adds only the source date and, when
+safe and available, the subject to the alert. It does not add senders, links,
+message IDs, or source receipts to the alert or run telemetry.
+
 After an eligible inbox commit, each recipient's own enabled, profile-bound Web
 Push subscriptions receive one notice for each committed Main
 alert post:

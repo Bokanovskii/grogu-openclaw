@@ -6,6 +6,7 @@ import {
   MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_TOOL_NAMES,
+  personalConnectionsReadParameters,
 } from "./contract.ts";
 import { countMainConnectorResult, serializeMainConnectorResult } from "./result.ts";
 
@@ -38,8 +39,14 @@ export default definePluginEntry({
             return null;
           }
           const { names, read, assertReleaseCurrent } = binding;
+          const bindTopicReads = "bindTopicReads" in binding && binding.bindTopicReads === true;
           return connectorDeclarations
             .filter(({ name }) => names.includes(name))
+            .map(({ name, parameters, description }) => ({
+              name,
+              parameters: bindTopicReads ? personalConnectionsReadParameters(name) : parameters,
+              description,
+            }))
             .map(({ name, parameters, description }) => ({
               name,
               parameters,

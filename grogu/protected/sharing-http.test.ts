@@ -3231,12 +3231,13 @@ void test("scheduled Personal Connections keeps its notification decision and st
   let notify = false;
   const pending: unknown[] = [];
   const prompts: string[] = [];
+  const factory = memberResearchFactory();
   // A record admitted before an objective change keeps its saved copy; runs must use the host's.
   const { draft } = managedPersonalConnectionsDefinition;
   const current = { instructions: draft.instructions, whenToNotify: draft.whenToNotify };
   Object.assign(draft, { instructions: "Stale saved objective.", whenToNotify: "Stale intent." });
   t.after(() => Object.assign(draft, current));
-  const { app, call, id, ok } = await createSharingFixture(
+  const fixture = await createSharingFixture(
     t,
     async (turn) => {
       prompts.push(turn.input.text);
@@ -3250,6 +3251,33 @@ void test("scheduled Personal Connections keeps its notification decision and st
       assert.ok(decision);
       const result = await decision.execute("personal-connections-decision", { notify });
       pending.push(turn.pendingAutomationReply?.());
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      const topic = (
+        await tool.execute(
+          "fixture-topic",
+          notify
+            ? { action: "get", id: "fixture-booking" }
+            : { action: "add", id: "fixture-booking", title: "Fixture booking" },
+        )
+      ).details;
+      assert.ok(isRecord(topic) && typeof topic.deliveryContextId === "string");
+      const connectors = turn.nativeConnectors;
+      assert.ok(connectors);
+      const readSource = async (topicDeliveryContextId?: string, limit = 1) => {
+        const read = await connectors.read("recent_messages", {
+          day: "today",
+          limit,
+          ...(topicDeliveryContextId && { topicDeliveryContextId }),
+        });
+        assert.equal(read.status, "ok");
+        return read.text;
+      };
       if (notify) {
         assert.match(
           JSON.stringify(result.details),
@@ -3257,17 +3285,47 @@ void test("scheduled Personal Connections keeps its notification decision and st
         );
         const post = turn.sessionAccess.postResult;
         assert.ok(post);
-        const receipt = await post({
+        const postInput = {
           reference: "main",
           message:
             "[[GROGU_NOTIFICATION]]\nA verified fixture booking needs approval by Friday.\n[[/GROGU_NOTIFICATION]]",
           operationId: "personal-connections-finding",
           assertCurrent: turn.assertCurrent,
-        });
+        };
+        const topicPost = { ...postInput, contextId: topic.deliveryContextId };
+        const sourceRequired = (error: unknown) =>
+          error instanceof ProtectedError && error.code === "post_connector_source_required";
+        // The previous run's successful read cannot authorize this run's post.
+        await assert.rejects(post(topicPost), sourceRequired);
+        const unbound = await readSource();
+        await assert.rejects(post(topicPost), sourceRequired);
+        const other = (
+          await tool.execute("other-topic", {
+            action: "add",
+            id: "another-fixture-booking",
+            title: "Another fixture booking",
+          })
+        ).details;
+        assert.ok(isRecord(other) && typeof other.deliveryContextId === "string");
+        await readSource(other.deliveryContextId);
+        await assert.rejects(post(topicPost), sourceRequired);
+        await readSource(topic.deliveryContextId, 2);
+        await assert.rejects(post(topicPost), sourceRequired);
+        assert.equal(await readSource(topic.deliveryContextId), unbound);
+        assert.equal(turn.pendingAutomationReply?.(), "post");
+        const receipt = await post(topicPost);
         assert.equal(receipt.status, "staged");
+        assert.deepEqual(await post(topicPost), receipt);
+        await post({
+          ...postInput,
+          operationId: "personal-connections-unbound",
+          message:
+            "[[GROGU_NOTIFICATION]]\nA separate fixture update needs review.\n[[/GROGU_NOTIFICATION]]",
+        });
         pending.push(turn.pendingAutomationReply?.());
       } else {
         assert.deepEqual(result.details, { status: "decided", notify: false, writeApplied: false });
+        await readSource(topic.deliveryContextId);
       }
     },
     undefined,
@@ -3277,6 +3335,63 @@ void test("scheduled Personal Connections keeps its notification decision and st
       maxFileBytes: 64_000,
     },
   );
+  const { call, id, ok } = fixture;
+  const revoked = new AbortController();
+  t.after(() => revoked.abort());
+  await fixture.restart({
+    startAutomations: false,
+    syntheticForegroundRecentMessages: {
+      id: "fixture-messages",
+      profileId: id("admin"),
+      revoked: revoked.signal,
+      client: {
+        async callTool({ arguments: args }) {
+          assert.ok(args && (args.limit === 1 || args.limit === 2));
+          assert.deepEqual(args, { day: "today", limit: args.limit });
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  source: "live_chat_db",
+                  newest_source_ts: 1_790_000_000,
+                  since: "2026-09-21T00:00:00Z",
+                  until: "2026-09-22T00:00:00Z",
+                  limit: args.limit,
+                  next_cursor: null,
+                  messages: [
+                    {
+                      message_id: 5830471,
+                      chat_id: 9,
+                      ts: 1_790_000_000,
+                      is_from_me: false,
+                      handle: "fixture@example.invalid",
+                      has_attachment: false,
+                      text: "Synthetic evidence for the fixture booking.",
+                    },
+                    ...(args.limit === 2
+                      ? [
+                          {
+                            message_id: 5830472,
+                            chat_id: 9,
+                            ts: 1_789_999_000,
+                            is_from_me: false,
+                            handle: "fixture@example.invalid",
+                            has_attachment: false,
+                            text: "Another synthetic message.",
+                          },
+                        ]
+                      : []),
+                  ],
+                }),
+              },
+            ],
+          };
+        },
+      },
+    },
+  });
+  const { app } = fixture;
   const automationId = managedPersonalConnectionsId(id("admin"));
   const schedule = GatewayScheduler.prototype.schedule;
   let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
@@ -3322,12 +3437,21 @@ void test("scheduled Personal Connections keeps its notification decision and st
   assert.equal(history.runs.length, 2);
   assert.ok(history.runs.every((run) => run.trigger === "scheduled" && run.status === "succeeded"));
   const { chat } = await ok(await call("admin", `/chats/${chatId}`));
-  const posts = (chat.messages as ProtectedMessage[])
-    .map((message) => message.automationAlert)
-    .filter((alert) => alert?.automationId === automationId);
+  const posts = (chat.messages as ProtectedMessage[]).filter(
+    (message) => message.automationAlert?.automationId === automationId,
+  );
   assert.deepEqual(
-    posts.map((alert) => alert?.runId),
-    [history.runs[0]?.id],
+    posts.map(({ automationAlert }) => automationAlert?.runId),
+    [history.runs[0]?.id, history.runs[0]?.id],
+  );
+  const topicPost = posts.find(({ text }) => text.includes("A verified fixture booking"));
+  assert.ok(topicPost);
+  assert.match(topicPost.text, /Source: 2026-09-21/u);
+  assert.doesNotMatch(topicPost.text, /fixture@example|5830471|Synthetic evidence|[a-f0-9]{32}/u);
+  assert.ok(
+    posts.some(
+      ({ text }) => text.includes("A separate fixture update") && !text.includes("Source:"),
+    ),
   );
 });
 

@@ -110,6 +110,37 @@ export const MAIN_CONNECTOR_PARAMETERS = {
     closed,
   ),
 } satisfies Record<MainConnectorToolName, TObject>;
+
+export type PersonalConnectionsSourceTool =
+  | "gmail_read_thread"
+  | "recent_messages"
+  | "search_messages";
+
+export function isPersonalConnectionsSourceTool(
+  name: MainConnectorToolName,
+): name is PersonalConnectionsSourceTool {
+  return name === "gmail_read_thread" || name === "recent_messages" || name === "search_messages";
+}
+
+export function personalConnectionsReadParameters(name: MainConnectorToolName) {
+  return isPersonalConnectionsSourceTool(name)
+    ? Type.Object(
+        {
+          ...MAIN_CONNECTOR_PARAMETERS[name].properties,
+          topicDeliveryContextId: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 512,
+              description:
+                "The topic's existing deliveryContextId. Binds this exact read to a Main topic alert. For Messages, use limit: 1 and narrow the time or query to the matching message.",
+            }),
+          ),
+        },
+        closed,
+      )
+    : MAIN_CONNECTOR_PARAMETERS[name];
+}
+
 export type MainConnectorArguments = object;
 
 export type MainConnectorReadOutcome =
@@ -120,6 +151,7 @@ export type MainConnectorReadOutcome =
       messagesReadFailure?: MessagesReadFailureCode;
     }>;
 export type MainConnectorBindings = Readonly<{
+  bindTopicReads?: true;
   names: readonly MainConnectorToolName[];
   capabilities: readonly {
     name: string;

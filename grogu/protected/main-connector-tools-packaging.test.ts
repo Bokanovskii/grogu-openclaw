@@ -4,6 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import {
   createPluginCache,
@@ -64,6 +65,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     }),
   );
   assert.ok(factory);
+  let lastReadArgs: object | undefined;
   const binding: MainConnectorBindings = {
     capabilities: [],
     names: [
@@ -74,7 +76,8 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
       "recent_messages",
       "search_messages",
     ],
-    async read(name) {
+    async read(name, args) {
+      lastReadArgs = args;
       if (name === "gmail_read_thread") {
         return {
           status: "ok",
@@ -117,8 +120,23 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     ["gmail_search_threads", 2],
     ["recent_messages", 0],
   ] as const) {
-    const tool: (typeof tools)[number] | undefined = tools.find((entry) => entry.name === name);
+    const tool: AnyAgentTool | undefined = tools.find((entry) => entry.name === name);
     assert.ok(tool);
     assert.deepEqual((await tool.execute("fixture-page", {})).details, { returnedCount });
   }
+
+  const topicRead = { threadId: "fixture-thread", topicDeliveryContextId: "fixture-topic-context" };
+  await assert.rejects(
+    gmail.execute("ordinary-topic-read", topicRead),
+    /Invalid gmail_read_thread/u,
+  );
+  const managedTools = factory.create({
+    assertInvocationCurrent() {},
+    toolRuntimeBindings: { "alcove-main-connectors": { ...binding, bindTopicReads: true } },
+  });
+  assert.ok(Array.isArray(managedTools));
+  const managedGmail = managedTools.find(({ name }) => name === "gmail_read_thread");
+  assert.ok(managedGmail);
+  await managedGmail.execute("managed-topic-read", topicRead);
+  assert.deepEqual(lastReadArgs, topicRead);
 });

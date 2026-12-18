@@ -953,7 +953,9 @@ export class MemberWorkerFailure extends ProtectedError {
       "script_worker_failed",
       reason === "workspace-missing"
         ? "This run's scratch workspace is gone. Start a new run to recreate its temporary files."
-        : `Script worker: ${reason}.`,
+        : reason === "workspace-scratch-retained"
+          ? "The worker stopped this run but could not remove its temporary workspace."
+          : `Script worker: ${reason}.`,
     );
   }
 }
@@ -1163,7 +1165,12 @@ export function parseMemberWorkerResponse<T extends TProperties>(
             error:
               operation.op === "native.exchange"
                 ? Type.Union([ProtectedWorkerRefusalSchema, Type.Literal("invalid-native-reply")])
-                : ProtectedWorkerRefusalSchema,
+                : operation.op === "workspace.close"
+                  ? Type.Union([
+                      ProtectedWorkerRefusalSchema,
+                      Type.Literal("workspace-scratch-retained"),
+                    ])
+                  : ProtectedWorkerRefusalSchema,
             ...(operation.op === "native.start" &&
               result.error === "execution-failed" && {
                 termination: Type.Optional(ProtectedWorkerTerminationSchema),

@@ -2015,6 +2015,8 @@ When the Messages reader reports invalid arguments, Health names the validation
 failure instead of grouping it with other tool errors.
 Host Research failures keep a fixed `researchFailureCode` for known ledger
 refusals and storage errors. The receipt omits topic IDs, paths, and SQL text.
+For the owner's own runs, Health groups Research and publication refusals by
+their recorded codes instead of the generic exception reason.
 Older workers do not provide argument and result sizes for SDK tools. Deploy
 the accepting host before workers that emit new evidence fields.
 `truncated` indicates that the turn exceeded the retained call limit. This

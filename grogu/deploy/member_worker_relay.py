@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -17,7 +18,7 @@ if __name__ == "__main__":
         sys.exit("Private member relay unavailable. Source custody is not admitted.")
     sys.path.insert(0, str(library))
 
-from member_worker_relay_engine import MAX_WORKSPACE_CUSTODY, Job, Workspace
+from member_worker_relay_engine import MAX_WORKSPACE_CUSTODY, Job, Workspace, WorkspaceOpenRefused
 from member_worker_relay_files import NativeJournalTransfer
 from member_worker_relay_protocol import (
     BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
@@ -538,7 +539,9 @@ class Relay:
         try:
             try:
                 workspace = Workspace(identity, request["memberKey"])
-            except (OSError, ValueError, Refused):
+            except WorkspaceOpenRefused:
+                raise
+            except (OSError, ValueError, Refused, subprocess.SubprocessError):
                 self.engine.fence("engine-workspace-open")
                 raise Refused("not-ready") from None
             with self.lock:
@@ -760,6 +763,9 @@ class Service:
                     raise Refused("transport_timeout")
                 phase = "member-dispatch"
                 self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
+                if member_request["op"] == "workspace.open":
+                    # Workspace setup reserves a separate, bounded rollback window.
+                    deadline = time.monotonic() + 11
                 member_result = relay.dispatch(member_request)
                 phase = "member-write"
                 self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)

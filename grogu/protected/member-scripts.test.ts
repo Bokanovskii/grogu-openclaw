@@ -4404,13 +4404,13 @@ test("a native downgrade refuses a previously admitted private script without fa
   assert.deepEqual(f.errors, []);
 });
 
-test("script staging recovers from a confirmed workspace capacity refusal", async (t) => {
+test("script staging retries an open after the guest settles its failed allocation", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let opened = false;
   const f = fixture(async (request) => {
     if (request.op === "workspace.open" && !opened) {
       opened = true;
-      return { error: "capacity" };
+      return { error: "workspace-open-failed" };
     }
     return undefined;
   });

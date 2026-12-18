@@ -527,9 +527,8 @@ export function createProtectedScriptBroker(options: {
     cleanup = false,
     onDispatch?: () => void,
   ) {
-    const settleNativeOpen =
-      operation.op === "workspace.open" && scope.native && (scope.memoryAdmission || scope.warm);
-    const beforeDispatch = settleNativeOpen ? new AbortController() : undefined;
+    const settleWorkspaceOpen = operation.op === "workspace.open";
+    const beforeDispatch = settleWorkspaceOpen ? new AbortController() : undefined;
     const abortBeforeDispatch = beforeDispatch
       ? addAbortListener(scope.lifetime.signal, () =>
           beforeDispatch.abort(scope.lifetime.signal.reason),
@@ -557,7 +556,7 @@ export function createProtectedScriptBroker(options: {
       // A dispatched open can still allocate a workspace. Keep its receipt for cleanup
       // even if the turn or spare is cancelled. open() rechecks custody before using it.
       cleanup ? undefined : (beforeDispatch?.signal ?? scope.lifetime.signal),
-      settleNativeOpen
+      settleWorkspaceOpen
         ? () => {
             onDispatch?.();
             sent = true;
@@ -574,11 +573,11 @@ export function createProtectedScriptBroker(options: {
     );
   }
 
-  function workspaceCapacity(error: unknown): error is MemberWorkerFailure {
+  function workspaceOpenRefused(error: unknown): error is MemberWorkerFailure {
     return (
       error instanceof MemberWorkerFailure &&
       error.operation === "workspace.open" &&
-      error.reason === "capacity"
+      (error.reason === "capacity" || error.reason === "workspace-open-failed")
     );
   }
 
@@ -641,7 +640,7 @@ export function createProtectedScriptBroker(options: {
       if (!scope.opening) {
         if (useHostLimit && [...scopes].filter((item) => item.opened || item.opening).length >= 2) {
           if (scope.native) {
-            throw new MemberWorkerFailure("capacity");
+            throw new MemberWorkerFailure("capacity", "workspace.open");
           }
           conflict("Two temporary workspaces are already resident. Close a turn before retrying.");
         }
@@ -686,7 +685,7 @@ export function createProtectedScriptBroker(options: {
             }
             // A dispatched open may own a workspace unless allocation was explicitly refused.
             const notAllocated =
-              workspaceCapacity(error) ||
+              workspaceOpenRefused(error) ||
               (!dispatched && scriptDeadline?.aborted && error === scriptDeadline.reason);
             scope.opened = !notAllocated && (!scope.native || dispatched);
             if (!notAllocated && !scope.native) {
@@ -716,29 +715,33 @@ export function createProtectedScriptBroker(options: {
       await racePromiseWithAbortSignal(turn.promise, signal);
       markSetup?.("nativeWorkspaceDequeued");
       let refused = false;
-      await retryNativeWorkerCapacity(async () => {
-        let exchangeAt: number | undefined;
-        let dispatchedAt: number | undefined;
-        try {
-          await open(
-            scope,
-            markSetup && {
-              beforeExchange: () => (exchangeAt = performance.now()),
-              dispatched: () => (dispatchedAt = performance.now()),
-            },
-          );
-        } catch (error) {
-          if (!refused && error instanceof MemberWorkerFailure && error.reason === "capacity") {
-            refused = true;
-            markSetup?.("nativeWorkspaceCapacityRefused");
+      await retryNativeWorkerCapacity(
+        async () => {
+          let exchangeAt: number | undefined;
+          let dispatchedAt: number | undefined;
+          try {
+            await open(
+              scope,
+              markSetup && {
+                beforeExchange: () => (exchangeAt = performance.now()),
+                dispatched: () => (dispatchedAt = performance.now()),
+              },
+            );
+          } catch (error) {
+            if (!refused && error instanceof MemberWorkerFailure && error.reason === "capacity") {
+              refused = true;
+              markSetup?.("nativeWorkspaceCapacityRefused");
+            }
+            throw error;
           }
-          throw error;
-        }
-        if (exchangeAt !== undefined && dispatchedAt !== undefined) {
-          markSetup?.("nativeWorkspaceOpenExchangeStarted", exchangeAt);
-          markSetup?.("nativeWorkspaceOpenDispatched", dispatchedAt);
-        }
-      }, signal);
+          if (exchangeAt !== undefined && dispatchedAt !== undefined) {
+            markSetup?.("nativeWorkspaceOpenExchangeStarted", exchangeAt);
+            markSetup?.("nativeWorkspaceOpenDispatched", dispatchedAt);
+          }
+        },
+        signal,
+        workspaceOpenRefused,
+      );
     } catch (error) {
       scope.lifetime.signal.throwIfAborted();
       if (
@@ -764,7 +767,7 @@ export function createProtectedScriptBroker(options: {
       await retryNativeWorkerCapacity(
         () => open(scope, undefined, deadline),
         signal,
-        workspaceCapacity,
+        workspaceOpenRefused,
       );
       deadline.throwIfAborted();
     } catch (error) {

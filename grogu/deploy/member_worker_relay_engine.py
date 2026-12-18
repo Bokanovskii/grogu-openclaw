@@ -1,6 +1,7 @@
 """Owned Linux Docker tasks and disk-bounded, cgroup-charged temporary workspaces."""
 
 from contextlib import nullcontext
+import errno
 import hashlib
 import fcntl
 from functools import cache
@@ -31,7 +32,7 @@ from member_worker_resources import (
     CGROUP, GUEST_ROOT, EXECUTION_SECONDS,
     MEMBER_FILES_TAG, MEMBER_FILES_MOUNT,
     container_args, create_leaf, docker, verify_aggregate,
-    TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
+    LeafSetupUnsettled, TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
 )
 
 
@@ -173,6 +174,9 @@ class FileWorker:
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 pass_fds=(child.fileno(),), env=ENVIRONMENT,
             )
+        except OSError:
+            parent.close()
+            raise
         finally:
             child.close()
         self.connection = parent
@@ -181,7 +185,10 @@ class FileWorker:
             if self.result(min(deadline, time.monotonic() + 4)) != {"ready": True}:
                 raise Refused("not-ready")
         except (OSError, ValueError, Refused):
-            self.close()
+            try:
+                self.close()
+            except (OSError, subprocess.TimeoutExpired) as cleanup:
+                raise subprocess.SubprocessError("File worker setup did not settle") from cleanup
             raise
 
     def result(self, deadline):
@@ -326,16 +333,43 @@ class IdleSdkState:
         path.rmdir()
 
 
+class WorkspaceOpenRefused(Refused):
+    """Setup failed, but the request's partial resources were settled."""
+
+
+def workspace_loops(image, *, deadline=None):
+    return json.loads(command(["losetup", "--json", "--list", "--associated", str(image),
+                               "--output", "NAME,BACK-FILE"], deadline=deadline))
+
+
+def detach_workspace_loop(image, mount, loops, *, recovering=False, deadline=None):
+    matching = [entry for entry in loops["loopdevices"] if entry["back-file"] == str(image)]
+    if len(matching) > 1:
+        raise Refused("not-ready")
+    if matching:
+        loop = matching[0]["name"]
+        if not loop.startswith("/dev/loop") or not loop[9:].isdigit():
+            raise Refused("not-ready")
+        # A failed mount command can still have installed the mount.
+        raw = command(["findmnt", "--json", "--source", loop,
+                       "--output", "TARGET,FSTYPE"], return_codes=(0, 1), deadline=deadline)
+        actual = json.loads(raw)["filesystems"] if raw.strip() else []
+        if actual and actual != [{"target": str(mount), "fstype": "ext4"}]:
+            raise Refused("not-ready")
+        if actual:
+            if recovering:
+                private_directory(mount)
+            command(["umount", str(mount)], seconds=WORKSPACE_UNMOUNT_SECONDS, deadline=deadline)
+        command(["losetup", "--detach", loop], deadline=deadline)
+
+
 class Workspace:
     def __init__(self, identity, member_key):
-        deadline = time.monotonic() + 4
+        started = time.monotonic()
+        deadline = started + 4
         self.identity = identity
         self.member_key = member_key
         self.name = "grogu-relay-" + identity
-        self.group = create_leaf(self.name)
-        self.task_custody = task_budget_custody(self.group)
-        self.staging_group = self.group / "staging"
-        self.staging_group.mkdir()
         self.image_path = ROOT / "images" / (identity + ".img")
         self.mount = ROOT / "mounts" / identity
         self.worker = None
@@ -349,33 +383,63 @@ class Workspace:
         self.retiring_group = False
         self.scratch_released = False
         self.lock = threading.RLock()
-        # Custody is retained on any failure until the recovery owner can settle it.
-        fd = os.open(self.image_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600)
+        group = staging = image = mount = attach_started = False
         try:
-            os.posix_fallocate(fd, 0, SCRATCH_BYTES)
-        finally:
-            os.close(fd)
-        self.mount.mkdir(mode=0o700)
-        command(["mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal",
-                 "-E", "lazy_itable_init=0", str(self.image_path)], deadline=deadline)
-        self.loop = command(["losetup", "--find", "--show", "--direct-io=on", str(self.image_path)],
-                            deadline=deadline).decode().strip()
-        if not self.loop.startswith("/dev/loop") or not self.loop[9:].isdigit():
-            raise Refused("not-ready")
-        command(["mount", "-t", "ext4", "-o", "nosuid,nodev,noexec", self.loop, str(self.mount)],
-                deadline=deadline)
-        # The mounted ext4 root replaces the private mountpoint inode.
-        self.mount.chmod(0o700)
-        work, stage = self.mount / "work", self.mount / "stage"
-        work.mkdir(mode=0o700)
-        os.chown(work, UID, GID)
-        stage.mkdir(mode=0o700)
-        for name in ("home", "tmp"):
-            path = work / name
-            path.mkdir(mode=0o700)
-            os.chown(path, UID, GID)
-        self.worker = FileWorker(self.group, deadline)
+            self.group = create_leaf(self.name)
+            group = True
+            self.task_custody = task_budget_custody(self.group)
+            self.staging_group = self.group / "staging"
+            self.staging_group.mkdir()
+            staging = True
+            fd = os.open(self.image_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600)
+            image = True
+            try:
+                os.posix_fallocate(fd, 0, SCRATCH_BYTES)
+            finally:
+                os.close(fd)
+            self.mount.mkdir(mode=0o700)
+            mount = True
+            command(["mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal",
+                     "-E", "lazy_itable_init=0", str(self.image_path)], deadline=deadline)
+            attach_started = True
+            self.loop = command(["losetup", "--find", "--show", "--direct-io=on", str(self.image_path)],
+                                deadline=deadline).decode().strip()
+            if not self.loop.startswith("/dev/loop") or not self.loop[9:].isdigit():
+                raise Refused("not-ready")
+            command(["mount", "-t", "ext4", "-o", "nosuid,nodev,noexec", self.loop, str(self.mount)],
+                    deadline=deadline)
+            # The mounted ext4 root replaces the private mountpoint inode.
+            self.mount.chmod(0o700)
+            work, stage = self.mount / "work", self.mount / "stage"
+            work.mkdir(mode=0o700)
+            os.chown(work, UID, GID)
+            stage.mkdir(mode=0o700)
+            for name in ("home", "tmp"):
+                path = work / name
+                path.mkdir(mode=0o700)
+                os.chown(path, UID, GID)
+            self.worker = FileWorker(self.group, deadline)
+        except LeafSetupUnsettled:
+            raise
+        except (OSError, ValueError, Refused, subprocess.TimeoutExpired) as failure:
+            if attach_started:
+                settlement_deadline = started + 9
+                loops = workspace_loops(self.image_path, deadline=settlement_deadline)
+                detach_workspace_loop(self.image_path, self.mount, loops, deadline=settlement_deadline)
+                if workspace_loops(self.image_path, deadline=settlement_deadline)["loopdevices"]:
+                    raise Refused("not-ready")
+            if mount:
+                self.mount.rmdir()
+            if image:
+                self.image_path.unlink()
+            if staging:
+                self.staging_group.rmdir()
+            if group:
+                self.group.rmdir()
+            reason = ("capacity" if isinstance(failure, OSError) and failure.errno == errno.ENOSPC
+                      else "workspace-open-failed")
+            raise WorkspaceOpenRefused(reason) from None
 
     def close(self):
         with self.lock:
@@ -1215,8 +1279,13 @@ class Engine:
                 raise Refused("not-ready")
             identity = handle(image.stem)
             info = image.lstat()
+            mount = ROOT / "mounts" / identity
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
-                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size != SCRATCH_BYTES):
+                    or stat.S_IMODE(info.st_mode) != 0o600 or not 0 <= info.st_size <= SCRATCH_BYTES):
+                raise Refused("not-ready")
+            # Allocation creates the image before either a mountpoint or a loop device.
+            if info.st_size < SCRATCH_BYTES and (mount in mounts or any(
+                    entry["back-file"] == str(image) for entry in loops["loopdevices"])):
                 raise Refused("not-ready")
             group = CGROUP / ("grogu-relay-" + identity)
             if group.exists():
@@ -1228,25 +1297,7 @@ class Engine:
                 if any(p.is_dir() for p in group.iterdir()):
                     raise Refused("not-ready")
                 group.rmdir()
-            mount = ROOT / "mounts" / identity
-            matching = [entry for entry in loops["loopdevices"]
-                        if entry["back-file"] == str(image)]
-            if len(matching) > 1:
-                raise Refused("not-ready")
-            if matching:
-                loop = matching[0]["name"]
-                if not loop.startswith("/dev/loop") or not loop[9:].isdigit():
-                    raise Refused("not-ready")
-                # Refuse an unexpected mount owner instead of unmounting another resource.
-                raw = command(["findmnt", "--json", "--source", loop,
-                               "--output", "TARGET,FSTYPE"], return_codes=(0, 1))
-                actual = json.loads(raw)["filesystems"] if raw.strip() else []
-                if actual and actual != [{"target": str(mount), "fstype": "ext4"}]:
-                    raise Refused("not-ready")
-                if actual:
-                    private_directory(mount)
-                    command(["umount", str(mount)], seconds=30)
-                command(["losetup", "--detach", loop])
+            detach_workspace_loop(image, mount, loops, recovering=True)
             if mount.exists():
                 private_directory(mount)
                 mount.rmdir()

@@ -876,7 +876,8 @@ struct ControlRequest {
         [
           "invalid-request", "capacity", "not-found", "conflict", "not-ready",
           "execution-failed", "internal-error", "workspace-missing",
-        ].contains(error), "Unknown guest error.")
+        ].contains(error) || (op == "workspace.open" && error == "workspace-open-failed"),
+        "Unknown guest error.")
       if let termination = result["admissionTermination"] as? [String: Any] {
         keys.insert("admissionTermination")
         try require(
@@ -1931,7 +1932,12 @@ final class WorkerService: VMOwner {
           }) else { return }
           let exchange = request.exchangeWithGuest(
             write: { try guest.finishFrame($0, prefixWritten: prefixWritten) },
-            read: { try guest.readFrame() },
+            read: {
+              if request.op == "workspace.open" {
+                return try FramedSocket(connection.fileDescriptor, seconds: 12).readFrame()
+              }
+              return try guest.readFrame()
+            },
             toClient: client, bootGeneration: boot.bootId
           ) { accepted in
             try DispatchQueue.main.sync {

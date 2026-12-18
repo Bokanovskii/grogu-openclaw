@@ -76,6 +76,7 @@ export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("capacity"),
   Type.Literal("not-found"),
   Type.Literal("workspace-missing"),
+  Type.Literal("workspace-open-failed"),
   Type.Literal("conflict"),
   Type.Literal("not-ready"),
   Type.Literal("filesystem-unavailable"),

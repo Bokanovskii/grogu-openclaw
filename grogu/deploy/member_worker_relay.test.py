@@ -2048,6 +2048,7 @@ class WorkspaceCustodyTest(unittest.TestCase):
 
             with patch.object(engine, "ROOT", root), \
                     patch.object(engine, "create_leaf", return_value=group), \
+                    patch.object(engine, "task_budget_custody"), \
                     patch.object(engine, "command", side_effect=unavailable_kernel), \
                     patch.object(engine, "FileWorker"), \
                     patch.object(engine.os, "posix_fallocate", create=True), \
@@ -2060,6 +2061,38 @@ class WorkspaceCustodyTest(unittest.TestCase):
                 workspace.mount.chmod(0o755)
                 with self.assertRaisesRegex(protocol.Refused, "not-ready"):
                     engine.private_directory(workspace.mount)
+
+    def test_boot_recovery_reclaims_only_unattached_partial_scratch(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("channels", "images", "mounts", "cgroup"):
+                (root / name).mkdir()
+            image = root / "images" / (WORKSPACE_ID + ".img")
+            image.touch(mode=0o600)
+            original_lstat = Path.lstat
+
+            def owned_inode(path):
+                info = original_lstat(path)
+                if path == image:
+                    return SimpleNamespace(st_mode=info.st_mode, st_nlink=info.st_nlink,
+                                           st_uid=0, st_size=info.st_size)
+                return info
+
+            loops = [{"name": "/dev/loop42", "back-file": str(image)}]
+
+            def command(args, **_):
+                return json.dumps({"loopdevices": loops}).encode() if args[0] == "losetup" else b""
+
+            with patch.object(engine, "ROOT", root), patch.object(engine, "CGROUP", root / "cgroup"), \
+                    patch.object(engine, "command", side_effect=command), \
+                    patch.object(Path, "lstat", new=owned_inode):
+                with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                    engine.Engine.recover(object())
+                self.assertTrue(image.exists())
+                loops.clear()
+                engine.Engine.recover(object())
+                self.assertFalse(image.exists())
 
 
 class FileBoundaryTest(unittest.TestCase):

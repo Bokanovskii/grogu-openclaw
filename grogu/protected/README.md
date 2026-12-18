@@ -992,24 +992,26 @@ Keep its hashed asset names. The publisher refuses a retained asset name with
 different bytes and replaces entry HTML last. Old hashed assets remain available
 for already open tabs. Frontend publication never drains or restarts either backend.
 
-### Compare first outbound requests
+### Compare Send to the SDK RPC
 
 Run both matched Send arms with the same reviewed `member-worker-warm-lane.mjs`
-proof driver and `send-gate-outbound.py` collector. Keep each arm's backend and
-worker media pinned; a proof driver change does not change those inputs.
-Before capture, resolve the admitted model-provider endpoint to IPv4 known to
-the proof lane. Pass each resolved address as `--provider-ip` and the disposable
-guest's address as `--lane-ip`. Do not include unrelated GitHub services or
-broaden the address list to make a run pass.
+proof driver and `send-gate-sdk-send.py` collector. Pin each arm's backend,
+worker media, and identical Copilot SDK version. A proof driver change does
+not change those inputs.
 
-The collector scores only outbound TLS to those addresses after the
-request-specific host claim or SDK-open receipt and Send dispatch, and before
-the first token. It uses the proof driver's observation of the completed host
-timing record as a conservative wall-clock bound, not a model response or
-provider-side timestamp. A missing receipt, a missing burst, a burst that crosses
-the bound, or more than one eligible provider flow fails the arm. Keep the
-collector's attribution version, provider address list, and input evidence with
-the comparison.
+The scored proxy is **Send → `nativeSdk.sdkSendStartMs`**, the boundary just
+before the guest calls the SDK Send or journal continuation RPC. The collector
+joins each Send to its host timing receipt by request ID and requires the hot
+claim before host dispatch. It adds host elapsed time from request ingress
+through dispatch to worker elapsed time from Send receipt through the SDK RPC.
+It excludes client-to-host loopback and host-to-worker transit, and doesn't use
+stdout delivery time or compare the two machines' clocks. A missing or
+inconsistent boundary fails the arm.
+
+This is a same-SDK comparison of time before SDK entry, not a measure of model
+call start or provider dispatch. Report SDK RPC to HTTP dispatch separately when
+the SDK exports the HTTP span. SDK 2.0.4 omits that span on reopened and
+save-and-continue Sends, so its absence does not affect the score.
 
 ### Forward-only personal-automation release decision
 

@@ -1292,6 +1292,18 @@ final class FramedSocket {
 
   enum EndOfStream: Error { case beforeFrame }
 
+  enum InvalidFrame: String, LocalizedError {
+    case size = "invalid-size"
+    case prefix = "prefix-write-failed"
+
+    var errorDescription: String? {
+      switch self {
+      case .size: return "Private frame exceeds its limit."
+      case .prefix: return "Private control frame did not start."
+      }
+    }
+  }
+
   enum Interruption: String, LocalizedError {
     case deadline = "deadline"
     case pollFailed = "poll-failed"
@@ -1333,7 +1345,7 @@ final class FramedSocket {
     var header = [UInt8](repeating: 0, count: 4)
     try transfer(&header, writing: false, readingHeader: true)
     let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-    try require(size > 0 && size <= min(maximum, frameLimit), "Private frame exceeds its limit.")
+    guard size > 0 && size <= min(maximum, frameLimit) else { throw InvalidFrame.size }
     var bytes = [UInt8](repeating: 0, count: Int(size))
     try transfer(&bytes, writing: false)
     return Data(bytes)
@@ -1345,17 +1357,17 @@ final class FramedSocket {
 
   // The VM owner can commit the first bytes without blocking on guest I/O.
   func startFrame(byteCount: Int) throws -> Int {
-    try require(byteCount > 0 && byteCount <= frameLimit, "Private frame exceeds its limit.")
-    try require(DispatchTime.now().uptimeNanoseconds < end, "Private control deadline expired.")
+    guard byteCount > 0 && byteCount <= frameLimit else { throw InvalidFrame.size }
+    guard DispatchTime.now().uptimeNanoseconds < end else { throw Interruption.deadline }
     let count = withUnsafeBytes(of: UInt32(byteCount).bigEndian) {
       write(fd, $0.baseAddress!, $0.count)
     }
-    try require(count > 0, "Private control frame did not start.")
+    guard count > 0 else { throw InvalidFrame.prefix }
     return count
   }
 
   func finishFrame(_ data: Data, prefixWritten: Int) throws {
-    try require(!data.isEmpty && data.count <= frameLimit, "Private frame exceeds its limit.")
+    guard !data.isEmpty && data.count <= frameLimit else { throw InvalidFrame.size }
     var bytes = [UInt8](withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data)
     try transfer(&bytes, writing: true, offset: prefixWritten)
   }
@@ -1448,6 +1460,7 @@ struct WorkerBalloon {
 enum GuestHandshakeStage: String {
   case socket = "handshake-socket"
   case clockSend = "handshake-clock-send"
+  case encode = "handshake-encode"
   case write = "handshake-write"
   case read = "handshake-read"
   case eof = "handshake-eof"
@@ -1455,19 +1468,51 @@ enum GuestHandshakeStage: String {
   case validate = "handshake-validate"
   case notReady = "handshake-not-ready"
   case custody = "handshake-custody"
+  case dispatchPrefix = "dispatch-prefix"
+}
+
+struct GuestHandshakeRefusal {
+  let stage: String
+  let field: String
+  let reason: String
+
+  func logMessage(boot: String, generation: UInt64) -> String {
+    "Guest transport unavailable before member dispatch: stage=\(stage) field=\(field) reason=\(reason) boot=\(boot) generation=\(generation)"
+  }
 }
 
 func prepareGuestDispatch<T>(
-  _ prepare: (inout GuestHandshakeStage) throws -> T,
-  reconnect: (GuestHandshakeStage) -> Void
+  _ prepare: (inout GuestHandshakeStage, inout BootProofFailure?) throws -> T,
+  reconnect: (GuestHandshakeRefusal) -> Void
 ) -> T? {
   var stage = GuestHandshakeStage.socket
+  var proofFailure: BootProofFailure?
+  func refuse(_ field: String, _ reason: String) {
+    reconnect(GuestHandshakeRefusal(stage: stage.rawValue, field: field, reason: reason))
+  }
   do {
-    return try prepare(&stage)
+    return try prepare(&stage, &proofFailure)
   } catch FramedSocket.EndOfStream.beforeFrame where stage == .read {
-    reconnect(.eof)
+    stage = .eof
+    refuse("frame", "peer-closed")
+  } catch let interruption as FramedSocket.Interruption {
+    refuse("socket", interruption.rawValue)
+  } catch let frame as FramedSocket.InvalidFrame {
+    refuse("frame", frame.rawValue)
   } catch {
-    reconnect(stage)
+    if let proofFailure {
+      refuse(proofFailure.field, proofFailure.reason)
+    } else {
+      switch stage {
+      case .clockSend, .clockReceive: refuse("hostClock", "capture-failed")
+      case .encode: refuse("frame", "encode-failed")
+      case .notReady: refuse("ready", "false")
+      case .custody: refuse("generation", "custody-revoked")
+      case .validate: refuse("proof", "invalid")
+      case .socket: refuse("socket", "setup-failed")
+      case .read, .write, .eof, .dispatchPrefix: refuse("frame", "invalid-or-incomplete")
+      }
+    }
   }
   return nil
 }
@@ -1973,34 +2018,44 @@ final class WorkerService: VMOwner {
           return
         }
         DispatchQueue.global().async {
-          guard let (guest, proof, prefixWritten) = prepareGuestDispatch({ stage in
+          guard let (guest, proof, prefixWritten) = prepareGuestDispatch({ stage, failure in
             let guest = try FramedSocket(connection.fileDescriptor, seconds: 5)
             stage = .clockSend
             let sent = try HostClockSample.capture()
+            stage = .encode
+            let requestFrame = try boot.request(sent)
             stage = .write
-            try guest.writeFrame(boot.request(sent))
+            try guest.writeFrame(requestFrame)
             stage = .read
             let ready = try guest.readFrame(maximum: bootFrameLimit)
             stage = .clockReceive
             let received = try HostClockSample.capture()
             stage = .validate
-            let proof = try boot.validate(ready, sent: sent, received: received)
+            let proof = try boot.validate(ready, sent: sent, received: received) { failure = $0 }
             stage = .notReady
             guard case .ready(true) = proof.result else {
               throw WorkerError.refused("Guest lost admitted boot readiness.")
             }
             stage = .custody
             let prefixWritten = try DispatchQueue.main.sync {
-              try require(
-                !self.finishing && !self.starting && self.startup.generation == clockGeneration
-                  && DispatchTime.now().uptimeNanoseconds < proof.expiresAt,
-                "Worker boot custody was revoked.")
+              if self.finishing {
+                failure = BootProofFailure(field: "workerState", reason: "finishing")
+              } else if self.starting {
+                failure = BootProofFailure(field: "workerState", reason: "starting")
+              } else if self.startup.generation != clockGeneration {
+                failure = BootProofFailure(field: "generation", reason: "changed")
+              } else if DispatchTime.now().uptimeNanoseconds >= proof.expiresAt {
+                failure = BootProofFailure(field: "expiresAt", reason: "deadline")
+              }
+              try require(failure == nil, "Worker boot custody was revoked.")
+              stage = .dispatchPrefix
               return try guest.startFrame(byteCount: request.bytes.count)
             }
             return (guest, proof, prefixWritten)
-          }, reconnect: { stage in
+          }, reconnect: { refusal in
             DispatchQueue.main.async {
-              self.reconnect(request, client: client, stage: stage.rawValue)
+              self.reconnect(request, client: client, refusal: refusal,
+                             boot: boot.bootId, generation: clockGeneration)
             }
           }) else { return }
           let exchange = request.exchangeWithGuest(
@@ -2074,11 +2129,21 @@ final class WorkerService: VMOwner {
   }
 
   private func reconnect(_ request: ControlRequest, client: Int32, stage: String) {
+    let refusal = GuestHandshakeRefusal(
+      stage: stage, field: stage == "boot-custody" ? "generation" : "socket",
+      reason: stage == "connect-timeout" ? "deadline" : "unavailable")
+    reconnect(request, client: client, refusal: refusal, boot: startup.bootId, generation: startup.generation)
+  }
+
+  private func reconnect(
+    _ request: ControlRequest, client: Int32, refusal: GuestHandshakeRefusal,
+    boot: String, generation: UInt64
+  ) {
+    workerLog.error("\(refusal.logMessage(boot: boot, generation: generation), privacy: .public)")
     guard !finishing else {
       complete(client)
       return
     }
-    workerLog.notice("Guest transport unavailable before member dispatch (\(stage, privacy: .public)).")
     guests.removeValue(forKey: client)?.close()
     refuseUnavailable(request, client: client)
   }

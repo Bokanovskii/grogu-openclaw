@@ -879,6 +879,13 @@ struct ControlRequest {
         ].contains(error) || (op == "workspace.open" && error == "workspace-open-failed")
           || (op == "workspace.close" && error == "workspace-scratch-retained"),
         "Unknown guest error.")
+      if error == "workspace-open-failed" {
+        keys.insert("workspaceOpenDiagnostic")
+        try require(
+          (result["workspaceOpenDiagnostic"] as? String)?.range(
+            of: #"^\#(GuestDeathConsole.workspaceOpenFault)\z"#, options: .regularExpression) != nil,
+          "Invalid guest workspace open failure.")
+      }
       if let termination = result["admissionTermination"] as? [String: Any] {
         keys.insert("admissionTermination")
         try require(

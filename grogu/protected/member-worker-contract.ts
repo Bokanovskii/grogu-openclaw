@@ -10,6 +10,7 @@ import {
   ProtectedWorkerAdmissionTerminationSchema,
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
+  WorkspaceOpenDiagnosticSchema,
   type ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import {
@@ -947,6 +948,7 @@ export class MemberWorkerFailure extends ProtectedError {
     readonly operation?: MemberWorkerRequest["op"],
     readonly termination?: Static<typeof ProtectedWorkerTerminationSchema>,
     readonly admissionTermination?: Static<typeof ProtectedWorkerAdmissionTerminationSchema>,
+    readonly workspaceOpenDiagnostic?: string,
   ) {
     super(
       503,
@@ -1022,6 +1024,19 @@ export class MemberWorkerRetirementError extends AggregateError {
 
 export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFailure | undefined {
   const error = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
+  if (
+    error instanceof MemberWorkerFailure &&
+    error.operation === "workspace.open" &&
+    error.reason === "workspace-open-failed" &&
+    error.workspaceOpenDiagnostic !== undefined
+  ) {
+    return {
+      operation: error.operation,
+      refusalReason: error.reason,
+      errorClass: "worker_refusal",
+      workspaceOpenDiagnostic: error.workspaceOpenDiagnostic,
+    };
+  }
   if (error instanceof MemberWorkerNativeAdmissionTimeout) {
     return {
       operation: "native.exchange",
@@ -1180,6 +1195,9 @@ export function parseMemberWorkerResponse<T extends TProperties>(
               result.error === "execution-failed" && {
                 admissionTermination: Type.Optional(ProtectedWorkerAdmissionTerminationSchema),
               }),
+            ...(result.error === "workspace-open-failed" && {
+              workspaceOpenDiagnostic: WorkspaceOpenDiagnosticSchema,
+            }),
           },
           { additionalProperties: false },
         ),
@@ -1197,7 +1215,15 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     )
       ? result.admissionTermination
       : undefined;
-    throw new MemberWorkerFailure(result.error, operation.op, termination, admissionTermination);
+    throw new MemberWorkerFailure(
+      result.error,
+      operation.op,
+      termination,
+      admissionTermination,
+      typeof result.workspaceOpenDiagnostic === "string"
+        ? result.workspaceOpenDiagnostic
+        : undefined,
+    );
   }
   if (!Value.Check(Type.Object(fields, { additionalProperties: false }), result)) {
     throw new Error("The script worker returned an invalid operation result.");

@@ -4434,7 +4434,7 @@ test("script staging retries an open after the guest settles its failed allocati
   const f = fixture(async (request) => {
     if (request.op === "workspace.open" && !opened) {
       opened = true;
-      return { error: "workspace-open-failed" };
+      return { error: "workspace-open-failed", workspaceOpenDiagnostic: "mount:refused" };
     }
     return undefined;
   });

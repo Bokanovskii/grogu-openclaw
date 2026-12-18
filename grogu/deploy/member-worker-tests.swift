@@ -634,6 +634,22 @@ let requestID = "b126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
 func json(_ object: [String: Any]) throws -> Data {
   try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
 }
+let workspaceOpenBinding: [String: Any] = [
+  "version": workerVersion, "op": "workspace.open", "requestId": requestID,
+  "workspaceId": workspaceID,
+]
+let workspaceOpen = try ControlRequest(json(workspaceOpenBinding.merging([
+  "memberKey": jobID,
+]) { _, new in new }))
+var workspaceOpenReply = workspaceOpenBinding
+workspaceOpenReply["error"] = "workspace-open-failed"
+expectRefusal { try workspaceOpen.validateResponse(json(workspaceOpenReply)) }
+workspaceOpenReply["workspaceOpenDiagnostic"] = "image-open:errno-5"
+let workspaceOpenAccepted = try workspaceOpen.validateResponse(json(workspaceOpenReply))
+precondition(!workspaceOpenAccepted)
+workspaceOpenReply["workspaceOpenDiagnostic"] = "image-open:/private/path"
+expectRefusal { try workspaceOpen.validateResponse(json(workspaceOpenReply)) }
+
 let claimObject: [String: Any] = [
   "version": workerVersion, "op": "native.claim", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID,

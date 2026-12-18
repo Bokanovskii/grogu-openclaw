@@ -305,6 +305,15 @@ class BootstrapTransportTest(unittest.TestCase):
             selecting = False
             image = root / "images" / (GUEST_ID + ".img")
             mount = root / "mounts" / GUEST_ID
+            image_open_failed = False
+            open_file = engine_module.os.open
+
+            def open_image(path, *args, **kwargs):
+                nonlocal image_open_failed
+                if path == image and not image_open_failed:
+                    image_open_failed = True
+                    raise OSError(errno.EIO, "private path")
+                return open_file(path, *args, **kwargs)
 
             def command(args, **_):
                 nonlocal mkfs_failed, mount_failed, attached, mounted, raced, selecting
@@ -351,15 +360,24 @@ class BootstrapTransportTest(unittest.TestCase):
                     patch.object(engine_module, "create_leaf", side_effect=create_group), \
                     patch.object(resources, "CGROUP", root / "cgroups"), \
                     patch.object(engine_module, "task_budget_custody", side_effect=task_custody), \
+                    patch.object(engine_module.os, "open", side_effect=open_image), \
                     patch.object(engine_module.os, "posix_fallocate", create=True,
                                  side_effect=[OSError(errno.ENOSPC, "private path"), None, None, None, None]), \
                     patch.object(engine_module.os, "chown"), \
                     patch.object(engine_module, "command", side_effect=command), \
                     patch.object(engine_module, "FileWorker"):
-                for reason in ("workspace-open-failed", "capacity", "workspace-open-failed", "workspace-open-failed"):
+                for reason, diagnostic in (
+                    ("workspace-open-failed", f"cgroup:errno-{errno.ENOENT}"),
+                    ("workspace-open-failed", f"image-open:errno-{errno.EIO}"),
+                    ("capacity", None),
+                    ("workspace-open-failed", "mkfs:refused"),
+                    ("workspace-open-failed", "mount:refused"),
+                ):
                     client = self.exchange(adapter, boot, open_request)
                     self.assertTrue(self.read(client)["ready"])
-                    self.assertEqual(self.read(client)["error"], reason)
+                    reply = self.read(client)
+                    self.assertEqual(reply["error"], reason)
+                    self.assertEqual(reply.get("workspaceOpenDiagnostic"), diagnostic)
                     self.assertFalse(attached)
                     self.assertFalse(mounted)
                     for name in ("images", "mounts", "cgroups"):
@@ -370,6 +388,7 @@ class BootstrapTransportTest(unittest.TestCase):
                 adapter.death.record_failure.assert_not_called()
                 self.assertEqual(written.call_args_list, [
                     call(f"GROGU_WORKSPACE_OPEN:cgroup:errno-{errno.ENOENT}:settled"),
+                    call(f"GROGU_WORKSPACE_OPEN:image-open:errno-{errno.EIO}:settled"),
                     call(f"GROGU_WORKSPACE_OPEN:fallocate:errno-{errno.ENOSPC}:settled"),
                     call("GROGU_WORKSPACE_OPEN:mkfs:refused:settled"),
                     call("GROGU_WORKSPACE_OPEN:mount:refused:settled"),

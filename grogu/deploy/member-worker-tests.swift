@@ -638,9 +638,17 @@ let claimObject: [String: Any] = [
 let claim = try ControlRequest(json(claimObject))
 var claimReply = claimObject
 claimReply["claimed"] = false
+expectRefusal { try claim.validateResponse(json(claimReply)) }
+claimReply["refusal"] = "unknown"
+expectRefusal { try claim.validateResponse(json(claimReply)) }
+claimReply["refusal"] = "preempted"
 try claim.validateResponse(json(claimReply))
 claimReply["claimed"] = 0
 expectRefusal { try claim.validateResponse(json(claimReply)) }
+claimReply["claimed"] = true
+expectRefusal { try claim.validateResponse(json(claimReply)) }
+claimReply.removeValue(forKey: "refusal")
+try claim.validateResponse(json(claimReply))
 
 let nativeProbeObject: [String: Any] = [
   "version": workerVersion, "op": "readiness.native", "requestId": requestID,

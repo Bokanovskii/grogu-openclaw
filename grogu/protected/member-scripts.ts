@@ -2114,8 +2114,8 @@ export function createProtectedScriptBroker(options: {
         outcome: "ready",
         session: {
           ...session,
-          async claim(current, resolveSparkyCredential) {
-            const claimed = await session.claim(current, resolveSparkyCredential);
+          async claim(current, resolveSparkyCredential, noteRefusal) {
+            const claimed = await session.claim(current, resolveSparkyCredential, noteRefusal);
             if (claimed && !hotLeases.has(target)) {
               hotMisses.set(target, { key, reason: "after-claim" });
             }
@@ -2390,10 +2390,11 @@ export function createProtectedScriptBroker(options: {
               return held;
             },
           }),
-          async claim(current, resolveSparkyCredential) {
+          async claim(current, resolveSparkyCredential, noteRefusal) {
             if (scope.nativeResidentIdle) {
               if (scope.closed) {
                 await close(scope);
+                noteRefusal?.("workspace-retired");
                 return false;
               }
               current.signal.throwIfAborted();
@@ -2411,7 +2412,7 @@ export function createProtectedScriptBroker(options: {
             }
             let claimed: boolean;
             try {
-              claimed = await session.claim(current, resolveSparkyCredential);
+              claimed = await session.claim(current, resolveSparkyCredential, noteRefusal);
             } catch (error) {
               if (
                 !scope.bootGeneration ||
@@ -2427,6 +2428,7 @@ export function createProtectedScriptBroker(options: {
               }
               current.signal.throwIfAborted();
               current.assertCurrent();
+              noteRefusal?.("worker-boot-replaced");
               return false;
             }
             if (claimed) {

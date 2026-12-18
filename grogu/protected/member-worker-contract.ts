@@ -35,6 +35,27 @@ export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
 export const NATIVE_TURN_REQUEST_BYTES = 96 * 1024;
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
 
+export const guestNativeClaimRefusalSchema = Type.Enum([
+  "workspace-missing",
+  "native-job-missing",
+  "idle-expired",
+  "not-warm",
+  "not-prepared",
+  "preempted",
+  "job-mismatch",
+  "workspace-retired",
+  "job-cancelled",
+  "job-settled",
+  "job-expired",
+  "engine-unavailable",
+  "channel-unavailable",
+  "conflicting-job",
+]);
+export type NativeClaimRefusal =
+  | Static<typeof guestNativeClaimRefusalSchema>
+  | "warm-authority-revoked"
+  | "worker-boot-replaced";
+
 const acceptanceSettlementSchema = Type.Object(
   {
     status: ProtectedScriptExecutionStatusSchema,

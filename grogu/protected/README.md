@@ -4124,6 +4124,12 @@ and worker admission before SDK preparation.
 waiting for the host's foreground control reserve to clear.
 `nativeHotLookupPending` marks a lookup that joined an open in progress.
 `nativeHotMissNoLeaseAfterClaim` marks an empty slot since its last claim.
+`nativeHotMissClaim*` identifies why a prepared worker could not be claimed.
+The same mark appears in Health and `turn-timings`; for example, `ClaimPreempted`
+is guest reclamation, while `ClaimWarmAuthorityRevoked` is a host-side check
+before the claim was sent. This reply shape requires a paired release: qualify
+the host and Swift service with guest media pinned to the same relay change
+before activation. Do not deploy the host change alone.
 The other `nativeHotMiss*` marks describe a mismatch, refusal, or a different
 reason for an empty slot.
 The authenticated owner test can send `X-Alcove-Stream-Probe: 1` on a chat

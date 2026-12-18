@@ -98,6 +98,7 @@ import {
   type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
 import { createNativeCompactionProgress } from "./turn-progress.js";
+import { nativeClaimRefusalMarks } from "./turn-timing.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
@@ -1788,11 +1789,13 @@ export async function runNativeProtectedTurn(options: {
     if (hot?.outcome === "ready") {
       const { session } = hot;
       turn.markStep("nativeHotLeaseReady");
-      if (await session.claim(attemptAuthority, sparkyRoute?.resolveCredential)) {
+      if (
+        await session.claim(attemptAuthority, sparkyRoute?.resolveCredential, (refusal) =>
+          turn.markStep(nativeClaimRefusalMarks[refusal]),
+        )
+      ) {
         turn.markStep("nativeHotClaimed");
         claimed = session;
-      } else {
-        turn.markStep("nativeHotMissGuestRefused");
       }
     } else if (hot) {
       turn.markStep(

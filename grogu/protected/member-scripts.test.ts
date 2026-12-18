@@ -1189,7 +1189,9 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
         if (claimResult === "disconnected") {
           throw new Error("Claim transport lost.");
         }
-        return { claimed: claimResult === "claimed" };
+        return claimResult === "claimed"
+          ? { claimed: true }
+          : { claimed: false, refusal: "workspace-retired" };
       case "workspace.close":
         if (refusedWithoutWorkspace.has(request.workspaceId)) {
           return { error: "not-found" };
@@ -1530,11 +1532,14 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
     assert.equal(ready.outcome, "ready");
     const lease = ready.session;
     closeUnavailable = result === "unready";
-    const settlement = lease.claim(scope);
+    const refusals: string[] = [];
+    const settlement = lease.claim(scope, undefined, (refusal) => refusals.push(refusal));
     if (result === "unready") {
       assert.equal(await settlement, false);
+      assert.deepEqual(refusals, ["workspace-retired"]);
     } else {
       await assert.rejects(settlement, /transport lost/u);
+      assert.deepEqual(refusals, []);
     }
     await assert.rejects(lease.send(send), /abort|conflict/iu);
     await setImmediate();
@@ -1688,18 +1693,25 @@ test("a revoked warm browser does not block a current browser or admit a revoked
       assert.equal(hot.outcome, "ready");
       stale = true;
       const currentError = new ProtectedError(401, "unauthorized", "New browser revoked.");
-      const claim = hot.session.claim({
-        ...scope,
-        async revalidate() {
-          if (currentRevoked) {
-            throw currentError;
-          }
+      const refusals: string[] = [];
+      const claim = hot.session.claim(
+        {
+          ...scope,
+          async revalidate() {
+            if (currentRevoked) {
+              throw currentError;
+            }
+          },
         },
-      });
+        undefined,
+        (refusal) => refusals.push(refusal),
+      );
       if (currentRevoked) {
         await assert.rejects(claim, (error) => error === currentError);
+        assert.deepEqual(refusals, []);
       } else {
         assert.equal(await claim, false, "A valid Send can take the foreground path.");
+        assert.deepEqual(refusals, ["warm-authority-revoked"]);
       }
       assert.ok(!calls.some(({ op }) => op === "native.claim"));
     });
@@ -1974,6 +1986,13 @@ test("an idle native chat can send only under the next turn's current authority"
     ["workspace.open", "workspace.write"],
   );
   await Promise.all([script.close(), active.close(), resident.close()]);
+  const refusals: string[] = [];
+  assert.equal(
+    await resident.claim(invocation().scope, undefined, (refusal) => refusals.push(refusal)),
+    false,
+  );
+  assert.deepEqual(refusals, ["workspace-retired"]);
+  assert.equal(calls.filter(({ op }) => op === "native.claim").length, 1);
 });
 
 test("native chat waits for readiness and capacity without replaying the model", async (t) => {
@@ -3107,7 +3126,12 @@ test("a stopped native worker cannot strand foreground admissions on its old wor
   const warm = await broker.takeReadyHot(scope, "binding", "fixture", null);
   assert.equal(warm.outcome, "ready");
   bootGeneration = randomUUID();
-  assert.equal(await warm.session.claim(scope), false);
+  const refusals: string[] = [];
+  assert.equal(
+    await warm.session.claim(scope, undefined, (refusal) => refusals.push(refusal)),
+    false,
+  );
+  assert.deepEqual(refusals, ["worker-boot-replaced"]);
   await (await open()).close();
 });
 

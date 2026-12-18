@@ -44,7 +44,9 @@ completion notice.
 
 Version 4 adds bounded topic observations. Pass one nonblank `observation`
 string of at most 1,000 characters, or omit it. In an `update`, put it inside
-`updates[].changes`. The host stamps the source identity and time. Each
+`updates[].changes`. For `record_check`, summarize the result and next step in
+`observation`; use `update` for changes to the topic itself. The host stamps
+the source identity and time. Each
 topic keeps its eight most recent observations. Research reads the topic,
 not the automation list, when deciding what to check next.
 

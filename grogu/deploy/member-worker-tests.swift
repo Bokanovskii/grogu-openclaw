@@ -23,6 +23,21 @@ precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:signal:9:reply:-\n".utf
 precondition(
   guestDeath.consume(Data("[   23.263] Kernel panic - not syncing: private detail\n".utf8))
     == ["kernel-panic"])
+let initPanics: [(String, UInt32?)] = [
+  ("0x00000100", 0x100),
+  ("0x0000000b", 0x0b),
+  ("0x00000009 private detail", nil),
+  ("0x+0000009", nil),
+]
+for (value, expected) in initPanics {
+  let console = GuestDeathConsole()
+  let line = "[   23.263] Kernel panic - not syncing: Attempted to kill init! exitcode=\(value)\n"
+  let receipt = console.consume(Data(line.utf8), onPanic: { reason, initExitCode in
+    precondition(reason == .initExit && initExitCode == expected,
+      "The panic receipt did not retain only the kernel's bounded PID 1 wait status.")
+  })
+  precondition(receipt == ["kernel-panic"])
+}
 precondition(guestDeath.consume(Data("GROGU_WORKER_CLOSE:private request\n".utf8)).isEmpty)
 precondition(
   guestDeath.consume(
@@ -558,7 +573,7 @@ let panicBoot = "667e03de-2f4d-4817-ab64-7c47b8855246"
 let panicConsole = GuestDeathConsole()
 let panicPipe = Pipe()
 let panicReader = try GuestConsoleReader(descriptor: panicPipe.fileHandleForReading.fileDescriptor) { data in
-  _ = panicConsole.consume(data) { reason in
+  _ = panicConsole.consume(data) { reason, _ in
     try! WorkerDiskBoot.recordPanic(
       rootFD, bootId: panicBoot, reason: reason, unixSeconds: 1_800_000_000)
   }

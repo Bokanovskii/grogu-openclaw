@@ -161,7 +161,7 @@ final class GuestDeathConsole: @unchecked Sendable {
 
   func consume(
     _ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
-    onPanic: (GuestPanicReason) -> Void = { _ in },
+    onPanic: (GuestPanicReason, UInt32?) -> Void = { _, _ in },
     onExpiredGeneration: () -> Void = {}
   ) -> [String] {
     lock.lock()
@@ -177,7 +177,19 @@ final class GuestDeathConsole: @unchecked Sendable {
         {
           reports.append("kernel-panic")
           reportedPanic = true
-          onPanic(GuestPanicReason(text[prefix.upperBound...]))
+          let message = text[prefix.upperBound...].trimmingCharacters(in: .whitespaces)
+          let reason = GuestPanicReason(message[...])
+          let initExitPrefix = "Attempted to kill init! exitcode=0x"
+          var initExitCode: UInt32?
+          if !overflow && reason == .initExit && message.hasPrefix(initExitPrefix) {
+            let digits = message.dropFirst(initExitPrefix.count)
+            if digits.utf8.count == 8 && digits.utf8.allSatisfy({
+              (48...57).contains($0) || (97...102).contains($0)
+            }) {
+              initExitCode = UInt32(digits, radix: 16)
+            }
+          }
+          onPanic(reason, initExitCode)
         } else if !overflow && !reportedReceipt && text.hasPrefix("GROGU_WORKER_DEATH:"),
           text.range(of: Self.deathDiagnostic, options: .regularExpression) != nil
         {

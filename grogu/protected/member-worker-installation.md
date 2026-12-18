@@ -221,8 +221,11 @@ the checker still runs. Compose the initrd on the reviewed build host with
 `zstd` and the system `ar`.
 
 The native worker classifies kernel panic lines without logging guest console
-text. The host unified log records the classification. The disk's
-`com.grogu.member-worker.last-panic` attribute keeps the most recent receipt
+text. For an `init-exit` panic, the unified log also records `Guest PID 1 wait
+status` if the kernel supplies a valid status. This number distinguishes a
+normal exit code from a terminating signal. It does not explain the trigger.
+
+The disk attribute `com.grogu.member-worker.last-panic` keeps the most recent receipt
 across worker and host restarts, including if recovery quarantines that inode.
 Read it as an operator from the retained image with `xattr -p`. The receipt
 contains the worker boot ID, host Unix seconds, and a fixed reason category.

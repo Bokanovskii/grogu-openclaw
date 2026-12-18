@@ -47,7 +47,7 @@ if [ "${2-}" = --tests ]; then
     printf '%s\n' "$exchange_result" >&2
     exit 1
   fi
-  echo "An unsettled workspace exchange retired on a terminal VM callback without a clean receipt."
+  echo "A stalled workspace exchange escalated to a forced stop and retained custody until the terminal VM callback."
   "$stage/member-worker-tests" "$stage"
   panic_status=0
   panic_result=$("$stage/member-worker-tests" "$stage" kernel-panic 2>&1) || panic_status=$?

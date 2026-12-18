@@ -86,13 +86,21 @@ export function isMessagesReadTool(tool: unknown) {
   return tool === "recent_messages" || tool === "count_messages" || tool === "search_messages";
 }
 
-export function isProtectedConnectorCountTool(tool: string) {
+export function isGmailReadTool(tool: unknown) {
+  return tool === "gmail_search_threads" || tool === "gmail_read_thread";
+}
+
+export function isGmailReadFailureCode(value: unknown): value is string {
   return (
-    tool === "gmail_search_threads" ||
-    tool === "gmail_read_thread" ||
-    tool === "recent_messages" ||
-    tool === "search_messages"
+    typeof value === "string" &&
+    /^gmail-(?:(?:read|refresh)-http-[45][0-9]{2}|prepare-(?:admission|revalidate|grant|pin)|invalid-request|connection-unavailable|refresh-failed|reauthorization-required|read-(?:timeout|network|unusable|initial-tool-call|approval-replay|not-confirmed))$/u.test(
+      value,
+    )
   );
+}
+
+export function isProtectedConnectorCountTool(tool: string) {
+  return isGmailReadTool(tool) || tool === "recent_messages" || tool === "search_messages";
 }
 
 /** Names the first field that makes one receipt invalid, or undefined when it is valid. */
@@ -143,6 +151,13 @@ function protectedToolCallRejection(input: unknown): string | undefined {
         !(tool === "sessions_history" && toolFailure.reason === "invalid_arguments") &&
         tool !== "script_input" &&
         tool !== "temporary_file_write" &&
+        !(
+          isGmailReadTool(tool) &&
+          operation === tool &&
+          status === "failed" &&
+          toolFailure.reason === "error_result" &&
+          isGmailReadFailureCode(hostFailureDetail)
+        ) &&
         !(
           isMessagesReadTool(tool) &&
           operation === tool &&

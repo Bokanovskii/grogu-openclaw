@@ -75,6 +75,9 @@ export default definePluginEntry({
                     };
                     return textResult(serializeMainConnectorResult(unavailable), {
                       ...unavailable,
+                      ...("gmailReadFailure" in outcome && {
+                        gmailReadFailure: outcome.gmailReadFailure,
+                      }),
                       ...("messagesReadFailure" in outcome && {
                         messagesReadFailure: outcome.messagesReadFailure,
                       }),

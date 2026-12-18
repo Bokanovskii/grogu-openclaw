@@ -744,6 +744,15 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
                   hostFailureDetail: "database-locked",
                   toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
                 },
+                {
+                  tool: "gmail_search_threads",
+                  operation: "gmail_search_threads",
+                  status: "failed",
+                  durationMs: 2,
+                  failure: "tool_error",
+                  hostFailureDetail: "gmail-read-http-503",
+                  toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
+                },
               ],
               truncated: false,
             },
@@ -788,6 +797,7 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
       ["browser_evaluate", undefined],
       ["sessions_history", undefined],
       ["recent_messages", "database-locked"],
+      ["gmail_search_threads", "gmail-read-http-503"],
     ],
   );
   const fetchChatId = randomUUID();

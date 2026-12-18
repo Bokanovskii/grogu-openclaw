@@ -21,6 +21,8 @@ import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback-contract.js";
 import {
+  isGmailReadFailureCode,
+  isGmailReadTool,
   isMessagesReadFailureCode,
   isMessagesReadTool,
   isProtectedConnectorCountTool,
@@ -1217,11 +1219,18 @@ export async function runNativeProtectedTurn(options: {
         isMessagesReadFailureCode(result.details.messagesReadFailure)
           ? result.details.messagesReadFailure
           : undefined;
+      const gmailReason =
+        isGmailReadTool(toolName) &&
+        isRecord(result.details) &&
+        result.details.status === "unavailable" &&
+        isGmailReadFailureCode(result.details.gmailReadFailure)
+          ? result.details.gmailReadFailure
+          : undefined;
       noteFailure(
         "error_result",
         undefined,
         undefined,
-        messagesReason,
+        gmailReason ?? messagesReason,
         resultPost
           ? isRecord(result.details) && result.details.status === "forbidden"
             ? "post_unavailable"

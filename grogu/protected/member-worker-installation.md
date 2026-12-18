@@ -873,6 +873,13 @@ Match that request ID to the protected runtime's `protected-worker-refusal` log
 for the warm or foreground owner and, when present, its ephemeral warm lease ID.
 These records do not contain chat IDs, request contents, or credentials.
 
+A missing `workspace.close` reply after dispatch leaves that workspace closed
+to new commands and charged against capacity. The host retries the same
+workspace's close; it releases capacity only after settlement or proof that
+the owning boot retired. The native worker logs the reply failure reason, wait
+time, control request ID, and boot without stopping unrelated work. An invalid
+guest reply still invokes native containment.
+
 After a future successful installation, these are the only lifecycle commands:
 
 ```sh

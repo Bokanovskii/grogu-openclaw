@@ -4954,6 +4954,83 @@ test("retained scratch fails its close without fencing another script workspace"
   await second.close();
 });
 
+test("an unconfirmed close retains the workspace without fencing another run", async (t) => {
+  let stalled: string | undefined;
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.close" && request.workspaceId === stalled) {
+      return { error: "workspace-close-unconfirmed" };
+    }
+    return undefined;
+  });
+  t.after(() => {
+    stalled = undefined;
+    return f.broker.shutdown();
+  });
+  await f.broker.start();
+  const first = f.broker.openSession(invocation().scope);
+  await first.bindings.execute({ language: "bash", path: "prepared.sh" });
+  const execution = f.calls.find((request) => request.op === "workspace.execute");
+  assert.ok(execution?.op === "workspace.execute");
+  stalled = execution.workspaceId;
+
+  await assert.rejects(first.close(), { reason: "workspace-close-unconfirmed" });
+  assert.equal((await first.bindings.status()).workspaceClosed, false);
+  await assert.rejects(first.bindings.execute({ language: "bash", path: "prepared.sh" }));
+
+  const second = f.broker.openSession(invocation("member-b").scope);
+  await second.bindings.execute({ language: "bash", path: "prepared.sh" });
+  assert.equal(f.calls.filter((request) => request.op === "workspace.execute").length, 2);
+  await second.close();
+  stalled = undefined;
+  await first.close();
+  assert.equal((await first.bindings.status()).workspaceClosed, true);
+});
+
+test("dispatch keeps serving other members while a refused job's workspace is still closing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalled: string | undefined;
+  const pendingReplies = [
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+  ];
+  let attempts = 0;
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.execute" && !stalled) {
+      stalled = request.workspaceId;
+      return { error: "capacity" };
+    }
+    if (request.op === "workspace.close" && request.workspaceId === stalled) {
+      const attempt = attempts++;
+      pendingReplies[attempt]?.resolve();
+      return attempt === 0
+        ? { error: "workspace-close-unconfirmed" }
+        : { closing: true, settled: false };
+    }
+    return undefined;
+  });
+  t.after(() => {
+    stalled = undefined;
+    return f.broker.shutdown();
+  });
+  await f.broker.start();
+  const first = f.broker.openSession(invocation().scope);
+  const refused = assert.rejects(first.bindings.execute({ language: "bash", path: "prepared.sh" }));
+  for (const reply of pendingReplies) {
+    await reply.promise;
+    await setImmediate();
+    t.mock.timers.tick(250);
+  }
+  await refused;
+  assert.equal((await first.bindings.status()).workspaceClosed, false);
+  const second = f.broker.openSession(invocation("member-b").scope);
+  await second.bindings.execute({ language: "bash", path: "prepared.sh" });
+  await second.close();
+  stalled = undefined;
+  await first.close();
+  assert.equal((await first.bindings.status()).workspaceClosed, true);
+});
+
 test("script output stays inert and is never projected as an artifact", async (t) => {
   const f = fixture();
   t.after(() => f.broker.shutdown());

@@ -957,7 +957,9 @@ export class MemberWorkerFailure extends ProtectedError {
         ? "This run's scratch workspace is gone. Start a new run to recreate its temporary files."
         : reason === "workspace-scratch-retained"
           ? "The worker stopped this run but could not remove its temporary workspace."
-          : `Script worker: ${reason}.`,
+          : reason === "workspace-close-unconfirmed"
+            ? "The worker has not confirmed cleanup of this run's temporary workspace."
+            : `Script worker: ${reason}.`,
     );
   }
 }
@@ -1184,6 +1186,7 @@ export function parseMemberWorkerResponse<T extends TProperties>(
                   ? Type.Union([
                       ProtectedWorkerRefusalSchema,
                       Type.Literal("workspace-scratch-retained"),
+                      Type.Literal("workspace-close-unconfirmed"),
                     ])
                   : ProtectedWorkerRefusalSchema,
             ...(operation.op === "native.start" &&

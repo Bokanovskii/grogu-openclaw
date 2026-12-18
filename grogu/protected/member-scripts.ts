@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { performance } from "node:perf_hooks";
-import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/promises";
+import timers, { setImmediate as yieldControl, setTimeout as pause } from "node:timers/promises";
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
@@ -82,6 +82,21 @@ type Job = {
   pump?: Promise<void>;
   networkClosing?: Promise<void>;
 };
+
+class UnconfirmedWorkspaceClosePending extends ProtectedError {}
+
+function isUnconfirmedWorkspaceClose(error: unknown): boolean {
+  return (
+    error instanceof MemberWorkerFailure &&
+    error.operation === "workspace.close" &&
+    error.reason === "workspace-close-unconfirmed"
+  );
+}
+
+function isScopedCloseFailure(error: unknown): boolean {
+  return error instanceof UnconfirmedWorkspaceClosePending || isUnconfirmedWorkspaceClose(error);
+}
+
 type Scope = {
   invocation: ScriptInvocation;
   workspaceId: string;
@@ -100,7 +115,8 @@ type Scope = {
   warmOpenNotReady?: true;
   closed: boolean;
   closing?: Promise<void>;
-  warmCleanup?: ReturnType<typeof setTimeout>;
+  closeUnconfirmed?: true;
+  closeRetry?: ReturnType<typeof setTimeout>;
   scratchRenewal?: ReturnType<typeof setTimeout>;
   scratchKeepalive?: true;
   busy: boolean;
@@ -615,7 +631,7 @@ export function createProtectedScriptBroker(options: {
       // Retry the bound close, not the uncertain open or native start.
       for (const item of scopes) {
         if (item.native && !item.warm && item.closed && (item.opened || item.opening)) {
-          if (scope.native && scope.memoryAdmission && item.closing) {
+          if (item.closeUnconfirmed || (scope.native && scope.memoryAdmission && item.closing)) {
             // The guest still charges the old workspace until its close settles.
             continue;
           }
@@ -625,7 +641,9 @@ export function createProtectedScriptBroker(options: {
       }
       if (useHostLimit && [...scopes].filter((item) => item.opened || item.opening).length >= 2) {
         while ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
-          const resident = [...scopes].find((item) => item.nativeResidentIdle && item.opened);
+          const resident = [...scopes].find(
+            (item) => item.nativeResidentIdle && item.opened && !item.closeUnconfirmed,
+          );
           if (!resident) {
             break;
           }
@@ -1205,14 +1223,20 @@ export function createProtectedScriptBroker(options: {
     dispatching = true;
     try {
       while (pending.length && active.size < 2) {
-        const job = pending[0];
+        const index = pending.findIndex(
+          (job) =>
+            ![...active].some(
+              (item) => item.scope.closeUnconfirmed && item.scope.memberKey === job.scope.memberKey,
+            ),
+        );
+        const job = pending[index];
         if (!job) {
           break;
         }
         if ([...active].some((item) => item.scope.memberKey === job.scope.memberKey)) {
           break;
         }
-        pending.shift();
+        pending.splice(index, 1);
         try {
           await check(job.scope);
           if (job.request.op === "workspace.executeLocal" && !networklessReady) {
@@ -1273,6 +1297,10 @@ export function createProtectedScriptBroker(options: {
             });
           }
         } catch (error) {
+          if (isScopedCloseFailure(error)) {
+            options.onCleanupError(error);
+            continue;
+          }
           job.status = emptyStatus("unknown");
           fenceBroker("job-dispatch", error);
           options.onCleanupError(error);
@@ -1288,7 +1316,7 @@ export function createProtectedScriptBroker(options: {
     if (scope.closing) {
       return scope.closing;
     }
-    clearTimeout(scope.warmCleanup);
+    clearTimeout(scope.closeRetry);
     clearTimeout(scope.scratchRenewal);
     scope.closed = true;
     scope.lifetime.abort(scope.warm ? scope.invocation.signal.reason : undefined);
@@ -1357,6 +1385,11 @@ export function createProtectedScriptBroker(options: {
               break;
             }
           } catch (error) {
+            if (isUnconfirmedWorkspaceClose(error) && !scope.closeUnconfirmed) {
+              // Keep charging the closed scope without blocking another member behind it.
+              scope.closeUnconfirmed = true;
+              void dispatch();
+            }
             if (
               error instanceof MemberWorkerFailure &&
               error.operation === "workspace.close" &&
@@ -1402,15 +1435,26 @@ export function createProtectedScriptBroker(options: {
               attempt === 2 ||
               (!(error instanceof MemberWorkerFailure) && !residentCloseDisconnected)
             ) {
+              if (errors.length && isUnconfirmedWorkspaceClose(error)) {
+                throw new AggregateError(
+                  [...errors, error],
+                  "Script cleanup encountered an unconfirmed operation.",
+                  { cause: error },
+                );
+              }
               throw error;
             }
             options.onCleanupError(error);
             continue;
           }
-          await pause(250);
+          await timers.setTimeout(250);
         }
         if (!settled && !retainedScratch) {
-          throw new ProtectedError(
+          const PendingError =
+            scope.closeUnconfirmed && errors.length === 0
+              ? UnconfirmedWorkspaceClosePending
+              : ProtectedError;
+          throw new PendingError(
             503,
             "script_cleanup_pending",
             "Script cleanup is pending. The workspace remains owned and execution stays unavailable.",
@@ -1487,6 +1531,7 @@ export function createProtectedScriptBroker(options: {
     })().catch((error: unknown) => {
       if (
         !scope.native &&
+        !isScopedCloseFailure(error) &&
         !(
           !scopes.has(scope) &&
           error instanceof MemberWorkerFailure &&
@@ -1505,11 +1550,14 @@ export function createProtectedScriptBroker(options: {
         if (scope.closing === closing) {
           scope.closing = undefined;
         }
-        if (scope.warm && !closed && scopes.has(scope)) {
-          scope.warmCleanup = setTimeout(() => {
-            void close(scope).catch(options.onCleanupError);
-          }, 1_000);
-          scope.warmCleanup.unref();
+        if ((scope.warm || scope.closeUnconfirmed) && !closed && scopes.has(scope)) {
+          scope.closeRetry = setTimeout(
+            () => {
+              void close(scope).catch(options.onCleanupError);
+            },
+            scope.closeUnconfirmed ? 5_000 : 1_000,
+          );
+          scope.closeRetry.unref();
         }
       },
     );

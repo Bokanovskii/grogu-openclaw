@@ -278,6 +278,8 @@ Combined stdout/stderr retain at most 64 KiB. Excess output ends the execution w
 `exitCode` is an integer or null. `settled` stays false until container descendants are gone.
 `executionSettled` records process-tree settlement.
 `workspaceClosed` records scratch removal.
+If execution stops but scratch removal fails, `workspace.close` returns
+`workspace-scratch-retained`. The guest keeps the workspace reserved.
 For cancellation or close, `settled` also waits for scratch removal.
 Cancellation and close return promptly with pending settlement when necessary.
 Cancellation also removes the cancelled workspace scratch and closes its network hook.

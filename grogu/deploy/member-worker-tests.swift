@@ -50,6 +50,9 @@ let workspaceDiagnostic = "GROGU_WORKSPACE_OPEN:fallocate:errno-28:settled"
 precondition(workspaceConsole.consume(Data("\(workspaceDiagnostic)\n".utf8)) == [workspaceDiagnostic])
 precondition(workspaceConsole.consume(Data("\(workspaceDiagnostic):private path\n".utf8)).isEmpty)
 precondition(workspaceConsole.consume(Data("GROGU_WORKSPACE_OPEN:loop:errno-256:unsettled\n".utf8)).isEmpty)
+let retirementDiagnostic = "GROGU_WORKSPACE_CLOSE:unmount:errno-5:retained"
+precondition(workspaceConsole.consume(Data("\(retirementDiagnostic)\n".utf8)) == [retirementDiagnostic])
+precondition(workspaceConsole.consume(Data("\(retirementDiagnostic):private path\n".utf8)).isEmpty)
 let burst = String(repeating: "\(closeDiagnostic)\n", count: 70)
 precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])
@@ -739,6 +742,17 @@ func checkNativeReplyIsolation() throws {
   let requestID = "11111111-1111-4111-8111-111111111111"
   let workspaceID = "22222222-2222-4222-8222-222222222222"
   let jobID = "33333333-3333-4333-8333-333333333333"
+  let closeBinding = [
+    "version": workerVersion, "op": "workspace.close", "requestId": requestID,
+    "workspaceId": workspaceID,
+  ]
+  let retainedScratch = ["error": "workspace-scratch-retained"]
+  let workspaceClose = try ControlRequest(json(closeBinding))
+  let closed = try workspaceClose.validateResponse(json(closeBinding.merging(retainedScratch) { _, new in new }))
+  precondition(!closed)
+  let keepaliveBinding = closeBinding.merging(["op": "workspace.keepalive"]) { _, new in new }
+  let keepalive = try ControlRequest(json(keepaliveBinding))
+  expectRefusal { try keepalive.validateResponse(json(keepaliveBinding.merging(retainedScratch) { _, new in new })) }
   let binding: [String: Any] = [
     "version": workerVersion, "op": "native.exchange", "requestId": requestID,
     "workspaceId": workspaceID, "jobId": jobID,

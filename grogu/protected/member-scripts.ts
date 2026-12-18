@@ -1304,6 +1304,7 @@ export function createProtectedScriptBroker(options: {
     const closing = (async () => {
       const errors: unknown[] = [];
       let capacityReleased = false;
+      let retainedScratch: MemberWorkerFailure | undefined;
       if (scope.job) {
         try {
           await finishNetwork(
@@ -1357,6 +1358,14 @@ export function createProtectedScriptBroker(options: {
             }
           } catch (error) {
             if (
+              error instanceof MemberWorkerFailure &&
+              error.operation === "workspace.close" &&
+              error.reason === "workspace-scratch-retained"
+            ) {
+              retainedScratch = error;
+              break;
+            }
+            if (
               scope.bootGeneration &&
               error instanceof MemberWorkerFailure &&
               error.operation === "workspace.close" &&
@@ -1400,15 +1409,18 @@ export function createProtectedScriptBroker(options: {
           }
           await pause(250);
         }
-        if (!settled) {
+        if (!settled && !retainedScratch) {
           throw new ProtectedError(
             503,
             "script_cleanup_pending",
             "Script cleanup is pending. The workspace remains owned and execution stays unavailable.",
           );
         }
-        scope.opened = false;
+        if (settled) {
+          scope.opened = false;
+        }
         if (
+          settled &&
           retainJobStatus &&
           scope.job?.startedAt !== undefined &&
           !scope.job.receipt?.executionSettled
@@ -1441,9 +1453,17 @@ export function createProtectedScriptBroker(options: {
       }
       if (scope.job) {
         active.delete(scope.job);
-        scope.job.status = scope.job.status.executionSettled
-          ? { ...scope.job.status, settled: true, workspaceClosed: true }
-          : { ...emptyStatus("cancelled", true), workspaceClosed: true };
+        scope.job.status = retainedScratch
+          ? {
+              ...scope.job.status,
+              state: "failed",
+              executionSettled: true,
+              settled: false,
+              workspaceClosed: false,
+            }
+          : scope.job.status.executionSettled
+            ? { ...scope.job.status, settled: true, workspaceClosed: true }
+            : { ...emptyStatus("cancelled", true), workspaceClosed: true };
       }
       scopes.delete(scope);
       if (capacityReleased) {
@@ -1461,8 +1481,19 @@ export function createProtectedScriptBroker(options: {
       if (scope.warm || capacityReleased) {
         drainDeferredHot();
       }
+      if (retainedScratch) {
+        throw retainedScratch;
+      }
     })().catch((error: unknown) => {
-      if (!scope.native) {
+      if (
+        !scope.native &&
+        !(
+          !scopes.has(scope) &&
+          error instanceof MemberWorkerFailure &&
+          error.operation === "workspace.close" &&
+          error.reason === "workspace-scratch-retained"
+        )
+      ) {
         fenceBroker("workspace-close", error);
       }
       throw error;

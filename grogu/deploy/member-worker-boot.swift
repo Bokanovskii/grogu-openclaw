@@ -136,6 +136,8 @@ final class GuestDeathConsole: @unchecked Sendable {
     #"(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)"#
   private static let workspaceOpenDiagnostic =
     #"^GROGU_WORKSPACE_OPEN:\#(workspaceOpenFault):(settled|unsettled)$"#
+  private static let workspaceCloseDiagnostic =
+    #"^GROGU_WORKSPACE_CLOSE:(staging|unmount|loop-detach|mountpoint|cgroup|image-unlink):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused):retained$"#
   private static let exitDiagnostic =
     "^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)(:\(relayFailure))?$"
   private static let deathDiagnostic =
@@ -225,7 +227,9 @@ final class GuestDeathConsole: @unchecked Sendable {
           ((text.hasPrefix("GROGU_WORKER_CLOSE:")
             && text.range(of: Self.relayDiagnostic, options: .regularExpression) != nil)
             || (text.hasPrefix("GROGU_WORKSPACE_OPEN:")
-              && text.range(of: Self.workspaceOpenDiagnostic, options: .regularExpression) != nil))
+              && text.range(of: Self.workspaceOpenDiagnostic, options: .regularExpression) != nil)
+            || (text.hasPrefix("GROGU_WORKSPACE_CLOSE:")
+              && text.range(of: Self.workspaceCloseDiagnostic, options: .regularExpression) != nil))
         {
           switch text {
           case "GROGU_WORKER_CLOSE:ready:generation-mismatch:refused",

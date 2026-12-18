@@ -19,7 +19,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(library))
 
 from member_worker_relay_engine import (
-    MAX_WORKSPACE_CUSTODY, Job, Workspace, WorkspaceOpenRefused, WorkspaceOpenUnsettled,
+    MAX_WORKSPACE_CUSTODY, Job, ScratchRetirementRefused, Workspace, WorkspaceOpenRefused,
+    WorkspaceOpenUnsettled,
 )
 from member_worker_relay_files import NativeJournalTransfer
 from member_worker_relay_protocol import (
@@ -75,12 +76,13 @@ class Relay:
         self.copilot_proof = copilot_proof
         self.sdk_idle = sdk_idle
         self.memory_admission = memory_admission
-        self.workspace_open_receipt = workspace_open_receipt
+        self.workspace_receipt = workspace_open_receipt
         self.next_memory_sample = 0
         self.memory_sample_failed = False
         self.workspaces = {}
         self.closed = OrderedDict()
         self.opening = set()
+        self.retained_scratch = set()
         self.warm = {}
         self.lock = threading.RLock()
         self.capacity_changed = threading.Condition(self.lock)
@@ -169,12 +171,14 @@ class Relay:
                     # The host cannot replace this warm slot until guest cleanup releases it.
                     self.capacity_changed.wait_for(
                         lambda: self.workspaces.get(identity) is not workspace
+                        or identity in self.retained_scratch
                         or self.stopping or not self.engine.available,
                         timeout=WARM_CLOSE_WAIT_SECONDS,
                     )
-                    return {"closing": True,
-                            "settled": self.workspaces.get(identity) is not workspace}
-                settled = workspace.settled
+                if identity in self.retained_scratch:
+                    raise Refused("workspace-scratch-retained")
+                settled = (self.workspaces.get(identity) is not workspace if warm is not None
+                           else workspace.settled)
                 return {"closing": True, "settled": settled}
             if workspace.closing and op not in ("workspace.status", "workspace.cancel"):
                 raise Refused("conflict")
@@ -580,8 +584,8 @@ class Relay:
         if failure.diagnostic is not None:
             receipt = f"GROGU_WORKSPACE_OPEN:{failure.diagnostic}:{settlement}"
             LOG.warning("%s", receipt)
-            if self.workspace_open_receipt is not None:
-                self.workspace_open_receipt(receipt)
+            if self.workspace_receipt is not None:
+                self.workspace_receipt(receipt)
 
     def _reserve_workspace(self, request, identity, warm):
         if self.stopping or not self.engine.available:
@@ -628,6 +632,7 @@ class Relay:
             workspace for workspace in self.workspaces.values()
             if self.sdk_idle is not None and workspace.job is not None
             and workspace.job.sdk_park_resident and workspace.job.sdk_parked
+            and not workspace.job.status()["settled"]
         ]
         if any(workspace.closing for workspace in residents):
             return
@@ -652,11 +657,16 @@ class Relay:
                 workspace.job.request_cancel()
             threading.Thread(target=self.close_workspace, args=(workspace,), daemon=True).start()
 
-    def close_workspace(self, workspace):
+    def close_workspace(self, workspace, *, retry_retirement=False):
         try:
             if workspace.job is not None and not workspace.job.wait_for_settlement():
                 raise Refused("not-ready")
-            workspace.close()
+            try:
+                workspace.close()
+            except ScratchRetirementRefused:
+                if not retry_retirement:
+                    raise
+                workspace.close(retry_retirement=True)
             with self.capacity_changed:
                 job = workspace.job
                 status = job.status() if job is not None else None
@@ -668,8 +678,20 @@ class Relay:
                     self.closed.popitem(last=False)
                 self.workspaces.pop(workspace.identity, None)
                 self.warm.pop(workspace.identity, None)
+                self.retained_scratch.discard(workspace.identity)
                 self.capacity_changed.notify_all()
-        except (OSError, ValueError, Refused):
+        except ScratchRetirementRefused as refusal:
+            receipt = f"GROGU_WORKSPACE_CLOSE:{refusal.diagnostic}:retained"
+            LOG.error("%s", receipt)
+            if self.workspace_receipt is not None:
+                self.workspace_receipt(receipt)
+            with self.capacity_changed:
+                # The workspace still consumes a custody slot. Do not select it for eviction again.
+                if self.workspaces.get(workspace.identity) is workspace and not workspace.settled:
+                    self.warm.pop(workspace.identity, None)
+                    self.retained_scratch.add(workspace.identity)
+                self.capacity_changed.notify_all()
+        except (OSError, ValueError, Refused, subprocess.SubprocessError):
             LOG.error("Workspace cleanup did not settle")
             with self.capacity_changed:
                 self.engine.fence("engine-workspace-cleanup")
@@ -731,7 +753,7 @@ class Relay:
                 if workspace.job is not None:
                     workspace.job.request_cancel()
         for workspace in workspaces:
-            self.close_workspace(workspace)
+            self.close_workspace(workspace, retry_retirement=True)
         settled = not self.opening and all(workspace.settled for workspace in workspaces)
         if settled and self.sdk_idle is not None:
             self.sdk_idle.shutdown()

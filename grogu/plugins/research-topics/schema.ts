@@ -1,5 +1,6 @@
 import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Type, type Static, type TObject, type TSchema } from "typebox";
+import { Guard } from "typebox/guard";
 import { Check, Errors } from "typebox/value";
 import type { HostResultPost } from "./member-publication.schema.ts";
 import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.ts";
@@ -796,6 +797,8 @@ export function describeInvalidRequest(
   const choices = new Map<string, string[]>();
   const invalid = new Map<string, string[]>();
   const join = (...parts: string[]) => parts.filter(Boolean).join(".");
+  const isObservation = (field: string) =>
+    field === "observation" || field.endsWith(".observation");
   const addUnknown = (where: string, names: string[]) => {
     const visible =
       audience === "request"
@@ -828,7 +831,14 @@ export function describeInvalidRequest(
       } else if (error.keyword === "const") {
         choices.set(at, [...(choices.get(at) ?? []), JSON.stringify(error.params.allowedValue)]);
       } else if (error.keyword !== "boolean" && error.keyword !== "anyOf") {
-        invalid.set(at, [...(invalid.get(at) ?? []), error.message]);
+        const message =
+          audience === "member-reply" &&
+          error.keyword === "maxLength" &&
+          isObservation(at) &&
+          typeof fieldValue === "string"
+            ? `was ${Guard.CodePointCount(fieldValue)} characters; shorten it to at most ${error.params.limit} characters and retry`
+            : error.message;
+        invalid.set(at, [...(invalid.get(at) ?? []), message]);
       }
     }
   };
@@ -898,9 +908,7 @@ export function describeInvalidRequest(
     });
     parts.push(`Invalid: ${problems.join("; ")}.`);
   }
-  if (
-    [...invalid.keys()].some((field) => field === "observation" || field.endsWith(".observation"))
-  ) {
+  if ([...invalid.keys()].some(isObservation)) {
     parts.push(observationGuidance);
     if (action === "record_check") {
       parts.push(checkObservationGuidance);

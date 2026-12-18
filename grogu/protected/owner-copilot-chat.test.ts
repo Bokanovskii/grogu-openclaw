@@ -23,7 +23,11 @@ import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { managedResearchId } from "./managed-research.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
-import type { MemberWorkerRequest, NativeSessionFrame } from "./member-worker-contract.js";
+import {
+  MemberWorkerConnectionLost,
+  type MemberWorkerRequest,
+  type NativeSessionFrame,
+} from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type {
@@ -332,6 +336,7 @@ async function prepareNativeTurns(
   const sdkTimeoutDetail = "Invalid tool arguments: synthetic private argument";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
   const unsettledPartialWorkspaces = new Set<string>();
+  let disconnectAfterPartialOutput = false;
   const fetchOriginal = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (String(input) === `${provider.baseUrl}/chat/completions`) {
@@ -916,6 +921,9 @@ async function prepareNativeTurns(
                 if (copilotTurn.partial === "fail") {
                   copilotPending.delete(request.jobId);
                   unsettledPartialWorkspaces.add(request.workspaceId);
+                  if (disconnectAfterPartialOutput) {
+                    throw new MemberWorkerConnectionLost("Synthetic private transport detail.");
+                  }
                   throw new Error("Synthetic private transport detail.");
                 }
                 if (copilotTurn.secondCall) {
@@ -3217,47 +3225,58 @@ async function prepareNativeTurns(
       assert.ifError(failure);
     }
 
-    const partialRunId = randomUUID();
-    const { chat: partialChat } = await ok(
-      await call("admin", "/chats", { method: "POST", body: {} }),
-    );
-    const partial = await call("admin", `/chats/${partialChat.id}/turns`, {
-      method: "POST",
-      body: {
-        provider: model.provider,
-        model: model.id,
-        text: partialFailurePrompt,
-        requestId: partialRunId,
-      },
-    });
-    assert.equal(partial.status, 200);
-    const partialBody = await partial.text();
-    failure = undefined;
-    assert.match(partialBody, /Synthetic partial response\./u);
-    assert.doesNotMatch(partialBody, /private transport detail/u);
-    const partialError = partialBody
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line))
-      .find(({ type }) => type === "error");
-    assert.equal(partialError.code, "model_fallback_unavailable");
-    assert.equal(partialError.diagnostics.runId, partialRunId);
-    assert.deepEqual(partialError.diagnostics.issue, {
-      phase: "stream",
-      reason: "stream_error",
-      summary: "The response stopped after the model began answering.",
-    });
-    assert.deepEqual(
-      (partialError.diagnostics as ProtectedTurnDiagnostics).attempts.map((attempt) => [
-        attempt.provider,
-        attempt.issue?.reason,
-      ]),
-      [
-        ["sparky", "overloaded"],
-        ["github-copilot", "stream_error"],
-      ],
-    );
+    for (const disconnected of [false, true]) {
+      disconnectAfterPartialOutput = disconnected;
+      const partialRunId = randomUUID();
+      const { chat: partialChat } = await ok(
+        await call("admin", "/chats", { method: "POST", body: {} }),
+      );
+      const partial = await call("admin", `/chats/${partialChat.id}/turns`, {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: partialFailurePrompt,
+          requestId: partialRunId,
+        },
+      });
+      assert.equal(partial.status, 200);
+      const partialBody = await partial.text();
+      failure = undefined;
+      assert.match(partialBody, /Synthetic partial response\./u);
+      assert.doesNotMatch(partialBody, /private transport detail/u);
+      const partialError = partialBody
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .find(({ type }) => type === "error");
+      assert.equal(
+        partialError.code,
+        disconnected ? "script_worker_failed" : "model_fallback_unavailable",
+      );
+      assert.equal(partialError.diagnostics.runId, partialRunId);
+      const expectedIssue = disconnected
+        ? { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." }
+        : {
+            phase: "stream",
+            reason: "stream_error",
+            summary: "The response stopped after the model began answering.",
+          };
+      assert.deepEqual(partialError.diagnostics.issue, expectedIssue);
+      const attempts = (partialError.diagnostics as ProtectedTurnDiagnostics).attempts;
+      assert.deepEqual(
+        attempts
+          .slice(disconnected ? -1 : 0)
+          .map((attempt) => [attempt.provider, attempt.issue?.reason]),
+        disconnected
+          ? [["github-copilot", "worker_died"]]
+          : [
+              ["sparky", "overloaded"],
+              ["github-copilot", "stream_error"],
+            ],
+      );
+    }
     await setPlatformFallback(false);
 
     await accounts.revoke({

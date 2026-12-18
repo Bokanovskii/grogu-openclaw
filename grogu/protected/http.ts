@@ -175,7 +175,11 @@ import {
   parseTopicDeliveryContext,
   type HostResultPost,
 } from "../plugins/research-topics/member-publication.schema.js";
-import type { ResearchPublication, TopicRecord } from "../plugins/research-topics/schema.js";
+import {
+  ResearchCheckRefusal,
+  type ResearchPublication,
+  type TopicRecord,
+} from "../plugins/research-topics/schema.js";
 import type { createProtectedAccessInvites } from "./access-invites.js";
 import {
   editProtectedAccessRequest,
@@ -237,6 +241,7 @@ import {
 import {
   automationNoticeClose,
   automationNoticeOpen,
+  extractAutomationNotice,
   mainAutomationPostLimit,
   mainAutomationPostRefusals,
   resultPostRefusals,
@@ -402,6 +407,7 @@ import {
   type LocalMainConnectorHost,
 } from "./main-connector-grant.js";
 import {
+  isPersonalConnectionsSourceTool,
   MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
   MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_TOOL_NAMES,
@@ -427,6 +433,7 @@ import {
   isManagedAutomationRequest,
   isManagedResearchAutomation,
   managedPersonalConnectionsDefinition,
+  managedPersonalConnectionsId,
   managedAutomationObjective,
   managedResearchCoverage,
   managedResearchMemberPatchKeys,
@@ -459,6 +466,7 @@ import {
 } from "./models.js";
 import type { createOwnerGmail } from "./owner-gmail.js";
 import { createOwnerRouteCounts } from "./owner-route-counts.js";
+import { bindPersonalConnectionsSources } from "./personal-connections-source.js";
 import {
   connectorReadFailure,
   connectorReadFailureStage,
@@ -1667,6 +1675,7 @@ export function createProtectedHttp(options: {
     assertCurrent: () => void;
     revalidate: () => Promise<void>;
     recordGmailProof?: (proof: GmailReadProof) => void;
+    personalConnectionsSources?: ReturnType<typeof bindPersonalConnectionsSources>;
   }): MainConnectorBindings | undefined => {
     const capabilities: MainConnectorBindings["capabilities"][number][] = [];
     const readers = new Map<
@@ -1735,6 +1744,7 @@ export function createProtectedHttp(options: {
       return undefined;
     }
     return {
+      ...(authority.personalConnectionsSources && { bindTopicReads: true as const }),
       names: MAIN_CONNECTOR_TOOL_NAMES.filter((name) => readers.has(name)),
       capabilities,
       async read(name, args, toolSignal) {
@@ -1745,7 +1755,41 @@ export function createProtectedHttp(options: {
           if (!reader) {
             return { status: "unavailable", message: `The ${name} connection is not set up.` };
           }
-          const output = await reader(args, signal);
+          let selection = args;
+          let recordSource: ((text: string) => void) | undefined;
+          if (isRecord(args) && "topicDeliveryContextId" in args) {
+            const { topicDeliveryContextId, ...connectorArgs } = args;
+            if (
+              !authority.personalConnectionsSources ||
+              !isPersonalConnectionsSourceTool(name) ||
+              typeof topicDeliveryContextId !== "string" ||
+              topicDeliveryContextId.length > 512
+            ) {
+              throw connectorReadFailure(
+                "invalid-request",
+                "Only Personal Connections can bind an exact Gmail or Messages read to a topic.",
+              );
+            }
+            try {
+              recordSource = authority.personalConnectionsSources.prepare(
+                parseTopicDeliveryContext(topicDeliveryContextId),
+                name,
+              );
+            } catch (error) {
+              if (!(error instanceof ResearchCheckRefusal)) {
+                throw error;
+              }
+              throw connectorReadFailure(
+                "invalid-request",
+                "Use the existing deliveryContextId from the Research topic.",
+              );
+            }
+            selection = connectorArgs;
+          }
+          const output = await reader(selection, signal);
+          signal.throwIfAborted();
+          authority.assertCurrent();
+          recordSource?.(output);
           if (authority.testProfile) {
             process.stderr.write(
               `${JSON.stringify({ event: "native-connector-read", testProfile: true, tool: name, runId: authority.runId, at: Date.now() })}\n`,
@@ -4104,6 +4148,10 @@ export function createProtectedHttp(options: {
     let chatPublicationRequested = false;
     const toolAccessReleases = new Map<string, () => void>();
     const pendingSourceWrites = new Set<Promise<unknown>>();
+    const personalConnectionsSources =
+      context.automationId === managedPersonalConnectionsId(profile.id)
+        ? bindPersonalConnectionsSources(rateKey, run.id)
+        : undefined;
     const sessionAccess: ProtectedTurn["sessionAccess"] = {
       creatorProfileId: profile.id,
       transcriptWriteSettlement: {
@@ -4156,6 +4204,21 @@ export function createProtectedHttp(options: {
                 post.contextId === undefined
                   ? undefined
                   : parseTopicDeliveryContext(post.contextId);
+              let message = post.message;
+              if (personalConnectionsSources && topicContext && post.reference === "main") {
+                const citation = personalConnectionsSources.get(topicContext);
+                if (!citation) {
+                  throw new ProtectedError(
+                    409,
+                    "post_connector_source_required",
+                    resultPostRefusals.post_connector_source_required,
+                  );
+                }
+                const notice = extractAutomationNotice(message);
+                if (notice) {
+                  message = `${automationNoticeOpen}\n${notice}\n\n${citation}\n${automationNoticeClose}`;
+                }
+              }
               if (topicContext && !researchTopics) {
                 throw new ProtectedError(
                   403,
@@ -4243,7 +4306,7 @@ export function createProtectedHttp(options: {
                 },
                 ...(mainSession ? { mainSession } : {}),
                 operationId: post.operationId,
-                message: post.message,
+                message,
                 now: Date.now(),
               };
               if (postInput.source.kind === "chat") {
@@ -4896,6 +4959,7 @@ export function createProtectedHttp(options: {
                           assertCurrent: assertRun,
                           revalidate: checkRun,
                           recordGmailProof: context.interactiveOwner ? recordGmailProof : undefined,
+                          personalConnectionsSources,
                         }),
                       }),
                     assertNativePrimaryAccount: serverAccount?.assertCurrent,
@@ -6353,7 +6417,7 @@ export function createProtectedHttp(options: {
             "If a background result arrives after you drafted the report, include the complete marked report again in your final answer, updated if needed. Never replace it with a status update or a reference to the earlier draft.",
           ]
         : []),
-      "Write short Markdown. Start with one emoji and a headline stating the top story, finding, or needed action. Link to exact pages read with [source title](https://full-page-url), not bare domains or homepages. Distinguish confirmed facts from claims. Do not repeat names the host adds or include internal run details.",
+      `Write short Markdown. Start with one emoji and a headline stating the top story, finding, or needed action. ${automation.id === managedPersonalConnectionsId(member.profileId) ? "Keep private connector links out of the report." : "Link to exact pages read with [source title](https://full-page-url), not bare domains or homepages."} Distinguish confirmed facts from claims. Do not repeat names the host adds or include internal run details.`,
       "A news report is only that headline and story items. Each item says what happened and carries its own source link. Make the headline a factual statement about the news, not a label for the briefing. Write '🚆 Rail workers approve a new contract', not '🚆 Rail workers approve a new contract (general scope, first run)'. Keep notes about scope, selected interests, baseline, first run, comparison, and source collection outside the markers. Do not put those notes in parentheses, subtitles, story items, a preamble, or a footer. No separate source list. Other alerts may include setup notes if requested.",
       ...(definition.doneWhen
         ? [

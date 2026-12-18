@@ -1,0 +1,89 @@
+import { createHmac } from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
+import type { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
+import type { PersonalConnectionsSourceTool } from "./main-connector-tools/contract.ts";
+import { serializeMainConnectorResult } from "./main-connector-tools/result.ts";
+import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+
+type TopicContext = Pick<ReturnType<typeof parseTopicDeliveryContext>, "id" | "createdAtMs">;
+
+// A producer may update the topic's revision after reading its source.
+const topicKey = ({ id, createdAtMs }: TopicContext) => JSON.stringify([id, createdAtMs]);
+
+/** Match only this run's admitted topic reads. The opaque receipt never enters the SDK journal. */
+export function bindPersonalConnectionsSources(key: Buffer, runId: string) {
+  const bindings = new Map<string, { reference?: string }>();
+  const citations = new Map<string, string>();
+  return {
+    prepare(topic: TopicContext, tool: PersonalConnectionsSourceTool) {
+      const selected = topicKey(topic);
+      const prior = bindings.get(selected)?.reference;
+      if (prior) {
+        citations.delete(prior);
+      }
+      const binding: { reference?: string } = {};
+      bindings.set(selected, binding);
+      return (text: string) => {
+        if (
+          bindings.get(selected) !== binding ||
+          Buffer.byteLength(serializeMainConnectorResult({ status: "ok", text })) >
+            MEMBER_WORKER_TOOL_RESULT_BYTES
+        ) {
+          return;
+        }
+        const gmail = tool === "gmail_read_thread";
+        const result: unknown = JSON.parse(text);
+        if (!isRecord(result) || !Array.isArray(result.messages)) {
+          return;
+        }
+        // A Gmail read selects one exact thread; a Messages page must select one exact message.
+        const row: unknown = gmail
+          ? result.messages.find((item: unknown) => isRecord(item) && typeof item.date === "string")
+          : result.messages.length === 1
+            ? result.messages[0]
+            : undefined;
+        if (!isRecord(row)) {
+          return;
+        }
+        const identity = gmail ? result.threadId : row.message_id;
+        if (gmail ? typeof identity !== "string" : typeof identity !== "number") {
+          return;
+        }
+        const time =
+          gmail && typeof row.date === "string"
+            ? Date.parse(row.date)
+            : !gmail && typeof row.ts === "number"
+              ? row.ts * 1000
+              : Number.NaN;
+        const sourceDate = new Date(time);
+        if (!Number.isFinite(sourceDate.getTime())) {
+          return;
+        }
+        const date = sourceDate.toISOString().slice(0, 10);
+        const subject =
+          gmail && typeof row.subject === "string"
+            ? row.subject.replace(/[\s\p{C}]+/gu, " ").trim()
+            : "";
+        // A subject is allowed, but not one containing an address, link, or phone number.
+        const safeSubject =
+          subject && !/[@<>]|:\/\/|www\.|\b[\w-]+\.[a-z]{2,}\b|(?:\d[\s()+.-]*){7}/iu.test(subject)
+            ? escapeMarkdownText(subject)
+            : undefined;
+        const reference = createHmac("sha256", key)
+          .update(JSON.stringify(["personal-connections-source", runId, selected, gmail, identity]))
+          .digest("hex")
+          .slice(0, 32);
+        binding.reference = reference;
+        citations.set(
+          reference,
+          safeSubject ? `Source: ${safeSubject} (${date})` : `Source: ${date}`,
+        );
+      };
+    },
+    get(topic: TopicContext) {
+      const reference = bindings.get(topicKey(topic))?.reference;
+      return reference === undefined ? undefined : citations.get(reference);
+    },
+  };
+}

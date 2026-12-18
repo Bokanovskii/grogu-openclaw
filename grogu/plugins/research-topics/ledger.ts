@@ -90,6 +90,7 @@ export type ResearchLedgerStorage = {
 
 export type ResearchMemberBinding = {
   ledger: ResearchLedger;
+  checkRunId?: string;
   producer?: true;
   changeTopicFollow?: (id: string, follow: boolean) => boolean;
   producerMainSession?: (
@@ -137,6 +138,9 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
     typeof value.ledger !== "object" ||
     !("run" in value.ledger) ||
     typeof value.ledger.run !== "function" ||
+    ("checkRunId" in value &&
+      value.checkRunId !== undefined &&
+      typeof value.checkRunId !== "string") ||
     !("close" in value.ledger) ||
     typeof value.ledger.close !== "function" ||
     !("storageMode" in value.ledger) ||

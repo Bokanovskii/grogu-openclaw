@@ -4049,6 +4049,7 @@ export function createProtectedHttp(options: {
       researchOwner && context.automationContextAccess !== "isolated"
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
+            checkRunId: run.id,
             observationSource:
               context.automationId && context.automationRunId
                 ? {

@@ -3551,6 +3551,11 @@ there. Save findings in Research topics, not in automation state. A set is
 staged until the run finishes successfully. Failed and interrupted runs leave
 the previous markers intact.
 
+For a Research check, pass the topic ID and its current revision. Protected
+member tools supply an operation ID when omitted, so retrying the same check
+within a turn does not record it twice. A later turn can record a new check
+even when the topic revision has not changed.
+
 When a member-context run reads Gmail or Messages, look up each returned email
 or message against active Research topics before reading the next page. A topic
 list does not replace these lookups. Do not move a progress marker past an item

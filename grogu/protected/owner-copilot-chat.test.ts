@@ -297,6 +297,9 @@ async function prepareNativeTurns(
   let activeResearchPass = false;
   let sawManagedResearchTurn = false;
   let managedResearchDueCount: number | undefined;
+  let managedResearchCheck:
+    | { id: string; expectedRevision: number; observation: string }
+    | undefined;
   let managedResearchCalls:
     | import("../../src/state/protected-tool-telemetry.js").ProtectedToolEvidence
     | undefined;
@@ -1159,6 +1162,19 @@ async function prepareNativeTurns(
                     },
                   };
                 }
+                if (frame.prompt.includes("Record a check in this side chat.")) {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "managed-research-check-target",
+                      name: "research_topics",
+                      arguments: { action: "get", id: "native-research" },
+                    },
+                  };
+                }
                 if (activeResearchPass) {
                   assert.ok(frame.tools.some(({ name }) => name === "research_topics"));
                   sawManagedResearchTurn = true;
@@ -1357,6 +1373,63 @@ async function prepareNativeTurns(
                 const { topics } = JSON.parse(frame.text);
                 assert.ok(Array.isArray(topics));
                 managedResearchDueCount = topics.length;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "managed-research-check-target",
+                    name: "research_topics",
+                    arguments: { action: "get", id: "native-research" },
+                  },
+                };
+              }
+              if (
+                frame?.type === "toolResult" &&
+                frame.callId === "managed-research-check-target"
+              ) {
+                const { id, revision } = JSON.parse(frame.text);
+                assert.equal(id, "native-research");
+                assert.equal(typeof revision, "number");
+                managedResearchCheck = {
+                  id,
+                  expectedRevision: revision,
+                  observation: "The public source has no new finding.",
+                };
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "managed-research-check-without-operation-id",
+                    name: "research_topics",
+                    arguments: { action: "record_check", ...managedResearchCheck },
+                  },
+                };
+              }
+              if (
+                frame?.type === "toolResult" &&
+                frame.callId === "managed-research-check-without-operation-id"
+              ) {
+                assert.match(frame.text, /"id":"native-research"/u);
+                assert.doesNotMatch(frame.text, /"replayed":true/u);
+                assert.ok(managedResearchCheck);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "managed-research-check-retry",
+                    name: "research_topics",
+                    arguments: { action: "record_check", ...managedResearchCheck },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "managed-research-check-retry") {
+                assert.match(frame.text, /"replayed":true/u);
                 return {
                   ...base,
                   admitted: true,
@@ -3114,6 +3187,25 @@ async function prepareNativeTurns(
     assert.equal(dueCall?.returnedCount, managedResearchDueCount);
     assert.equal(dueCall?.status, "done");
     assert.doesNotMatch(JSON.stringify(dueCall), /native-research|Synthetic native research/u);
+    assert.deepEqual(
+      managedResearchCalls?.calls
+        .filter(({ operation }) => operation === "record_check")
+        .map(({ status }) => status),
+      ["done", "done"],
+    );
+    for (let turn = 0; turn < 2; turn++) {
+      const checkResponse = await call("admin", `/chats/${researchSide.id}/turns`, {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: "Record a check in this side chat.",
+          requestId: randomUUID(),
+        },
+      });
+      assert.match(await checkResponse.text(), /Synthetic research reply/u);
+      assert.ifError(failure);
+    }
 
     const partialRunId = randomUUID();
     const { chat: partialChat } = await ok(

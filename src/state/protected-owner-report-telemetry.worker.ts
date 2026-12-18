@@ -221,6 +221,8 @@ export function readProtectedOwnerReportTelemetry(
                 hostFailureDetail,
                 browserFailure,
                 nativeFetchFailureCode,
+                researchFailureCode,
+                postFailureCode,
               }) => ({
                 tool,
                 status,
@@ -232,6 +234,7 @@ export function readProtectedOwnerReportTelemetry(
                 reason:
                   browserFailure?.cause ??
                   nativeFetchFailureCode ??
+                  (ownsRun ? (researchFailureCode ?? postFailureCode) : undefined) ??
                   (isMessagesReadTool(tool) &&
                   toolFailure?.reason === "error_result" &&
                   hostFailureDetail === "invalid-arguments"

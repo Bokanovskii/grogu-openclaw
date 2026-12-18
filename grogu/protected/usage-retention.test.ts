@@ -28,7 +28,7 @@ import {
   setProtectedFeedback,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
-import { buildHealthDetail } from "./health.js";
+import { buildHealthDetail, summarizeHealth } from "./health.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { startProtectedUsageRetention } from "./usage-retention.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
@@ -206,6 +206,31 @@ void test("usage survives the report evidence deadline and still counts each run
     runId,
     health: true,
   });
+  const toolFailureGroups = (telemetry: typeof ownerHealth) =>
+    summarizeHealth(telemetry, { from: start, to: start + 60_000 })
+      .groups.flatMap((group) =>
+        "reason" in group &&
+        "tool" in group &&
+        (group.tool === "research_topics" || group.tool === "sessions_send")
+          ? [`${group.tool}/${group.reason}`]
+          : [],
+      )
+      .toSorted();
+  assert.deepEqual(toolFailureGroups(ownerHealth), [
+    "research_topics/invalid_arguments",
+    "research_topics/research-check:inactivityDeadline",
+    "sessions_send/research-check:publicationOperationConflict",
+  ]);
+  const otherMemberHealth = await readProtectedOwnerReportTelemetry(stateDir, {
+    ownerProfileId: randomUUID(),
+    runId,
+    health: true,
+  });
+  assert.deepEqual(toolFailureGroups(otherMemberHealth), [
+    "research_topics/exception",
+    "research_topics/invalid_arguments",
+    "sessions_send/exception",
+  ]);
   const receipts = buildHealthDetail(ownerHealth, runId);
   assert.ok(receipts && "toolReceipts" in receipts);
   assert.deepEqual(

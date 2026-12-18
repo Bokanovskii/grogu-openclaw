@@ -435,7 +435,9 @@ export function describeHostToolValidation(
   const limit =
     rule === "additionalProperties"
       ? 0
-      : "limit" in error.params && Number.isFinite(error.params.limit)
+      : "limit" in error.params &&
+          typeof error.params.limit === "number" &&
+          Number.isFinite(error.params.limit)
         ? error.params.limit
         : undefined;
   return {

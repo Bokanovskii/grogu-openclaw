@@ -95,6 +95,9 @@ Use `notify_main` for that completion destination, not `post_update`.
 This scope permits pending completion and quota-admitted `post_update` and
 `notify_main` staging inside the current ledger operation. It returns staged
 intent, never a delivery receipt, and refuses model receipt confirmation.
+An automation run can stage one update per topic and destination for the
+current completion state. Retrying the same operation is safe; a second
+operation for the same update is refused.
 The host uses `hostBindPublications` only after the native result commits.
 `memberPublications` returns bounded pending cursor pages, including unassociated
 operations. Hosts can include confirmed operations for result and receipt reads.

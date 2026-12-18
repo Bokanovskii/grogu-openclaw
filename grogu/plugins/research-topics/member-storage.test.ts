@@ -1088,12 +1088,38 @@ describe("encrypted MEMBER research owner", () => {
     }
     await expect(
       write((scope) =>
+        scope.execute({ type: "hostStagePublication", input: { ...host, request: notice } }),
+      ),
+    ).resolves.toMatchObject({ status: "staged", replayed: true });
+    await expect(
+      write((scope) =>
         scope.execute({
           type: "hostStagePublication",
           input: { ...host, request: { ...notice, message: "Different synthetic Main notice." } },
         }),
       ),
     ).rejects.toMatchObject({ code: "research-check:publicationOperationConflict" });
+    const mainPost: HostResultPost = {
+      source: { kind: "automation", automationId: host.automationId, runId: host.runId },
+      topic: {
+        id: topic.id,
+        expectedRevision: topic.revision,
+        createdAtMs: topic.createdAtMs,
+        completionId: topic.completionId,
+      },
+      destination: {
+        kind: "main",
+        ...mainSession,
+        lifecycleRevision: host.destinationLifecycleRevision,
+      },
+      mainSession,
+      operationId: "another-main-operation",
+      message: "A reworded version of the same Main notice.",
+      now,
+    };
+    await expect(
+      write((scope) => scope.execute({ type: "hostStagePublication", input: mainPost })),
+    ).rejects.toMatchObject({ code: "research-check:publicationAlreadyStaged" });
     const pending = (await page()).operations;
     expect(pending).toHaveLength(2);
     expect(pending.every((item) => item.resultId === null && item.receiptJson === null)).toBe(true);

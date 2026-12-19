@@ -146,6 +146,16 @@ receipt preserves the first cause: browser task budget, job cleanup, workspace
 creation, or workspace cleanup. Host reconnect logs name the failed handshake stage.
 Neither log includes request data or exception text.
 
+For guest storage faults, look for `Guest storage diagnostic` in the host
+unified log even after the guest stops. `GROGU_STORAGE_SYSCALL` identifies
+EIO from the relay's direct scratch image `open` or `unlink`. It does not infer a
+syscall from a failed subprocess. `GROGU_STORAGE_KERNEL` classifies recognized
+block I/O, buffer I/O, ext4 errors and journal aborts on the virtio root disk or
+a guest loop device. These reports omit raw console text, paths and sector or
+inode numbers. Each distinct report can appear once per minute, independently
+of the relay diagnostic limit. A class identifies where the error was reported,
+not which storage layer caused it.
+
 If scratch cleanup fails after all workspace processes stop, look for
 `GROGU_WORKSPACE_CLOSE:<stage>:<error>:retained` in the host unified log.
 Close returns `workspace-scratch-retained`. The guest keeps that workspace

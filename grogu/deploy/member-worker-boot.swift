@@ -110,6 +110,8 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var serviceExitObserved = false
   private var relayWindowStart: TimeInterval?
   private var relayDiagnostics = 0
+  private var storageWindowStart: TimeInterval?
+  private var storageDiagnostics = Set<String>()
   private var sawGenerationMismatch = false
   private var reportedExpiredGeneration = false
   private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
@@ -138,6 +140,14 @@ final class GuestDeathConsole: @unchecked Sendable {
     #"^GROGU_WORKSPACE_OPEN:\#(workspaceOpenFault):(settled|unsettled)$"#
   private static let workspaceCloseDiagnostic =
     #"^GROGU_WORKSPACE_CLOSE:(staging|unmount|loop-detach|mountpoint|cgroup|image-unlink):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused):retained$"#
+  private static let storageDevice = #"(?:vda|loop[0-9]{1,6})"#
+  private static let kernelTimestamp = #"^\[\s*[0-9]{1,12}\.[0-9]{1,9}\]\s+"#
+  private static let storageKernelPatterns = [
+    ("block-io", #"(?:blk_update_request: )?I/O error, dev \#(storageDevice), sector "#),
+    ("buffer-io", #"Buffer I/O error on dev \#(storageDevice), logical block "#),
+    ("ext4-error", #"EXT4-fs error \(device \#(storageDevice)\):"#),
+    ("journal-abort", #"Aborting journal on device \#(storageDevice)-[0-9]{1,6}\.$"#),
+  ]
   private static let exitDiagnostic =
     "^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)(:\(relayFailure))?$"
   private static let deathDiagnostic =
@@ -165,6 +175,25 @@ final class GuestDeathConsole: @unchecked Sendable {
       "service-exit=\(serviceExit) unmount=\(unmount)"
   }
 
+  private static func storageDiagnostic(_ text: String) -> String? {
+    switch text {
+    case "GROGU_WORKSPACE_OPEN:image-open:errno-5:settled",
+         "GROGU_WORKSPACE_OPEN:image-open:errno-5:unsettled":
+      return "GROGU_STORAGE_SYSCALL:open:scratch-image:errno-5"
+    case "GROGU_WORKSPACE_CLOSE:image-unlink:errno-5:retained":
+      return "GROGU_STORAGE_SYSCALL:unlink:scratch-image:errno-5"
+    default: break
+    }
+    guard text.hasPrefix("[") else { return nil }
+    for (kind, pattern) in storageKernelPatterns {
+      if let range = text.range(of: kernelTimestamp + pattern, options: .regularExpression) {
+        let device = text[range].contains("vda") ? "virtio-root" : "guest-loop"
+        return "GROGU_STORAGE_KERNEL:\(kind):\(device)"
+      }
+    }
+    return nil
+  }
+
   func consume(
     _ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
     onPanic: (GuestPanicReason, UInt32?) -> Void = { _, _ in },
@@ -176,6 +205,13 @@ final class GuestDeathConsole: @unchecked Sendable {
     for byte in bytes {
       if byte == 10 || byte == 13 {
         let text = String(decoding: line, as: UTF8.self)
+        if !overflow, let storage = Self.storageDiagnostic(text) {
+          if storageWindowStart.map({ uptime - $0 >= 60 }) ?? true {
+            storageWindowStart = uptime
+            storageDiagnostics.removeAll(keepingCapacity: true)
+          }
+          if storageDiagnostics.insert(storage).inserted { reports.append(storage) }
+        }
         if !reportedPanic && text.contains("Kernel panic - not syncing:"),
           let prefix = text.range(
             of: #"^(?:\[\s?[0-9 ]+\.[0-9]+\]\s*)?Kernel panic - not syncing:"#,

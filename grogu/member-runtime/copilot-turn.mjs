@@ -197,17 +197,14 @@ const pluginCatalog = Object.values(nativePlugins)
   .join("; ");
 
 function selectPluginSkill(plugin, id) {
-  if (!plugin) {
-    throw new Error("Unknown plugin.");
-  }
-  const skill =
-    id === undefined && plugin.skills.size === 1
-      ? plugin.skills.values().next().value
-      : plugin.skills.get(id);
-  if (!skill) {
-    throw new Error(id === undefined ? "Select a skill for this plugin." : "Unknown plugin skill.");
-  }
-  return skill;
+  return id === undefined && plugin.skills.size === 1
+    ? plugin.skills.values().next().value
+    : plugin.skills.get(id);
+}
+
+function invalidPluginSelection(guidance) {
+  const text = `Invalid arguments: ${guidance}`;
+  return { resultType: "failure", textResultForLlm: text, error: text };
 }
 
 function nativeBrowserServerConfig(directory) {
@@ -1536,7 +1533,10 @@ export async function createNativeCopilotSession({
         let prompt = turn.prompt;
         if (preloadSkill === "automations") {
           const plugin = nativePlugins[preloadSkill];
-          const skill = selectPluginSkill(plugin).text;
+          const skill = selectPluginSkill(plugin)?.text;
+          if (!skill) {
+            throw new Error("The bundled Automations skill is missing.");
+          }
           if (retainedState?.journal) {
             promptContext = [promptContext, skill].filter(Boolean).join("\n\n");
           } else {
@@ -1650,10 +1650,17 @@ export async function createNativeCopilotSession({
           },
           async handler({ name, skill: selectedSkill }, { signal: toolSignal }) {
             if (!Object.hasOwn(nativePlugins, name)) {
-              throw new Error("Unknown plugin.");
+              return invalidPluginSelection("choose a plugin name from the catalog.");
             }
             const plugin = nativePlugins[name];
             const selected = selectPluginSkill(plugin, selectedSkill);
+            if (!selected) {
+              return invalidPluginSelection(
+                selectedSkill === undefined
+                  ? "provide a skill ID from the plugin catalog."
+                  : "choose a listed skill ID for this plugin.",
+              );
+            }
             const key = `${name}/${selected.id}`;
             if (!loads.has(key)) {
               loads.set(

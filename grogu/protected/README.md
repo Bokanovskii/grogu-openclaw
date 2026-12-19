@@ -6416,6 +6416,9 @@ and descriptions; `skills_read` loads the selected host skill's complete
 guidance on request without granting general filesystem reads. In native
 Copilot turns, Travel is discovered through `load_plugin` instead. The
 Travel plugin and the non-native skill reader use the same source assets.
+If a `load_plugin` selection is missing or invalid, the model gets a catalog
+correction and Health records `invalid_arguments` without retaining the rejected
+selection.
 After reload, a completed native skill activity shows the same bounded skill
 name as the live activity. The activity row does not store the skill instructions.
 The runtime archive must include the declared skill assets. The catalog fails

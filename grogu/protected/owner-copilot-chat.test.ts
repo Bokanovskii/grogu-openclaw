@@ -1769,6 +1769,37 @@ async function prepareNativeTurns(
                   frame.text,
                   /syntheticPrivateKey|Synthetic (?:private )?value/u,
                 );
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "scheduled-research-long-notes",
+                    name: "research_topics",
+                    arguments: {
+                      action: "update",
+                      updates: [
+                        {
+                          id: "synthetic-topic",
+                          expectedRevision: 1,
+                          changes: { notes: "🔎".repeat(2_001) },
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (
+                frame?.type === "toolResult" &&
+                frame.callId === "scheduled-research-long-notes"
+              ) {
+                assert.match(
+                  frame.text,
+                  /updates\.0\.changes\.notes is 2,001 characters; limit 2,000/u,
+                );
+                assert.match(frame.text, /move details and history to brief/u);
+                assert.doesNotMatch(frame.text, /🔎|synthetic-topic/u);
                 scheduledResearchTurn = frame.turnId;
                 return {
                   ...base,
@@ -3452,7 +3483,7 @@ async function prepareNativeTurns(
     );
     const researchActivity = researchChat.messages
       .flatMap((message: { activity?: { id: string; status: string }[] }) => message.activity ?? [])
-      .find(({ id }: { id: string }) => id === "scheduled-research-invalid-check");
+      .find(({ id }: { id: string }) => id === "scheduled-research-long-notes");
     assert.equal(researchActivity?.status, "failed");
 
     scheduleMessagesRead = false;

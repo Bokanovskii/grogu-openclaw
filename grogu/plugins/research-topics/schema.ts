@@ -317,6 +317,13 @@ export class ResearchCheckRefusal extends Error {
   }
 }
 
+function notesRefusalMessage(location: string, count: string) {
+  return (
+    `Invalid research_topics ${location} is ${count} characters; limit ${notesLimit.toLocaleString("en-US")}. ` +
+    "notes is a short summary that replaces the old one; move details and history to brief."
+  );
+}
+
 export function readResearchCheckRefusal(error: unknown) {
   if (!(error instanceof Error)) {
     return undefined;
@@ -325,6 +332,20 @@ export function readResearchCheckRefusal(error: unknown) {
   for (const [reason, message] of Object.entries(researchCheckRefusals)) {
     const expected = `research-check:${reason}`;
     if (code === expected) {
+      if (reason === "notesTooLong") {
+        // Plugin loading can cross module instances. Recover only the fixed field path and count.
+        const detail: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
+        const match =
+          typeof detail === "string" &&
+          detail.length <= 512 &&
+          /^Invalid research_topics (add arguments\. notes|merge arguments\. changes\.notes|update arguments\. updates\.\d{1,2}\.changes\.notes) is ([\d,]{1,15}) characters;/u.exec(
+            detail,
+          );
+        const [, location, count] = match || [];
+        if (location && count) {
+          return { code: expected, message: notesRefusalMessage(location, count) };
+        }
+      }
       return { code: expected, message };
     }
   }
@@ -946,11 +967,12 @@ export function parseRequest(value: unknown): Request {
     }
     const notesLength = notes !== undefined && notes.length > notesLimit ? [...notes].length : 0;
     if (notesLength > notesLimit) {
-      const count = (n: number) => n.toLocaleString("en-US");
       throw new ResearchCheckRefusal(
         "notesTooLong",
-        `Invalid research_topics ${value.action} arguments. ${field} is ${count(notesLength)} characters; limit ${count(notesLimit)}. ` +
-          "notes is a short summary that replaces the old one; move details and history to brief.",
+        notesRefusalMessage(
+          `${value.action} arguments. ${field}`,
+          notesLength.toLocaleString("en-US"),
+        ),
       );
     }
   }

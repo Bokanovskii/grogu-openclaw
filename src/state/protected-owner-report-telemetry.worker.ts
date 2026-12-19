@@ -208,6 +208,10 @@ export function readProtectedOwnerReportTelemetry(
             landmarks: details?.landmarks,
             ...(ownsRun && details?.modelCalls && { modelCalls: details.modelCalls }),
             ...(ownsRun &&
+              details?.workerCleanupFailure && {
+                workerCleanupFailure: details.workerCleanupFailure,
+              }),
+            ...(ownsRun &&
               (details?.journalFailure || details?.sdkIdentityFailures) && {
                 sdkFailure: {
                   journal: details.journalFailure,

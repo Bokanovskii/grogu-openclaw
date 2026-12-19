@@ -14,12 +14,14 @@ import {
   journalProjectionMismatches,
   type JournalCheckpointAttachmentShape,
   type JournalHistoryMismatch,
+  type ProtectedRunDetails,
 } from "../../src/state/protected-run-details.js";
 import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
 import { NOTIFICATION_DECISION_TOOL_NAME } from "./automations-chat/contract.js";
 import { ProtectedError } from "./errors.js";
 import {
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MemberWorkerRetirementError,
 } from "./member-worker-contract.js";
@@ -268,6 +270,33 @@ export function providerTurnIssue(
         ...http,
       };
   }
+}
+
+export function workerCleanupFailure(error: unknown): ProtectedRunDetails["workerCleanupFailure"] {
+  if (!(error instanceof MemberWorkerRetirementError)) {
+    return;
+  }
+  let cause: unknown = error.cause;
+  for (let depth = 0; depth < 4 && cause instanceof AggregateError; depth++) {
+    cause = cause.cause;
+  }
+  if (cause instanceof MemberWorkerFailure && cause.operation === "workspace.close") {
+    switch (cause.reason) {
+      case "workspace-close-unconfirmed":
+        return "workspace_close_unconfirmed";
+      case "workspace-scratch-retained":
+        return "workspace_scratch_retained";
+      case "not-ready":
+        return "worker_not_ready";
+    }
+  }
+  if (cause instanceof MemberWorkerConnectionLost) {
+    return "connection_lost";
+  }
+  if (cause instanceof MemberWorkerControlTimeout) {
+    return "control_timeout";
+  }
+  return "retirement_unconfirmed";
 }
 
 export function turnErrorIssue(

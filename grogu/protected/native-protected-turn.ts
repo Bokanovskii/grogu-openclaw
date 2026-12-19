@@ -2330,20 +2330,24 @@ export async function runNativeProtectedTurn(options: {
   } catch (error) {
     sendFailed = true;
     if (started > 0) {
+      const primaryError = error instanceof MemberWorkerRetirementError ? error.primary : error;
       const phase =
         emittedAnswer || reasoning.length || firstModelOutputMs !== null ? "stream" : "sdk_session";
       const abortReason = turn.signal.reason;
       if (abortReason instanceof ProtectedError && abortReason.code === "release") {
         record("interrupted", turnErrorIssue(abortReason, phase));
-      } else if (error instanceof NativeWorkerRequestFailure) {
-        const issue = recordFailure(error.failure);
+      } else if (primaryError instanceof NativeWorkerRequestFailure) {
+        const issue = recordFailure(primaryError.failure);
         turn.nativeTurnFailure?.(
           issue,
-          { reason: error.failure.reason, httpStatus: error.failure.status },
+          { reason: primaryError.failure.reason, httpStatus: primaryError.failure.status },
           (issue.reason === "sdk_error" || issue.reason === "no_response") && !turn.signal.aborted
-            ? retainedNativeSdkFailure(error, selection, issue.reason)
+            ? retainedNativeSdkFailure(primaryError, selection, issue.reason)
             : undefined,
         );
+        if (error !== primaryError) {
+          throw error;
+        }
         if (error.failure.reason === "timeout") {
           throw new ProtectedError(504, "provider_timeout", issue.summary);
         }

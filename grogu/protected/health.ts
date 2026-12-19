@@ -112,6 +112,7 @@ export function buildHealthDetail({ runs, requests, lifecycle = [] }: Telemetry,
       diagnostics,
       errorDiagnostic: run.errorDiagnostic,
       workerFailure: run.workerFailure,
+      ...(health.workerCleanupFailure && { workerCleanupFailure: health.workerCleanupFailure }),
       sdkFailure: health.sdkFailure,
       ...(health.modelCalls && { modelCalls: health.modelCalls }),
       toolReceipts: run.toolCalls && {

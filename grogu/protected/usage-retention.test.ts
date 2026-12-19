@@ -211,7 +211,7 @@ void test("usage survives the report evidence deadline and still counts each run
     model: "synthetic-model",
     messages: 2,
     tokens: 10,
-    failed: false,
+    failed: true,
     now: start,
     telemetry: {
       id: runId,
@@ -219,12 +219,12 @@ void test("usage survives the report evidence deadline and still counts each run
       memberLabel: "Synthetic member",
       createdAt: start,
       origin: "automation" as const,
-      runDetails: { modelCalls },
+      runDetails: { modelCalls, workerCleanupFailure: "workspace_close_unconfirmed" as const },
       agentId: "grogu",
-      status: "complete" as const,
+      status: "failed" as const,
       chatId: randomUUID(),
       responseId: randomUUID(),
-      errorCode: null,
+      errorCode: "script_worker_failed",
       reasoningSummaryChars: 3,
       admissionMs: 1,
       providerStartMs: 2,
@@ -291,7 +291,9 @@ void test("usage survives the report evidence deadline and still counts each run
     truncated: false,
   };
   assert.deepEqual(receipts.modelCalls, expectedModelCalls);
+  assert.equal(receipts.workerCleanupFailure, "workspace_close_unconfirmed");
   assert.equal(otherMemberHealth.runs[0]?.health?.modelCalls, undefined);
+  assert.equal(otherMemberHealth.runs[0]?.health?.workerCleanupFailure, undefined);
   assert.deepEqual(
     parseProtectedRunDetails(JSON.stringify({ modelCalls, futureOptionalField: "not exported" })),
     { modelCalls: expectedModelCalls },
@@ -349,7 +351,7 @@ void test("usage survives the report evidence deadline and still counts each run
       messages: 2,
       tokens: 10,
       models: ["synthetic-model"],
-      errors: 0,
+      errors: 1,
       missingUsage: 0,
       missingMessages: 0,
     },
@@ -364,7 +366,7 @@ void test("usage survives the report evidence deadline and still counts each run
         messages: 2,
         tokens: 10,
         models: ["synthetic-model"],
-        errors: 0,
+        errors: 1,
         missingUsage: 0,
         missingMessages: 0,
       },

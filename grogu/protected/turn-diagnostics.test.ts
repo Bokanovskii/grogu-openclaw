@@ -8,6 +8,11 @@ import {
   parseProtectedToolEvidence,
 } from "../../src/state/protected-tool-telemetry.js";
 import { publicError } from "./errors.js";
+import {
+  MemberWorkerConnectionLost,
+  MemberWorkerFailure,
+  MemberWorkerRetirementError,
+} from "./member-worker-contract.js";
 import { NativeJournalOpenFailure } from "./member-worker-native-session.js";
 import {
   boundedNativeReplyFailure,
@@ -18,7 +23,22 @@ import {
   toolTurnIssue,
   turnDiagnostics,
   turnErrorIssue,
+  workerCleanupFailure,
 } from "./turn-diagnostics.js";
+
+void test("worker retirement keeps the close refusal separate from the original failure", () => {
+  const failure = new MemberWorkerRetirementError(
+    new MemberWorkerConnectionLost("Synthetic disconnect."),
+    new AggregateError([], "Private cleanup detail.", {
+      cause: new MemberWorkerFailure("workspace-close-unconfirmed", "workspace.close"),
+    }),
+  );
+  const details = { workerCleanupFailure: workerCleanupFailure(failure) };
+  assert.deepEqual(details, { workerCleanupFailure: "workspace_close_unconfirmed" });
+  assert.ok(isProtectedRunDetails(details));
+  assert.equal(turnErrorIssue(publicError(failure), "sdk_session", failure).reason, "worker_died");
+  assert.equal(workerCleanupFailure(new Error("Unrelated SDK failure.")), undefined);
+});
 
 void test("missing final replies carry a fixed diagnostic accepted by the timing reader", () => {
   const receipt = {

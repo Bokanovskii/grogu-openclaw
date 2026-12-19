@@ -73,6 +73,16 @@ export const protectedRunDetailsSchema = Type.Object(
       Type.Array(ProtectedSdkIdentityFailureSchema, { minItems: 1, maxItems: 2 }),
     ),
     modelCalls: Type.Optional(ProtectedModelCallTimingsSchema),
+    workerCleanupFailure: Type.Optional(
+      Type.Enum([
+        "workspace_close_unconfirmed",
+        "workspace_scratch_retained",
+        "worker_not_ready",
+        "connection_lost",
+        "control_timeout",
+        "retirement_unconfirmed",
+      ]),
+    ),
     journalFailure: Type.Optional(
       Type.Object(
         {

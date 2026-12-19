@@ -413,6 +413,11 @@ for (const [reopened, label, selected] of warmClaimSends) {
       const reply = { type: "assistant.message", data: { messageId, content: "PONG" } };
       // oxlint-disable-next-line eslint/no-underscore-dangle -- Emit through the SDK's event transport boundary.
       session._dispatchEvent({
+        type: "session.usage_info",
+        data: { currentTokens: reopened ? 85_000 : 79_000 },
+      });
+      // oxlint-disable-next-line eslint/no-underscore-dangle -- Emit through the SDK's event transport boundary.
+      session._dispatchEvent({
         type: "assistant.message_delta",
         data: { messageId, deltaContent: "PONG" },
       });
@@ -442,6 +447,8 @@ for (const [reopened, label, selected] of warmClaimSends) {
                 },
               ],
             };
+          case "session.metadata.getContextAttribution":
+            return { contextAttribution: { totalTokens: 79_000, compactionThreshold: 80_000 } };
           case "session.model.switchTo":
             appliedSettings = params;
             return { modelId: params.modelId };
@@ -534,6 +541,7 @@ for (const [reopened, label, selected] of warmClaimSends) {
         frame = await receive();
       }
       assert.equal(frame.text, "PONG");
+      assert.equal(frame.needsIdleCompaction, reopened ? true : undefined);
       assert.deepEqual(appliedSettings, {
         sessionId,
         modelId: selected,

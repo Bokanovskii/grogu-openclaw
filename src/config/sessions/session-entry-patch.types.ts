@@ -23,6 +23,8 @@ export type SessionEntryPatchGuard = {
   ensureIdentitySource?: SessionSourceTransactionGrant;
   /** Retained host authority; same-store predicates belong in the worker transaction. */
   assertCurrent?: () => void;
+  /** Synchronous handoff at the writer's final commit admission. */
+  onCommitAdmission?: () => void;
   /** Same-store route authority is reread inside the worker's write transaction. */
   conversation?: ConversationAuthority;
   cliHistory?: {

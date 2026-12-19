@@ -440,6 +440,9 @@ async function patchSqliteSessionEntrySnapshot(
       ? withOpenClawAgentDatabaseRuntime(databaseOptions, operation, assertCurrent)
       : operation();
   };
+  if (options.workerGuard?.onCommitAdmission && !useWorker) {
+    throw new Error("Final commit admission requires a session database worker");
+  }
   if (incognitoBinding) {
     const result = await patchIncognitoSessionEntry({
       ...incognitoBinding,
@@ -521,6 +524,9 @@ async function patchSqliteSessionEntrySnapshot(
         // Cross-store event-loop atomicity is required while the released synchronous
         // transcript SDK bypasses async queues. Revisit at the next SDK major.
         await source.release?.();
+        if (options.workerGuard?.onCommitAdmission) {
+          throw new Error("Final commit admission requires a same-store session patch");
+        }
       }
       return withDatabase(async () => {
         const database = openOpenClawAgentDatabase(databaseOptions);

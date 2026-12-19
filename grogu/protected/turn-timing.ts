@@ -180,6 +180,7 @@ export const protectedAdmissionSteps = [
   "aliases",
   "storageLimit",
   "storageReservation",
+  "idleJournalCommit",
   "sessionEntry",
   "finalAccess",
   "stagedFileSettlement",

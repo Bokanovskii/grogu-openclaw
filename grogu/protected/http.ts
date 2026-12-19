@@ -1493,6 +1493,8 @@ export function createProtectedHttp(options: {
     }
   };
   const runs = new Map<string, Run>();
+  let idleJournalCompaction: { preempt(chatId: string): Promise<void> | undefined } | undefined;
+  let foregroundSendAdmissions = 0;
   let activeSparkyHeartbeat: AbortController | undefined;
   const pending = new Set<Promise<unknown>>();
   const revokedSessions = new Set<string>();
@@ -3427,6 +3429,17 @@ export function createProtectedHttp(options: {
     if (data.accountGrantId && (data.account !== "server" || !data.model)) {
       return invalid();
     }
+    using sendAdmission =
+      context.humanChat && !runs.has(id) && !mutations.has(id) ? new DisposableStack() : undefined;
+    let journalCommit: Promise<void> | undefined;
+    if (sendAdmission) {
+      context.assertCurrent();
+      foregroundSendAdmissions++;
+      sendAdmission.defer(() => {
+        foregroundSendAdmissions--;
+      });
+      journalCommit = idleJournalCompaction?.preempt(id);
+    }
     const scheduledCopilot =
       context.ownerCopilot === "scheduled" || context.ownerCopilot === "scheduled-test-grant";
     const usesSharedChatDefault = data.accountGrantId === PROTECTED_SHARED_CHAT_ACCOUNT_ID;
@@ -3710,6 +3723,7 @@ export function createProtectedHttp(options: {
     if (runs.has(id) || mutations.has(id)) {
       throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
     }
+    journalCommit ??= context.humanChat ? idleJournalCompaction?.preempt(id) : undefined;
     // Reserve the chat while its persisted selection and turn storage are admitted.
     mutations.add(id);
     const { replySource } = context;
@@ -3759,6 +3773,9 @@ export function createProtectedHttp(options: {
         }
         if (request.signal.aborted) {
           request.signal.throwIfAborted();
+        }
+        if (journalCommit) {
+          await timing.admissionStep("idleJournalCommit", () => journalCommit);
         }
         const currentEntry =
           context.first?.entry ??
@@ -4531,6 +4548,7 @@ export function createProtectedHttp(options: {
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
+          let needsIdleCompaction = false;
           let tokens: number | null = null;
           let answeringModel: ProtectedMessage["answeringModel"];
           let fallbackReason: ProtectedMessage["fallbackReason"];
@@ -4910,6 +4928,13 @@ export function createProtectedHttp(options: {
                               ...result,
                             })}\n`,
                           );
+                        },
+                      }),
+                    ...(context.humanChat &&
+                      context.allowNativeHot &&
+                      !context.automationId && {
+                        noteIdleCompactionNeeded() {
+                          needsIdleCompaction = true;
                         },
                       }),
                     prepareMainJournal: {
@@ -5385,6 +5410,145 @@ export function createProtectedHttp(options: {
                 : {}),
             });
             outcome = "complete";
+            const scripts = options.turns.mainJournalWorker;
+            const prepareSuccessor = options.turns.prepareNativeChatSuccessor;
+            if (
+              generation &&
+              needsIdleCompaction &&
+              context.humanChat &&
+              context.allowNativeHot &&
+              !context.automationId &&
+              !saved.entry.protectedAutomationRunId &&
+              !saved.entry.protectedAuthoringKind &&
+              !activeModelAccount?.grant &&
+              !releaseMaintenance.active &&
+              foregroundSendAdmissions === 0 &&
+              !idleJournalCompaction &&
+              scripts &&
+              prepareSuccessor &&
+              admitStorage
+            ) {
+              const compactionModel = answeringModel?.id ?? input.model;
+              const account = activeModelAccount;
+              const github = account && nativeSessionCredential(account.credential.accessToken);
+              const sparky =
+                usageProvider === "sparky" && options.turns.sparkyJournalRoute?.(compactionModel);
+              const provider =
+                usageProvider === "github-copilot" && github
+                  ? { github }
+                  : sparky
+                    ? { sparky }
+                    : undefined;
+              if (provider) {
+                const preempt = new AbortController();
+                const finishDrain = releaseMaintenance.trackUser();
+                const startedAt = performance.now();
+                const recordCompaction = (result: string) => {
+                  console.info(
+                    "[protected-idle-compaction]",
+                    JSON.stringify({
+                      requestId: run.requestId ?? run.id,
+                      outcome: result,
+                      elapsedMs: Math.round(performance.now() - startedAt),
+                    }),
+                  );
+                };
+                let committing = false;
+                const publication = Promise.withResolvers<void>();
+                idleJournalCompaction = {
+                  preempt(chatId) {
+                    if (!committing) {
+                      preempt.abort();
+                    } else if (chatId === id) {
+                      return publication.promise;
+                    }
+                    return undefined;
+                  },
+                };
+                const compactionSignal = AbortSignal.any([preempt.signal, shutdown.signal]);
+                const assertStorageCurrent = () => {
+                  shutdown.signal.throwIfAborted();
+                  assertGrant();
+                  profileAuthority.assertCurrent();
+                  account?.assertCurrent();
+                };
+                const assertCurrent = () => {
+                  compactionSignal.throwIfAborted();
+                  assertStorageCurrent();
+                };
+                const revalidateCompaction = async () => {
+                  await checkGrant(assertCurrent);
+                  await account?.revalidateOwnSelection();
+                  assertCurrent();
+                };
+                void track(
+                  (async () => {
+                    let compactionStorage: StorageAdmission | undefined;
+                    try {
+                      await revalidateCompaction();
+                      const reservation = await admitStorage(
+                        profile.id,
+                        assertCurrent,
+                        "idle-compaction",
+                        await storageLimit(assertCurrent),
+                      );
+                      compactionStorage = reservation;
+                      const compacted = await files(
+                        (owned) =>
+                          chats.editSdkJournal({
+                            authority: {
+                              profileId: profile.id,
+                              assertCurrent,
+                              revalidate: revalidateCompaction,
+                              signal: compactionSignal,
+                            },
+                            chatId: id,
+                            scripts,
+                            files: reservation.files(owned),
+                            edit: {
+                              type: "compact",
+                              generation,
+                              model: sparky ? `sparky/${compactionModel}` : compactionModel,
+                              provider,
+                              prepareSuccessor,
+                              beginCommit() {
+                                committing = true;
+                              },
+                              endCommit() {
+                                publication.resolve();
+                              },
+                            },
+                            retainForRecovery() {
+                              process.stderr.write(
+                                "Idle compaction journal settlement requires reconciliation.\n",
+                              );
+                            },
+                          }),
+                        assertStorageCurrent,
+                        shutdown.signal,
+                      );
+                      recordCompaction(compacted ? "published" : "superseded");
+                    } catch (error) {
+                      recordCompaction(
+                        preempt.signal.aborted
+                          ? "preempted"
+                          : error instanceof MemberWorkerFailure
+                            ? error.reason
+                            : publicError(error).code,
+                      );
+                    } finally {
+                      try {
+                        compactionStorage?.release();
+                      } finally {
+                        publication.resolve();
+                        idleJournalCompaction = undefined;
+                        finishDrain();
+                      }
+                    }
+                  })(),
+                );
+              }
+            }
           } catch (error) {
             recordWriteFailure(error);
             outcome = signal.aborted ? "interrupted" : "failed";

@@ -534,6 +534,7 @@ export function createProtectedChats(options: {
     >,
     acknowledge: () => void,
     firstEntry?: SessionEntry,
+    maintenance?: { beginCommit(): void; publish(): void },
   ) => {
     const assertCurrent = () => {
       authority.assertCurrent();
@@ -603,17 +604,19 @@ export function createProtectedChats(options: {
             ...next,
             lifecycleRevision: lease.lifecycleRevision,
           },
-          updatedAt: Math.max(Date.now(), entry.updatedAt + 1),
+          ...(maintenance ? {} : { updatedAt: Math.max(Date.now(), entry.updatedAt + 1) }),
         };
       },
       {
-        workerGuard: { assertCurrent },
+        workerGuard: { assertCurrent, onCommitAdmission: maintenance?.beginCommit },
+        preserveActivity: Boolean(maintenance),
         requireWriteSuccess: true,
         onCommitted: (entry) => {
           committed = entry.protectedSdkJournal?.generation === next.generation;
           if (committed) {
             sdkProjection.clear({ profileId: authority.profileId, chatId: lease.chatId });
             acknowledge();
+            maintenance?.publish();
           }
         },
       },
@@ -729,6 +732,12 @@ export function createProtectedChats(options: {
           | StoredSdkJournal["importedIdentities"]
           | NonNullable<Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]>,
         continuationAuthority?: Pick<ProtectedChatAuthority, "assertCurrent">,
+        prepareMaintenance?: (next: StoredSdkJournal) => Promise<{
+          beginCommit(): void;
+          endCommit(): void;
+          publish(): void;
+          discard(): void;
+        }>,
       ) {
         assertCurrent();
         if (publishing) {
@@ -755,18 +764,31 @@ export function createProtectedChats(options: {
           },
           maxFileBytes: options.maxFileBytes,
           commit: async (next, acknowledge) => {
-            await commitSdkJournal(
-              authority,
-              lease,
-              next,
-              () => {
-                assertCurrent();
-                continuationAuthority?.assertCurrent();
-                return readWorkerFence();
-              },
-              acknowledge,
-              input.firstEntry,
-            );
+            const maintenance = prepareMaintenance && (await prepareMaintenance(next));
+            let committed = false;
+            try {
+              await commitSdkJournal(
+                authority,
+                lease,
+                next,
+                () => {
+                  assertCurrent();
+                  continuationAuthority?.assertCurrent();
+                  return readWorkerFence();
+                },
+                () => {
+                  acknowledge();
+                  committed = true;
+                },
+                input.firstEntry,
+                maintenance,
+              );
+            } finally {
+              if (!committed) {
+                maintenance?.discard();
+              }
+              maintenance?.endCommit();
+            }
           },
           retainForRecovery: input.retainForRecovery,
         });
@@ -809,6 +831,33 @@ export function createProtectedChats(options: {
       },
       journal.importedIdentities && new Map(journal.importedIdentities),
     );
+  };
+  const restoreSdkJournalWarm = (
+    authority: ProtectedChatAuthority,
+    chatId: string,
+    lifecycleRevision: string,
+    journal: StoredSdkJournal,
+    worker: SdkJournalWorkerFence,
+    files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
+  ) => {
+    authority.assertCurrent();
+    const lease: SdkJournalLease = {
+      ...worker,
+      leaseId: randomUUID(),
+      profileId: authority.profileId,
+      chatId,
+      lifecycleRevision,
+      expected: { generation: journal.generation, sdkSessionId: journal.sdkSessionId },
+    };
+    return {
+      lease,
+      leaseId: lease.leaseId,
+      sdkSessionId: journal.sdkSessionId,
+      restore: {
+        files: journal.files,
+        read: openCommittedSdkJournal({ chatId, journal, files }),
+      },
+    };
   };
   const updateMetadata = async (
     authority: ProtectedChatAuthority,
@@ -1433,23 +1482,14 @@ export function createProtectedChats(options: {
           "Chat history changed. Retry this turn.",
         );
       }
-      const lease: SdkJournalLease = {
-        ...input.worker,
-        leaseId: randomUUID(),
-        profileId: authority.profileId,
+      return restoreSdkJournalWarm(
+        authority,
         chatId,
-        lifecycleRevision: entry.lifecycleRevision,
-        expected: { generation: journal.generation, sdkSessionId: journal.sdkSessionId },
-      };
-      return {
-        lease,
-        leaseId: lease.leaseId,
-        sdkSessionId: journal.sdkSessionId,
-        restore: {
-          files: journal.files,
-          read: openCommittedSdkJournal({ chatId, journal, files }),
-        },
-      };
+        entry.lifecycleRevision,
+        journal,
+        input.worker,
+        files,
+      );
     },
     async prepareSdkJournalTurn(input: {
       authority: ProtectedChatAuthority & { revalidate(): Promise<void> };
@@ -1849,6 +1889,17 @@ export function createProtectedChats(options: {
             userMessageId: string;
             replyMessageId: string;
             ownerTestSessionHash?: string;
+          }
+        | {
+            type: "compact";
+            generation: string;
+            model: string;
+            beginCommit(): void;
+            endCommit(): void;
+            prepareSuccessor: import("./member-scripts.js").ProtectedScriptBroker["prepareHotSuccessor"];
+            provider:
+              | { github: import("./member-worker-contract.js").NativeSessionCredential }
+              | { sparky: import("./member-worker-native-sparky.js").NativeSparkyRoute };
           };
       admittedTurn?: ProtectedChatWriteAdmission;
     }) {
@@ -1859,8 +1910,8 @@ export function createProtectedChats(options: {
       if (current.archivedAt !== undefined) {
         return missing();
       }
-      const editUnderLock = () =>
-        runExclusiveSessionLifecycle({
+      const editUnderLock = (locked: boolean) => {
+        const editOperation = {
           scope: storePath,
           identities: [chatId, sessionKey],
           signal: caller.signal,
@@ -1871,7 +1922,7 @@ export function createProtectedChats(options: {
               return missing();
             }
             if (
-              edit.type !== "append" &&
+              edit.type === "truncate" &&
               edit.version !== undefined &&
               edit.version !== String(entry.updatedAt)
             ) {
@@ -1902,6 +1953,12 @@ export function createProtectedChats(options: {
                 "Reload the chat before deleting the turn.",
               );
             }
+            if (
+              edit.type === "compact" &&
+              entry.protectedSdkJournal?.generation !== edit.generation
+            ) {
+              return;
+            }
             const empty =
               edit.type === "append" &&
               !entry.protectedSdkJournal &&
@@ -1910,9 +1967,13 @@ export function createProtectedChats(options: {
               await assertEmptyJournalSource(caller, entry);
               await caller.revalidate();
             }
-            const source = empty
-              ? []
-              : (await projectSdkJournalEntry(caller, chatId, files, entry))?.messages;
+            const previousProjection = empty
+              ? undefined
+              : await projectSdkJournalEntry(caller, chatId, files, entry);
+            if (edit.type === "compact" && previousProjection?.compactedSinceLastPrompt) {
+              return;
+            }
+            const source = empty ? [] : previousProjection?.messages;
             if (!source) {
               throw new ProtectedError(
                 409,
@@ -1965,12 +2026,24 @@ export function createProtectedChats(options: {
               {
                 type: "open",
                 historyOnly: true,
-                model: "grogu-journal",
                 sessionId: randomUUID(),
-                github: null,
-                sparky: null,
+                ...(edit.type === "compact"
+                  ? {
+                      historyCompaction: true,
+                      model: edit.model,
+                      github: "github" in edit.provider ? edit.provider.github : null,
+                      sparky:
+                        "sparky" in edit.provider ? { model: edit.provider.sparky.model } : null,
+                    }
+                  : {
+                      model: "grogu-journal",
+                      github: null,
+                      sparky: null,
+                    }),
               },
-              undefined,
+              edit.type === "compact" && "sparky" in edit.provider
+                ? edit.provider.sparky
+                : undefined,
               undefined,
               undefined,
               undefined,
@@ -1981,6 +2054,13 @@ export function createProtectedChats(options: {
                   readWorkerFence,
                   ...(edit.type === "truncate" && { truncateTail: edit }),
                 });
+                if (
+                  edit.type === "compact" &&
+                  custody.admission.expectedGeneration !== edit.generation
+                ) {
+                  custody.settle();
+                  throw new ProtectedError(409, "main_history_changed", "Chat history changed.");
+                }
                 return {
                   leaseId: custody.admission.leaseId,
                   sdkSessionId: custody.admission.sdkSessionId,
@@ -2022,6 +2102,27 @@ export function createProtectedChats(options: {
                   await caller.revalidate();
                   return identities;
                 };
+              } else if (edit.type === "compact") {
+                if (!session.compactHistory) {
+                  throw new Error("The admitted SDK worker cannot compact history.");
+                }
+                await session.compactHistory();
+                const retained = previousJournal?.importedIdentities;
+                verify = async (records) => {
+                  const projection = await projectSdkJournal(
+                    chatId,
+                    records,
+                    retained && new Map(retained),
+                  );
+                  if (!projection.compactedSinceLastPrompt) {
+                    throw new Error("The sealed SDK journal contains no successful compaction.");
+                  }
+                  if (!isDeepStrictEqual(projection.messages, source)) {
+                    throw new Error("Native compaction changed visible chat history.");
+                  }
+                  await caller.revalidate();
+                  return retained;
+                };
               } else {
                 if (!custody.truncateBoundary || !session.truncateHistory) {
                   throw new Error("The admitted SDK worker cannot truncate Main history.");
@@ -2048,15 +2149,62 @@ export function createProtectedChats(options: {
                 };
               }
               const sealed = await session.sealJournal();
-              return await custody.publish(sealed.manifest, sealed.source.read, verify);
+              return await custody.publish(
+                sealed.manifest,
+                sealed.source.read,
+                verify,
+                undefined,
+                edit.type === "compact" && previousJournal
+                  ? async (next) => {
+                      const successor = await edit.prepareSuccessor(
+                        caller.profileId,
+                        previousJournal.generation,
+                        {
+                          generation: next.generation,
+                          withRestore: (open) =>
+                            open(async (worker) =>
+                              restoreSdkJournalWarm(
+                                caller,
+                                chatId,
+                                previousJournal.lifecycleRevision,
+                                next,
+                                worker,
+                                files,
+                              ),
+                            ),
+                        },
+                        caller.signal,
+                      );
+                      if (!successor) {
+                        throw new ProtectedError(409, "busy", "No ready worker to replace.");
+                      }
+                      return {
+                        ...successor,
+                        beginCommit() {
+                          successor.beginCommit();
+                          edit.beginCommit();
+                        },
+                        endCommit: edit.endCommit,
+                      };
+                    }
+                  : undefined,
+              );
             } finally {
               custody?.settle();
               await session.close();
             }
           },
-        });
-      if (edit.type === "append") {
-        return await withTrackedChatWrite(caller, current, editUnderLock, input.admittedTurn);
+        };
+        return locked ? runExclusiveSessionLifecycle(editOperation) : editOperation.run();
+      };
+      if (edit.type !== "truncate") {
+        // The generation CAS fences idle writes without locking out an arriving Send.
+        return await withTrackedChatWrite(
+          caller,
+          current,
+          () => editUnderLock(edit.type !== "compact"),
+          input.admittedTurn,
+        );
       }
       const admission = await options.chatDisclosures?.closeTrackedAdmission(
         { ownerProfileId: caller.profileId, chatId },
@@ -2067,7 +2215,7 @@ export function createProtectedChats(options: {
         throw new ProtectedError(409, "chat_busy", "The chat is busy. No history was changed.");
       }
       try {
-        return await editUnderLock();
+        return await editUnderLock(true);
       } finally {
         admission.reopen();
       }

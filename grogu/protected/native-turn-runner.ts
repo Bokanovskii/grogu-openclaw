@@ -83,6 +83,12 @@ export function createNativeProtectedTurns(options: {
     scriptAvailability: warmBroker.availability,
     stopScripts: warmBroker.closeTurn,
     mainJournalWorker: { openNativeCopilot: warmBroker.openNativeCopilot },
+    prepareNativeChatSuccessor: warmBroker.prepareHotSuccessor,
+    sparkyJournalRoute(model: string) {
+      return sparkyBaseUrl
+        ? { model, baseUrl: sparkyBaseUrl, resolveCredential: options.resolveSparkyKey }
+        : undefined;
+    },
     canPrimeNativeChatWarm: warmBroker.canPrimeHot,
     observeNativeChatWarmActivity: warmBroker.observeHotActivity,
     requestNativeChatWarm(

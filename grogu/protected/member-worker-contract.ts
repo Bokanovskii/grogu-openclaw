@@ -181,6 +181,7 @@ export type NativeSessionFrame =
       sparky: { model: string } | null;
       prepareSdk?: true;
       historyOnly?: true;
+      historyCompaction?: true;
     }
   | {
       type: "turn";
@@ -237,6 +238,7 @@ export type NativeSessionFrame =
   | { type: "historyImportChunk"; turnId: string; data: string; last: boolean }
   | { type: "historyFork"; turnId: string; eventId?: string }
   | { type: "historyTruncate"; turnId: string; eventId: string }
+  | { type: "historyCompact"; turnId: string }
   | { type: "firstMessageCommitted"; turnId: string; messageId: string }
   | { type: "continueSettledTurn"; turnId: string; selection: NativeSettledTurnSelection | null }
   | { type: "park"; turnId: string; resident?: true }
@@ -566,6 +568,10 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
+    { type: Type.Literal("historyCompacted"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { type: Type.Literal("historyForked"), turnId: nativeId, sdkSessionId: nativeId },
     { additionalProperties: false },
   ),
@@ -720,6 +726,7 @@ const nativeEvent = Type.Union([
       turnId: nativeId,
       text: nativeText,
       continuationReplyEventId: Type.Optional(nativeId),
+      needsIdleCompaction: Type.Optional(Type.Literal(true)),
       sdkToolExposure: Type.Optional(nativeToolExposure),
       sdkTurnOrder: Type.Optional(nativeSdkTurnOrders),
       toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
@@ -878,7 +885,7 @@ export function parseNativeSessionExchange(
 }
 
 export type WorkspaceRequest =
-  | { op: "workspace.open"; memberKey: string; priority?: "warm" }
+  | { op: "workspace.open"; memberKey: string; priority?: "warm" | "idle" | "warm-successor" }
   | {
       op: "workspace.write";
       path: string;

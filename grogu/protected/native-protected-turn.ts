@@ -2449,6 +2449,9 @@ export async function runNativeProtectedTurn(options: {
     throw new Error("Unexpected native worker retirement.");
   }
   await turn.revalidate();
+  if (reply.needsIdleCompaction) {
+    turn.noteIdleCompactionNeeded?.();
+  }
   if (automationGuidanceLoaded || automationProposalCalled) {
     const text = reply.text.trimEnd();
     // A terminal question is a diagnostic hint, not an intent decision.

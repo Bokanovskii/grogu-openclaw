@@ -1172,7 +1172,8 @@ class MemoryAdmission:
         self.shrink_pending = True
         return True
 
-    def admit(self, workspaces, opening, *, reserve_foreground_disk=False):
+    def admit(self, workspaces, opening, *, reserve_foreground_disk=False,
+              reserve_foreground_memory=False):
         if self.shrink_pending:
             return False
         total, available = self.sample()
@@ -1193,7 +1194,7 @@ class MemoryAdmission:
                     raise
                 continue
             pending += max(0, self.startup_reservation_bytes - current)
-        required = pending + self.startup_reservation_bytes
+        required = pending + self.startup_reservation_bytes * (1 + int(reserve_foreground_memory))
         if available < self.reserve_bytes + required:
             self.growth_deadline = time.monotonic() + 30
             return False

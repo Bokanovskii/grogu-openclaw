@@ -466,6 +466,7 @@ export function createStorageAdmission(
       | "automation"
       | "stored-data"
       | "artifact"
+      | "idle-compaction"
       | "delete"
       | "delete-memory",
     // null exempts the caller (the owner) from member and shared budgets, not the disk floor.
@@ -490,6 +491,8 @@ export function createStorageAdmission(
     let currentLedger: Ledger | undefined;
     let currentReservation: Reservation | undefined;
     let releaseTurnHeadroom: (() => void) | undefined;
+    // A discarded snapshot can remain on disk until asynchronous cleanup settles.
+    const foregroundHeadroom = operation === "idle-compaction" ? admissionByteLimit : 0;
     const finishReservation = () => {
       if (!active && pendingWrites === 0 && currentLedger && currentReservation) {
         releaseTurnHeadroom?.();
@@ -519,7 +522,7 @@ export function createStorageAdmission(
         throw new Error("Alcove storage admission closed");
       }
       if (
-        freeBytes(options.stateDir) - BigInt(stagingBytes) <
+        freeBytes(options.stateDir) - BigInt(stagingBytes + foregroundHeadroom) <
         BigInt(options.limits.freeFloorBytes)
       ) {
         throw new ProtectedError(
@@ -582,7 +585,7 @@ export function createStorageAdmission(
       currentReservation = reservation;
       account.active.add(reservation);
       const admissionLimit =
-        operation === "artifact" || operation === "create-fork"
+        operation === "artifact" || operation === "create-fork" || operation === "idle-compaction"
           ? Number.MAX_SAFE_INTEGER
           : admissionByteLimit;
       let remaining = admissionLimit;
@@ -590,11 +593,11 @@ export function createStorageAdmission(
       let failure: ProtectedError | undefined;
       const charge = (bytes: number, attachment = false) => {
         try {
-          assertDisk(attachment ? bytes : 0);
+          assertDisk(attachment || foregroundHeadroom ? bytes : 0);
           const userBytes = account.users.get(profileId) ?? 0;
           if (
             (!attachment && remaining < bytes) ||
-            (userLimitBytes !== null && userLimitBytes - userBytes < bytes)
+            (userLimitBytes !== null && userLimitBytes - userBytes < bytes + foregroundHeadroom)
           ) {
             throw new ProtectedError(
               413,
@@ -602,7 +605,10 @@ export function createStorageAdmission(
               "Storage limit reached. Delete stored data to free space, or contact the server operator.",
             );
           }
-          if (userLimitBytes !== null && options.limits.globalBytes - account.globalBytes < bytes) {
+          if (
+            userLimitBytes !== null &&
+            options.limits.globalBytes - account.globalBytes < bytes + foregroundHeadroom
+          ) {
             throw new ProtectedError(
               413,
               "quota_exceeded",

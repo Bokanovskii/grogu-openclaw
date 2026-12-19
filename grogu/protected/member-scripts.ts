@@ -71,6 +71,7 @@ export type ScriptInvocation = {
   inputs: readonly { id: string; bytes: Uint8Array }[];
   files?: AlcoveFileBindings;
 };
+type HotSuccessor = { beginCommit(): void; publish(): void; discard(): void };
 type Job = {
   request: Extract<WorkspaceRequest, { op: "workspace.execute" | "workspace.executeLocal" }>;
   scope: Scope;
@@ -108,6 +109,8 @@ type Scope = {
   retiredBoot?: true;
   memoryAdmission?: true;
   warm?: string;
+  idle?: string;
+  warmSuccessor?: true;
   warmPrepared?: true;
   nativeResidentIdle?: true;
   inputs: Map<string, Buffer>;
@@ -204,6 +207,10 @@ type HotLease = {
   refill(): void;
   retire(cancelPreparation?: boolean): void;
   disarm(): void;
+  prepareSuccessor(
+    journal: Extract<WarmNativeJournal, { generation: string }>,
+    signal: AbortSignal,
+  ): Promise<HotSuccessor | undefined>;
   session?: NativeSession;
   setupNotes?: WarmSetupNote[];
   workerFailure?: ProtectedWorkerStartFailure;
@@ -585,7 +592,7 @@ export function createProtectedScriptBroker(options: {
             abortBeforeDispatch?.[Symbol.dispose]();
           }
         : onDispatch,
-      scope.warm,
+      scope.warm ?? scope.idle,
     );
     return track(
       scope,
@@ -677,7 +684,9 @@ export function createProtectedScriptBroker(options: {
               {
                 op: "workspace.open",
                 memberKey: scope.memberKey,
-                ...(scope.warm && { priority: "warm" as const }),
+                ...(scope.warm
+                  ? { priority: scope.warmSuccessor ? "warm-successor" : "warm" }
+                  : scope.idle && { priority: "idle" as const }),
               },
               {
                 opened: Type.Literal(true),
@@ -1806,6 +1815,29 @@ export function createProtectedScriptBroker(options: {
         lease.renewAtExpiry = true;
       }
     },
+    async prepareHotSuccessor(
+      memberId: string,
+      generation: string,
+      journal: Extract<WarmNativeJournal, { generation: string }>,
+      signal: AbortSignal,
+    ) {
+      signal.throwIfAborted();
+      const slot = hotSlot(memberId, generation);
+      const current = hotLeases.get(slot);
+      const preparing = warming.get(slot);
+      if (current?.journalGeneration === generation && !current.session && preparing) {
+        await racePromiseWithAbortSignal(preparing, signal, (aborted) => aborted.reason);
+      }
+      if (
+        hotLeases.get(slot) === current &&
+        current?.journalGeneration === generation &&
+        current.session &&
+        current.accountCurrent()
+      ) {
+        return await current.prepareSuccessor(journal, signal);
+      }
+      return undefined;
+    },
     requestHot(
       invocation: Omit<NativeInvocation, "signal"> & { shutdownSignal?: AbortSignal },
       binding: string,
@@ -1815,10 +1847,13 @@ export function createProtectedScriptBroker(options: {
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       journal?: WarmNativeJournal,
       prime?: HotLease["prime"],
+      successor?: { previous: HotLease; signal: AbortSignal; ready(value: HotSuccessor): void },
     ): Promise<void> | undefined {
       const journalGeneration = journal?.generation ?? undefined;
-      const target = hotSlot(invocation.memberId, journalGeneration);
-      if (!prime) {
+      const activeSlot = hotSlot(invocation.memberId, journalGeneration);
+      let target = successor ? `${activeSlot}:${journalGeneration}` : activeSlot;
+      const preparingSlot = target;
+      if (!prime && !successor) {
         broker.observeHotActivity(invocation.memberId);
       }
       if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration, prime)) {
@@ -1891,6 +1926,9 @@ export function createProtectedScriptBroker(options: {
         queued.start = () => refill(prime);
         return;
       }
+      if (successor && (foregroundNativeOpens || successor.signal.aborted)) {
+        return;
+      }
       if (foregroundNativeOpens) {
         if (journalGeneration !== undefined || existing?.prime) {
           existing?.retire(journalGeneration !== undefined);
@@ -1919,6 +1957,9 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       const lifetime = new AbortController();
+      const cancelSuccessor =
+        successor &&
+        addAbortListener(successor.signal, () => lifetime.abort(successor.signal.reason));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const lease: HotLease = {
         key,
@@ -1944,8 +1985,30 @@ export function createProtectedScriptBroker(options: {
           }
         },
         refill: () => refill(lease.prime === "startup" ? true : lease.prime),
+        async prepareSuccessor(next, signal) {
+          let prepared: HotSuccessor | undefined;
+          await broker.requestHot(
+            invocation,
+            binding,
+            model,
+            github,
+            traceSdk,
+            sparky,
+            next,
+            undefined,
+            {
+              previous: lease,
+              signal,
+              ready: (value) => {
+                prepared = value;
+              },
+            },
+          );
+          return prepared;
+        },
         disarm: () => clearTimeout(timer),
         retire(cancelPreparation) {
+          cancelSuccessor?.[Symbol.dispose]();
           lease.disarm();
           if (hotLeases.get(target) === lease) {
             hotLeases.delete(target);
@@ -2009,6 +2072,7 @@ export function createProtectedScriptBroker(options: {
           (...note) => setupNotes.push(note),
           prepareJournal,
           freshStartRetry,
+          successor && true,
         );
       const prepareSpare = (freshStartRetry?: Parameters<typeof openSpare>[1]) =>
         !journal
@@ -2075,11 +2139,45 @@ export function createProtectedScriptBroker(options: {
             lease.disarm();
             timer = setTimeout(expire, HOT_LEASE_MS);
             timer.unref();
+            if (successor) {
+              successor.ready({
+                beginCommit() {
+                  successor.signal.throwIfAborted();
+                  if (
+                    hotLeases.get(target) !== lease ||
+                    !lease.accountCurrent() ||
+                    hotLeases.get(activeSlot) !== successor.previous
+                  ) {
+                    throw new MemberWorkerFailure("not-ready", "native.claim");
+                  }
+                  cancelSuccessor?.[Symbol.dispose]();
+                },
+                publish() {
+                  cancelSuccessor?.[Symbol.dispose]();
+                  if (hotLeases.get(target) !== lease) {
+                    return;
+                  }
+                  hotLeases.delete(target);
+                  if (hotLeases.get(activeSlot) === successor.previous) {
+                    successor.previous.retire();
+                  }
+                  target = activeSlot;
+                  hotLeases.set(target, lease);
+                },
+                discard() {
+                  lease.retire(true);
+                },
+              });
+            }
           } else {
             await session.close();
           }
         })
         .catch((error) => {
+          if (successor) {
+            lease.retire(true);
+            throw error;
+          }
           const shutdownSignal = invocation.shutdownSignal;
           if (
             (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
@@ -2139,7 +2237,7 @@ export function createProtectedScriptBroker(options: {
           lease.retire();
         })
         .finally(() => {
-          warming.delete(target);
+          warming.delete(preparingSlot);
           drainDeferredHot();
         });
       warming.set(target, preparation);
@@ -2313,6 +2411,7 @@ export function createProtectedScriptBroker(options: {
       noteSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["noteSetup"],
       prepareJournal?: PrepareNativeJournal,
       freshStartRetry?: Parameters<typeof openMemberWorkerNativeSession>[0]["freshStartRetry"],
+      warmSuccessor?: true,
     ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || testAdmission) {
@@ -2327,7 +2426,11 @@ export function createProtectedScriptBroker(options: {
       if (failure) {
         unavailable();
       }
-      let awaitingForegroundAdmission = !warm;
+      const idle = opening.historyCompaction ? randomUUID() : undefined;
+      if (idle && (warm || foregroundNativeOpens || pendingNativeOpens.length)) {
+        throw new MemberWorkerFailure("capacity", "workspace.open");
+      }
+      let awaitingForegroundAdmission = !warm && !idle;
       if (awaitingForegroundAdmission) {
         foregroundNativeOpens++;
       }
@@ -2345,7 +2448,7 @@ export function createProtectedScriptBroker(options: {
           nativeReadiness(
             assertCurrent,
             AbortSignal.any([probeSignal, AbortSignal.timeout(15_000)]),
-            warm,
+            warm ?? idle,
           );
         const pendingWarmFailure = warm && warmReadinessFailure;
         const readinessFailure = warmReadinessFailure;
@@ -2353,27 +2456,28 @@ export function createProtectedScriptBroker(options: {
         if (!warm) {
           markSetup?.("nativeReadinessStarted");
         }
-        const native = warm
-          ? await probeNative(signal)
-          : await waitForWorkerReadiness(
-              async (probeSignal) => {
-                if (needsGuestReadiness) {
-                  await probeGuestReadiness(assertCurrent, probeSignal);
-                  if (closed || failure || testAdmission) {
-                    unavailable();
+        const native =
+          warm || idle
+            ? await probeNative(signal)
+            : await waitForWorkerReadiness(
+                async (probeSignal) => {
+                  if (needsGuestReadiness) {
+                    await probeGuestReadiness(assertCurrent, probeSignal);
+                    if (closed || failure || testAdmission) {
+                      unavailable();
+                    }
+                    ready = true;
+                    needsGuestReadiness = false;
+                    if (warmReadinessFailure === readinessFailure) {
+                      warmReadinessFailure = undefined;
+                    }
                   }
-                  ready = true;
-                  needsGuestReadiness = false;
-                  if (warmReadinessFailure === readinessFailure) {
-                    warmReadinessFailure = undefined;
-                  }
-                }
-                return await probeNative(probeSignal);
-              },
-              assertCurrent,
-              signal,
-              readinessFailure instanceof MemberWorkerConnectionLost,
-            );
+                  return await probeNative(probeSignal);
+                },
+                assertCurrent,
+                signal,
+                readinessFailure instanceof MemberWorkerConnectionLost,
+              );
         if (testAdmission) {
           unavailable();
         }
@@ -2398,13 +2502,13 @@ export function createProtectedScriptBroker(options: {
             assertCurrent,
             AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
             undefined,
-            warm,
+            warm ?? idle,
           );
         }
         if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
           throw new NativeSdkCacheMiss();
         }
-        if (warm && !native.warmAdmission) {
+        if ((warm || idle) && !native.warmAdmission) {
           throw new MemberWorkerFailure("not-ready");
         }
         if (pendingWarmFailure && warmReadinessFailure === pendingWarmFailure) {
@@ -2421,10 +2525,12 @@ export function createProtectedScriptBroker(options: {
             bootGeneration: native.bootGeneration,
             memoryAdmission: native.memoryAdmission,
             warm,
+            idle,
+            warmSuccessor,
           },
         );
         try {
-          await (warm ? open(scope) : openNativeWorkspace(scope, markSetup));
+          await (warm || idle ? open(scope) : openNativeWorkspace(scope, markSetup));
           markSetup?.("nativeWorkspaceReady");
         } catch (error) {
           try {
@@ -2500,6 +2606,7 @@ export function createProtectedScriptBroker(options: {
                 assertOperationCurrent();
               };
               assertOwned();
+              const speculativeControl = scope.warm ?? scope.idle;
               return track(
                 scope,
                 exchange(
@@ -2510,9 +2617,9 @@ export function createProtectedScriptBroker(options: {
                   assertOwned,
                   operationSignal,
                   onDispatch,
-                  scope.warm
+                  speculativeControl
                     ? {
-                        id: scope.warm,
+                        id: speculativeControl,
                         background: operation.op !== "native.claim",
                         ...(noteSetup && {
                           noteControlWait(milliseconds) {
@@ -2634,7 +2741,12 @@ export function createProtectedScriptBroker(options: {
       bootGeneration,
       memoryAdmission,
       warm,
-    }: Pick<Scope, "native" | "bootGeneration" | "memoryAdmission" | "warm"> = {},
+      idle,
+      warmSuccessor,
+    }: Pick<
+      Scope,
+      "native" | "bootGeneration" | "memoryAdmission" | "warm" | "idle" | "warmSuccessor"
+    > = {},
   ) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
@@ -2690,6 +2802,8 @@ export function createProtectedScriptBroker(options: {
       bootGeneration,
       memoryAdmission,
       warm,
+      idle,
+      warmSuccessor,
       inputs,
       inputReservation,
       opened: false,

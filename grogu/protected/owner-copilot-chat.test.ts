@@ -100,8 +100,24 @@ async function prepareNativeTurns(
   const authoringRecords: Record<string, unknown>[] = [];
   const proposalFailures: Record<string, unknown>[] = [];
   const warmFailures: Record<string, unknown>[] = [];
+  let idleCompact:
+    | {
+        requestId: string;
+        entered: ReturnType<typeof Promise.withResolvers<void>>;
+        release: ReturnType<typeof Promise.withResolvers<void>>;
+        outcome: ReturnType<typeof Promise.withResolvers<string>>;
+        summary: string;
+      }
+    | undefined;
   const originalInfo = console.info;
   t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
+    if (tag === "[protected-idle-compaction]" && typeof payload === "string") {
+      const { requestId, outcome } = JSON.parse(payload);
+      const current = idleCompact;
+      if (current && current.requestId === requestId) {
+        current.outcome.resolve(outcome);
+      }
+    }
     if (tag === "[protected-turn-timing]" && typeof payload === "string") {
       timingRecords.push(JSON.parse(payload));
     } else if (tag === "[protected-automation-authoring]" && typeof payload === "string") {
@@ -598,6 +614,21 @@ async function prepareNativeTurns(
             if (received?.type === "close") {
               job.closed = true;
               return { ...base, admitted: true, frame: null };
+            }
+            if (received?.type === "historyCompact") {
+              assert.ok(idleCompact);
+              const { entered, release, summary } = idleCompact;
+              entered.resolve();
+              await release.promise;
+              job.files["events.jsonl"] = Buffer.concat([
+                job.files["events.jsonl"],
+                journalEvent("session.compaction_complete", { success: true, summary }),
+              ]);
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "historyCompacted", turnId: received.turnId },
+              };
             }
             if (received?.type === "historyImport") {
               assert.equal(received.message.role, "assistant");
@@ -1999,6 +2030,10 @@ async function prepareNativeTurns(
             };
             const result = await infer(admittedFrame);
             const event = result.frame;
+            const recommendCompaction =
+              event?.type === "complete" &&
+              idleCompact !== undefined &&
+              job.input?.frame.clientTurnId === idleCompact.requestId;
             if (
               (event?.type === "complete" && !("continuationReplyEventId" in event)) ||
               event?.type === "reasoning"
@@ -2023,7 +2058,9 @@ async function prepareNativeTurns(
                     ]),
               ]);
             }
-            return result;
+            return recommendCompaction
+              ? { ...result, frame: { ...event, needsIdleCompaction: true as const } }
+              : result;
           }
           default:
             assert.fail(`Unexpected synthetic worker request: ${request.op}`);
@@ -2107,6 +2144,7 @@ async function prepareNativeTurns(
   const warmedTargets: string[] = [];
   const claimedRequests = new Set<string>();
   const joinedRequests = new Set<string>();
+  const recommendedCompactions = new Set<string>();
   const outboundTraceRequests = new Set<string>();
   const traceBoundaries = new Map<string, number>();
   let failure: unknown;
@@ -2127,6 +2165,14 @@ async function prepareNativeTurns(
       try {
         const result = await turns.run({
           ...turn,
+          ...(turn.noteIdleCompactionNeeded && {
+            noteIdleCompactionNeeded() {
+              if (turn.input.requestId) {
+                recommendedCompactions.add(turn.input.requestId);
+              }
+              turn.noteIdleCompactionNeeded?.();
+            },
+          }),
           noteNativeSdkTiming(report, selectedProvider, selectedModel) {
             if (
               turn.input.requestId &&
@@ -2485,6 +2531,79 @@ async function prepareNativeTurns(
       assert.equal(health.status, "complete");
       assert.equal(typeof health.landmarks.nativeHotMissClaimPreempted, "number");
       assert.equal(health.landmarks.nativeHotClaimed, undefined);
+      const { chat: compactChat } = await ok(
+        await call("admin", "/chats", { method: "POST", headers: ownerHeaders, body: {} }),
+      );
+      const compactSend = async (sendRequestId: string) => {
+        const response = await call("admin", `/chats/${compactChat.id}/turns`, {
+          method: "POST",
+          headers: ownerHeaders,
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            account: "server",
+            requestId: sendRequestId,
+            text: "Synthetic idle journal compaction.",
+          },
+        });
+        const stream = await response.text();
+        assert.ifError(failure);
+        assert.equal(response.status, 200, stream);
+        assert.match(stream, /"type":"done"/u);
+      };
+      for (const overlap of [false, true]) {
+        const plan = {
+          requestId: randomUUID(),
+          entered: Promise.withResolvers<void>(),
+          release: Promise.withResolvers<void>(),
+          outcome: Promise.withResolvers<string>(),
+          summary: overlap ? "Discarded synthetic compact." : "Published synthetic compact.",
+        };
+        idleCompact = plan;
+        try {
+          await compactSend(plan.requestId);
+          assert.ok(recommendedCompactions.has(plan.requestId), "SDK compaction recommendation");
+          await Promise.race([
+            plan.entered.promise,
+            plan.outcome.promise.then((outcome) => assert.fail(`Editor did not start: ${outcome}`)),
+          ]);
+          await ok(
+            await call("admin", "/chat-warm", {
+              method: "POST",
+              headers: ownerHeaders,
+              body: { provider: "github-copilot", model: copilotModel, chatId: compactChat.id },
+            }),
+            204,
+          );
+          const nextRequestId = randomUUID();
+          if (overlap) {
+            // The held compact cannot reply until this Send has finished.
+            await compactSend(nextRequestId);
+            plan.release.resolve();
+            assert.equal(await plan.outcome.promise, "preempted");
+            await compactSend(randomUUID());
+            assert.ok(!restoredHistories.at(-1)?.includes(plan.summary));
+          } else {
+            const before = await ok(
+              await call("admin", `/chats/${compactChat.id}`, { headers: ownerHeaders }),
+            );
+            plan.release.resolve();
+            assert.equal(await plan.outcome.promise, "published");
+            const published = await ok(
+              await call("admin", `/chats/${compactChat.id}`, { headers: ownerHeaders }),
+            );
+            assert.equal(published.chat.version, before.chat.version);
+            assert.deepEqual(published.chat.messages, before.chat.messages);
+            await compactSend(nextRequestId);
+            assert.ok(restoredHistories.at(-1)?.includes(plan.summary));
+          }
+          assert.ok(claimedRequests.has(nextRequestId));
+          assert.ok(!joinedRequests.has(nextRequestId));
+        } finally {
+          plan.release.resolve();
+          idleCompact = undefined;
+        }
+      }
       return;
     }
     assert.equal(heartbeatSignal?.aborted, false);

@@ -392,7 +392,8 @@ struct ControlRequest {
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
       if let priority = object["priority"] {
         keys.insert("priority")
-        try require(priority as? String == "warm", "Invalid speculative workspace priority.")
+        try require(["warm", "idle", "warm-successor"].contains(priority as? String ?? ""),
+          "Invalid speculative workspace priority.")
       }
     case "workspace.write":
       keys.formUnion(["path", "transferId", "offset", "totalBytes", "sha256", "data"])

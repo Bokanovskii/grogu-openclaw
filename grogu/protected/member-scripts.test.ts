@@ -238,6 +238,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   const emptyOpenStarted = Promise.withResolvers<void>();
   const finishEmptyOpen = Promise.withResolvers<void>();
   const finishRestoreOpen = Promise.withResolvers<void>();
+  let holdSuccessor: { started: () => void; release: Promise<void> } | undefined;
   let firstEmptyJob: string | undefined;
   const timingNotes: string[] = [];
   const data = Buffer.from("abc");
@@ -289,6 +290,10 @@ test("fresh and reopened Sends claim separate workers and join only their own in
           assert.equal(request.frame.prepareSdk, true);
           operations.push("prepared");
           await finishRestoreOpen.promise;
+          if (holdSuccessor) {
+            holdSuccessor.started();
+            await holdSuccessor.release;
+          }
           return {
             admitted: true,
             frame: { type: "ready", retainedState: true, prepareSdk: true },
@@ -440,29 +445,31 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   await setImmediate();
   assert.equal(emptyJobs.size, 1, "A second draft hint must reuse this member's opening spare.");
   assert.deepEqual(errors, []);
-  const journal = {
-    generation,
-    withRestore(open) {
-      return open(async (worker) => ({
-        sdkSessionId,
-        leaseId,
-        lease: {
-          ...worker,
+  const restored = (restoreGeneration: string) =>
+    ({
+      generation: restoreGeneration,
+      withRestore(open) {
+        return open(async (worker) => ({
+          sdkSessionId,
           leaseId,
-          profileId: scope.memberId,
-          chatId: scope.sessionId,
-          lifecycleRevision: randomUUID(),
-          expected: { generation, sdkSessionId },
-        },
-        restore: {
-          files: fixtureFiles,
-          async read() {
-            return { data, totalBytes: data.length, eof: true };
+          lease: {
+            ...worker,
+            leaseId,
+            profileId: scope.memberId,
+            chatId: scope.sessionId,
+            lifecycleRevision: randomUUID(),
+            expected: { generation: restoreGeneration, sdkSessionId },
           },
-        },
-      }));
-    },
-  } satisfies NonNullable<Parameters<typeof broker.requestHot>[6]>;
+          restore: {
+            files: fixtureFiles,
+            async read() {
+              return { data, totalBytes: data.length, eof: true };
+            },
+          },
+        }));
+      },
+    }) satisfies NonNullable<Parameters<typeof broker.requestHot>[6]>;
+  const journal = restored(generation);
   broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal, true);
   await setImmediate();
   assert.ok(operations.includes("prepared"), "Opening history must not wait for the fresh worker.");
@@ -581,6 +588,79 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   } finally {
     await next.session.close();
   }
+  await t.test(
+    "preparing a compacted generation does not take the current hot worker",
+    async () => {
+      await broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal);
+      const staged = restored(randomUUID());
+      const preempt = new AbortController();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      holdSuccessor = { started: entered.resolve, release: release.promise };
+      const successor = broker.prepareHotSuccessor(
+        scope.memberId,
+        generation,
+        staged,
+        preempt.signal,
+      );
+      const rejected = assert.rejects(successor, { name: "AbortError" });
+      try {
+        await entered.promise;
+        preempt.abort();
+        const current = await broker.takeReadyHot(
+          scope,
+          "binding",
+          "fixture",
+          github,
+          undefined,
+          generation,
+          (name) => assert.notEqual(name, "exact_worker_starting"),
+        );
+        assert.equal(current.outcome, "ready");
+        try {
+          assert.equal(await current.session.claim(scope), true);
+        } finally {
+          await current.session.close();
+        }
+      } finally {
+        holdSuccessor = undefined;
+        release.resolve();
+      }
+      await rejected;
+    },
+  );
+  await t.test("the published compacted generation is immediately claimable", async () => {
+    await broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal);
+    const staged = restored(randomUUID());
+    const successor = await broker.prepareHotSuccessor(
+      scope.memberId,
+      generation,
+      staged,
+      new AbortController().signal,
+    );
+    assert.ok(successor);
+    successor.beginCommit();
+    successor.publish();
+    const current = await broker.takeReadyHot(
+      scope,
+      "binding",
+      "another-model",
+      github,
+      undefined,
+      staged.generation,
+      (name) => assert.notEqual(name, "exact_worker_starting"),
+    );
+    assert.equal(current.outcome, "ready");
+    try {
+      assert.equal(
+        current.session.restoredJournal?.restoredLease.expected?.generation,
+        staged.generation,
+      );
+      assert.equal(await current.session.claim(scope), true);
+    } finally {
+      await current.session.close();
+    }
+  });
 });
 
 test("reopened Send joins a replacement queued behind a cancelled history open", async (t) => {
@@ -2975,6 +3055,143 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   await assert.rejects(session.send(input), /Invalid native Sparky request/u);
   assert.equal(provider.mock.callCount(), 2);
   assert.deepEqual(toolLists, [["web_search"], []]);
+});
+
+test("idle journal compaction settles before normal close and cancels upstream on preemption", async (t) => {
+  for (const preempt of [false, true]) {
+    await t.test(preempt ? "preempted by Send" : "normal retirement", async (subtest) => {
+      const { scope, controller } = invocation();
+      const bootGeneration = randomUUID();
+      const leaseId = randomUUID();
+      const sdkSessionId = randomUUID();
+      const requestId = randomUUID();
+      const reached = Promise.withResolvers<AbortSignal>();
+      const provider = Promise.withResolvers<Response>();
+      const bytes = Buffer.from("abc");
+      const files = (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+        name,
+        bytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      }));
+      subtest.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+        assert.ok(init.signal);
+        init.signal.addEventListener("abort", () => provider.reject(init.signal?.reason), {
+          once: true,
+        });
+        reached.resolve(init.signal);
+        return await provider.promise;
+      });
+      const { broker, calls } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true, bootGeneration, memoryAdmission: true, warmAdmission: true };
+          case "readiness.nativeJournal":
+            return { ready: true, bootGeneration, journalRouting: true };
+          case "workspace.open":
+            assert.equal(request.priority, "idle");
+            return { opened: true };
+          case "native.start":
+            assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
+            return { accepted: true };
+          case "native.journal.restore":
+            return { nextOffset: bytes.length, complete: true };
+          case "native.exchange": {
+            const frame = request.frame;
+            if (frame?.type === "open") {
+              assert.equal(frame.historyCompaction, true);
+              return { admitted: true, frame: { type: "ready", retainedState: true } };
+            }
+            if (frame?.type === "historyCompact") {
+              return {
+                admitted: true,
+                frame: {
+                  type: "sparkyRequest",
+                  turnId: frame.turnId,
+                  requestId,
+                  data: Buffer.from('{"model":"fixture","stream":false,"messages":[]}').toString(
+                    "base64",
+                  ),
+                  last: true,
+                },
+              };
+            }
+            if (frame?.type === "sparkyResponse" && frame.phase === "end") {
+              return { admitted: true, frame: { type: "historyCompacted", turnId: frame.turnId } };
+            }
+            return { admitted: true, frame: null };
+          }
+          default:
+            return undefined;
+        }
+      });
+      const session = await broker.openNativeCopilot(
+        scope,
+        {
+          type: "open",
+          historyOnly: true,
+          historyCompaction: true,
+          sessionId: sdkSessionId,
+          model: "sparky/fixture",
+          github: null,
+          sparky: { model: "fixture" },
+        },
+        {
+          model: "fixture",
+          baseUrl: "https://provider.test/v1",
+          resolveCredential: async () => "synthetic",
+        },
+        undefined,
+        undefined,
+        undefined,
+        async () => ({
+          sdkSessionId,
+          leaseId,
+          restore: {
+            files,
+            read: async () => ({ data: bytes, totalBytes: bytes.length, eof: true }),
+          },
+        }),
+      );
+      assert.ok(session.compactHistory);
+      const result = session.compactHistory();
+      const settled = Promise.allSettled([result]);
+      try {
+        const upstreamSignal = await Promise.race([
+          reached.promise,
+          result.then(() => assert.fail("Missing upstream request.")),
+        ]);
+        const closed = session.close();
+        await setImmediate();
+        assert.equal(
+          calls.some(({ op }) => op === "workspace.close"),
+          false,
+        );
+        assert.equal(upstreamSignal.aborted, false);
+        if (preempt) {
+          controller.abort();
+          await assert.rejects(result, { name: "AbortError" });
+          assert.equal(upstreamSignal.aborted, true);
+          assert.ok(
+            !calls.some(
+              (request) =>
+                request.op === "native.exchange" && request.frame?.type === "sparkyResponse",
+            ),
+          );
+        } else {
+          provider.resolve(
+            Response.json({ choices: [{ message: { content: "Fictional summary." } }] }),
+          );
+          await result;
+        }
+        await closed;
+        assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+      } finally {
+        controller.abort();
+        await settled;
+        await broker.shutdown();
+      }
+    });
+  }
 });
 
 test("native Sparky detects worker loss while its provider is quiet", async (t) => {

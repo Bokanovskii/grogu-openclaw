@@ -1548,14 +1548,17 @@ export async function runNativeCopilotSocket(
         }
         const turnId = frame.turnId;
         compaction = { id: turnId };
-        active = session.compactHistory().then(
-          () => {
-            compaction = undefined;
-            compacted = true;
-            writeFrame(socket, { type: "historyCompacted", turnId });
-          },
-          () => socket.destroy(new Error("The SDK could not complete journal compaction.")),
-        );
+        active = session
+          .compactHistory()
+          .then(() => sparky?.waitForEnd(turnId))
+          .then(
+            () => {
+              compaction = undefined;
+              compacted = true;
+              writeFrame(socket, { type: "historyCompacted", turnId });
+            },
+            () => socket.destroy(new Error("The SDK could not complete journal compaction.")),
+          );
         continue;
       }
       if (frame.type === "imageChunk") {
@@ -2081,6 +2084,8 @@ export async function runNativeCopilotSocket(
         classifyNativeFetchText,
         frame.tools,
       );
+      let contextAttribution;
+      let currentContextTokens = 0;
       active = Promise.resolve()
         .then(async () => {
           const turnTools = bindTools(frame.tools, accepted, socket);
@@ -2208,6 +2213,9 @@ export async function runNativeCopilotSocket(
               };
               exposure.push(entry);
               return (metadata, attribution) => {
+                if (phase === "first-response" && attribution) {
+                  contextAttribution = attribution;
+                }
                 const tools =
                   Array.isArray(metadata) &&
                   metadata.length <= 96 &&
@@ -2278,6 +2286,14 @@ export async function runNativeCopilotSocket(
             }),
             onEvent(event) {
               if (
+                event.type === "session.usage_info" &&
+                !event.agentId &&
+                !event.checkpoint &&
+                !event.data.isInitial
+              ) {
+                currentContextTokens = event.data.currentTokens;
+              }
+              if (
                 event.type === "tool.execution_start" ||
                 event.type === "assistant.server_tool_progress" ||
                 event.type === "subagent.started"
@@ -2294,6 +2310,12 @@ export async function runNativeCopilotSocket(
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
             await seatsEndpoint?.waitForEnd(accepted.id);
+            const needsIdleCompaction =
+              !flushTiming &&
+              retainedState?.journal &&
+              contextAttribution?.compactionThreshold > 0 &&
+              Math.max(currentContextTokens, contextAttribution.totalTokens) >=
+                contextAttribution.compactionThreshold;
             if (flushTiming) {
               await finishOwnerTiming(true);
             } else if (sdkTiming) {
@@ -2322,6 +2344,7 @@ export async function runNativeCopilotSocket(
                 type: "complete",
                 turnId: accepted.id,
                 text,
+                ...(needsIdleCompaction && { needsIdleCompaction: true }),
                 ...(continuationReplyEventId && { continuationReplyEventId }),
               }),
             );

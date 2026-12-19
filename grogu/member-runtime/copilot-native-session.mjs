@@ -630,6 +630,10 @@ function sdkModelCallTiming({ type, data, timestamp, occurredAt }) {
       ? startAtMs + Math.round(data.outputTtftMs)
       : undefined;
   const tokens = (value) => Number.isSafeInteger(value) && value >= 0;
+  const failureKind =
+    data.failureKind === "api" || data.failureKind === "transport"
+      ? data.failureKind
+      : "unreported";
   return {
     ...(isModel(data.model) && { model: data.model }),
     outcome: failed ? "failed" : "complete",
@@ -638,6 +642,13 @@ function sdkModelCallTiming({ type, data, timestamp, occurredAt }) {
     endAtMs,
     ...(!failed && tokens(data.inputTokens) && { inputTokens: data.inputTokens }),
     ...(!failed && tokens(data.outputTokens) && { outputTokens: data.outputTokens }),
+    ...(!failed && tokens(data.cacheReadTokens) && { cacheReadTokens: data.cacheReadTokens }),
+    ...(!failed && tokens(data.cacheWriteTokens) && { cacheWriteTokens: data.cacheWriteTokens }),
+    ...(failed && { failureKind }),
+    ...(failed &&
+      Number.isInteger(data.statusCode) &&
+      data.statusCode >= 400 &&
+      data.statusCode <= 599 && { httpStatus: data.statusCode }),
   };
 }
 

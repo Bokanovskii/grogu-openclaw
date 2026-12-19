@@ -4158,6 +4158,9 @@ Start and first output timestamps are reconstructed from the SDK's call duration
 time to first output; missing measurements stay absent. `gapBeforeMs` is time
 outside the observed call windows, not proof the run was idle: it may include
 tools, retry waits, or SDK work. Gaps are omitted for incomplete timelines.
+The detail includes cache reads and writes when the SDK reports them. Failed
+calls retain the SDK's API or transport failure kind and HTTP status, if known.
+When the SDK supplies no recognized kind, the receipt records `unreported`.
 Internal transport retries that the SDK does not report separately are not counted
 as separate calls. These diagnostics do not change usage or billing totals.
 If the client supplied a UUID request ID, `requestId` links the record to that request.

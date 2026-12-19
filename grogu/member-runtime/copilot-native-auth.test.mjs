@@ -3007,6 +3007,32 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         ["mcp-auth", { toolTelemetry: { metrics: { httpStatusCode: 401 } } }],
         ["mcp-timeout", { error: { message: "TimeoutError: upstream deadline exceeded" } }],
         [
+          "search-closed",
+          {
+            error: {
+              message: "MCP server 'github-mcp-server': MCP error -32000: Connection closed",
+            },
+          },
+        ],
+        [
+          "search-internal",
+          { error: { message: "MCP error -32603: synthetic private search context" } },
+        ],
+        [
+          "search-http",
+          {
+            error: {
+              message: "MCP server 'github-mcp-server': Error: synthetic private search context",
+            },
+            toolTelemetry: { metrics: { httpStatusCode: 503 } },
+          },
+        ],
+        [
+          "search-opaque",
+          { error: { message: "synthetic private search context mentioning HTTP 403" } },
+        ],
+        ["search-silent", {}],
+        [
           "shell-missing",
           {
             error: {
@@ -3018,17 +3044,21 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
           },
         ],
       ]) {
+        const search = callId.startsWith("search-");
         const mcp = callId.startsWith("mcp-");
         emit({
           type: "tool.execution_start",
           data: {
             toolCallId: callId,
-            toolName: mcp
-              ? "fixture-mcp-inspect"
-              : callId === "shell-missing"
-                ? "read_bash"
-                : "custom_fixture",
+            toolName: search
+              ? "web_search"
+              : mcp
+                ? "fixture-mcp-inspect"
+                : callId === "shell-missing"
+                  ? "read_bash"
+                  : "custom_fixture",
             ...(mcp && { mcpConfigServerName: "fixture-mcp", mcpToolName: "inspect" }),
+            ...(search && { mcpConfigServerName: "github-mcp-server", mcpToolName: "web_search" }),
             arguments: {},
           },
         });
@@ -3093,7 +3123,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
       failures.push([frame.callId, frame.toolFailure, frame.httpStatus]);
       assert.doesNotMatch(
         JSON.stringify(frame),
-        /private connector context|upstream deadline exceeded|fixture-private-shell/u,
+        /private connector context|upstream deadline exceeded|fixture-private-shell|private search context/u,
       );
     }
     frame = await nextFrame();
@@ -3106,6 +3136,11 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["mcp-error-result", { errorClass: "other", reason: "error_result" }, 200],
     ["mcp-auth", { errorClass: "other", reason: "permission_denied" }, 401],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
+    ["search-closed", { errorClass: "other", reason: "mcp_connection_closed" }, undefined],
+    ["search-internal", { errorClass: "other", reason: "mcp_internal_error" }, undefined],
+    ["search-http", { errorClass: "Error", reason: "http_error" }, 503],
+    ["search-opaque", { errorClass: "other", reason: "sdk_error_without_cause" }, undefined],
+    ["search-silent", { errorClass: "other", reason: "sdk_error_not_reported" }, undefined],
     ["shell-missing", { errorClass: "other", reason: "shell_session_gone" }, undefined],
   ]);
   send({ type: "close" });

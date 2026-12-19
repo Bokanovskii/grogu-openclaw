@@ -518,6 +518,13 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   ) {
     return { errorClass: errorClass ?? "other", reason: "shell_session_gone" };
   }
+  if (
+    data.error?.code === "failure" &&
+    ((name === "view" && diagnostic === "Path does not exist") ||
+      (name === "grep" && diagnostic.startsWith("Search paths do not exist: ")))
+  ) {
+    return { errorClass: errorClass ?? "other", reason: "path_not_found" };
+  }
   // The SDK puts the parser's exception in error.message and names the malformed input in result.
   const content = data.result?.content;
   const malformedPrefix = `The arguments for the tool call '${name}' were not valid JSON. The arguments have been cleared.`;

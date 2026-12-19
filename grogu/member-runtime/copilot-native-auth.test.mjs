@@ -4367,6 +4367,23 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
       { error: { code: "synthetic-private-code", message: "Tool execution failed" } },
       { errorClass: "other", reason: "exception" },
     ],
+    [
+      "view-missing",
+      {
+        error: { code: "failure", message: "Path does not exist" },
+        result: {
+          content: "Path /synthetic-private/file does not exist. Please provide a valid path.",
+        },
+      },
+      { errorClass: "other", reason: "path_not_found" },
+      "view",
+    ],
+    [
+      "grep-missing",
+      { error: { code: "failure", message: "Search paths do not exist: /synthetic-private/file" } },
+      { errorClass: "other", reason: "path_not_found" },
+      "grep",
+    ],
   ];
   const sdkTool = (callId, toolName, args, completion) => {
     emit({

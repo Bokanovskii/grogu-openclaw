@@ -2119,6 +2119,8 @@ receipts keep bounded diagnostic fields, never raw SDK errors, requested URLs,
 page content, or response bodies.
 When the SDK cannot find a shell session for `read_bash`, the
 receipt records `shell_session_gone` without retaining the shell ID or error text.
+When `view` or `grep` reports a missing path, the receipt records
+`path_not_found` without retaining the path.
 If a model request fails without a specific error code, its owner diagnostic
 keeps a recognized SDK category, such as `query`. The category does not change
 retry or fallback behavior.

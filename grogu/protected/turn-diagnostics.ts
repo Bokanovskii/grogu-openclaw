@@ -486,6 +486,7 @@ const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reas
   interrupted: "was interrupted",
   result_too_large: "returned more data than could be shown",
   shell_session_gone: "could not find the shell session",
+  path_not_found: "could not find the requested path",
   mcp_connection_closed: "lost its connection to the tool server",
   mcp_internal_error: "received an internal error from the tool server",
   sdk_error_without_cause: "failed without a cause the SDK could identify",

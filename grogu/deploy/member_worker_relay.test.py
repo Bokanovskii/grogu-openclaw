@@ -337,30 +337,73 @@ class FramingTest(unittest.TestCase):
             counters[features] = "0" * 64 + "\n"
             self.assertEqual(engine.guest_memory(), (4096 * mib, 1024 * mib))
 
-    def test_shrink_reserves_admission_until_the_host_clears_its_budget(self):
+    def test_foreground_open_can_use_memory_reserved_after_shrink(self):
         engine = sys.modules["member_worker_relay_engine"]
         mib = 1024**2
         total, available = 4096 * mib, 2048 * mib
-        with (patch.object(engine, "guest_memory", return_value=(total, available)),
+        with (patch.object(engine, "guest_memory", return_value=(total, available)) as memory,
               patch.object(engine, "memory_stalled", return_value=False),
               patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib))):
             policy = engine.MemoryAdmission(0)
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
                                        memory_admission=policy)
             opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID)
+            warm = {**opening, "priority": "warm", "workspaceId": TRANSFER_ID}
             self.assertFalse(policy.prepare_budget(3072 * mib, total, available, idle=False))
             self.assertFalse(policy.prepare_budget(2048 * mib, total, available, idle=True))
-            self.assertIsNone(policy.capacity_refusal([], set()))
+            squeezed_budget_accepted = policy.prepare_budget(2560 * mib, total, available, idle=True)
             self.assertTrue(policy.prepare_budget(3072 * mib, total, available, idle=True))
-            with patch.object(relay_module, "Workspace") as workspace:
-                for payload in (opening, {**opening, "priority": "warm"}):
-                    refusal = relay.dispatch(payload)
-                    self.assertEqual(refusal["error"], "capacity")
-                    self.assertEqual(refusal.get("workspaceOpenDiagnostic"), "admission:memory-shrink")
+            with (patch.object(relay_module, "Workspace",
+                               side_effect=lambda identity, _: SimpleNamespace(identity=identity, group=None)) as workspace,
+                  patch.object(relay.capacity_changed, "wait") as wait):
+                refusal = relay.dispatch(warm)
+                self.assertEqual(refusal["error"], "capacity")
+                self.assertEqual(refusal.get("workspaceOpenDiagnostic"), "admission:memory-shrink")
+                memory.return_value = (total, 1664 * mib)
+                low_budget = relay.dispatch(opening)
+                self.assertEqual(low_budget["error"], "capacity")
                 workspace.assert_not_called()
-            self.assertTrue(policy.prepare_budget(None, total, available, idle=True))
-            with patch.object(relay_module, "Workspace"):
-                self.assertTrue(relay.dispatch(opening)["opened"])
+                memory.return_value = (total, available)
+                self.assertTrue(relay.dispatch(opening).get("opened"))
+                self.assertFalse(squeezed_budget_accepted)
+                self.assertEqual(low_budget.get("workspaceOpenDiagnostic"), "admission:startup-memory")
+                wait.assert_not_called()
+                self.assertEqual(relay.dispatch(warm)["workspaceOpenDiagnostic"], "admission:memory-shrink")
+                self.assertTrue(policy.prepare_budget(None, total, available, idle=False))
+                with patch.object(engine, "cgroup_memory", return_value=policy.startup_reservation_bytes):
+                    self.assertTrue(relay.dispatch(warm)["opened"])
+
+    def test_foreground_open_charges_balloon_growth_during_the_memory_sample(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        mib = 1024**2
+        account_shrink = False
+        inflated = 0
+
+        def read(path):
+            nonlocal inflated
+            if path == Path("/proc/vmstat"):
+                return f"balloon_inflate {inflated}\nballoon_deflate 0\n"
+            if path == Path("/proc/meminfo"):
+                if account_shrink:
+                    inflated = 512 * mib // 4096
+                available = 1216 if account_shrink else 1600
+                return f"MemTotal: 4194304 kB\nMemAvailable: {available * 1024} kB\n"
+            raise AssertionError(path)
+
+        with (patch.object(Path, "read_text", autospec=True, side_effect=read),
+              patch.object(engine, "balloon_page_size", return_value=4096),
+              patch.object(engine, "memory_stalled", return_value=False),
+              patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib)),
+              patch.object(relay_module, "Workspace") as workspace):
+            policy = engine.MemoryAdmission(0)
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                       memory_admission=policy)
+            self.assertTrue(relay.prepare_memory_budget(3456 * mib, 4096 * mib, 1600 * mib))
+            account_shrink = True
+            opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID)
+            self.assertEqual(relay.dispatch(opening).get("workspaceOpenDiagnostic"),
+                             "admission:startup-memory")
+            workspace.assert_not_called()
 
     def test_pressure_blocks_openings_without_throttling_running_work(self):
         engine = sys.modules["member_worker_relay_engine"]

@@ -4522,10 +4522,11 @@ ready. `warmWorkerFailure` records a refusal from the spare's preparation, even
 if preparation recovers and the Send claims that spare. For `workspace.open`
 capacity refusals, `workspaceOpenDiagnostic` distinguishes the memory shrink
 fence from memory pressure, scratch space, custody limits, and allocation
-contention. These diagnostics do not change admission or retry policy. A guest
-startup failure can include its stage, an observed Docker attach exit status or
-signal, and a fixed classification of the last 4 KiB of stderr. Raw stderr never
-leaves the guest.
+contention. During a shrink, foreground workspace opens use the lower memory
+budget without waiting for the host to confirm the shrink. Speculative opens
+still wait. A guest startup failure can include its stage, an observed Docker
+attach exit status or signal, and a fixed classification of the last 4 KiB of
+stderr. Raw stderr never leaves the guest.
 
 When the runtime fails to start, it writes two lines to its stderr log. The first is
 the fixed guidance. The second starts with `Startup failure:`. It names each error in

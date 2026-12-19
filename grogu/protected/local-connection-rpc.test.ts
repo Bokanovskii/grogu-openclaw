@@ -61,7 +61,7 @@ import { writeSyntheticSeaglassReader } from "./personal-reader-seaglass.test-su
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
 
-void test("a settled Messages failure is withheld if registration changes during retirement", async () => {
+void test("a settled Messages failure guides recovery only while registration is current", async () => {
   await withTestDir({ prefix: "seaglass-diagnostic-rpc-" }, async (dir) => {
     const tls = certificates(dir);
     const reservation = createTcpServer();
@@ -70,9 +70,14 @@ void test("a settled Messages failure is withheld if registration changes during
     const command = await writeSyntheticSeaglassReader(
       dir,
       {},
-      'process.stderr.write("SEAGLASS_FAILURE:database-locked\\nSeaglass reader could not complete the request.\\n", () => process.exit(1));',
+      `const cause = JSON.parse(input).arguments.since ? "invalid-arguments" : "database-locked";
+process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not complete the request.\\n", () => process.exit(1));`,
     );
-    for (const disconnectDuringRetirement of [false, true]) {
+    for (const [disconnectDuringRetirement, invalidArguments] of [
+      [false, false],
+      [true, false],
+      [false, true],
+    ]) {
       const signal = new AbortController().signal;
       const authority = { profileId: "owner", signal, assertCurrent() {}, async revalidate() {} };
       const connector = createSeaglassReaderConnector(command, signal);
@@ -110,10 +115,27 @@ void test("a settled Messages failure is withheld if registration changes during
       const read = source.prepareOwnerRead(authority);
       assert.ok(read);
       await assert.rejects(
-        read.read({ tool: "recent_messages", args: {} }),
-        (error: unknown) =>
-          connectorReadFailureStage(error) ===
-          (disconnectDuringRetirement ? "run-ended" : "database-locked"),
+        read.read({
+          tool: "recent_messages",
+          args: invalidArguments ? { since: "last Tuesday" } : {},
+        }),
+        (error: unknown) => {
+          assert.equal(
+            connectorReadFailureStage(error),
+            disconnectDuringRetirement
+              ? "run-ended"
+              : invalidArguments
+                ? "invalid-arguments"
+                : "database-locked",
+          );
+          if (invalidArguments) {
+            assert.ok(error instanceof Error);
+            assert.match(error.message, /Use day|ISO 8601/u);
+            assert.match(error.message, /since must be before until/u);
+            assert.doesNotMatch(error.message, /last Tuesday/u);
+          }
+          return true;
+        },
       );
     }
   });

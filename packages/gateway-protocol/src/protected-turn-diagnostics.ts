@@ -36,6 +36,10 @@ export const NativeSdkModelCallTimingSchema = node({
   endAtMs: modelCallTimingValue,
   inputTokens: Type.Optional(modelCallTimingValue),
   outputTokens: Type.Optional(modelCallTimingValue),
+  cacheReadTokens: Type.Optional(modelCallTimingValue),
+  cacheWriteTokens: Type.Optional(modelCallTimingValue),
+  failureKind: Type.Optional(Type.Enum(["api", "transport", "unreported"])),
+  httpStatus: Type.Optional(Type.Integer({ minimum: 400, maximum: 599 })),
 });
 export type NativeSdkModelCallTiming = Static<typeof NativeSdkModelCallTimingSchema>;
 export const protectedModelCallTimingLimit = 128;

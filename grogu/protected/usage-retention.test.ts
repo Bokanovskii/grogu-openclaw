@@ -183,6 +183,8 @@ void test("usage survives the report evidence deadline and still counts each run
     endAtMs: start + 30,
     inputTokens: 25,
     outputTokens: 4,
+    cacheReadTokens: 19,
+    cacheWriteTokens: 0,
   } as const;
   const overlappingCall = {
     model: "synthetic-model",
@@ -195,6 +197,8 @@ void test("usage survives the report evidence deadline and still counts each run
     outcome: "failed",
     startAtMs: start + 40,
     endAtMs: start + 65,
+    failureKind: "api",
+    httpStatus: 503,
   } as const;
   const timing = createProtectedTurnTiming(performance.now());
   timing.modelCall(overlappingCall);

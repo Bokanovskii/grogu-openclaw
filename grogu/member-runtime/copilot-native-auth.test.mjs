@@ -3177,6 +3177,8 @@ test("native automation forwards per-call SDK timings without replayed or privat
         model: "fixture-model",
         inputTokens: 25,
         outputTokens: 4,
+        cacheReadTokens: 19,
+        cacheWriteTokens: 0,
         duration: 2000,
         outputTtftMs: 250,
         apiCallId: "private-provider-call-id",
@@ -3187,7 +3189,19 @@ test("native automation forwards per-call SDK timings without replayed or privat
         type: "model.call_failure",
         timestamp: "2026-01-01T00:00:06.000Z",
         occurredAt: "2026-01-01T00:00:05.000Z",
-        data: { model: data.model, durationMs: 1000, errorMessage: "private failure" },
+        data: {
+          model: data.model,
+          durationMs: 1000,
+          failureKind: "api",
+          statusCode: 503,
+          errorMessage: "private failure",
+          errorCode: "private server code",
+        },
+      });
+      emit({
+        type: "model.call_failure",
+        timestamp: "2026-01-01T00:00:06.000Z",
+        data: { model: data.model, durationMs: 500, failureKind: "private kind", statusCode: 999 },
       });
       const reply = { type: "assistant.message", data: { content: "Done." } };
       emit(reply);
@@ -3233,8 +3247,24 @@ test("native automation forwards per-call SDK timings without replayed or privat
       endAtMs: start + 2000,
       inputTokens: 25,
       outputTokens: 4,
+      cacheReadTokens: 19,
+      cacheWriteTokens: 0,
     },
-    { model: "fixture-model", outcome: "failed", startAtMs: start + 4000, endAtMs: start + 5000 },
+    {
+      model: "fixture-model",
+      outcome: "failed",
+      startAtMs: start + 4000,
+      endAtMs: start + 5000,
+      failureKind: "api",
+      httpStatus: 503,
+    },
+    {
+      model: "fixture-model",
+      outcome: "failed",
+      startAtMs: start + 5500,
+      endAtMs: start + 6000,
+      failureKind: "unreported",
+    },
   ]);
   send({ type: "close" });
   await worker;

@@ -74,6 +74,7 @@ void test("worker health reports recovery within seconds of an unready sample", 
     logs.push(line);
     return true;
   });
+
   const health = startProtectedWorkerHealth(
     async () => {
       if (!guestReady) {
@@ -101,4 +102,48 @@ void test("worker health reports recovery within seconds of an unready sample", 
     logs.map((line) => JSON.parse(line).reason),
     ["not-ready", "recovered", "sample-expired"],
   );
+});
+
+void test("worker outage alerts on repeated failed turns despite successful readiness samples", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  let guestReady = true;
+  const alerts: string[] = [];
+  const health = startProtectedWorkerHealth(
+    async () => {
+      if (!guestReady) {
+        throw new MemberWorkerFailure("not-ready", "readiness");
+      }
+    },
+    (reason) => alerts.push(reason),
+    () => clock,
+  );
+  t.after(health.stop);
+  await setImmediate();
+  const tick = async (ms: number) => {
+    clock += ms;
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+  for (let index = 0; index < 4; index++) {
+    guestReady = false;
+    await tick(10_000);
+    health.recordTurn("worker-failed");
+    assert.equal(alerts.length, index < 2 ? 0 : 1);
+    guestReady = true;
+    await tick(2_000);
+    assert.equal(health.ready(), true);
+  }
+  assert.deepEqual(alerts, ["turn-failures"]);
+  guestReady = false;
+  await tick(10_000);
+  await tick(180_000);
+  assert.deepEqual(alerts, ["turn-failures", "runtime-unavailable"]);
+  guestReady = true;
+  await tick(2_000);
+  health.recordTurn("complete");
+  for (let index = 0; index < 3; index++) {
+    health.recordTurn("worker-failed");
+  }
+  assert.deepEqual(alerts, ["turn-failures", "runtime-unavailable", "turn-failures"]);
 });

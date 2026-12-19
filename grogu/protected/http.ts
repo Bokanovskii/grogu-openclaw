@@ -4674,6 +4674,7 @@ export function createProtectedHttp(options: {
           let workerStartFailure: ProtectedWorkerStartFailure | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
+          let nativeModelSelected = false;
           let nativeSdkFailure: RetainedSdkFailure | undefined;
           const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
@@ -5212,6 +5213,7 @@ export function createProtectedHttp(options: {
                       }
                     },
                     modelSelected: (provider, selectedModel) => {
+                      nativeModelSelected = true;
                       if (provider === input.provider && selectedModel === input.model) {
                         activeModelAccount = serverAccount;
                       } else if (
@@ -5630,6 +5632,11 @@ export function createProtectedHttp(options: {
                   `Protected unattached file cleanup failed (${publicError(cleanupError).code}); membership removal or chat deletion owns remaining files.\n`,
                 );
               }
+            }
+            if (outcome === "failed" && diagnostics?.issue.phase === "worker") {
+              workerHealth?.recordTurn("worker-failed");
+            } else if (outcome === "complete" && nativeModelSelected) {
+              workerHealth?.recordTurn("complete");
             }
             timing.modelRequests(modelRequests);
             const timingMetrics = timing.finish(

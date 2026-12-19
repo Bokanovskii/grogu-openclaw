@@ -1233,13 +1233,40 @@ export async function createNativeCopilotSession({
         });
         const prepareTools = async () => {
           // SDK auth must finish before readiness; see "a warm-claimed ... chat Send does no SDK preparation".
-          const prepareMcp = () => preparePhase("github-catalog", () => session.rpc.mcp.list());
+          const reopened = retainedState?.resume;
+          const prepareMcp = () =>
+            preparePhase("github-catalog", async () => {
+              const { servers } = await session.rpc.mcp.list();
+              if (
+                reopened &&
+                !servers.some(
+                  ({ name, status }) => name === nativeGithubServer && status === "connected",
+                )
+              ) {
+                throw new Error("The reopened session's GitHub MCP server is not connected.");
+              }
+            });
           const validateTools = () =>
             preparePhase("github-tools", () => session.rpc.tools.initializeAndValidate());
           // Keep both barriers before readiness; reopened warm-up can run them together.
-          const [githubMcpMs, githubToolsMs] = retainedState?.resume
+          const [githubMcpMs, githubToolsMs] = reopened
             ? await Promise.all([prepareMcp(), validateTools()])
             : [await prepareMcp(), await validateTools()];
+          if (reopened) {
+            await preparePhase("github-tools", async () => {
+              const { tools } = await session.rpc.tools.getCurrentMetadata();
+              if (
+                !tools?.some(
+                  ({ mcpServerName, mcpToolName, deferLoading }) =>
+                    mcpServerName === nativeGithubServer &&
+                    mcpToolName === nativeGithubSearchToolset &&
+                    !deferLoading,
+                )
+              ) {
+                throw new Error("The reopened session does not have eager GitHub web_search.");
+              }
+            });
+          }
           return { githubMcpMs, githubToolsMs };
         };
         const [modelCatalogMs, toolTimings] = await Promise.all([

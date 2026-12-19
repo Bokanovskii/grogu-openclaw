@@ -3672,7 +3672,7 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "missing", "cancelled"]) {
+  for (const mode of ["cold", "missing", "mcp-unavailable", "missing-web-search", "cancelled"]) {
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
@@ -3699,7 +3699,10 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
             },
           },
           mcp: { list },
-          tools: { initializeAndValidate: async () => ({}) },
+          tools: {
+            initializeAndValidate: async () => ({}),
+            getCurrentMetadata: async () => ({ tools: [] }),
+          },
         },
       }));
       const directory = await mkdtemp(join(tmpdir(), "native-warm-journal-"));
@@ -3738,6 +3741,16 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
       if (mode === "cancelled") {
         disconnect();
         assert.equal((await observed).frame, undefined);
+      } else if (mode === "mcp-unavailable" || mode === "missing-web-search") {
+        catalog.resolve({ list: [{ id: opening.model }] });
+        const status = mode === "mcp-unavailable" ? "not_configured" : "connected";
+        mcp.resolve({ servers: [{ name: "github-mcp-server", status }] });
+        assert.deepEqual((await observed).frame, {
+          type: "prepareFailed",
+          phase: mode === "mcp-unavailable" ? "github-catalog" : "github-tools",
+        });
+        send({ type: "close" });
+        await worker;
       } else {
         catalog.resolve({ list: [{ id: "different-model" }] });
         assert.deepEqual((await observed).frame, {
@@ -3778,6 +3791,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         finish: Promise.withResolvers(),
       }));
       let githubMcpReady = false;
+      let githubToolsReady = false;
       let committed = false;
       const emitAnswer = () => {
         // oxlint-disable-next-line eslint/no-underscore-dangle -- Emit through the SDK's event transport boundary.
@@ -3803,9 +3817,22 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
               return { list: [{ id: model }] };
             case "session.mcp.list":
               githubMcpReady = true;
-              return { servers: [] };
+              return { servers: [{ name: "github-mcp-server", status: "connected" }] };
             case "session.tools.initializeAndValidate":
+              githubToolsReady = true;
               return {};
+            case "session.tools.getCurrentMetadata":
+              assert.ok(githubMcpReady && githubToolsReady);
+              return {
+                tools: [
+                  {
+                    name: "web_search",
+                    mcpServerName: "github-mcp-server",
+                    mcpToolName: "web_search",
+                    deferLoading: false,
+                  },
+                ],
+              };
             case "session.model.switchTo":
               return { modelId: params.modelId };
             case "session.tools.set":
@@ -3823,7 +3850,6 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
             case "session.sendAndWait":
               assert.ok(githubMcpReady, "Warm Send must not initialize GitHub MCP.");
               return { response: emitAnswer(), aborted: false };
-            case "session.tools.getCurrentMetadata":
             case "session.metadata.getContextAttribution":
               return {};
             default:
@@ -3905,8 +3931,12 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         assert.equal(config.mcp, undefined);
         assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
         assert.ok(config.tools.availableTools.includes("web_search"));
+        if (resume) {
+          assert.ok(calls.some(({ method }) => method === "session.tools.getCurrentMetadata"));
+        }
 
         const sentAt = clock;
+        const sdkCallsAtSend = calls.length;
         send({
           type: "turn",
           turnId,
@@ -3931,7 +3961,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         assert.equal(complete.type, "complete");
         turnFinished = true;
         assert.equal(complete.text, "PONG");
-        const sendCalls = calls.slice(prep.length).map(({ method }) => method);
+        const sendCalls = calls.slice(sdkCallsAtSend).map(({ method }) => method);
         assert.deepEqual(
           sendCalls.filter(
             (method) =>

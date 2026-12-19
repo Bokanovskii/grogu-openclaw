@@ -903,6 +903,11 @@ launchd's `initgroups` still adds every local account to the computed macOS grou
 its primary group `498` and these implicit groups. It refuses any other group and any
 sharing group that names the worker directly.
 `start` loads only the fixed launchd label and does not claim guest or member readiness.
+If the worker is loaded but member dispatch cannot start, the worker's unified
+log records the handshake stage, failed field, safe reason, worker boot ID, and
+clock generation. It does not record values supplied by the guest. Compare the
+worker launch time with the runtime's `protected-worker-readiness` recovery
+event to measure how long member readiness took.
 `status` reports only whether that label is loaded.
 `stop` remains available if payload admission fails, but requires the exact fixed daemon definition.
 It waits for unload and retains all disk custody if settlement is unknown.

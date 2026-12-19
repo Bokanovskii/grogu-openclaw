@@ -136,20 +136,45 @@ do {
     close(sockets[0])
     close(sockets[1])
   }
-  var stages: [GuestHandshakeStage] = []
-  let frame = prepareGuestDispatch({ stage in
+  var refusals: [GuestHandshakeRefusal] = []
+  let frame = prepareGuestDispatch({ stage, _ in
     let socket = try FramedSocket(sockets[0], seconds: 1)
     precondition(shutdown(sockets[1], SHUT_WR) == 0)
     stage = .read
     return try socket.readFrame()
-  }, reconnect: { stages.append($0) })
-  precondition(frame == nil && stages == [.eof], "Pre-dispatch EOF must refuse the request for reconnect.")
-  let proof: Data? = prepareGuestDispatch({ stage in
-    stage = .validate
-    throw WorkerError.refused("Private synthetic detail.")
-  }, reconnect: { stages.append($0) })
-  precondition(proof == nil && stages == [.eof, .validate])
+  }, reconnect: { refusals.append($0) })
+  precondition(frame == nil && refusals.map(\.stage) == ["handshake-eof"],
+               "Pre-dispatch EOF must refuse the request for reconnect.")
+
+  let hostBoot = "11111111-1111-4111-8111-111111111111"
+  let guestBoot = "22222222-2222-4222-8222-222222222222"
+  let sample = HostClockSample(unixNs: 1_000_000_000, monotonicNs: 100)
+  let sent = HostClockSample(unixNs: 1_000_000_100, monotonicNs: 200)
+  let received = HostClockSample(unixNs: 1_000_000_110, monotonicNs: 210)
+  let exchange = BootExchange(op: "ready", bootId: hostBoot, guestBootId: guestBoot,
+    clock: BootClock(sample: sample, acknowledgedAt: 105, wallRoundTrip: 10), control: true)
+  let valid: [String: Any] = [
+    "version": bootVersion, "op": "ready", "bootId": hostBoot, "guestBootId": guestBoot,
+    "sampledUnixTimeNs": sample.unixNs, "readbackUnixTimeNs": sent.unixNs, "control": true,
+    "ready": true,
+  ]
+  _ = try exchange.validate(JSONSerialization.data(withJSONObject: valid), sent: sent, received: received)
+  for (field, badValue, reason) in [
+    ("bootId", "not a boot ID, private synthetic detail", "mismatched"),
+    ("readbackUnixTimeNs", sample.unixNs, "behind-host-clock"),
+  ] as [(String, Any, String)] {
+    let badFrame = try JSONSerialization.data(withJSONObject: valid.merging([field: badValue]) { _, new in new })
+    refusals.removeAll()
+    let proof = prepareGuestDispatch({ stage, failure in
+      stage = .validate
+      return try exchange.validate(badFrame, sent: sent, received: received) { failure = $0 }
+    }, reconnect: { refusals.append($0) })
+    precondition(proof == nil && refusals.count == 1)
+    precondition(refusals[0].logMessage(boot: hostBoot, generation: 7) ==
+      "Guest transport unavailable before member dispatch: stage=handshake-validate field=\(field) reason=\(reason) boot=\(hostBoot) generation=7")
+  }
 }
+if CommandLine.arguments.last == "member-handshake" { exit(0) }
 
 do {
   let identity = "11111111-1111-4111-8111-111111111111"

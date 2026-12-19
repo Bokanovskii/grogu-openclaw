@@ -431,6 +431,11 @@ struct GuestDiskWarnings {
   }
 }
 
+struct BootProofFailure: Equatable {
+  let field: String
+  let reason: String
+}
+
 struct BootExchange {
   let op: String
   let bootId: String
@@ -450,20 +455,34 @@ struct BootExchange {
     return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   }
 
-  func validate(_ data: Data, sent: HostClockSample, received: HostClockSample) throws
-    -> BootProof
-  {
-    try require(data.count <= bootFrameLimit, "Boot proof exceeds its frame bound.")
-    try require(
-      received.monotonicNs >= sent.monotonicNs
-        && received.monotonicNs - sent.monotonicNs < 5_000_000_000
-        && received.unixNs >= sent.unixNs && received.unixNs - sent.unixNs < 5_000_000_000,
-      "Boot exchange exceeded its measured deadline.")
-    let object = try privateJSONObject(data)
-    try require(
-      object["version"] as? String == bootVersion && object["op"] as? String == op
-        && object["bootId"] as? String == bootId,
-      "Boot proof has a stale or invalid native binding.")
+  func validate(
+    _ data: Data, sent: HostClockSample, received: HostClockSample,
+    report: (BootProofFailure) -> Void = { _ in }
+  ) throws -> BootProof {
+    func checking<T>(_ field: String, _ reason: String, _ operation: () throws -> T) throws -> T {
+      do { return try operation() }
+      catch {
+        report(BootProofFailure(field: field, reason: reason))
+        throw error
+      }
+    }
+
+    func check(_ condition: Bool, _ field: String, _ reason: String, _ message: String) throws {
+      try checking(field, reason) { try require(condition, message) }
+    }
+
+    try check(data.count <= bootFrameLimit, "frame", "too-large", "Boot proof exceeds its frame bound.")
+    let deadline = "Boot exchange exceeded its measured deadline."
+    try check(received.monotonicNs >= sent.monotonicNs, "hostMonotonic", "moved-backward", deadline)
+    try check(received.monotonicNs - sent.monotonicNs < 5_000_000_000,
+              "hostMonotonic", "deadline", deadline)
+    try check(received.unixNs >= sent.unixNs, "hostWallClock", "moved-backward", deadline)
+    try check(received.unixNs - sent.unixNs < 5_000_000_000, "hostWallClock", "deadline", deadline)
+    let object = try checking("frame", "invalid-json") { try privateJSONObject(data) }
+    let binding = "Boot proof has a stale or invalid native binding."
+    try check(object["version"] as? String == bootVersion, "version", "mismatched", binding)
+    try check(object["op"] as? String == op, "op", "mismatched", binding)
+    try check(object["bootId"] as? String == bootId, "bootId", "mismatched", binding)
     var keys: Set<String> = ["version", "op", "bootId", "guestBootId"]
     if op == "hello" {
       guard Set(object.keys) == keys && canonicalUUID(object["guestBootId"]),
@@ -473,12 +492,17 @@ struct BootExchange {
         result: .hello(identity), observedAt: received.monotonicNs,
         expiresAt: sent.monotonicNs + 5_000_000_000)
     }
-    try require(
+    try check(
       object["guestBootId"] as? String == guestBootId && guestBootId != nil,
+      "guestBootId", "mismatched",
       "Guest boot generation changed.")
     keys.formUnion(["sampledUnixTimeNs", "readbackUnixTimeNs"])
-    let epoch = try boundedInteger(object["sampledUnixTimeNs"], maximum: Int.max, minimum: 1)
-    let readback = try boundedInteger(object["readbackUnixTimeNs"], maximum: Int.max, minimum: 1)
+    let epoch = try checking("sampledUnixTimeNs", "invalid-integer") {
+      try boundedInteger(object["sampledUnixTimeNs"], maximum: Int.max, minimum: 1)
+    }
+    let readback = try checking("readbackUnixTimeNs", "invalid-integer") {
+      try boundedInteger(object["readbackUnixTimeNs"], maximum: Int.max, minimum: 1)
+    }
     let anchor: HostClockSample
     let earliest: UInt64
     if op == "clock" {
@@ -486,17 +510,21 @@ struct BootExchange {
       earliest = received.monotonicNs
     } else {
       guard op == "ready", let clock else {
+        report(BootProofFailure(field: "clock", reason: "unacknowledged"))
         throw WorkerError.refused("Readiness requires acknowledged boot clock custody.")
       }
       anchor = clock.sample
       earliest = clock.acknowledgedAt
-      try require(sent.monotonicNs >= earliest, "Readiness preceded clock acknowledgement.")
+      try check(sent.monotonicNs >= earliest, "hostMonotonic", "before-acknowledgement",
+                "Readiness preceded clock acknowledgement.")
       let wallMinimum = max(0, sent.unixNs - clock.wallRoundTrip - guestDrift(sent.monotonicNs - clock.acknowledgedAt))
-      try require(
+      try check(
         readback >= wallMinimum,
+        "readbackUnixTimeNs", "behind-host-clock",
         "Guest clock is stale relative to the measured live host wall clock.")
       keys.formUnion(["control", "ready"])
-      try require(try boolean(object["control"]) == control, "Boot proof control phase changed.")
+      let reportedControl = try checking("control", "invalid-boolean") { try boolean(object["control"]) }
+      try check(reportedControl == control, "control", "mismatched", "Boot proof control phase changed.")
       if sampleMemory {
         try require(try boolean(object["sampleMemory"]), "Boot memory request binding changed.")
         keys.insert("sampleMemory")
@@ -508,20 +536,22 @@ struct BootExchange {
         keys.insert("memoryBudgetBytes")
       }
     }
-    try require(
-      epoch == anchor.unixNs && received.monotonicNs >= sent.monotonicNs
-        && sent.monotonicNs >= anchor.monotonicNs
-        && received.monotonicNs - sent.monotonicNs < 5_000_000_000,
-      "Boot clock proof is stale or unacknowledged.")
+    let unacknowledged = "Boot clock proof is stale or unacknowledged."
+    try check(epoch == anchor.unixNs, "sampledUnixTimeNs", "mismatched", unacknowledged)
+    try check(sent.monotonicNs >= anchor.monotonicNs, "hostMonotonic", "before-clock-sample", unacknowledged)
     let minimumElapsed = sent.monotonicNs > earliest ? sent.monotonicNs - earliest : 0
     let maximumElapsed = received.monotonicNs - anchor.monotonicNs
-    try require(maximumElapsed <= UInt64(Int.max - epoch), "Boot clock interval overflow.")
+    try check(maximumElapsed <= UInt64(Int.max - epoch), "sampledUnixTimeNs", "interval-overflow",
+              "Boot clock interval overflow.")
     // The networkless guest clock free-runs while the host wall clock is disciplined.
     let drift = guestDrift(maximumElapsed)
     guard readback >= epoch + Int(minimumElapsed) - drift
         && readback <= epoch + Int(maximumElapsed) + drift
         && readback <= received.unixNs + drift && received.unixNs >= sent.unixNs
-    else { throw WorkerError.bootClockOutsideInterval }
+    else {
+      report(BootProofFailure(field: "readbackUnixTimeNs", reason: "outside-interval"))
+      throw WorkerError.bootClockOutsideInterval
+    }
     if op == "ready", !control, let failure = object["failure"] {
       keys.insert("failure")
       guard Set(object.keys) == keys, try boolean(object["ready"]) == false,
@@ -545,7 +575,10 @@ struct BootExchange {
       keys.insert("memory")
       memory = try GuestMemory(value, budgetRequested: memoryBudget != nil)
     }
-    try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
+    if let missing = keys.subtracting(object.keys).min() {
+      try check(false, missing, "missing", "Unexpected boot proof fields.")
+    }
+    try check(object.count == keys.count, "fields", "unexpected-field", "Unexpected boot proof fields.")
     if op == "clock" {
       return BootProof(
         result: .clock(
@@ -556,7 +589,8 @@ struct BootExchange {
         expiresAt: sent.monotonicNs + 5_000_000_000)
     }
     return BootProof(
-      result: .ready(try boolean(object["ready"])), observedAt: received.monotonicNs,
+      result: .ready(try checking("ready", "invalid-boolean") { try boolean(object["ready"]) }),
+      observedAt: received.monotonicNs,
       expiresAt: sent.monotonicNs + 5_000_000_000, maintenance: maintenance,
       memory: memory)
   }

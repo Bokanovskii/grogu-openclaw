@@ -5,6 +5,8 @@ no process holds their lease. Legacy release media is kept for live and
 predecessor pins, a bounded candidate registration, and running proofs.
 """
 
+import ast
+from datetime import datetime
 import errno
 import fcntl
 import hashlib
@@ -57,6 +59,12 @@ VARIANT_MEASUREMENT_MEDIA = re.compile(
 LEGACY_MAINTENANCE_BUILD = re.compile(r"ai\.grogu\.legacy-once-([0-9a-f]{8})")
 COLD_PAIR = re.compile(r"grogu-cold-([0-9a-f]{40})")
 COLD_INPUTS = {"control.iso", "root.img", "seed.iso", "worker"}
+BOOT_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+PAIRED_LIVE_RECEIPT = re.compile(
+    rf"(?P<installer>[0-9a-f]{{64}}) LIVE_UTC=(?P<at>[0-9T:Z-]{{20}})"
+    rf" HOST=(?P<host>[0-9a-f]{{40}}) GUEST=sha256:[0-9a-f]{{64}}"
+    rf" WORKER_BOOT=(?P<boot>{BOOT_ID}) DISK=(?P<disk>[1-9][0-9]{{0,19}} [1-9][0-9]{{0,19}})"
+)
 RETIRED_STATE = re.compile(r"images|helper-[0-9a-f]{8}\.py")
 PROTECTED = Path("/Users/groguProtected")
 RELEASE_ROLES = (
@@ -475,7 +483,94 @@ def retire_state(apply, retiring):
     return result
 
 
-def retire_paired_previous_inputs(apply, retiring, record):
+def read_paired_history(source):
+    history = {}
+    if not source or len(source) > 16_384:
+        raise ValueError("Expected bounded paired completion receipts on stdin.")
+    for line in source.splitlines():
+        receipt = PAIRED_LIVE_RECEIPT.fullmatch(line)
+        if receipt is None or receipt["host"] in history:
+            raise ValueError("Incomplete or duplicate paired completion receipt.")
+        datetime.strptime(receipt["at"], "%Y-%m-%dT%H:%M:%SZ")
+        history[receipt["host"]] = receipt
+    return history
+
+
+@contextmanager
+def paired_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise ValueError(f"Untrusted paired transaction file: {path.name}.")
+        yield stream
+
+
+def paired_installer_pins(transaction, expected=None):
+    with paired_file(transaction / "install.py") as stream:
+        installer = stream.read(256 * 1024 + 1)
+    if len(installer) > 256 * 1024 or expected and hashlib.sha256(installer).hexdigest() != expected:
+        raise ValueError("Historical installer does not match the reviewed pin.")
+    names = {"MEDIA_REPLACEMENT_FROM_PINS", "PRODUCTION_PINS"}
+    pins = {}
+    for node in ast.parse(installer).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in names):
+            name = node.targets[0].id
+            value = ast.literal_eval(node.value)
+            if (name in pins or not isinstance(value, dict) or set(value) != COLD_INPUTS | {"kernel", "initrd"}
+                    or not all(isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin)
+                               for pin in value.values())):
+                raise ValueError("Historical installer pin inventory is invalid.")
+            pins[name] = value
+    if set(pins) != names:
+        raise ValueError("Historical installer pins are incomplete.")
+    return pins["MEDIA_REPLACEMENT_FROM_PINS"], pins["PRODUCTION_PINS"]
+
+
+def verify_historical_ingress(transaction, inputs, receipt, disk, transactions):
+    with paired_file(transaction / "worker-boot") as stream:
+        previous_boot = stream.read(64).decode("ascii").rstrip("\n")
+    if (receipt["disk"].encode("ascii") + b"\n" != disk
+            or not re.fullmatch(BOOT_ID, previous_boot) or previous_boot == receipt["boot"]):
+        raise ValueError("Historical completion receipt does not match the disk and worker transition.")
+    pins, promoted = paired_installer_pins(transaction, receipt["installer"])
+    # A later operator captured the promoted boot and media as its predecessor.
+    # Confirm that independent witness before trusting a legacy completion line.
+    for successor, _ in transactions:
+        info = successor.lstat()
+        if (successor == transaction or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+                or os.path.lexists(successor / "next-input")):
+            continue
+        try:
+            with paired_file(successor / "worker-boot") as stream:
+                if stream.read(64) != receipt["boot"].encode("ascii") + b"\n":
+                    continue
+            with paired_file(successor / "disk") as stream:
+                if stream.read(64) != disk:
+                    continue
+        except FileNotFoundError:
+            continue
+        successor_pins, _ = paired_installer_pins(successor)
+        if successor_pins == promoted:
+            break
+    else:
+        raise ValueError("No matching native successor recorded the promoted worker and media.")
+    if {path.name for path in inputs} != COLD_INPUTS:
+        raise ValueError("Historical previous-input inventory is incomplete.")
+    for path in inputs:
+        digest = hashlib.sha256()
+        with paired_file(path) as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != pins[path.name]:
+            raise ValueError(f"Historical previous input does not match its pin: {path.name}.")
+
+
+def retire_paired_previous_inputs(apply, retiring, record, history=None):
     """Run inside release and worker custody, after protected entry is ready."""
     transactions = [(path, match[1]) for path in sorted(HOST_DB.iterdir())
                     if (match := COLD_PAIR.fullmatch(path.name))]
@@ -489,6 +584,11 @@ def retire_paired_previous_inputs(apply, retiring, record):
             raise ValueError("The live member disk has no valid identity.")
         expected_disk = f"{disk.st_ino} {disk.st_size}\n".encode("ascii")
         device = HOST_DB.stat().st_dev
+        registered = ()
+        if history is not None:
+            _, registered, error = candidate_registration(time.time())
+            if error:
+                raise ValueError(f"Historical closeout cannot verify candidate custody: {error}")
     except (OSError, ValueError) as error:
         record["failures"].append(entry("paired previous inputs", str(error)))
         return
@@ -503,15 +603,15 @@ def retire_paired_previous_inputs(apply, retiring, record):
                 if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
                         or stat.S_IMODE(info.st_mode) != 0o700 or info.st_dev != device):
                     raise ValueError(f"Untrusted paired release directory: {path.name}.")
-            if commit not in installed or os.path.lexists(transaction / "next-input"):
+            if history is not None and (commit in installed or commit in registered):
+                record["kept"].append(entry(label, "installed, immediate predecessor, or registered release"))
+                continue
+            receipt = history.get(commit) if history is not None else None
+            known = receipt is not None if history is not None else commit in installed
+            if not known or os.path.lexists(transaction / "next-input"):
                 record["kept"].append(entry(label, "paired release settlement is not established"))
                 continue
-            fd = os.open(transaction / "disk", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as stream:
-                witness = os.fstat(stream.fileno())
-                if (not stat.S_ISREG(witness.st_mode) or witness.st_uid != os.geteuid()
-                        or stat.S_IMODE(witness.st_mode) != 0o600 or witness.st_nlink != 1):
-                    raise ValueError("Untrusted paired transaction disk witness.")
+            with paired_file(transaction / "disk") as stream:
                 original_disk = stream.read(64)
             if not re.fullmatch(rb"[1-9][0-9]{0,19} [1-9][0-9]{0,19}\n", original_disk):
                 raise ValueError("Invalid paired transaction disk witness.")
@@ -531,10 +631,12 @@ def retire_paired_previous_inputs(apply, retiring, record):
             if media_held(transaction):
                 record["kept"].append(entry(label, "open in a running process"))
                 continue
+            if receipt is not None:
+                verify_historical_ingress(transaction, inputs, receipt, original_disk, transactions)
             size = (remove_tree(previous, original, retiring, legacy=True)
                     if apply else tree_bytes(previous, device))
             record["removed"].append(entry(label, "settled paired previous input", size))
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except (OSError, SyntaxError, ValueError, subprocess.SubprocessError) as error:
             record["failures"].append(entry(label, str(error)))
 
 
@@ -665,8 +767,8 @@ def sweep_account(user, label, apply, record):
         record["failures"].append(entry(label, f"scratch sweep failed: {error}"))
 
 
-def cleanup(user, apply):
-    """Run every cleanup owner once. Returns one telemetry record."""
+def cleanup(user, apply, *, history=None):
+    """Run a normal sweep or only historical paired closeout. Return one telemetry record."""
     home = Path(user.pw_dir)
     record = {"at": int(time.time()), "apply": apply, "freeBefore": shutil.disk_usage(home).free,
               "removed": [], "kept": [], "failures": [], "unmanaged": []}
@@ -675,6 +777,10 @@ def cleanup(user, apply):
             record["deferred"] = "protected release lock is held"
         elif reason:
             record["deferred"] = reason
+        elif history is not None:
+            retiring = ROOT_STATE / "retiring"
+            retiring.mkdir(mode=0o700, exist_ok=True)
+            retire_paired_previous_inputs(apply, retiring, record, history)
         else:
             sweep_account(user, f"~/{MANAGED}", apply, record)
             qualification_label = f"~{QUALIFICATION_USER}/{MANAGED}"
@@ -999,6 +1105,31 @@ def driver(operator, mode):
             raise SystemExit(1)
 
 
+def closeout_paired(operator, history):
+    user = operator_account(operator)
+    ensure_root_state()
+    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True):
+        record = cleanup(user, True, history=history)
+        record["mode"] = "closeout-paired"
+        if "deferred" in record:
+            record["failures"].append(entry("historical paired closeout", record["deferred"]))
+        if record["freeAfter"] < BUILD_FLOOR:
+            record["failures"].append(entry("release build floor", (
+                f"free space {record['freeAfter'] // 1024:,} KiB is below "
+                f"{BUILD_FLOOR // 1024:,} KiB after closeout")))
+        for commit in history:
+            label = f"grogu-cold-{commit}/previous-input"
+            if not any(item["path"] == label for item in record["removed"]):
+                kept = next((item["reason"] for item in record["kept"] if item["path"] == label), None)
+                if kept is not None:
+                    record["failures"].append(entry(label, f"not retired: {kept}"))
+                elif not any(item["path"] == label for item in record["failures"]):
+                    print(f"{label}: no retained ingress found.")
+        publish(record)
+        if record["failures"]:
+            raise SystemExit(1)
+
+
 def worker_alerts(receipt):
     service = pwd.getpwnam("groguProtected")
     sample = as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
@@ -1142,6 +1273,13 @@ def main(args):
     if len(args) == 2 and args[0] in ("apply", "preview", "release") and root:
         signal.signal(signal.SIGTERM, terminate)
         driver(args[1], args[0])
+    elif len(args) == 2 and args[0] == "closeout-paired" and root:
+        signal.signal(signal.SIGTERM, terminate)
+        try:
+            history = read_paired_history(sys.stdin.read(16_385))
+        except ValueError as error:
+            raise SystemExit(f"Historical paired closeout refused: {error}") from None
+        closeout_paired(args[1], history)
     elif len(args) >= 2 and args[0] == "register-candidate-media" and root:
         register_candidate_media(args[1], args[2:])
     elif len(args) > 2 and args[0] == "media" and root:
@@ -1178,7 +1316,7 @@ def main(args):
                          revision=args[2] if release else None)
         raise SystemExit(code if code >= 0 else 128 - code)
     else:
-        raise SystemExit("Use apply|preview|release with the operator account as root, "
+        raise SystemExit("Use apply|preview|release|closeout-paired with the operator account as root, "
                          "or register-candidate-media RELEASE_ID [FULL_COMMIT ...].")
 
 

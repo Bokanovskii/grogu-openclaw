@@ -449,7 +449,7 @@ import {
   MemberWorkerFailure,
   MemberWorkerRetirementError,
   MemberWorkerTransportFailure,
-  NATIVE_STARTUP_WARM_BUDGET_MS,
+  NATIVE_FRESH_WARM_BUDGET_MS,
   memberWorkerAdmissionCode,
   nativeWorkerStartFailure,
   nativeSessionCredential,
@@ -15869,7 +15869,7 @@ export function createProtectedHttp(options: {
           }
         }
         recordStep?.("removedResearchMs");
-        const warmBudget = AbortSignal.timeout(NATIVE_STARTUP_WARM_BUDGET_MS);
+        const warmBudget = AbortSignal.timeout(NATIVE_FRESH_WARM_BUDGET_MS);
         try {
           await racePromiseWithAbortSignal(
             startupChatWarm,

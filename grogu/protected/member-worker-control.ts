@@ -10,6 +10,7 @@ import { hasErrnoCode } from "../../src/infra/errno.js";
 import {
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
+  MemberWorkerControlCapacity,
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MemberWorkerTransportFailure,
@@ -326,7 +327,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         const keepWarm = background && request.op === "native.exchange";
         const warmSlotAvailable = () => active < workControlSlots - 1 && queue.size === 0;
         if (background && !keepWarm && !warmSlotAvailable()) {
-          const error = new MemberWorkerFailure("capacity");
+          const error = new MemberWorkerControlCapacity(released.promise);
           reportFailure(error);
           throw error;
         }

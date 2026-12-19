@@ -444,7 +444,7 @@ class Workspace:
             stage = "loop"
             # losetup --find does not reserve the selected device before attaching it.
             if not WORKSPACE_LOOP_ALLOCATION.acquire(blocking=False):
-                raise WorkspaceOpenRefused("capacity")
+                raise WorkspaceOpenRefused("capacity", "loop:busy")
             try:
                 attach_started = True
                 self.loop = command(["losetup", "--find", "--show", "--direct-io=on", str(self.image_path)],
@@ -472,7 +472,7 @@ class Workspace:
         except WorkspaceOpenUnsettled:
             raise
         except (OSError, ValueError, Refused, subprocess.TimeoutExpired) as failure:
-            diagnostic = (None if isinstance(failure, WorkspaceOpenRefused)
+            diagnostic = (failure.diagnostic if isinstance(failure, WorkspaceOpenRefused)
                           else workspace_diagnostic(stage, failure))
             if isinstance(failure, LeafSetupUnsettled):
                 raise WorkspaceOpenUnsettled(diagnostic) from failure
@@ -1172,15 +1172,15 @@ class MemoryAdmission:
         self.shrink_pending = True
         return True
 
-    def admit(self, workspaces, opening, *, reserve_foreground_disk=False):
+    def capacity_refusal(self, workspaces, opening, *, reserve_foreground_disk=False):
         if self.shrink_pending:
-            return False
+            return "memory-shrink"
         total, available = self.sample()
         if self.reclaiming or available * 100 <= 15 * total:
-            return False
+            return "memory-pressure"
         scratch_slots = len(opening) + 1 + int(reserve_foreground_disk)
         if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + scratch_slots * SCRATCH_BYTES:
-            return False
+            return "scratch-reserve"
         # Charge growth that is not yet visible in the kernel's counters.
         pending = len(opening) * self.startup_reservation_bytes
         for workspace in workspaces:
@@ -1196,8 +1196,8 @@ class MemoryAdmission:
         required = pending + self.startup_reservation_bytes
         if available < self.reserve_bytes + required:
             self.growth_deadline = time.monotonic() + 30
-            return False
-        return True
+            return "startup-memory"
+        return None
 
     def growth_requested(self):
         return time.monotonic() < self.growth_deadline

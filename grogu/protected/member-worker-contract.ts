@@ -12,6 +12,7 @@ import {
   ProtectedWorkerAdmissionTerminationSchema,
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
+  WorkspaceOpenCapacitySchema,
   WorkspaceOpenDiagnosticSchema,
   type ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
@@ -1076,6 +1077,9 @@ export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFa
       operation: error.operation,
       refusalReason: error.reason,
       errorClass: "worker_refusal",
+      ...(error.workspaceOpenDiagnostic !== undefined && {
+        workspaceOpenDiagnostic: error.workspaceOpenDiagnostic,
+      }),
     };
   }
   if (
@@ -1253,6 +1257,10 @@ export function parseMemberWorkerResponse<T extends TProperties>(
             ...(result.error === "workspace-open-failed" && {
               workspaceOpenDiagnostic: WorkspaceOpenDiagnosticSchema,
             }),
+            ...(operation.op === "workspace.open" &&
+              result.error === "capacity" && {
+                workspaceOpenDiagnostic: Type.Optional(WorkspaceOpenCapacitySchema),
+              }),
           },
           { additionalProperties: false },
         ),

@@ -913,6 +913,13 @@ struct ControlRequest {
             of: #"^\#(GuestDeathConsole.workspaceOpenFault)\z"#, options: .regularExpression) != nil,
           "Invalid guest workspace open failure.")
       }
+      if op == "workspace.open" && error == "capacity", let diagnostic = result["workspaceOpenDiagnostic"] {
+        keys.insert("workspaceOpenDiagnostic")
+        try require(
+          (diagnostic as? String)?.range(
+            of: #"^\#(GuestDeathConsole.workspaceOpenCapacity)\z"#, options: .regularExpression) != nil,
+          "Invalid guest workspace capacity refusal.")
+      }
       if let termination = result["admissionTermination"] as? [String: Any] {
         keys.insert("admissionTermination")
         try require(

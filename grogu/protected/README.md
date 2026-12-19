@@ -4518,10 +4518,14 @@ return prompts, tool arguments or output. It prints nothing if no record matches
 
 `workerFailure` records refusals and control disconnects during native startup.
 `native.exchange` means the workspace opened but the chat worker did not become
-ready. `warmWorkerFailure` records a startup failure from the spare that a send
-expected to use, even if the cold fallback succeeds. A guest startup failure can
-include its stage, an observed Docker attach exit status or signal, and a fixed
-classification of the last 4 KiB of stderr. Raw stderr never leaves the guest.
+ready. `warmWorkerFailure` records a refusal from the spare's preparation, even
+if preparation recovers and the Send claims that spare. For `workspace.open`
+capacity refusals, `workspaceOpenDiagnostic` distinguishes the memory shrink
+fence from memory pressure, scratch space, custody limits, and allocation
+contention. These diagnostics do not change admission or retry policy. A guest
+startup failure can include its stage, an observed Docker attach exit status or
+signal, and a fixed classification of the last 4 KiB of stderr. Raw stderr never
+leaves the guest.
 
 When the runtime fails to start, it writes two lines to its stderr log. The first is
 the fixed guidance. The second starts with `Startup failure:`. It names each error in

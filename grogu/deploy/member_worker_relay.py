@@ -98,7 +98,7 @@ class Relay:
                            if error.admission_termination is not None else {})
             workspace_open = ({"workspaceOpenDiagnostic": error.diagnostic}
                               if isinstance(error, WorkspaceOpenRefused)
-                              and error.code == "workspace-open-failed" else {})
+                              and error.diagnostic is not None else {})
             return response(request, error=external_error(error), **termination, **workspace_open)
         except FileNotFoundError:
             return response(request, error="not-found")
@@ -591,7 +591,7 @@ class Relay:
         if self.stopping or not self.engine.available:
             raise Refused("not-ready")
         if self.maintaining_images:
-            raise Refused("capacity")
+            raise WorkspaceOpenRefused("capacity", "admission:image-maintenance")
         if identity in self.workspaces or identity in self.closed or identity in self.opening:
             raise Refused("conflict")
         if warm:
@@ -599,24 +599,24 @@ class Relay:
                 raise Refused("not-ready")
             # The host owns one empty and one exact-history warm lane per member.
             if sum(item.member_key == request["memberKey"] for item in self.warm.values()) >= 2:
-                raise Refused("capacity")
+                raise WorkspaceOpenRefused("capacity", "admission:member-warm-custody")
         held = self.workspaces.keys() | self.opening
         custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
         if len(held) + int(warm) >= custody:
             if not warm and self.memory_admission is not None:
                 self.reclaim_idle()
-            raise Refused("capacity")
+            raise WorkspaceOpenRefused("capacity", "admission:workspace-custody")
         if self.memory_admission is not None:
             try:
-                admitted = self.memory_admission.admit(self.workspaces.values(), self.opening,
-                                                        reserve_foreground_disk=warm)
+                refusal = self.memory_admission.capacity_refusal(
+                    self.workspaces.values(), self.opening, reserve_foreground_disk=warm)
             except (OSError, ValueError):
                 LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                 raise Refused("not-ready") from None
-            if not admitted:
+            if refusal is not None:
                 if not warm:
                     self.reclaim_idle()
-                raise Refused("capacity")
+                raise WorkspaceOpenRefused("capacity", f"admission:{refusal}")
         if warm:
             self.warm[identity] = WarmWorkspace(request["memberKey"], time.monotonic())
         self.opening.add(identity)

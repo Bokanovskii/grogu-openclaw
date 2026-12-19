@@ -345,13 +345,22 @@ class FramingTest(unittest.TestCase):
               patch.object(engine, "memory_stalled", return_value=False),
               patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib))):
             policy = engine.MemoryAdmission(0)
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                       memory_admission=policy)
+            opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID)
             self.assertFalse(policy.prepare_budget(3072 * mib, total, available, idle=False))
             self.assertFalse(policy.prepare_budget(2048 * mib, total, available, idle=True))
-            self.assertTrue(policy.admit([], set()))
+            self.assertIsNone(policy.capacity_refusal([], set()))
             self.assertTrue(policy.prepare_budget(3072 * mib, total, available, idle=True))
-            self.assertFalse(policy.admit([], set()))
+            with patch.object(relay_module, "Workspace") as workspace:
+                for payload in (opening, {**opening, "priority": "warm"}):
+                    refusal = relay.dispatch(payload)
+                    self.assertEqual(refusal["error"], "capacity")
+                    self.assertEqual(refusal.get("workspaceOpenDiagnostic"), "admission:memory-shrink")
+                workspace.assert_not_called()
             self.assertTrue(policy.prepare_budget(None, total, available, idle=True))
-            self.assertTrue(policy.admit([], set()))
+            with patch.object(relay_module, "Workspace"):
+                self.assertTrue(relay.dispatch(opening)["opened"])
 
     def test_pressure_blocks_openings_without_throttling_running_work(self):
         engine = sys.modules["member_worker_relay_engine"]
@@ -367,12 +376,12 @@ class FramingTest(unittest.TestCase):
             workspace = SimpleNamespace(identity=WORKSPACE_ID, group=group)
             policy = engine.MemoryAdmission(0)
             pressure.return_value = True
-            self.assertFalse(policy.admit([workspace], set()))
+            self.assertEqual(policy.capacity_refusal([workspace], set()), "memory-pressure")
             pressure.return_value = False
             memory.return_value = (total, 500 * mib)
-            self.assertFalse(policy.admit([workspace], set()))
+            self.assertEqual(policy.capacity_refusal([workspace], set()), "memory-pressure")
             memory.return_value = (total, available)
-            self.assertTrue(policy.admit([workspace], set()))
+            self.assertIsNone(policy.capacity_refusal([workspace], set()))
             self.assertEqual((group / "memory.high").read_text(), "max")
 
     def test_native_job_mounts_only_the_admitted_chat_directory(self):
@@ -426,7 +435,7 @@ class FramingTest(unittest.TestCase):
     def test_warm_job_survives_other_work_and_requires_readiness_and_exact_claim(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
         relay = relay_module.Relay(engine,
-                                   memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+                                   memory_admission=SimpleNamespace(capacity_refusal=lambda *a, **kw: None))
         workspace = SimpleNamespace(
             identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None, closing=False,
             settled=False, file_busy=False, used_jobs=set(), last_used=time.monotonic(),
@@ -587,7 +596,7 @@ class FramingTest(unittest.TestCase):
             mount = Path(temp)
             (mount / "stage").mkdir()
             engine = SimpleNamespace(available=True, native_network="fixture")
-            relay = relay_module.Relay(engine, memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+            relay = relay_module.Relay(engine, memory_admission=SimpleNamespace(capacity_refusal=lambda *a, **kw: None))
             workspace = SimpleNamespace(
                 identity=WORKSPACE_ID, member_key=REQUEST_ID, mount=mount, job=None,
                 closing=False, settled=False, file_busy=False, used_jobs=set(),
@@ -666,7 +675,7 @@ class FramingTest(unittest.TestCase):
 
     def test_resident_native_job_requires_claim_and_yields_only_while_idle(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
-        policy = SimpleNamespace(admit=MagicMock(return_value=True))
+        policy = SimpleNamespace(capacity_refusal=MagicMock(return_value=None))
         relay = relay_module.Relay(engine, memory_admission=policy,
                                    sdk_idle=MagicMock())
         workspace = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None,
@@ -726,7 +735,7 @@ class FramingTest(unittest.TestCase):
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])
 
-        policy.admit.return_value = False
+        policy.capacity_refusal.return_value = "memory-pressure"
         foreground = request("workspace.open", workspaceId=TRANSFER_ID, memberKey=REQUEST_ID)
         with patch.object(relay, "close_workspace") as cleanup, patch.object(threading.Thread, "start"):
             self.assertEqual(relay.dispatch(foreground)["error"], "capacity")
@@ -798,9 +807,9 @@ class FramingTest(unittest.TestCase):
                     self.assertEqual(cleanup.call_count, 1 if cleanup_fails else 2)
 
     def test_foreground_reclaims_warm_only_when_admission_needs_capacity(self):
-        observed = MagicMock(side_effect=[True, True, False, False])
+        observed = MagicMock(side_effect=[None, None, "memory-pressure", "memory-pressure"])
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
-                                   memory_admission=SimpleNamespace(admit=observed))
+                                   memory_admission=SimpleNamespace(capacity_refusal=observed))
         warm = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False, settled=False)
         foreground = SimpleNamespace(identity=TRANSFER_ID, job=None, closing=False, settled=False)
         opening = request("workspace.open", workspaceId=WORKSPACE_ID,
@@ -819,7 +828,7 @@ class FramingTest(unittest.TestCase):
             self.assertIn(warm, tuple(observed.call_args.args[0]))
 
     def test_member_spare_does_not_preempt_another_members_spare_without_pressure(self):
-        policy = SimpleNamespace(admit=MagicMock(return_value=True))
+        policy = SimpleNamespace(capacity_refusal=MagicMock(return_value=None))
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
                                    memory_admission=policy)
         foreground_id = "44444444-4444-4444-8444-444444444444"
@@ -838,7 +847,8 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(relay.dispatch(opening)["opened"])
             self.assertTrue(relay.dispatch(second_hint)["opened"])
             third_hint = {**opening, "workspaceId": another_workspace}
-            self.assertEqual(relay.dispatch(third_hint)["error"], "capacity")
+            self.assertEqual(relay.dispatch(third_hint)["workspaceOpenDiagnostic"],
+                             "admission:member-warm-custody")
             self.assertTrue(relay.dispatch({**third_hint, "memberKey": second_member})["opened"])
             self.assertTrue(relay.dispatch(send)["opened"])
             self.assertFalse(first.closing)
@@ -848,7 +858,7 @@ class FramingTest(unittest.TestCase):
 
     def test_foreground_open_keeps_constructing_spare_when_capacity_allows(self):
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
-                                   memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+                                   memory_admission=SimpleNamespace(capacity_refusal=lambda *a, **kw: None))
         warm = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
                        priority="warm")
         send = request("workspace.open", workspaceId=TRANSFER_ID, memberKey=REQUEST_ID)
@@ -872,7 +882,8 @@ class FramingTest(unittest.TestCase):
         teardown_can_finish = threading.Event()
         result = []
         engine = SimpleNamespace(available=True, native_network="fixture")
-        policy = SimpleNamespace(admit=lambda held, _opening, **_kwargs: not list(held))
+        policy = SimpleNamespace(
+            capacity_refusal=lambda held, _opening, **_kwargs: "memory-pressure" if list(held) else None)
         relay = relay_module.Relay(engine, memory_admission=policy)
 
         def tear_down():
@@ -906,7 +917,7 @@ class FramingTest(unittest.TestCase):
     def test_pressure_preempts_warm_construction_only_after_a_valid_sample(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
         sample = MagicMock(side_effect=[OSError("synthetic PSI read failure"), None])
-        policy = SimpleNamespace(admit=lambda *args, **kwargs: True, reclaiming=True,
+        policy = SimpleNamespace(capacity_refusal=lambda *args, **kwargs: None, reclaiming=True,
                                  sample=sample)
         relay = relay_module.Relay(engine, memory_admission=policy)
         warm = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False)
@@ -946,7 +957,7 @@ class FramingTest(unittest.TestCase):
     def test_warm_workspace_can_seed_but_not_resume_retained_state(self):
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
                                    sdk_idle=MagicMock(),
-                                   memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+                                   memory_admission=SimpleNamespace(capacity_refusal=lambda *a, **kw: None))
         workspace = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None,
                                     closing=False, file_busy=False, used_jobs=set(),
                                     last_used=time.monotonic())

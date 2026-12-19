@@ -956,7 +956,7 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
       return { accepted: true };
     }
     if (request.op === "workspace.open" && request.priority === "warm" && capacityHeld) {
-      return { error: "capacity" };
+      return { error: "capacity", workspaceOpenDiagnostic: "admission:workspace-custody" };
     }
     if (request.op === "workspace.close" && capacityHeld) {
       capacityHeld = false;
@@ -1000,6 +1000,12 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
   assert.partialDeepStrictEqual(await broker.takeReadyHot(other, "binding", "fixture", github), {
     outcome: "no-lease",
     reason: "capacity",
+    workerFailure: {
+      operation: "workspace.open",
+      refusalReason: "capacity",
+      errorClass: "worker_refusal",
+      workspaceOpenDiagnostic: "admission:workspace-custody",
+    },
   });
   failOpen.resolve();
   await setImmediate();

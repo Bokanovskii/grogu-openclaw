@@ -735,6 +735,12 @@ let workspaceOpenAccepted = try workspaceOpen.validateResponse(json(workspaceOpe
 precondition(!workspaceOpenAccepted)
 workspaceOpenReply["workspaceOpenDiagnostic"] = "image-open:/private/path"
 expectRefusal { try workspaceOpen.validateResponse(json(workspaceOpenReply)) }
+workspaceOpenReply["error"] = "capacity"
+workspaceOpenReply["workspaceOpenDiagnostic"] = "admission:memory-shrink"
+let workspaceCapacityAccepted = try workspaceOpen.validateResponse(json(workspaceOpenReply))
+precondition(!workspaceCapacityAccepted)
+workspaceOpenReply["workspaceOpenDiagnostic"] = "admission:private-path"
+expectRefusal { try workspaceOpen.validateResponse(json(workspaceOpenReply)) }
 
 let claimObject: [String: Any] = [
   "version": workerVersion, "op": "native.claim", "requestId": requestID,

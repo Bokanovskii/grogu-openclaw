@@ -171,7 +171,7 @@ def validate_request(value):
         handle(journal["leaseId"])
         optional.add("journal")
     if op == "workspace.open" and "priority" in value:
-        if value["priority"] != "warm":
+        if value["priority"] not in ("warm", "idle", "warm-successor"):
             raise Refused("invalid-request")
         optional.add("priority")
     if set(value) != {"version", "requestId", "op"} | FIELDS[op] | optional:

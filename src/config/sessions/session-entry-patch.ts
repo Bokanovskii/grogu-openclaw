@@ -101,6 +101,7 @@ export async function patchSessionEntryInWorker(params: {
           }
           ensureIdentitySource.assertCurrent(transactionFacts);
         }
+        params.guard?.onCommitAdmission?.();
       }
     },
     onTransactionFacts: (value) => {

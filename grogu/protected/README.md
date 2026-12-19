@@ -3262,6 +3262,16 @@ when the model supports it. The model and thresholds do not change. The
 retained SDK journal records compaction start and completion and the
 summarizer token counts that the provider reports.
 
+After an eligible interactive reply commits, the SDK can compact the same
+chat's journal in an idle workspace. The editor uses a fresh journal lease and
+the normal seal. After the editor exits, the existing warmer opens the sealed
+candidate before the journal pointer changes. The current ready worker stays
+available until that write succeeds. The update cannot change visible messages
+or the chat version. Idle work reserves capacity for foreground opens. A new
+interactive Send cancels the editor or candidate warm-up without waiting for it.
+If the pointer write has already been admitted, the Send uses the newly prepared
+worker after the write settles. Normal retirement lets the editor settle.
+
 Requests do not migrate or rebuild legacy history, and chat reads do not open SDK sessions.
 Retained report excerpts and pinned shares are verified against the SDK
 journal only. Older references to the retired SQLite transcript no longer

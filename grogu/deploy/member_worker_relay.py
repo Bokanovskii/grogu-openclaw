@@ -534,7 +534,8 @@ class Relay:
 
     def open_workspace(self, request):
         identity = request["workspaceId"]
-        warm = request.get("priority") == "warm"
+        warm = request.get("priority") in ("warm", "warm-successor")
+        idle = request.get("priority") == "idle"
         opened_at = time.monotonic()
         reclaim_deadline = opened_at + FOREGROUND_RECLAIM_SECONDS
         with self.capacity_changed:
@@ -544,7 +545,7 @@ class Relay:
                     break
                 except Refused as error:
                     remaining = reclaim_deadline - time.monotonic()
-                    if (error.code != "capacity" or warm
+                    if (error.code != "capacity" or warm or idle
                             or self.memory_admission is None or remaining <= 0
                             or not (any(item.preempted for item in self.warm.values())
                                     or any(item.closing for item in self.workspaces.values()))):
@@ -588,33 +589,39 @@ class Relay:
                 self.workspace_receipt(receipt)
 
     def _reserve_workspace(self, request, identity, warm):
+        idle = request.get("priority") == "idle"
+        successor = request.get("priority") == "warm-successor"
+        speculative = warm or idle
         if self.stopping or not self.engine.available:
             raise Refused("not-ready")
         if self.maintaining_images:
             raise Refused("capacity")
         if identity in self.workspaces or identity in self.closed or identity in self.opening:
             raise Refused("conflict")
+        if idle and (self.memory_admission is None or not self.engine.native_network):
+            raise Refused("not-ready")
         if warm:
             if self.memory_admission is None or not self.engine.native_network:
                 raise Refused("not-ready")
-            # The host owns one empty and one exact-history warm lane per member.
-            if sum(item.member_key == request["memberKey"] for item in self.warm.values()) >= 2:
+            # A staged successor may briefly overlap the ready history lease until publication.
+            if sum(item.member_key == request["memberKey"] for item in self.warm.values()) >= 2 + int(successor):
                 raise Refused("capacity")
         held = self.workspaces.keys() | self.opening
         custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
-        if len(held) + int(warm) >= custody:
-            if not warm and self.memory_admission is not None:
+        if len(held) + int(speculative) >= custody:
+            if not speculative and self.memory_admission is not None:
                 self.reclaim_idle()
             raise Refused("capacity")
         if self.memory_admission is not None:
             try:
                 admitted = self.memory_admission.admit(self.workspaces.values(), self.opening,
-                                                        reserve_foreground_disk=warm)
+                                                        reserve_foreground_disk=speculative,
+                                                        reserve_foreground_memory=idle or successor)
             except (OSError, ValueError):
                 LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                 raise Refused("not-ready") from None
             if not admitted:
-                if not warm:
+                if not speculative:
                     self.reclaim_idle()
                 raise Refused("capacity")
         if warm:

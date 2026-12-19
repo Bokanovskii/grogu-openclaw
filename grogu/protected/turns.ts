@@ -123,6 +123,7 @@ export type ProtectedTurn = {
     ): ReturnType<PrepareMainSdkTurn>;
     onFirstMessage?(): Promise<void>;
   };
+  noteIdleCompactionNeeded?(): void;
   mainCreationIntents?: () => readonly import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationStartRequest[];
   ownerTestSessionHash?: string;
   ownerCopilot?: {

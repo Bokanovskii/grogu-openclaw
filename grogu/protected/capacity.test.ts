@@ -314,6 +314,46 @@ void test("concurrent members share storage quota without blocking each other", 
   }
 });
 
+void test("a staged idle compaction leaves storage for a Send before cleanup", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-compact-quota-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const limit = 10 * 1024 * 1024;
+  for (const budget of ["userBytes", "globalBytes"] as const) {
+    const admit = createStorageAdmission({
+      stateDir,
+      usersRoot: await root(stateDir),
+      maxFileBytes: null,
+      limits: {
+        userBytes: 2 * limit,
+        globalBytes: 2 * limit,
+        freeFloorBytes: 1,
+        [budget]: limit,
+      },
+      chats: {
+        async capacityEntries() {
+          return [];
+        },
+        async transcriptBytes() {
+          return 0;
+        },
+      },
+    });
+    const idle = await admit("member", () => {}, "idle-compaction");
+    try {
+      idle.charge(1024 * 1024);
+      assert.throws(() => idle.charge(limit - 1024 * 1024 - 1), { code: "quota_exceeded" });
+      const send = await admit("member", () => {}, "turn");
+      try {
+        send.charge(7 * 1024 * 1024);
+      } finally {
+        send.release();
+      }
+    } finally {
+      idle.release();
+    }
+  }
+});
+
 void test("storage admission reports how long it queued and measured", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });

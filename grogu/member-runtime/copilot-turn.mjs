@@ -1439,6 +1439,14 @@ export async function createNativeCopilotSession({
       },
     }),
     ...(retainedState?.journal && {
+      async needsIdleCompaction() {
+        const { contextInfo } = await session.rpc.metadata.contextInfo({});
+        return Boolean(
+          contextInfo &&
+          contextInfo.compactionThreshold > 0 &&
+          contextInfo.totalTokens >= contextInfo.compactionThreshold,
+        );
+      },
       async flushJournal() {
         sessionSignal.throwIfAborted();
         if (active || closing) {

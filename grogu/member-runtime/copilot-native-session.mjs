@@ -1548,14 +1548,17 @@ export async function runNativeCopilotSocket(
         }
         const turnId = frame.turnId;
         compaction = { id: turnId };
-        active = session.compactHistory().then(
-          () => {
-            compaction = undefined;
-            compacted = true;
-            writeFrame(socket, { type: "historyCompacted", turnId });
-          },
-          () => socket.destroy(new Error("The SDK could not complete journal compaction.")),
-        );
+        active = session
+          .compactHistory()
+          .then(() => sparky?.waitForEnd(turnId))
+          .then(
+            () => {
+              compaction = undefined;
+              compacted = true;
+              writeFrame(socket, { type: "historyCompacted", turnId });
+            },
+            () => socket.destroy(new Error("The SDK could not complete journal compaction.")),
+          );
         continue;
       }
       if (frame.type === "imageChunk") {
@@ -2294,6 +2297,15 @@ export async function runNativeCopilotSocket(
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
             await seatsEndpoint?.waitForEnd(accepted.id);
+            const needsIdleCompaction =
+              !flushTiming &&
+              retainedState?.journal &&
+              (await session.needsIdleCompaction?.().catch(() => {
+                process.stderr.write(
+                  "Native SDK could not read the completed turn's compaction threshold.\n",
+                );
+                return false;
+              }));
             if (flushTiming) {
               await finishOwnerTiming(true);
             } else if (sdkTiming) {
@@ -2322,6 +2334,7 @@ export async function runNativeCopilotSocket(
                 type: "complete",
                 turnId: accepted.id,
                 text,
+                ...(needsIdleCompaction && { needsIdleCompaction: true }),
                 ...(continuationReplyEventId && { continuationReplyEventId }),
               }),
             );

@@ -846,6 +846,31 @@ class FramingTest(unittest.TestCase):
             self.assertFalse(another.closing)
             cleanup.assert_not_called()
 
+    def test_idle_compaction_leaves_current_warm_workers_and_foreground_capacity(self):
+        memory = SimpleNamespace(admit=MagicMock(return_value=True))
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                   memory_admission=memory)
+        identities = [f"00000000-0000-4000-8000-{index:012d}" for index in range(1, 7)]
+        workspaces = [SimpleNamespace(identity=identity, job=None, closing=False)
+                      for identity in identities]
+        def open_workspace(index, priority=None):
+            return relay.dispatch(request("workspace.open", workspaceId=identities[index],
+                                         memberKey=REQUEST_ID,
+                                         **({"priority": priority} if priority else {})))
+        with (patch.object(relay_module, "Workspace", side_effect=workspaces),
+              patch.object(threading.Thread, "start") as cleanup):
+            self.assertTrue(open_workspace(0, "warm")["opened"])
+            self.assertTrue(open_workspace(1, "warm")["opened"])
+            memory.admit.return_value = False
+            self.assertEqual(open_workspace(2, "idle")["error"], "capacity")
+            self.assertEqual(open_workspace(2, "warm-successor")["error"], "capacity")
+            memory.admit.return_value = True
+            self.assertTrue(open_workspace(2, "warm-successor")["opened"])
+            self.assertEqual(open_workspace(3, "warm-successor")["error"], "capacity")
+            self.assertTrue(open_workspace(3)["opened"])
+            cleanup.assert_not_called()
+            self.assertFalse(any(workspace.closing for workspace in workspaces))
+
     def test_foreground_open_keeps_constructing_spare_when_capacity_allows(self):
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
                                    memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))

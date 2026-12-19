@@ -35,6 +35,7 @@ export type SdkJournalProjection = {
   firstMessageCheckpointErrorId?: string;
   lastMessageId?: string;
   trailingProposalCount: number;
+  compactedSinceLastPrompt?: true;
   lastNativeReplyText?: string;
   replyRepeatEvidence?: Pick<ReplyRepeatEvidence, "sdkFinal" | "saved">;
   replyUserByMessageId: ReadonlyMap<string, string>;
@@ -259,6 +260,7 @@ export async function projectSdkJournal(
   let firstMessageAttachments: SdkJournalProjection["firstMessageAttachments"];
   let lastMessageId: string | undefined;
   let trailingProposalCount = 0;
+  let compactedSinceLastPrompt: true | undefined;
   const recordTail = (id: string, proposal = false) => {
     // Hidden journal operations are not visible messages, but break the removable suffix.
     trailingProposalCount =
@@ -341,6 +343,11 @@ export async function projectSdkJournal(
     }
     seen.add(event.id);
     const { data } = event;
+    if (event.type === "user.message" && data.delivery !== "steering") {
+      compactedSinceLastPrompt = undefined;
+    } else if (event.type === "session.compaction_complete" && data.success === true) {
+      compactedSinceLastPrompt = true;
+    }
     // The SDK restores a saved first prompt before sending its unbound continuation.
     const resumesFirstMessage =
       event.type === "session.resume" &&
@@ -657,6 +664,7 @@ export async function projectSdkJournal(
     ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),
     lastMessageId,
     trailingProposalCount,
+    ...(compactedSinceLastPrompt && { compactedSinceLastPrompt }),
     lastNativeReplyText,
     replyUserByMessageId,
     replyEventByMessageId,

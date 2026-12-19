@@ -665,6 +665,69 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue(unrelated.exists())
         self.assertTrue(all(path.exists() for path in other_proofs))
 
+    def test_cleanup_retires_only_settled_paired_previous_input(self):
+        state = self.home / "state"
+        state.mkdir()
+        disk = self.worker / "state" / "disk.img"
+        disk.parent.mkdir()
+        disk.write_bytes(b"member data")
+        witness = f"{disk.stat().st_ino} {disk.stat().st_size}\n"
+        roles = []
+        for role, commit in (("live", "a" * 40), ("predecessor", "b" * 40)):
+            directory = self.home / role
+            directory.mkdir()
+            (directory / "grogu-release.json").write_text(json.dumps({
+                "sourceCommit": commit, "guestSourceCommit": "d" * 40,
+            }))
+            roles.append((role, directory))
+        paths = []
+        for letter in "abd":
+            transaction = self.home / f"grogu-cold-{letter * 40}"
+            transaction.mkdir(mode=0o700)
+            (transaction / "disk").write_text(witness)
+            (transaction / "disk").chmod(0o600)
+            previous = transaction / "previous-input"
+            previous.mkdir(mode=0o700)
+            for name in ("control.iso", "seed.iso", "worker"):
+                media = previous / name
+                media.write_bytes(b"old media")
+                media.chmod(0o600)
+            paths.append(previous)
+
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        lock = self.home / "release.lock"
+        with (patch.object(cleanup, "RELEASE_LOCK", lock),
+              patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_ROLES", roles),
+              patch.object(cleanup, "operator_account", side_effect=KeyError("no qualification")),
+              patch.object(cleanup, "as_user", return_value='{"removed":[],"kept":[],"failures":[]}'),
+              patch.object(cleanup, "candidate_registration", return_value=(None, [], None)),
+              patch.object(cleanup, "media_held", side_effect=lambda path: path == paths[1].parent)):
+            lock.mkdir()
+            self.assertIn("deferred", cleanup.cleanup(user, True))
+            self.assertTrue(all(path.is_dir() for path in paths))
+            lock.rmdir()
+            preview = cleanup.cleanup(user, False)
+            self.assertTrue(paths[0].is_dir())
+            result = cleanup.cleanup(user, True)
+            (paths[1].parent / "disk").write_text(f"{disk.stat().st_ino} 1\n")
+            with patch.object(cleanup, "media_held", return_value=False):
+                stale = cleanup.cleanup(user, True)
+
+        self.assertEqual(preview["removed"], result["removed"])
+        self.assertEqual([item["path"] for item in result["removed"]],
+                         [str(paths[0].relative_to(self.home))])
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(stale["removed"], [])
+        self.assertEqual(stale["failures"], [])
+        self.assertIn(cleanup.entry(str(paths[1].relative_to(self.home)),
+                                    "paired transaction disk differs from live"), stale["kept"])
+        self.assertFalse(paths[0].exists())
+        self.assertTrue((paths[0].parent / "disk").exists())
+        self.assertTrue(all(path.is_dir() for path in paths[1:]))
+        self.assertEqual(disk.read_bytes(), b"member data")
+        self.assertEqual(self.recovery_root.read_bytes(), b"synthetic pinned vendor root")
+
     def test_legacy_sdk_scratch_that_opens_during_cleanup_stays_in_quarantine(self):
         legacy = self.home / cleanup.LEGACY_SDK_SCRATCH
         legacy.mkdir(mode=0o700)

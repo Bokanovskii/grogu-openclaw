@@ -55,6 +55,8 @@ VARIANT_MEASUREMENT_MEDIA = re.compile(
     r"ai\.grogu\.matched-([0-9a-f]{8})-clock-(?:diag|pause)-measurement"
 )
 LEGACY_MAINTENANCE_BUILD = re.compile(r"ai\.grogu\.legacy-once-([0-9a-f]{8})")
+COLD_PAIR = re.compile(r"grogu-cold-([0-9a-f]{40})")
+COLD_INPUTS = {"control.iso", "root.img", "seed.iso", "worker"}
 RETIRED_STATE = re.compile(r"images|helper-[0-9a-f]{8}\.py")
 PROTECTED = Path("/Users/groguProtected")
 RELEASE_ROLES = (
@@ -250,6 +252,20 @@ def release_lock(apply):
             RELEASE_LOCK.rmdir()
 
 
+def release_manifest(role, directory):
+    try:
+        raw = (directory / "grogu-release.json").read_text()
+    except FileNotFoundError:
+        if role == "live":
+            raise ValueError("The installed release manifest is missing.")
+        return None
+    manifest = json.loads(raw)
+    commit = manifest.get("sourceCommit") if isinstance(manifest, dict) else None
+    if not isinstance(commit, str) or not RELEASE_COMMIT.fullmatch(commit):
+        raise ValueError(f"The {role} release manifest has no full source commit.")
+    return commit, raw
+
+
 def release_commits():
     """Read the keep set: every full commit each installed release names.
 
@@ -259,17 +275,11 @@ def release_commits():
     """
     commits = {}
     for role, directory in RELEASE_ROLES:
-        try:
-            raw = (directory / "grogu-release.json").read_bytes()
-        except FileNotFoundError:
-            if role == "live":
-                raise ValueError("The installed release manifest is missing.")
+        release = release_manifest(role, directory)
+        if release is None:
             continue
-        manifest = json.loads(raw)
-        commit = manifest.get("sourceCommit") if isinstance(manifest, dict) else None
-        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise ValueError(f"The {role} release manifest has no full source commit.")
-        named = set(RELEASE_COMMIT.findall(raw.decode()))
+        _, raw = release
+        named = set(RELEASE_COMMIT.findall(raw))
         try:
             named |= set(RELEASE_COMMIT.findall((directory / MEDIA_PINS).read_text()))
         except FileNotFoundError:
@@ -465,6 +475,69 @@ def retire_state(apply, retiring):
     return result
 
 
+def retire_paired_previous_inputs(apply, retiring, record):
+    """Run inside release and worker custody, after protected entry is ready."""
+    transactions = [(path, match[1]) for path in sorted(HOST_DB.iterdir())
+                    if (match := COLD_PAIR.fullmatch(path.name))]
+    if not transactions:
+        return
+    try:
+        installed = {release[0] for role, directory in RELEASE_ROLES
+                     if (release := release_manifest(role, directory)) is not None}
+        disk = (HOST_DB / "ai.grogu.member-worker/state/disk.img").lstat()
+        if not stat.S_ISREG(disk.st_mode) or disk.st_nlink != 1 or not disk.st_size:
+            raise ValueError("The live member disk has no valid identity.")
+        expected_disk = f"{disk.st_ino} {disk.st_size}\n".encode("ascii")
+        device = HOST_DB.stat().st_dev
+    except (OSError, ValueError) as error:
+        record["failures"].append(entry("paired previous inputs", str(error)))
+        return
+    for transaction, commit in transactions:
+        previous = transaction / "previous-input"
+        label = f"{transaction.name}/{previous.name}"
+        try:
+            if not os.path.lexists(previous):
+                continue
+            original = previous.lstat()
+            for path, info in ((transaction, transaction.lstat()), (previous, original)):
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) != 0o700 or info.st_dev != device):
+                    raise ValueError(f"Untrusted paired release directory: {path.name}.")
+            if commit not in installed or os.path.lexists(transaction / "next-input"):
+                record["kept"].append(entry(label, "paired release settlement is not established"))
+                continue
+            fd = os.open(transaction / "disk", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                witness = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(witness.st_mode) or witness.st_uid != os.geteuid()
+                        or stat.S_IMODE(witness.st_mode) != 0o600 or witness.st_nlink != 1):
+                    raise ValueError("Untrusted paired transaction disk witness.")
+                original_disk = stream.read(64)
+            if not re.fullmatch(rb"[1-9][0-9]{0,19} [1-9][0-9]{0,19}\n", original_disk):
+                raise ValueError("Invalid paired transaction disk witness.")
+            if original_disk != expected_disk:
+                # Cold recovery can legitimately publish a replacement disk.
+                record["kept"].append(entry(label, "paired transaction disk differs from live"))
+                continue
+            inputs = list(previous.iterdir())
+            if not inputs or not {path.name for path in inputs} <= COLD_INPUTS:
+                raise ValueError("Unexpected paired previous input inventory.")
+            for path in inputs:
+                media = path.lstat()
+                if (not stat.S_ISREG(media.st_mode) or media.st_uid != os.geteuid()
+                        or stat.S_IMODE(media.st_mode) != 0o600 or media.st_nlink != 1
+                        or media.st_dev != device or not media.st_size):
+                    raise ValueError(f"Untrusted paired previous input: {path.name}.")
+            if media_held(transaction):
+                record["kept"].append(entry(label, "open in a running process"))
+                continue
+            size = (remove_tree(previous, original, retiring, legacy=True)
+                    if apply else tree_bytes(previous, device))
+            record["removed"].append(entry(label, "settled paired previous input", size))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["failures"].append(entry(label, str(error)))
+
+
 def reader_launcher_pins(launcher):
     """Read the exact immutable runtime paths embedded by the signed launcher build."""
     fd = os.open(launcher, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -627,6 +700,7 @@ def cleanup(user, apply):
                     record[key] += media[key]
             except (OSError, ValueError) as error:
                 record["failures"].append(entry("release media", f"not retired: {error}"))
+            retire_paired_previous_inputs(apply, retiring, record)
             retire_reader_releases(apply, retiring, record)
             for name in (LEGACY_SDK_SCRATCH, LEGACY_WM_SCRATCH):
                 retire_legacy_scratch(user, apply, retiring, record, name)

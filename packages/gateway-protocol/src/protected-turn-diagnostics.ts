@@ -148,9 +148,13 @@ export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("execution-failed"),
   Type.Literal("internal-error"),
 ]);
+const workspaceOpenStage =
+  "(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker)";
 export const WorkspaceOpenDiagnosticSchema = Type.String({
-  pattern:
-    "^(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)$",
+  pattern: `^${workspaceOpenStage}:(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)$`,
+});
+export const WorkspaceOpenCapacitySchema = Type.String({
+  pattern: `^(admission:(image-maintenance|member-warm-custody|workspace-custody|memory-shrink|memory-pressure|scratch-reserve|startup-memory)|loop:busy|${workspaceOpenStage}:errno-28)$`,
 });
 export const ProtectedWorkerTerminationSchema = node({
   exitCode: Type.Integer({ minimum: 1, maximum: 255 }),
@@ -180,6 +184,7 @@ export const protectedWorkerStartFailureSchema = Type.Union([
     operation: Type.Literal("workspace.open"),
     refusalReason: Type.Literal("capacity"),
     errorClass: Type.Literal("worker_refusal"),
+    workspaceOpenDiagnostic: Type.Optional(WorkspaceOpenCapacitySchema),
   }),
   node({
     operation: Type.Literal("workspace.open"),

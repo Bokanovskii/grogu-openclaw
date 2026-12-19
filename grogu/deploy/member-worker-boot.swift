@@ -132,10 +132,14 @@ final class GuestDeathConsole: @unchecked Sendable {
   ].joined(separator: "|") + ")"
   private static let relayError = "(refused|timeout|io|errno-[1-9][0-9]{0,2}|value-error|overflow)"
   private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:\(relayFailure)$"
+  private static let workspaceOpenStage =
+    #"(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker)"#
   static let workspaceOpenFault =
-    #"(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)"#
+    #"\#(workspaceOpenStage):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)"#
+  static let workspaceOpenCapacity =
+    #"(admission:(image-maintenance|member-warm-custody|workspace-custody|memory-shrink|memory-pressure|scratch-reserve|startup-memory)|loop:busy|\#(workspaceOpenStage):errno-28)"#
   private static let workspaceOpenDiagnostic =
-    #"^GROGU_WORKSPACE_OPEN:\#(workspaceOpenFault):(settled|unsettled)$"#
+    #"^GROGU_WORKSPACE_OPEN:(\#(workspaceOpenFault)|\#(workspaceOpenCapacity)):(settled|unsettled)$"#
   private static let workspaceCloseDiagnostic =
     #"^GROGU_WORKSPACE_CLOSE:(staging|unmount|loop-detach|mountpoint|cgroup|image-unlink):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused):retained$"#
   private static let exitDiagnostic =

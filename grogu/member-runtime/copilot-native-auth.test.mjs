@@ -2253,6 +2253,9 @@ test("an idle Sparky relay hands its settled tool result to Luna without replay"
 test("a mid-stream Sparky disconnect hands its settled tool result to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true, { stall: "disconnect" }));
 
+test("a Sparky 503 after a settled tool continues the automation on Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, true, { overload: true, resumeAutomation: true }));
+
 test("Luna completes a managed notification decision and Main post after Sparky truncation", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: true }));
 
@@ -2650,7 +2653,7 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
 async function checkSparkyLunaContinuation(
   t,
   withTool,
-  { stall = false, notify, resumeAutomation = false } = {},
+  { stall = false, overload = false, notify, resumeAutomation = false } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -2763,10 +2766,21 @@ async function checkSparkyLunaContinuation(
               reasoning_content: "The tool finished.",
               content: withTool ? "" : "\n\n",
             };
-      if (withTool && sparkyCalls === 2) {
+      if (withTool && sparkyCalls > 1) {
         assert.match(JSON.stringify(body.messages), /The fixture contains 42/u);
       }
       const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
+      if (overload && sparkyCalls > 1) {
+        send({
+          ...frame,
+          phase: "status",
+          status: 503,
+          contentType: "application/json",
+          retryAfter: "0",
+        });
+        send({ ...frame, phase: "end" });
+        continue;
+      }
       if (stall && sparkyCalls === 2) {
         if (stall === "disconnect") {
           const partial = `data: ${JSON.stringify({
@@ -2812,7 +2826,9 @@ async function checkSparkyLunaContinuation(
     } else if (event.type === "continuationReady") {
       assert.equal(toolCalls, withTool ? 1 : 0);
       continued = true;
-      if (stall) {
+      if (overload) {
+        assert.deepEqual(event.failure, { reason: "overloaded", status: 503 });
+      } else if (stall) {
         assert.deepEqual(
           event.failure,
           stall === "disconnect"
@@ -2847,7 +2863,11 @@ async function checkSparkyLunaContinuation(
   send({ type: "close" });
   disconnect();
   await worker;
-  assert.equal(sparkyCalls, withTool ? 2 : 1);
+  if (overload) {
+    assert.ok(sparkyCalls >= 2);
+  } else {
+    assert.equal(sparkyCalls, withTool ? 2 : 1);
+  }
   assert.equal(toolCalls, withTool ? 1 : 0);
   assert.deepEqual(finalizationCalls, calls);
   assert.equal(lunaRequests.length, 1 + calls.length);

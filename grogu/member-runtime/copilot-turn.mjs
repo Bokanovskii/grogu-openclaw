@@ -821,12 +821,13 @@ async function sendTurn(
     if (
       recoverSparkyTurn &&
       failure instanceof NativeCopilotRequestFailure &&
-      ["timeout", "stall", "stream_disconnected"].includes(failure.reason) &&
+      (["timeout", "stall", "stream_disconnected"].includes(failure.reason) ||
+        (failure.reason === "overloaded" && failure.status === 503)) &&
       !relayInterruptedTool &&
       !assistantStream?.finish()?.trim()
     ) {
       const continuation = continuationWithoutAnswer();
-      if (continuation) {
+      if (continuation && (failure.reason !== "overloaded" || continuation === "settled-tools")) {
         failure.journalContinuation = continuation;
       }
     }

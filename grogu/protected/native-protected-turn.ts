@@ -2039,7 +2039,7 @@ export async function runNativeProtectedTurn(options: {
         continuation && answering !== selected
           ? reason === "timeout" || reason === "stall"
             ? "timeout"
-            : reason === "stream_disconnected"
+            : reason === "stream_disconnected" || reason === "overloaded"
               ? reason
               : "no_response"
           : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)

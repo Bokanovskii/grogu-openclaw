@@ -959,6 +959,7 @@ export async function openMemberWorkerNativeSession(options: {
       );
       const tools = new Set(definitions.map(({ name }) => name));
       const handled = new Set<string>();
+      let sawSdkTool = false;
       const deferred: NativeSessionEvent[] = [];
       const readWorkspaceFile =
         (callId: string): WorkspaceFileRead =>
@@ -1082,7 +1083,9 @@ export async function openMemberWorkerNativeSession(options: {
                     status === 429
                       ? "rate_limit"
                       : status === 503
-                        ? "overloaded"
+                        ? fallback?.prepareContinuation && (handled.size > 0 || sawSdkTool)
+                          ? undefined // The SDK owns settlement and can continue in this journal.
+                          : "overloaded"
                         : status === 530 || (fallback?.interceptSparkyOutage && status >= 500)
                           ? "server_error"
                           : undefined;
@@ -1313,6 +1316,7 @@ export async function openMemberWorkerNativeSession(options: {
                 throw unexpected();
               }
               replaySafe = false;
+              sawSdkTool ||= event.type === "activity";
               await onEvent(event);
               break;
             case "usage":

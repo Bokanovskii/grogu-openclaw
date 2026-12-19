@@ -348,6 +348,8 @@ async function prepareNativeTurns(
   const provisionalSparkyText = "I will read the thread.";
   const finishedByLuna = "Luna answered from the saved thread result.";
   const settledToolPending = new Set<string>();
+  const settledOverloadJobs = new Set<string>();
+  let overloadAfterSettledTool = false;
   let settledToolResults = 0;
   const privateContinuationDetail = "Synthetic private continuation detail.";
   let failSettledContinuation: "sdk" | "journal" | undefined;
@@ -377,7 +379,11 @@ async function prepareNativeTurns(
           ),
         );
       }
-      assert.ok(text.includes(fallbackPrompt) || text.includes(partialFailurePrompt));
+      assert.ok(
+        text.includes(fallbackPrompt) ||
+          text.includes(partialFailurePrompt) ||
+          text.includes(settledSparkyPrompt),
+      );
       return Promise.resolve(
         new Response(null, { status: text.includes(fallbackPrompt) ? 530 : 503 }),
       );
@@ -687,6 +693,9 @@ async function prepareNativeTurns(
                 assert.equal(frame.model, "sparky/synthetic");
                 assert.ok(frame.tools.some(({ name }) => name === "recent_messages"));
                 settledToolPending.add(request.jobId);
+                if (overloadAfterSettledTool) {
+                  return { ...base, admitted: true, frame: null };
+                }
                 job.files["events.jsonl"] = Buffer.concat([
                   job.files["events.jsonl"],
                   journalEvent("assistant.message", {
@@ -729,6 +738,25 @@ async function prepareNativeTurns(
                   }),
                   journalEvent("assistant.turn_end", { turnId: frame.turnId }),
                 ]);
+                if (overloadAfterSettledTool) {
+                  settledOverloadJobs.add(request.jobId);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "sparkyRequest",
+                      turnId: frame.turnId,
+                      requestId: randomUUID(),
+                      data: Buffer.from(
+                        JSON.stringify({
+                          model: model.id,
+                          messages: [{ role: "user", content: settledSparkyPrompt }],
+                        }),
+                      ).toString("base64"),
+                      last: true,
+                    },
+                  };
+                }
                 return {
                   ...base,
                   admitted: true,
@@ -741,6 +769,24 @@ async function prepareNativeTurns(
                       timeoutMs: 300_000,
                       sparkyExchangeInFlight: false,
                     },
+                  },
+                };
+              }
+              if (frame?.type === "sparkyResponse" && settledOverloadJobs.has(request.jobId)) {
+                if (frame.phase === "status") {
+                  assert.equal(frame.status, 503);
+                }
+                if (frame.phase !== "end") {
+                  return { ...base, admitted: true, frame: null };
+                }
+                settledOverloadJobs.delete(request.jobId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "continuationReady",
+                    turnId: frame.turnId,
+                    failure: { reason: "overloaded", status: 503 },
                   },
                 };
               }
@@ -3779,5 +3825,46 @@ async function prepareNativeTurns(
       ]),
       [["interrupted", "Stopped by an Alcove update before the automation could finish."]],
     );
+
+    await setPlatformFallback(true);
+    releaseDuringResearch = false;
+    failure = undefined;
+    failSettledContinuation = undefined;
+    overloadAfterSettledTool = true;
+    const toolsBeforeOverload = settledToolResults;
+    const overload = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: settledSparkyPrompt,
+        requestId: randomUUID(),
+      },
+    });
+    const overloadTrace = (await overload.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ifError(failure);
+    assert.equal(overloadTrace.at(-1).type, "done");
+    const overloadDetails: ProtectedTurnDiagnostics = overloadTrace.at(-1).diagnostics;
+    assert.deepEqual(
+      overloadDetails.attempts.map(({ model: attempted, issue }) => [
+        attempted,
+        issue?.reason,
+        issue?.httpStatus,
+      ]),
+      [
+        [model.id, "overloaded", 503],
+        [copilotModel, undefined, undefined],
+      ],
+    );
+    const { chat: recoveredFromOverload } = await ok(await call("admin", `/chats/${chat.id}`));
+    assert.partialDeepStrictEqual(recoveredFromOverload.messages.at(-1), {
+      text: finishedByLuna,
+      answeringModel: { provider: "github-copilot", id: copilotModel },
+      fallbackReason: "overloaded",
+    });
+    assert.equal(settledToolResults, toolsBeforeOverload + 1);
   };
 }

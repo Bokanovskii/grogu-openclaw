@@ -11,7 +11,11 @@ import {
   researchReadResult,
 } from "../plugins/research-topics/schema.js";
 import { ProtectedError } from "./errors.js";
-import { MemberWorkerControlTimeout, MemberWorkerFailure } from "./member-worker-contract.js";
+import {
+  MemberWorkerControlTimeout,
+  MemberWorkerFailure,
+  MemberWorkerRetirementError,
+} from "./member-worker-contract.js";
 import { describeHostToolValidation, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
 import { ScriptExecuteSchema } from "./script-tools/contract.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
@@ -171,6 +175,16 @@ test("native scratch diagnostics retain known worker failures without private fi
   const diagnostic = nativeSendErrorDiagnostic(denied, "tool", "script_input");
   assert.match(diagnostic, /not an admitted current script input/u);
   assert.doesNotMatch(diagnostic, /private\/member-file/u);
+});
+
+test("native send diagnostics distinguish worker refusal from failed retirement", () => {
+  const primary = new MemberWorkerFailure("not-ready", "native.exchange");
+  const settlement = new MemberWorkerFailure("not-found", "workspace.close");
+  const diagnostic = nativeSendErrorDiagnostic(
+    new MemberWorkerRetirementError(primary, settlement),
+  );
+  assert.match(diagnostic, /primary=Script worker: not-ready \(native\.exchange\)/u);
+  assert.match(diagnostic, /retirement=Script worker: not-found \(workspace\.close\)/u);
 });
 
 test("native session posting explains malformed Research context without recording its value", () => {

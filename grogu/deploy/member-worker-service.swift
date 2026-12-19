@@ -1482,6 +1482,7 @@ struct GuestHandshakeRefusal {
   let stage: String
   let field: String
   let reason: String
+  let refreshClock: Bool
 
   func logMessage(boot: String, generation: UInt64) -> String {
     "Guest transport unavailable before member dispatch: stage=\(stage) field=\(field) reason=\(reason) boot=\(boot) generation=\(generation)"
@@ -1494,8 +1495,9 @@ func prepareGuestDispatch<T>(
 ) -> T? {
   var stage = GuestHandshakeStage.socket
   var proofFailure: BootProofFailure?
-  func refuse(_ field: String, _ reason: String) {
-    reconnect(GuestHandshakeRefusal(stage: stage.rawValue, field: field, reason: reason))
+  func refuse(_ field: String, _ reason: String, refreshClock: Bool = false) {
+    reconnect(GuestHandshakeRefusal(
+      stage: stage.rawValue, field: field, reason: reason, refreshClock: refreshClock))
   }
   do {
     return try prepare(&stage, &proofFailure)
@@ -1506,6 +1508,12 @@ func prepareGuestDispatch<T>(
     refuse("socket", interruption.rawValue)
   } catch let frame as FramedSocket.InvalidFrame {
     refuse("frame", frame.rawValue)
+  } catch WorkerError.bootClockOutsideInterval where stage == .validate {
+    if let proofFailure {
+      refuse(proofFailure.field, proofFailure.reason, refreshClock: true)
+    } else {
+      refuse("proof", "invalid")
+    }
   } catch {
     if let proofFailure {
       refuse(proofFailure.field, proofFailure.reason)
@@ -1810,6 +1818,12 @@ final class WorkerService: VMOwner {
       clockRefreshRequested = true
     }
     probeBoot()
+  }
+
+  func refreshGuestClock(after refusal: GuestHandshakeRefusal, boot: String, generation: UInt64) {
+    guard refusal.refreshClock, startup.admitted,
+      startup.bootId == boot, startup.generation == generation else { return }
+    refreshGuestClock()
   }
 
   override func started() {
@@ -2138,7 +2152,7 @@ final class WorkerService: VMOwner {
   private func reconnect(_ request: ControlRequest, client: Int32, stage: String) {
     let refusal = GuestHandshakeRefusal(
       stage: stage, field: stage == "boot-custody" ? "generation" : "socket",
-      reason: stage == "connect-timeout" ? "deadline" : "unavailable")
+      reason: stage == "connect-timeout" ? "deadline" : "unavailable", refreshClock: false)
     reconnect(request, client: client, refusal: refusal, boot: startup.bootId, generation: startup.generation)
   }
 
@@ -2153,6 +2167,8 @@ final class WorkerService: VMOwner {
     }
     guests.removeValue(forKey: client)?.close()
     refuseUnavailable(request, client: client)
+    // Refresh for later requests without replaying this refused request.
+    refreshGuestClock(after: refusal, boot: boot, generation: generation)
   }
 
   private func refuseUnavailable(_ request: ControlRequest, client: Int32) {

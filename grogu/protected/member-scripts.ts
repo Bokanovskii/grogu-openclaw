@@ -402,7 +402,7 @@ export function createProtectedScriptBroker(options: {
           if (error instanceof MemberWorkerFailure) {
             lastRefusal = error;
           }
-          await pause(250, undefined, { signal: readinessSignal });
+          await timers.setTimeout(250, undefined, { signal: readinessSignal });
           assertCurrent();
         }
       }
@@ -1409,11 +1409,26 @@ export function createProtectedScriptBroker(options: {
               error.operation === "workspace.close" &&
               error.reason === "not-ready"
             ) {
-              const current = await nativeReadiness(() => {
+              const assertCurrent = () => {
                 if (!scopes.has(scope)) {
                   unavailable();
                 }
-              }, AbortSignal.timeout(5_000));
+              };
+              if (!scope.closeUnconfirmed) {
+                scope.closeUnconfirmed = true;
+                void dispatch();
+              }
+              let current: Awaited<ReturnType<typeof nativeReadiness>>;
+              try {
+                current = await waitForWorkerReadiness(
+                  (signal) => nativeReadiness(assertCurrent, signal),
+                  assertCurrent,
+                  AbortSignal.timeout(5_000),
+                );
+              } catch (readinessError) {
+                options.onCleanupError(readinessError);
+                throw error;
+              }
               // A replacement VM cannot own a workspace from the retired boot.
               if (current.bootGeneration && current.bootGeneration !== scope.bootGeneration) {
                 scope.retiredBoot = true;

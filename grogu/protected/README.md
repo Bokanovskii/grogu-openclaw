@@ -2096,6 +2096,8 @@ Owner-only tool receipts include `hostFailureDetail` for Research input
 validation, recognized Research or `sessions_send` refusals (including
 Main posts without a positive decision or a marked report), fixed
 `sessions_history` input errors, and scratch input or write exceptions.
+An oversized Research note reports the affected field, its character count,
+and the limit to the model and in Health. It does not include the note itself.
 Scratch receipts retain known worker refusal codes,
 operation names, or timeout phases. The detail does not copy topic IDs,
 argument values, or arbitrary exception messages.

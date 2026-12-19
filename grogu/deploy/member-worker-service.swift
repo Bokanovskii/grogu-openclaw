@@ -567,6 +567,10 @@ struct ControlRequest {
             keys.insert("traceWarmSdk")
             try require(try boolean(traceWarm), "Invalid promoted native SDK timing flag.")
           }
+          if let recordModelCalls = frame["recordModelCalls"] {
+            keys.insert("recordModelCalls")
+            try require(try boolean(recordModelCalls), "Invalid native SDK model timing flag.")
+          }
           if let seats = frame["seatsAero"] {
             keys.insert("seatsAero")
             try require(try boolean(seats), "Invalid native Seats.aero turn flag.")

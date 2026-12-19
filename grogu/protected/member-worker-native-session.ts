@@ -81,7 +81,17 @@ type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
 type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
 type Output = Extract<
   NativeSessionEvent,
-  { type: "delta" | "reasoning" | "usage" | "activity" | "sdkTiming" | "sources" | "compaction" }
+  {
+    type:
+      | "delta"
+      | "reasoning"
+      | "usage"
+      | "activity"
+      | "modelCall"
+      | "sdkTiming"
+      | "sources"
+      | "compaction";
+  }
 >;
 type Authority = {
   signal: AbortSignal;
@@ -1321,6 +1331,12 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             case "usage":
             case "compaction":
+              await onEvent(event);
+              break;
+            case "modelCall":
+              if (!input.turn.recordModelCalls) {
+                throw unexpected();
+              }
               await onEvent(event);
               break;
             case "sdkTiming": {

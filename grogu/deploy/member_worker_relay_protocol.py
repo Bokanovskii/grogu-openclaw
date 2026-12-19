@@ -233,7 +233,8 @@ def validate_request(value):
                 "close": set(),
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
-                         "imageCount", "traceWarmSdk", "clientTurnId", "promptContext", "preloadSkill",
+                         "imageCount", "traceWarmSdk", "recordModelCalls", "clientTurnId",
+                         "promptContext", "preloadSkill",
                          "seatsAero", "loadedPlugins", "commitFirstMessage",
                          "resumeFirstMessage", "displayPrompt"}
                         if frame["type"] == "turn" else set())
@@ -412,6 +413,8 @@ def validate_request(value):
             if "streamReasoning" in frame and frame["streamReasoning"] is not True:
                 raise Refused("invalid-request")
             if "traceWarmSdk" in frame and frame["traceWarmSdk"] is not True:
+                raise Refused("invalid-request")
+            if "recordModelCalls" in frame and frame["recordModelCalls"] is not True:
                 raise Refused("invalid-request")
             if "seatsAero" in frame and frame["seatsAero"] is not True:
                 raise Refused("invalid-request")

@@ -5101,6 +5101,7 @@ export function createProtectedHttp(options: {
                     markStep: timing.at,
                     noteTiming: timing.note,
                     noteNativeSdkTiming: timing.nativeSdk,
+                    ...(context.automationRunId && { modelCallTiming: timing.modelCall }),
                     noteNativeToolExposure: timing.nativeToolExposure,
                     noteNativeSdkTurnOrder: timing.nativeSdkTurnOrder,
                     noteNativeSparkyRequestTools: timing.nativeSparkyRequestTools,
@@ -5680,6 +5681,7 @@ export function createProtectedHttp(options: {
                     ? { conversation: "side-chat" }
                     : {}),
                 landmarks: timingMetrics.landmarks,
+                ...(timingMetrics.modelCalls && { modelCalls: timingMetrics.modelCalls }),
                 ...(sdkIdentityFailures.length && { sdkIdentityFailures }),
                 ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
               },

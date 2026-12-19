@@ -113,6 +113,7 @@ export function buildHealthDetail({ runs, requests, lifecycle = [] }: Telemetry,
       errorDiagnostic: run.errorDiagnostic,
       workerFailure: run.workerFailure,
       sdkFailure: health.sdkFailure,
+      ...(health.modelCalls && { modelCalls: health.modelCalls }),
       toolReceipts: run.toolCalls && {
         ...run.toolCalls,
         calls: run.toolCalls.calls.map((call) => {

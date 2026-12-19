@@ -608,6 +608,39 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   };
 }
 
+function sdkModelCallTiming({ type, data, timestamp, occurredAt }) {
+  const completedAt = occurredAt ?? timestamp;
+  const endAtMs = typeof completedAt === "string" ? Date.parse(completedAt) : Number.NaN;
+  if (!Number.isSafeInteger(endAtMs) || endAtMs < 0) {
+    return;
+  }
+  const failed = type === "model.call_failure";
+  const duration = failed ? data.durationMs : data.duration;
+  // The SDK reports elapsed time and completion, not a separate dispatch timestamp.
+  const startAtMs =
+    Number.isFinite(duration) && duration >= 0 && duration <= endAtMs
+      ? endAtMs - Math.round(duration)
+      : undefined;
+  const firstOutputAtMs =
+    !failed &&
+    startAtMs !== undefined &&
+    Number.isFinite(data.outputTtftMs) &&
+    data.outputTtftMs >= 0 &&
+    data.outputTtftMs <= duration
+      ? startAtMs + Math.round(data.outputTtftMs)
+      : undefined;
+  const tokens = (value) => Number.isSafeInteger(value) && value >= 0;
+  return {
+    ...(isModel(data.model) && { model: data.model }),
+    outcome: failed ? "failed" : "complete",
+    ...(startAtMs !== undefined && { startAtMs }),
+    ...(firstOutputAtMs !== undefined && { firstOutputAtMs }),
+    endAtMs,
+    ...(!failed && tokens(data.inputTokens) && { inputTokens: data.inputTokens }),
+    ...(!failed && tokens(data.outputTokens) && { outputTokens: data.outputTokens }),
+  };
+}
+
 function sdkIdentityOpenFailure(message) {
   const detail =
     /^Request session\.(?:create|resume) failed with message: Standalone managed telemetry preparation failed: ([\s\S]*)$/u.exec(
@@ -1775,6 +1808,7 @@ export async function runNativeCopilotSocket(
         turn ||
         tracingSettled ||
         frame.traceWarmSdk !== (bufferedWarm || traceJournal ? true : undefined) ||
+        (frame.recordModelCalls !== undefined && frame.recordModelCalls !== true) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
         (frame.loadedPlugins !== undefined &&
@@ -2214,6 +2248,14 @@ export async function runNativeCopilotSocket(
             },
             onOrderEvent: recordOrder,
             onOrderContinuation: startContinuationOrder,
+            ...(frame.recordModelCalls && {
+              onModelCall(event) {
+                const call = sdkModelCallTiming(event);
+                if (call) {
+                  writeFrame(socket, { type: "modelCall", turnId: accepted.id, call });
+                }
+              },
+            }),
             onEvent(event) {
               if (
                 event.type === "tool.execution_start" ||

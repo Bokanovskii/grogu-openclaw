@@ -2702,6 +2702,7 @@ async function checkSparkyLunaContinuation(
     clientTurnId: randomUUID(),
     model: "sparky/fixture",
     prompt,
+    ...(overload && { recordModelCalls: true }),
     tools: [
       ...(withTool
         ? [
@@ -2732,6 +2733,7 @@ async function checkSparkyLunaContinuation(
   let final;
   let continued = false;
   let recoveredToolEvidence = false;
+  const providerCalls = [];
   for (;;) {
     const event = await receive();
     if (event.type === "firstMessageSaved") {
@@ -2850,6 +2852,8 @@ async function checkSparkyLunaContinuation(
           ...(resumeAutomation && { resumeAutomation: true }),
         },
       });
+    } else if (event.type === "modelCall") {
+      providerCalls.push(event.call);
     } else if (event.type === "complete") {
       final = event;
       break;
@@ -2865,6 +2869,16 @@ async function checkSparkyLunaContinuation(
   await worker;
   if (overload) {
     assert.ok(sparkyCalls >= 2);
+    assert.ok(
+      providerCalls.some(
+        ({ outcome, startAtMs }) => outcome === "failed" && startAtMs !== undefined,
+      ),
+    );
+    assert.ok(
+      providerCalls.some(
+        ({ model, firstOutputAtMs }) => model === "gpt-6-luna" && firstOutputAtMs !== undefined,
+      ),
+    );
   } else {
     assert.equal(sparkyCalls, withTool ? 2 : 1);
   }
@@ -3142,6 +3156,85 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["search-opaque", { errorClass: "other", reason: "sdk_error_without_cause" }, undefined],
     ["search-silent", { errorClass: "other", reason: "sdk_error_not_reported" }, undefined],
     ["shell-missing", { errorClass: "other", reason: "shell_session_gone" }, undefined],
+  ]);
+  send({ type: "close" });
+  await worker;
+});
+
+test("native automation forwards per-call SDK timings without replayed or private data", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  let emit;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+    sendAndWait: async () => {
+      const end = "2026-01-01T00:00:02.000Z";
+      const data = {
+        model: "fixture-model",
+        inputTokens: 25,
+        outputTokens: 4,
+        duration: 2000,
+        outputTtftMs: 250,
+        apiCallId: "private-provider-call-id",
+      };
+      emit({ type: "assistant.usage", timestamp: end, data, checkpoint: true });
+      emit({ type: "assistant.usage", timestamp: end, data });
+      emit({
+        type: "model.call_failure",
+        timestamp: "2026-01-01T00:00:06.000Z",
+        occurredAt: "2026-01-01T00:00:05.000Z",
+        data: { model: data.model, durationMs: 1000, errorMessage: "private failure" },
+      });
+      const reply = { type: "assistant.message", data: { content: "Done." } };
+      emit(reply);
+      return reply;
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "member-oauth", token: "ghu_fixture" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  send({
+    type: "turn",
+    turnId: "automation-timing",
+    model,
+    prompt: "Check updates.",
+    tools: [],
+    recordModelCalls: true,
+  });
+  const calls = [];
+  for (;;) {
+    const frame = await receive();
+    assert.notEqual(frame.type, "requestFailed");
+    if (frame.type === "complete") {
+      break;
+    }
+    if (frame.type === "modelCall") {
+      calls.push(frame.call);
+    }
+  }
+  const start = Date.parse("2026-01-01T00:00:00.000Z");
+  assert.deepEqual(calls, [
+    {
+      model: "fixture-model",
+      outcome: "complete",
+      startAtMs: start,
+      firstOutputAtMs: start + 250,
+      endAtMs: start + 2000,
+      inputTokens: 25,
+      outputTokens: 4,
+    },
+    { model: "fixture-model", outcome: "failed", startAtMs: start + 4000, endAtMs: start + 5000 },
   ]);
   send({ type: "close" });
   await worker;

@@ -805,6 +805,25 @@ func checkNativeReplyIsolation() throws {
     "version": workerVersion, "op": "native.exchange", "requestId": requestID,
     "workspaceId": workspaceID, "jobId": jobID,
   ]
+  let timedTurn: [String: Any] = [
+    "type": "turn", "turnId": jobID, "model": "gpt-6-luna", "prompt": "Synthetic automation",
+    "tools": [], "recordModelCalls": true,
+  ]
+  func timingExchange(_ frame: [String: Any]) throws -> ControlRequest {
+    try ControlRequest(json(binding.merging(["frame": frame]) { _, new in new }))
+  }
+  let timingRequest = try timingExchange(timedTurn)
+  try timingRequest.validateResponse(json(binding.merging([
+    "admitted": true,
+    "frame": ["type": "modelCall", "turnId": jobID,
+      "call": ["outcome": "complete", "endAtMs": 1767225602000]],
+  ]) { _, new in new }))
+  for invalid: Any in [false, 1, NSNull()] {
+    expectRefusal {
+      _ = try timingExchange(timedTurn.merging(["recordModelCalls": invalid]) { _, new in new })
+    }
+  }
+  expectRefusal { _ = try timingExchange(["type": "close", "recordModelCalls": true]) }
   let selection: [String: Any] = [
     "model": "gpt-6-luna",
     "github": ["kind": "delegated-copilot", "token": "github_pat_synthetic"],

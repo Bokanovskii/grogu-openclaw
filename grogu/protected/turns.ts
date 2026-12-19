@@ -179,6 +179,7 @@ export type ProtectedTurn = {
   markStep: ProtectedTurnTimer["at"];
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
+  modelCallTiming?: ProtectedTurnTimer["modelCall"];
   noteNativeToolExposure?: ProtectedTurnTimer["nativeToolExposure"];
   noteNativeSdkTurnOrder?: ProtectedTurnTimer["nativeSdkTurnOrder"];
   noteNativeSparkyRequestTools?: ProtectedTurnTimer["nativeSparkyRequestTools"];

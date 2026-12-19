@@ -27,6 +27,30 @@ export const NativeFetchFailureCodeSchema = Type.Enum([
   "sdk_error_not_reported",
 ]);
 
+const modelCallTimingValue = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+export const NativeSdkModelCallTimingSchema = node({
+  model: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9._/-]{1,128}$" })),
+  outcome: Type.Enum(["complete", "failed"]),
+  startAtMs: Type.Optional(modelCallTimingValue),
+  firstOutputAtMs: Type.Optional(modelCallTimingValue),
+  endAtMs: modelCallTimingValue,
+  inputTokens: Type.Optional(modelCallTimingValue),
+  outputTokens: Type.Optional(modelCallTimingValue),
+});
+export type NativeSdkModelCallTiming = Static<typeof NativeSdkModelCallTimingSchema>;
+export const protectedModelCallTimingLimit = 128;
+export const ProtectedModelCallTimingsSchema = node({
+  calls: Type.Array(
+    node({
+      ...NativeSdkModelCallTimingSchema.properties,
+      gapBeforeMs: Type.Optional(modelCallTimingValue),
+    }),
+    { maxItems: protectedModelCallTimingLimit },
+  ),
+  truncated: Type.Boolean(),
+});
+export type ProtectedModelCallTimings = Static<typeof ProtectedModelCallTimingsSchema>;
+
 const toolFailureFields = {
   errorClass: Type.Enum([
     "Error",

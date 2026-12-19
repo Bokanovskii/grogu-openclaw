@@ -1382,6 +1382,8 @@ export async function runNativeProtectedTurn(options: {
     turn.assertCurrent();
     if (event.type === "sdkTiming") {
       turn.noteNativeSdkTiming?.(event.report, selected.provider, selected.model);
+    } else if (event.type === "modelCall") {
+      turn.modelCallTiming?.(event.call);
     } else if (event.type === "sources") {
       for (const { url } of projectNativeWebSources(event.missingPages ?? [])) {
         missingPages.add(url);
@@ -1621,6 +1623,7 @@ export async function runNativeProtectedTurn(options: {
       reasoningEffort,
       reasoningSummary,
       ...(streamReasoning && { streamReasoning: true }),
+      ...(turn.modelCallTiming && { recordModelCalls: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),

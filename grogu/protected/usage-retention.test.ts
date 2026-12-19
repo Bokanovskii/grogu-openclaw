@@ -8,7 +8,10 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { deletedChatIssueSummary } from "../../src/state/protected-feedback-chat.js";
 import type { ProtectedStoredDataRetirement } from "../../src/state/protected-feedback.js";
-import { protectedRunDetailsSchema } from "../../src/state/protected-run-details.js";
+import {
+  parseProtectedRunDetails,
+  protectedRunDetailsSchema,
+} from "../../src/state/protected-run-details.js";
 import {
   protectedToolEvidenceSchema,
   type ProtectedToolEvidence,
@@ -30,6 +33,7 @@ import {
 } from "./feedback-store.js";
 import { buildHealthDetail, summarizeHealth } from "./health.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { createProtectedTurnTiming } from "./turn-timing.js";
 import { startProtectedUsageRetention } from "./usage-retention.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
@@ -171,6 +175,32 @@ void test("usage survives the report evidence deadline and still counts each run
     ],
     truncated: false,
   } satisfies ProtectedToolEvidence;
+  const firstCall = {
+    model: "synthetic-model",
+    outcome: "complete",
+    startAtMs: start + 10,
+    firstOutputAtMs: start + 16,
+    endAtMs: start + 30,
+    inputTokens: 25,
+    outputTokens: 4,
+  } as const;
+  const overlappingCall = {
+    model: "synthetic-model",
+    outcome: "complete",
+    startAtMs: start + 20,
+    endAtMs: start + 25,
+  } as const;
+  const failedCall = {
+    model: "synthetic-model",
+    outcome: "failed",
+    startAtMs: start + 40,
+    endAtMs: start + 65,
+  } as const;
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.modelCall(overlappingCall);
+  timing.modelCall(failedCall);
+  timing.modelCall(firstCall);
+  const { modelCalls } = timing.finish("complete");
   const input = {
     runId,
     profileId,
@@ -184,6 +214,8 @@ void test("usage survives the report evidence deadline and still counts each run
       profileId,
       memberLabel: "Synthetic member",
       createdAt: start,
+      origin: "automation" as const,
+      runDetails: { modelCalls },
       agentId: "grogu",
       status: "complete" as const,
       chatId: randomUUID(),
@@ -249,6 +281,17 @@ void test("usage survives the report evidence deadline and still counts each run
   ]);
   const receipts = buildHealthDetail(ownerHealth, runId);
   assert.ok(receipts && "toolReceipts" in receipts);
+  assert.equal(receipts.feature, "automation");
+  const expectedModelCalls = {
+    calls: [firstCall, { ...overlappingCall, gapBeforeMs: 0 }, { ...failedCall, gapBeforeMs: 10 }],
+    truncated: false,
+  };
+  assert.deepEqual(receipts.modelCalls, expectedModelCalls);
+  assert.equal(otherMemberHealth.runs[0]?.health?.modelCalls, undefined);
+  assert.deepEqual(
+    parseProtectedRunDetails(JSON.stringify({ modelCalls, futureOptionalField: "not exported" })),
+    { modelCalls: expectedModelCalls },
+  );
   assert.deepEqual(
     receipts.toolReceipts?.calls.find(({ toolFailure }) => toolFailure?.argumentIssue)?.toolFailure,
     {

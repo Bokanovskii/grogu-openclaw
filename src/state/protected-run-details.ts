@@ -1,6 +1,9 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { ProtectedSdkIdentityFailureSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
+  ProtectedModelCallTimingsSchema,
+  ProtectedSdkIdentityFailureSchema,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 
 export const protectedHealthRunLimit = 250;
 
@@ -69,6 +72,7 @@ export const protectedRunDetailsSchema = Type.Object(
     sdkIdentityFailures: Type.Optional(
       Type.Array(ProtectedSdkIdentityFailureSchema, { minItems: 1, maxItems: 2 }),
     ),
+    modelCalls: Type.Optional(ProtectedModelCallTimingsSchema),
     journalFailure: Type.Optional(
       Type.Object(
         {
@@ -88,13 +92,26 @@ export type ProtectedRunDetails = Static<typeof protectedRunDetailsSchema>;
 export const isProtectedRunDetails = (value: unknown): value is ProtectedRunDetails =>
   Value.Check(protectedRunDetailsSchema, value);
 
+export function projectProtectedRunDetails(parsed: unknown): ProtectedRunDetails | undefined {
+  // Future optional details must not hide a run from Health or leak through older readers.
+  const value =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? Object.fromEntries(
+          Object.entries(parsed).filter(([key]) =>
+            Object.hasOwn(protectedRunDetailsSchema.properties, key),
+          ),
+        )
+      : parsed;
+  return isProtectedRunDetails(value) ? value : undefined;
+}
+
 export function parseProtectedRunDetails(raw: string | null): ProtectedRunDetails | undefined {
   if (raw === null) {
     return undefined;
   }
-  const value: unknown = JSON.parse(raw);
-  if (!isProtectedRunDetails(value)) {
+  const details = projectProtectedRunDetails(JSON.parse(raw));
+  if (!details) {
     throw new Error("Stored protected run details are invalid.");
   }
-  return value;
+  return details;
 }

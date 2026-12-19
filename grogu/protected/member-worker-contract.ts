@@ -5,6 +5,7 @@ import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-pro
 import {
   NativeFetchFailureCodeSchema,
   NativeSdkToolFailureSchema,
+  NativeSdkModelCallTimingSchema,
   ProtectedBrowserFailureEvidenceSchema,
   ProtectedFetchOutcomeSchema,
   ProtectedSdkIdentityFailureSchema,
@@ -188,6 +189,7 @@ export type NativeSessionFrame =
       reasoningEffort?: string;
       reasoningSummary?: "concise";
       streamReasoning?: true;
+      recordModelCalls?: true;
       traceWarmSdk?: true;
       contextSize?: number;
       contextTier?: "default" | "long_context";
@@ -620,6 +622,10 @@ const nativeEvent = Type.Union([
       outputLimit: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: true },
+  ),
+  Type.Object(
+    { type: Type.Literal("modelCall"), turnId: nativeId, call: NativeSdkModelCallTimingSchema },
+    { additionalProperties: false },
   ),
   Type.Object(
     { type: Type.Literal("sdkTiming"), turnId: nativeId, report: nativeSdkTiming },

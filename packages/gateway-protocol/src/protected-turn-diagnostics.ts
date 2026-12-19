@@ -77,6 +77,7 @@ const toolFailureFields = {
     "http_error",
     "result_too_large",
     "shell_session_gone",
+    "path_not_found",
     "mcp_connection_closed",
     "mcp_internal_error",
     "sdk_error_without_cause",

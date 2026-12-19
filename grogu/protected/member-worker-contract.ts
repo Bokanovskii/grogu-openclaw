@@ -666,6 +666,14 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     {
+      type: Type.Literal("sparkyCancel"),
+      turnId: nativeId,
+      requestId: nativeId,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       type: Type.Literal("seatsRequest"),
       turnId: nativeId,
       requestId: nativeId,

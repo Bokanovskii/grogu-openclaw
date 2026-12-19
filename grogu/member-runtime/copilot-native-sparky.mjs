@@ -74,7 +74,16 @@ function endEmptyLengthResponse() {
   };
 }
 
-export async function openNativeSparkyEndpoint({ publish, getTurn, signal, continueFromJournal }) {
+export async function openNativeSparkyEndpoint({
+  publish,
+  getTurn,
+  signal,
+  continueFromJournal,
+  onPublishError = (error) => {
+    throw error;
+  },
+  canCancel = () => true,
+}) {
   const key = randomUUID();
   let active;
   let waiting = 0;
@@ -169,6 +178,25 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal, conti
             signal,
           );
         }
+        const cancel = () => {
+          if (
+            active === exchange &&
+            !signal.aborted &&
+            !response.writableEnded &&
+            canCancel(turn)
+          ) {
+            Promise.resolve()
+              .then(() =>
+                publish({ type: "sparkyCancel", turnId: turn.id, requestId: exchange.id }, signal),
+              )
+              .catch((error) => onPublishError?.(error));
+          }
+        };
+        if (close.signal.aborted) {
+          cancel();
+        } else {
+          close.signal.addEventListener("abort", cancel, { once: true });
+        }
       } finally {
         if (active === exchange && !exchange.published) {
           active = undefined;
@@ -234,13 +262,13 @@ export async function openNativeSparkyEndpoint({ publish, getTurn, signal, conti
       } else if (
         frame.phase === "idle" ||
         frame.phase === "disconnect" ||
-        (frame.phase === "end" && response.headersSent)
+        (frame.phase === "end" && (response.headersSent || response.destroyed))
       ) {
-        if (frame.phase !== "end") {
+        if (frame.phase !== "end" && !response.destroyed) {
           // Stop the turn before the SDK sees the dropped socket and retries the request.
           getTurn()?.sparkyRelayStopped?.abort(frame.phase);
           response.destroy();
-        } else if (active.rewrite) {
+        } else if (frame.phase === "end" && active.rewrite) {
           await write(active.rewrite());
         }
         active = undefined;

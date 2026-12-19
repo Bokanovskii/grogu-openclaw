@@ -728,6 +728,67 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(disk.read_bytes(), b"member data")
         self.assertEqual(self.recovery_root.read_bytes(), b"synthetic pinned vendor root")
 
+    def test_historical_closeout_reclaims_only_completed_and_pinned_ingress(self):
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        disk = self.worker / "state" / "disk.img"
+        disk.parent.mkdir()
+        disk.write_bytes(b"member data")
+        witness = f"{disk.stat().st_ino} {disk.stat().st_size}"
+        old_boot = "10000000-0000-0000-0000-000000000001"
+        new_boot = "20000000-0000-0000-0000-000000000002"
+        names = ("control.iso", "root.img", "seed.iso", "worker")
+        pins = {name: hashlib.sha256(name.encode()).hexdigest() for name in (*names, "initrd", "kernel")}
+        installer = f"MEDIA_REPLACEMENT_FROM_PINS = {pins!r}\nPRODUCTION_PINS = {pins!r}\n"
+        installer_sha = hashlib.sha256(installer.encode()).hexdigest()
+        roles = []
+        for role, letter in (("live", "a"), ("predecessor", "b")):
+            directory = self.home / role
+            directory.mkdir()
+            (directory / "grogu-release.json").write_text(json.dumps({"sourceCommit": letter * 40}))
+            roles.append((role, directory))
+        paths = {}
+        receipts = []
+        for letter in "abcdef9":
+            transaction = self.home / f"grogu-cold-{letter * 40}"
+            transaction.mkdir(mode=0o700)
+            stored_boot = new_boot if letter == "b" else old_boot
+            for name, value in (("disk", witness + "\n"), ("worker-boot", stored_boot + "\n"),
+                                ("install.py", installer)):
+                path = transaction / name
+                path.write_text(value)
+                path.chmod(0o600)
+            previous = transaction / "previous-input"
+            previous.mkdir(mode=0o700)
+            for name in names:
+                path = previous / name
+                path.write_text("changed" if letter == "e" and name == "worker" else name)
+                path.chmod(0o600)
+            paths[letter] = previous
+            if letter != "d":
+                boot = old_boot if letter == "f" else new_boot
+                receipts.append(f"{installer_sha} LIVE_UTC=2026-12-19T05:49:44Z "
+                                f"HOST={letter * 40} GUEST=sha256:{'7' * 64} "
+                                f"WORKER_BOOT={boot} DISK={witness}\n")
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        with (patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_ROLES", roles),
+              patch.object(cleanup, "operator_account", side_effect=KeyError("no qualification")),
+              patch.object(cleanup, "as_user", return_value='{"removed":[],"kept":[],"failures":[]}'),
+              patch.object(cleanup, "candidate_registration", return_value=(None, ["9" * 40], None)),
+              patch.object(cleanup, "media_held", return_value=False)):
+            result = cleanup.cleanup(user, True, history=cleanup.read_paired_history("".join(receipts)))
+
+        self.assertEqual([item["path"] for item in result["removed"]],
+                         [str(paths["c"].relative_to(self.home))])
+        self.assertFalse(paths["c"].exists())
+        self.assertTrue((paths["c"].parent / "install.py").is_file())
+        self.assertTrue(all(paths[letter].is_dir() for letter in "abdef9"))
+        self.assertEqual({item["path"] for item in result["failures"]},
+                         {str(paths[letter].relative_to(self.home)) for letter in "ef"})
+        self.assertEqual(disk.read_bytes(), b"member data")
+
     def test_legacy_sdk_scratch_that_opens_during_cleanup_stays_in_quarantine(self):
         legacy = self.home / cleanup.LEGACY_SDK_SCRATCH
         legacy.mkdir(mode=0o700)

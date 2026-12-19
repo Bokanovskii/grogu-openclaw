@@ -2,6 +2,64 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 
+for (const phase of ["end", "disconnect"]) {
+  test(`closed SDK requests release the Sparky queue on ${phase}`, { timeout: 2000 }, async (t) => {
+    const lifetime = new AbortController();
+    const turn = { id: "turn", sparkyRelayStopped: new AbortController() };
+    const opened = Promise.withResolvers();
+    const cancelled = Promise.withResolvers();
+    const next = Promise.withResolvers();
+    let active;
+    const endpoint = await openNativeSparkyEndpoint({
+      getTurn: () => turn,
+      signal: lifetime.signal,
+      publish(frame) {
+        if (frame.type === "sparkyCancel") {
+          cancelled.resolve(frame);
+        } else if (frame.last && !active) {
+          active = frame;
+          opened.resolve(frame);
+        } else if (frame.last) {
+          next.resolve(frame);
+        }
+      },
+    });
+    t.after(async () => {
+      lifetime.abort();
+      await endpoint.close();
+    });
+    const post = (signal) =>
+      fetch(`${endpoint.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${endpoint.key}` },
+        body: "{}",
+        signal,
+      });
+    const local = new AbortController();
+    const abandoned = assert.rejects(post(local.signal), { name: "AbortError" });
+    const { turnId, requestId } = await opened.promise;
+    local.abort();
+    await abandoned;
+    const following = post(lifetime.signal);
+    void following.catch(() => {});
+    assert.deepEqual(await cancelled.promise, { type: "sparkyCancel", turnId, requestId });
+    await endpoint.accept({ turnId, requestId, phase });
+    assert.equal(turn.sparkyRelayStopped.signal.aborted, false);
+    const queued = await next.promise;
+    assert.notEqual(queued.requestId, requestId);
+    await endpoint.accept({
+      turnId,
+      requestId: queued.requestId,
+      phase: "status",
+      status: 200,
+      contentType: "application/json",
+    });
+    await endpoint.accept({ turnId, requestId: queued.requestId, phase: "end" });
+    assert.equal((await following).status, 200);
+    await endpoint.waitForEnd(turnId);
+  });
+}
+
 test("overlapping SDK requests queue behind the active Sparky exchange and hold turn end", async (t) => {
   const lifetime = new AbortController();
   const published = [];

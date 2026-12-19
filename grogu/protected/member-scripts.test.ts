@@ -2678,6 +2678,110 @@ async function testCanceledWorkspaceWaiter(t: TestContext, phase: "backoff" | "b
   assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
 }
 
+for (const afterStatus of [false, true]) {
+  test(
+    `native Sparky aborts an abandoned upstream request ${afterStatus ? "after" : "before"} status`,
+    { timeout: 4_000 },
+    async (t) => {
+      const { scope } = invocation();
+      const requestId = randomUUID();
+      let upstream: AbortSignal | undefined;
+      let cancelled = false;
+      let turnId: string;
+      t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+        const signal = init.signal;
+        assert.ok(signal);
+        upstream = signal;
+        if (afterStatus) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                signal.addEventListener("abort", () => controller.error(signal.reason), {
+                  once: true,
+                });
+              },
+            }),
+            { status: 400 },
+          );
+        }
+        await new Promise<never>((_, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason);
+          } else {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          }
+        });
+        assert.fail("Abandoned inference must not finish normally.");
+      });
+      const { broker } = fixture(async (request) => {
+        if (request.op === "readiness.native") {
+          return { ready: true };
+        }
+        if (request.op === "native.start") {
+          return { accepted: true };
+        }
+        if (request.op === "native.exchange") {
+          const frame = request.frame;
+          if (frame?.type === "open") {
+            return { admitted: true, frame: { type: "ready" } };
+          }
+          if (frame?.type === "turn") {
+            turnId = frame.turnId;
+            const data = Buffer.from(JSON.stringify({ model: "fixture", messages: [] })).toString(
+              "base64",
+            );
+            return {
+              admitted: true,
+              frame: { type: "sparkyRequest", turnId, requestId, data, last: true },
+            };
+          }
+          if (
+            !cancelled &&
+            (afterStatus
+              ? frame?.type === "sparkyResponse" && frame.phase === "status"
+              : frame === null && upstream)
+          ) {
+            cancelled = true;
+            return { admitted: true, frame: { type: "sparkyCancel", turnId, requestId } };
+          }
+          if (frame?.type === "sparkyResponse") {
+            assert.deepEqual(frame, { type: "sparkyResponse", phase: "end", turnId, requestId });
+            assert.equal(upstream?.aborted, true);
+            return { admitted: true, frame: { type: "complete", turnId, text: "Continued" } };
+          }
+          return { admitted: true, frame: null };
+        }
+        return undefined;
+      });
+      t.after(() => broker.shutdown());
+      const session = await broker.openNativeCopilot(
+        scope,
+        {
+          type: "open",
+          sessionId: "sparky-cancel",
+          model: "sparky/fixture",
+          github: null,
+          sparky: { model: "fixture" },
+        },
+        {
+          baseUrl: "https://provider.test/v1",
+          model: "fixture",
+          resolveCredential: async () => "synthetic",
+        },
+      );
+      assert.deepEqual(
+        await session.send({
+          authority: scope,
+          turn: { model: "sparky/fixture", prompt: "Continue.", tools: [] },
+          onEvent() {},
+          onTool: async () => assert.fail("Unexpected tool call."),
+        }),
+        { type: "complete", text: "Continued" },
+      );
+    },
+  );
+}
+
 test("native Sparky keeps authorization on the host and refuses a different upstream model", async (t) => {
   const { scope } = invocation();
   const requestId = randomUUID();

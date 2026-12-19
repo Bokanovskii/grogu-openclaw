@@ -1053,6 +1053,7 @@ export async function openMemberWorkerNativeSession(options: {
       };
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
       let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
+      let sparkyExchange: { id: string; abort: AbortController } | undefined;
       type SparkyFrame = Awaited<ReturnType<NonNullable<typeof sparkyOutput>["next"]>>;
       type SparkyRead = { result?: { next: SparkyFrame } | { error: unknown } };
       let sparkyRead: SparkyRead | undefined;
@@ -1108,6 +1109,7 @@ export async function openMemberWorkerNativeSession(options: {
               const { next } = result;
               if (next.done) {
                 sparkyOutput = undefined;
+                sparkyExchange = undefined;
               } else {
                 if (next.value.phase === "status") {
                   const { status } = next.value;
@@ -1134,6 +1136,7 @@ export async function openMemberWorkerNativeSession(options: {
                 }
                 if (next.value.phase !== "status" && next.value.phase !== "data") {
                   sparkyOutput = undefined;
+                  sparkyExchange = undefined;
                 }
                 outbound = next.value;
               }
@@ -1401,6 +1404,8 @@ export async function openMemberWorkerNativeSession(options: {
                   Buffer.concat(sparkyInput.chunks, sparkyInput.bytes),
                 );
                 sparkyInput = undefined;
+                const abort = new AbortController();
+                sparkyExchange = { id: event.requestId, abort };
                 sparkyOutput = exchangeNativeSparkyResponse(
                   sparky,
                   body,
@@ -1416,7 +1421,7 @@ export async function openMemberWorkerNativeSession(options: {
                       current.assertCurrent();
                     },
                   },
-                  signal,
+                  AbortSignal.any([signal, abort.signal]),
                   turnId,
                   event.requestId,
                   input.onSparkyRequestTools,
@@ -1424,6 +1429,27 @@ export async function openMemberWorkerNativeSession(options: {
                   input.onSparkyRequestOutcome,
                 );
               }
+              break;
+            }
+            case "sparkyCancel": {
+              if (!sparkyRequests.has(event.requestId)) {
+                throw unexpected();
+              }
+              if (sparkyExchange?.id !== event.requestId) {
+                break; // The host already sent the terminal frame.
+              }
+              sparkyExchange.abort.abort();
+              await sparkyOutput?.return(undefined);
+              sparkyExchange = undefined;
+              sparkyOutput = undefined;
+              sparkyRead = undefined;
+              signal.throwIfAborted();
+              outbound = {
+                type: "sparkyResponse",
+                phase: "end",
+                turnId,
+                requestId: event.requestId,
+              };
               break;
             }
             case "pluginLoad":
@@ -1588,6 +1614,7 @@ export async function openMemberWorkerNativeSession(options: {
       } finally {
         try {
           await closeSeatsOutput();
+          sparkyExchange?.abort.abort();
           await sparkyOutput?.return(undefined);
         } finally {
           active = false;

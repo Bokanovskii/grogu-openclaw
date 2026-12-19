@@ -516,7 +516,15 @@ export async function* exchangeNativeSparkyResponse(
         reader.releaseLock();
       }
     } else if (!response.bodyUsed) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch((error: unknown) => {
+        if (
+          !signal.aborted ||
+          (error !== signal.reason &&
+            !(error instanceof DOMException && error.name === "AbortError"))
+        ) {
+          throw error;
+        }
+      });
     }
   }
   yield { ...envelope, phase: disconnected ? "disconnect" : "end" };

@@ -4411,6 +4411,9 @@ or a Sparky SSE stream that closes without an observed finish reason or `[DONE]`
 records an allowlisted `termination` and the count of response bytes read.
 It omits unavailable fields rather than substituting turn totals. `truncated`
 indicates that older requests were dropped.
+When the SDK closes a relayed request during a turn, the host cancels that
+upstream request and acknowledges its end before the guest sends the next
+queued request. This does not stop the turn or cancel another request.
 The exact `turn-timings REQUEST_ID` output can include `sdkTurnOrder`: the
 ordered, elapsed event types for each
 native attempt, with turn-local tool ordinals and a final or no-final

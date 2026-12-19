@@ -167,6 +167,16 @@ const startupOperation = Type.Union([
 // Report-reader evidence, separate from the member-facing issue schema.
 export const protectedWorkerStartFailureSchema = Type.Union([
   node({
+    operation: Type.Literal("control.reserve"),
+    refusalReason: Type.Literal("capacity"),
+    errorClass: Type.Literal("control_reserve"),
+  }),
+  node({
+    operation: Type.Literal("workspace.open"),
+    refusalReason: Type.Literal("capacity"),
+    errorClass: Type.Literal("worker_refusal"),
+  }),
+  node({
     operation: Type.Literal("workspace.open"),
     refusalReason: Type.Literal("workspace-open-failed"),
     errorClass: Type.Literal("worker_refusal"),

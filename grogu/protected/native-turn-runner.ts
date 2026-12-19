@@ -109,7 +109,7 @@ export function createNativeProtectedTurns(options: {
               resolveCredential: options.resolveSparkyKey,
             }
           : undefined;
-      warmBroker.requestHot(
+      return warmBroker.requestHot(
         invocation,
         binding,
         provider === "github-copilot" ? model : (defaultCopilotModel ?? `sparky/${model}`),

@@ -29,6 +29,7 @@ import type { HostNetworkExchange } from "./member-network/contract.js";
 
 export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
+export const NATIVE_FRESH_WARM_BUDGET_MS = 15_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_HISTORY_RECORD_BYTES = 8 * 1024 * 1024;
 export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;
@@ -984,6 +985,12 @@ export class MemberWorkerFailure extends ProtectedError {
 
 export class MemberWorkerNativeAdmissionRefusal extends MemberWorkerFailure {}
 
+export class MemberWorkerControlCapacity extends MemberWorkerFailure {
+  constructor(readonly slotReleased: Promise<void>) {
+    super("capacity");
+  }
+}
+
 export class MemberWorkerAdmissionFailure extends Error {
   constructor(
     readonly phase: "native-readiness",
@@ -1044,6 +1051,24 @@ export class MemberWorkerRetirementError extends AggregateError {
 
 export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFailure | undefined {
   const error = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
+  if (error instanceof MemberWorkerControlCapacity) {
+    return {
+      operation: "control.reserve",
+      refusalReason: "capacity",
+      errorClass: "control_reserve",
+    };
+  }
+  if (
+    error instanceof MemberWorkerFailure &&
+    error.operation === "workspace.open" &&
+    error.reason === "capacity"
+  ) {
+    return {
+      operation: error.operation,
+      refusalReason: error.reason,
+      errorClass: "worker_refusal",
+    };
+  }
   if (
     error instanceof MemberWorkerFailure &&
     error.operation === "workspace.open" &&

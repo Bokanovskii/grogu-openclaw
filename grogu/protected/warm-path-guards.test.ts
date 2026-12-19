@@ -207,10 +207,13 @@ test("a claimed warm worker refills at once, and a capacity-refused refill retri
   refuse = true;
   assert.equal(await second.session.claim(scope), true);
   await settle();
-  assert.deepEqual(await broker.takeReadyHot(scope, bindingFor(null), LUNA, delegated), {
-    outcome: "no-lease",
-    reason: "capacity",
-  });
+  assert.partialDeepStrictEqual(
+    await broker.takeReadyHot(scope, bindingFor(null), LUNA, delegated),
+    {
+      outcome: "no-lease",
+      reason: "capacity",
+    },
+  );
   // Closing a claimed worker frees capacity, and the deferred refill retries without a hint.
   refuse = false;
   await second.session.close();
@@ -291,7 +294,7 @@ test("every cold path names its reason, never a bare no-lease", async (t) => {
   refuse = true;
   warm(capacity);
   await settle();
-  assert.deepEqual(await take(capacity), { outcome: "no-lease", reason: "capacity" });
+  assert.partialDeepStrictEqual(await take(capacity), { outcome: "no-lease", reason: "capacity" });
   refuse = false;
 
   const expired = member("member-expired");

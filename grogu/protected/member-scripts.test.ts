@@ -10,7 +10,9 @@ import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scr
 import {
   MEMBER_WORKER_CHUNK_BYTES,
   MemberWorkerConnectionLost,
+  MemberWorkerControlCapacity,
   MemberWorkerFailure,
+  NATIVE_FRESH_WARM_BUDGET_MS,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   type MemberWorkerControl,
   type MemberWorkerRequest,
@@ -649,7 +651,7 @@ test("reopened Send joins a replacement queued behind a cancelled history open",
   assert.equal(lookupSettled, false, "Send must not fall cold before the queued worker can start.");
   assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
   refuse.resolve();
-  assert.deepEqual(await lookup, { outcome: "no-lease", reason: "capacity" });
+  assert.partialDeepStrictEqual(await lookup, { outcome: "no-lease", reason: "capacity" });
   assert.ok(timingNotes.includes("nativeWarmWaitRetirementMs"));
   await setImmediate();
   const openedIds = calls.flatMap((request) =>
@@ -995,7 +997,7 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
   await failedOpenStarted.promise;
   broker.requestHot(other, "binding", "fixture", github);
   await setImmediate();
-  assert.deepEqual(await broker.takeReadyHot(other, "binding", "fixture", github), {
+  assert.partialDeepStrictEqual(await broker.takeReadyHot(other, "binding", "fixture", github), {
     outcome: "no-lease",
     reason: "capacity",
   });
@@ -1131,6 +1133,197 @@ test("guest readiness restarts a refused startup spare without member activity",
   assert.equal(result.outcome, "ready");
   await result.session.close();
 });
+
+test("the first Send joins the startup spare after a transient capacity refusal", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  const controlRefused = Promise.withResolvers<void>();
+  const controlReleased = Promise.withResolvers<void>();
+  const workspaceRefused = Promise.withResolvers<void>();
+  const preparing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let controlCapacity = false;
+  let workspaceCapacity = false;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      if (!controlCapacity) {
+        controlRefused.resolve();
+        throw new MemberWorkerControlCapacity(controlReleased.promise);
+      }
+      return { ready: true, warmAdmission: true, memoryAdmission: true };
+    }
+    if (request.op === "workspace.open" && !workspaceCapacity) {
+      workspaceRefused.resolve();
+      throw new MemberWorkerFailure("capacity", request.op);
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.claim") {
+      return { claimed: true };
+    }
+    if (request.op === "native.exchange") {
+      if (request.frame?.type === "open") {
+        assert.equal(request.frame.prepareSdk, true);
+        preparing.resolve();
+        await finish.promise;
+        return { admitted: true, frame: { type: "ready", prepareSdk: true } };
+      }
+      return { admitted: true, frame: null };
+    }
+    return undefined;
+  });
+  t.after(() => {
+    finish.resolve();
+    return broker.shutdown();
+  });
+  const startup = broker.requestHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    undefined,
+    "startup",
+  );
+  await controlRefused.promise;
+  await setImmediate();
+  let settled = false;
+  const joined = broker.takeReadyHot(scope, "binding", "fixture", github);
+  void joined.then(() => (settled = true));
+  await setImmediate();
+  assert.equal(settled, false, "Send must not fall cold while the startup spare retries.");
+  assert.ok(startup, "Public startup must be able to await the spare.");
+  controlCapacity = true;
+  controlReleased.resolve();
+  await workspaceRefused.promise;
+  await setImmediate();
+  assert.equal(settled, false, "Send must also wait for transient guest capacity.");
+  workspaceCapacity = true;
+  t.mock.timers.tick(250);
+  await preparing.promise;
+  assert.equal(settled, false);
+  finish.resolve();
+  await startup;
+  const available = await joined;
+  assert.equal(available.outcome, "ready");
+  assert.deepEqual(available.workerFailure, {
+    operation: "workspace.open",
+    refusalReason: "capacity",
+    errorClass: "worker_refusal",
+  });
+  assert.deepEqual(
+    calls.flatMap((request) => (request.op === "workspace.open" ? [request.priority] : [])),
+    ["warm", "warm"],
+  );
+  await available.session.close();
+});
+
+for (const scenario of ["readiness", "start", "timeout", "then-not-ready"] as const) {
+  test(`a fresh Haiku Send joins a Luna spare across pre-dispatch control capacity: ${scenario}`, async (t) => {
+    const { scope } = invocation();
+    const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+    const refused = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const reopened = Promise.withResolvers<void>();
+    const pressureAt = scenario === "start" ? "native.start" : "readiness.native";
+    let controlBusy = true;
+    if (scenario === "timeout") {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+    }
+    const { broker, calls } = fixture(
+      async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            if (scenario === "then-not-ready") {
+              return { error: "not-ready" };
+            }
+            reopened.resolve();
+            return { ready: true, warmAdmission: true, memoryAdmission: true };
+          case "native.start":
+            return { accepted: true };
+          case "native.claim":
+            return { claimed: true };
+          case "native.exchange":
+            return {
+              admitted: true,
+              frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+            };
+          default:
+            return undefined;
+        }
+      },
+      undefined,
+      undefined,
+      async (request) => {
+        if (request.op === pressureAt && controlBusy) {
+          refused.resolve();
+          throw new MemberWorkerControlCapacity(released.promise);
+        }
+      },
+    );
+    t.after(() => broker.shutdown());
+    const preparation = broker.requestHot(scope, "binding", "gpt-6-luna", github);
+    await refused.promise;
+    await setImmediate();
+    const failure = {
+      operation: "control.reserve",
+      refusalReason: "capacity",
+      errorClass: "control_reserve",
+    };
+    if (scenario === "timeout") {
+      t.mock.timers.tick(NATIVE_FRESH_WARM_BUDGET_MS);
+      await preparation;
+      assert.deepEqual(await broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github), {
+        outcome: "no-lease",
+        reason: "capacity",
+        workerFailure: failure,
+      });
+      controlBusy = false;
+      released.resolve();
+      await setImmediate();
+      assert.equal(
+        calls.some(({ op }) => op === "readiness.native"),
+        true,
+      );
+      await reopened.promise;
+      const lease = await broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github);
+      assert.equal(
+        lease.outcome,
+        "ready",
+        "A later socket release must rearm the spare by itself.",
+      );
+      await lease.session.close();
+      return;
+    }
+    const resumed = broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github);
+    controlBusy = false;
+    released.resolve();
+    const lease = await resumed;
+    if (scenario === "then-not-ready") {
+      assert.deepEqual(lease, { outcome: "no-lease", reason: "not-ready", workerFailure: failure });
+      return;
+    }
+    assert.equal(
+      lease.outcome,
+      "ready",
+      "Freeing only the control socket must resume preparation.",
+    );
+    assert.deepEqual(lease.workerFailure, failure);
+    assert.equal(
+      calls.some(({ op }) => op === "workspace.close"),
+      false,
+    );
+    assert.deepEqual(
+      calls.flatMap((request) => (request.op === "workspace.open" ? [request.priority] : [])),
+      ["warm"],
+    );
+    assert.equal(await lease.session.claim(scope), true);
+    await lease.session.close();
+  });
+}
 
 test("interactive spare claims reuse dispatched preparation and refill after custody settles", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -1332,6 +1525,13 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
     assert.deepEqual(await broker.takeReadyHot(secondScope, "binding", opening.model, github), {
       outcome: "no-lease",
       reason,
+      ...(reason === "capacity" && {
+        workerFailure: {
+          operation: "workspace.open",
+          refusalReason: "capacity",
+          errorClass: "worker_refusal",
+        },
+      }),
     });
     openFailure = undefined;
     await resident.close();
@@ -1620,7 +1820,15 @@ test("every cold Send names the last outcome of its warm slot, however old", asy
   await first.session.close();
   await settle();
   now += 5 * 60_000;
-  assert.deepEqual(await take(), { outcome: "no-lease", reason: "capacity" });
+  assert.deepEqual(await take(), {
+    outcome: "no-lease",
+    reason: "capacity",
+    workerFailure: {
+      operation: "workspace.open",
+      refusalReason: "capacity",
+      errorClass: "worker_refusal",
+    },
+  });
   assert.deepEqual(await take(otherGithub), { outcome: "no-lease", reason: "replaced" });
 
   refuseWarmOpen = false;

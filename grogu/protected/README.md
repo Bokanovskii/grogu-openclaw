@@ -284,6 +284,14 @@ After a workspace-open refusal for capacity or readiness, the broker retries
 once in the background if the spare is still pending and no foreground open
 is active. A successful guest health probe also wakes a pending readiness
 retry. A startup spare can recover without a member hint or a workspace release.
+On restart, the listener waits for eligible new-chat spares before it admits
+requests or starts scheduled work. During this bounded startup window, a
+transient capacity or readiness refusal can retry without discarding the spare.
+The listener can start after the budget expires, so an unavailable provider
+does not prevent recovery. A Send joins a matching spare that is still starting.
+Fresh spares wait for a released host control slot without taking the foreground
+reserve. Turn timing identifies host control pressure separately from a guest
+workspace capacity refusal, even when the spare recovers before the Send.
 The broker keeps new speculative preparation behind foreground worker admission.
 With guest memory and warm admission, it can start after the foreground worker
 accepts the start, without waiting for its SDK to open.

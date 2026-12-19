@@ -1879,6 +1879,9 @@ export async function runNativeProtectedTurn(options: {
           turn.markStep,
         )
       : undefined;
+    if (hot && "workerFailure" in hot && hot.workerFailure) {
+      turn.recordWarmWorkerFailure?.(hot.workerFailure);
+    }
     let claimed: NativeSession | undefined;
     if (hot?.outcome === "ready") {
       const { session } = hot;
@@ -1913,9 +1916,6 @@ export async function runNativeProtectedTurn(options: {
           )[hot.mismatch],
         );
       } else {
-        if (hot.workerFailure) {
-          turn.recordWarmWorkerFailure?.(hot.workerFailure);
-        }
         turn.markStep(
           (
             {

@@ -968,7 +968,12 @@ async function readText(
       reply.isError === true &&
       isMessagesReadFailureCode(reason)
     ) {
-      throw connectorReadFailure(reason, "The Messages reader could not complete the read.");
+      throw connectorReadFailure(
+        reason,
+        reason === "invalid-arguments"
+          ? "Messages rejected the arguments. Use day (today, yesterday, or YYYY-MM-DD) or ISO 8601 dates or date-times for since/until, not both. since must be before until. Use a chat ID or handle from a prior result and copy the previous next_cursor exactly."
+          : "The Messages reader could not complete the read.",
+      );
     }
     throw connectorReadFailure("read-error-result", "The personal connection read failed.");
   }

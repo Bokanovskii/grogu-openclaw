@@ -789,10 +789,13 @@ sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage
 Use the native operator's completion output, not a reconstructed line. The
 historical closeout keeps the live and immediate predecessor sets. It checks
 candidate registrations and current custody, confirms the reported boot and
-media in a later native transaction on the same disk, and verifies all four
-previous inputs against the reviewed installer. It runs only paired closeout.
-Sets without sufficient evidence stay in place. The normal release floor still
-applies.
+media in a later native transaction on the same disk, and verifies every
+previous input against the reviewed installer. If the preceding cut staged
+only changed files, include that cut's native completion line and installer
+hash too. Its boot, disk, and installer pins must prove the exact inventory:
+the recovery root plus the files it changed. Partial or unverified sets stay
+in place. This command runs only paired closeout; the normal release floor
+still applies.
 
 The guest worker prunes its own OCI image cache to the live and predecessor
 images at boot and during maintenance.

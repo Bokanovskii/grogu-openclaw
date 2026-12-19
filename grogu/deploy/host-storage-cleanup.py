@@ -530,7 +530,14 @@ def paired_installer_pins(transaction, expected=None):
     return pins["MEDIA_REPLACEMENT_FROM_PINS"], pins["PRODUCTION_PINS"]
 
 
-def verify_historical_ingress(transaction, inputs, receipt, disk, transactions):
+def settled_paired_transaction(path):
+    info = path.lstat()
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700
+            and not os.path.lexists(path / "next-input"))
+
+
+def verify_historical_ingress(transaction, inputs, receipt, disk, transactions, history):
     with paired_file(transaction / "worker-boot") as stream:
         previous_boot = stream.read(64).decode("ascii").rstrip("\n")
     if (receipt["disk"].encode("ascii") + b"\n" != disk
@@ -539,11 +546,8 @@ def verify_historical_ingress(transaction, inputs, receipt, disk, transactions):
     pins, promoted = paired_installer_pins(transaction, receipt["installer"])
     # A later operator captured the promoted boot and media as its predecessor.
     # Confirm that independent witness before trusting a legacy completion line.
-    for successor, _ in transactions:
-        info = successor.lstat()
-        if (successor == transaction or not stat.S_ISDIR(info.st_mode)
-                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
-                or os.path.lexists(successor / "next-input")):
+    for successor in transactions.values():
+        if successor == transaction or not settled_paired_transaction(successor):
             continue
         try:
             with paired_file(successor / "worker-boot") as stream:
@@ -559,7 +563,27 @@ def verify_historical_ingress(transaction, inputs, receipt, disk, transactions):
             break
     else:
         raise ValueError("No matching native successor recorded the promoted worker and media.")
-    if {path.name for path in inputs} != COLD_INPUTS:
+    names = {path.name for path in inputs}
+    expected = COLD_INPUTS
+    if names != expected:
+        # Native staging retains the preceding cut's changed media plus the recovery root.
+        predecessors = [prior for prior in history.values()
+                        if prior["boot"] == previous_boot and prior["disk"] == receipt["disk"]
+                        and prior["at"] < receipt["at"]]
+        if len(predecessors) != 1:
+            raise ValueError("Sparse historical ingress has no unique predecessor receipt.")
+        prior = predecessors[0]
+        predecessor = transactions.get(prior["host"])
+        if predecessor is None or not settled_paired_transaction(predecessor):
+            raise ValueError("Sparse historical ingress predecessor is not settled.")
+        with paired_file(predecessor / "disk") as stream:
+            if stream.read(64) != disk:
+                raise ValueError("Sparse historical ingress predecessor disk differs.")
+        before, after = paired_installer_pins(predecessor, prior["installer"])
+        if after != pins:
+            raise ValueError("Sparse historical ingress predecessor pins differ.")
+        expected = {"root.img"} | {name for name in after if before[name] != after[name]}
+    if names != expected:
         raise ValueError("Historical previous-input inventory is incomplete.")
     for path in inputs:
         digest = hashlib.sha256()
@@ -572,8 +596,8 @@ def verify_historical_ingress(transaction, inputs, receipt, disk, transactions):
 
 def retire_paired_previous_inputs(apply, retiring, record, history=None):
     """Run inside release and worker custody, after protected entry is ready."""
-    transactions = [(path, match[1]) for path in sorted(HOST_DB.iterdir())
-                    if (match := COLD_PAIR.fullmatch(path.name))]
+    transactions = {match[1]: path for path in sorted(HOST_DB.iterdir())
+                    if (match := COLD_PAIR.fullmatch(path.name))}
     if not transactions:
         return
     try:
@@ -592,7 +616,7 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
     except (OSError, ValueError) as error:
         record["failures"].append(entry("paired previous inputs", str(error)))
         return
-    for transaction, commit in transactions:
+    for commit, transaction in transactions.items():
         previous = transaction / "previous-input"
         label = f"{transaction.name}/{previous.name}"
         try:
@@ -632,7 +656,7 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
                 record["kept"].append(entry(label, "open in a running process"))
                 continue
             if receipt is not None:
-                verify_historical_ingress(transaction, inputs, receipt, original_disk, transactions)
+                verify_historical_ingress(transaction, inputs, receipt, original_disk, transactions, history)
             size = (remove_tree(previous, original, retiring, legacy=True)
                     if apply else tree_bytes(previous, device))
             record["removed"].append(entry(label, "settled paired previous input", size))

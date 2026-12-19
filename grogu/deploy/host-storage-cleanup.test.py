@@ -737,10 +737,12 @@ class HostStorageCleanup(unittest.TestCase):
         witness = f"{disk.stat().st_ino} {disk.stat().st_size}"
         old_boot = "10000000-0000-0000-0000-000000000001"
         new_boot = "20000000-0000-0000-0000-000000000002"
+        earliest_boot = "30000000-0000-0000-0000-000000000003"
         names = ("control.iso", "root.img", "seed.iso", "worker")
         pins = {name: hashlib.sha256(name.encode()).hexdigest() for name in (*names, "initrd", "kernel")}
         installer = f"MEDIA_REPLACEMENT_FROM_PINS = {pins!r}\nPRODUCTION_PINS = {pins!r}\n"
-        installer_sha = hashlib.sha256(installer.encode()).hexdigest()
+        earlier_pins = {**pins, "worker": hashlib.sha256(b"earlier worker").hexdigest()}
+        earlier_installer = f"MEDIA_REPLACEMENT_FROM_PINS = {earlier_pins!r}\nPRODUCTION_PINS = {pins!r}\n"
         roles = []
         for role, letter in (("live", "a"), ("predecessor", "b")):
             directory = self.home / role
@@ -749,25 +751,30 @@ class HostStorageCleanup(unittest.TestCase):
             roles.append((role, directory))
         paths = {}
         receipts = []
-        for letter in "abcdef9":
+        for letter in "0abcdef789":
             transaction = self.home / f"grogu-cold-{letter * 40}"
             transaction.mkdir(mode=0o700)
-            stored_boot = new_boot if letter == "b" else old_boot
+            stored_boot = new_boot if letter == "b" else earliest_boot if letter in "0f" else old_boot
+            source = earlier_installer if letter == "0" else installer
             for name, value in (("disk", witness + "\n"), ("worker-boot", stored_boot + "\n"),
-                                ("install.py", installer)):
+                                ("install.py", source)):
                 path = transaction / name
                 path.write_text(value)
                 path.chmod(0o600)
             previous = transaction / "previous-input"
-            previous.mkdir(mode=0o700)
-            for name in names:
-                path = previous / name
-                path.write_text("changed" if letter == "e" and name == "worker" else name)
-                path.chmod(0o600)
+            if letter != "0":
+                previous.mkdir(mode=0o700)
+                inputs = ("root.img", "worker") if letter == "7" else ("root.img",) if letter == "8" else names
+                for name in inputs:
+                    path = previous / name
+                    path.write_text("changed" if letter == "e" and name == "worker" else name)
+                    path.chmod(0o600)
             paths[letter] = previous
             if letter != "d":
-                boot = old_boot if letter == "f" else new_boot
-                receipts.append(f"{installer_sha} LIVE_UTC=2026-12-19T05:49:44Z "
+                boot = old_boot if letter == "0" else earliest_boot if letter == "f" else new_boot
+                at = "05:09:44" if letter == "0" else "05:49:44"
+                installer_sha = hashlib.sha256(source.encode()).hexdigest()
+                receipts.append(f"{installer_sha} LIVE_UTC=2026-12-19T{at}Z "
                                 f"HOST={letter * 40} GUEST=sha256:{'7' * 64} "
                                 f"WORKER_BOOT={boot} DISK={witness}\n")
         user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
@@ -780,13 +787,13 @@ class HostStorageCleanup(unittest.TestCase):
               patch.object(cleanup, "media_held", return_value=False)):
             result = cleanup.cleanup(user, True, history=cleanup.read_paired_history("".join(receipts)))
 
-        self.assertEqual([item["path"] for item in result["removed"]],
-                         [str(paths["c"].relative_to(self.home))])
-        self.assertFalse(paths["c"].exists())
+        self.assertEqual({item["path"] for item in result["removed"]},
+                         {str(paths[letter].relative_to(self.home)) for letter in "c7"})
+        self.assertTrue(all(not paths[letter].exists() for letter in "c7"))
         self.assertTrue((paths["c"].parent / "install.py").is_file())
-        self.assertTrue(all(paths[letter].is_dir() for letter in "abdef9"))
+        self.assertTrue(all(paths[letter].is_dir() for letter in "abdef89"))
         self.assertEqual({item["path"] for item in result["failures"]},
-                         {str(paths[letter].relative_to(self.home)) for letter in "ef"})
+                         {str(paths[letter].relative_to(self.home)) for letter in "ef8"})
         self.assertEqual(disk.read_bytes(), b"member data")
 
     def test_legacy_sdk_scratch_that_opens_during_cleanup_stays_in_quarantine(self):

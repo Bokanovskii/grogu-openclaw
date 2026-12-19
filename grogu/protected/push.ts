@@ -532,7 +532,9 @@ export function notifyProtectedWorkerOutage({
       body:
         reason === "filesystem-unavailable"
           ? "The chat worker disk failed its startup check and has been left stopped. Recover it through the worker installer."
-          : "The chat worker has not answered for at least three minutes. Check the worker service on Grogubot.",
+          : reason === "turn-failures"
+            ? "The chat worker failed multiple turns despite readiness checks. Check the worker service on Grogubot."
+            : "The chat worker has not answered for at least three minutes. Check the worker service on Grogubot.",
       tag: `worker-${reason}`,
       url: "/",
     },

@@ -7,7 +7,12 @@ import {
   memberWorkerAdmissionCode,
 } from "./member-worker-contract.js";
 
-export type ProtectedWorkerOutageReason = "filesystem-unavailable" | "runtime-unavailable";
+export type ProtectedWorkerOutageReason =
+  | "filesystem-unavailable"
+  | "runtime-unavailable"
+  | "turn-failures";
+
+const workerOutageWindowMs = 180_000;
 
 export function startProtectedWorkerHealth(
   probe: (signal: AbortSignal) => Promise<void>,
@@ -19,6 +24,8 @@ export function startProtectedWorkerHealth(
   let readyUntil = -Infinity;
   let unavailableSince: number | undefined;
   let alerted = false;
+  let turnAlerted = false;
+  let failedTurnTimes: number[] = [];
   let filesystemAlerted = false;
   let lastReason: string | undefined;
   const record = (reason: string, elapsedMs?: number) => {
@@ -83,7 +90,7 @@ export function startProtectedWorkerHealth(
           filesystemAlerted = true;
           reportOutage("filesystem-unavailable");
         }
-      } else if (!alerted && sampledAt - unavailableSince >= 180_000) {
+      } else if (!alerted && sampledAt - unavailableSince >= workerOutageWindowMs) {
         alerted = true;
         reportOutage("runtime-unavailable");
       }
@@ -108,6 +115,27 @@ export function startProtectedWorkerHealth(
   return {
     unavailableReason,
     ready: () => unavailableReason() === undefined,
+    recordTurn(outcome: "worker-failed" | "complete") {
+      if (lifetime.signal.aborted) {
+        return;
+      }
+      if (outcome === "complete") {
+        failedTurnTimes = [];
+        turnAlerted = false;
+      } else if (!turnAlerted) {
+        const finishedAt = now();
+        failedTurnTimes = failedTurnTimes.filter(
+          (time) => finishedAt - time < workerOutageWindowMs,
+        );
+        failedTurnTimes.push(finishedAt);
+        if (failedTurnTimes.length === 3) {
+          turnAlerted = true;
+          if (!alerted) {
+            reportOutage("turn-failures");
+          }
+        }
+      }
+    },
     stop() {
       lifetime.abort();
       clearTimeout(next);

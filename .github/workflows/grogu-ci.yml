@@ -225,6 +225,9 @@ jobs:
           ui/src/pages/chat/components/chat-transcript-message-index.test.ts
           ui/src/pages/chat/components/chat-transcript-replies.test.ts
           ui/src/e2e/chat-reasoning-visibility.e2e.test.ts
+      - name: Test member worker boot and release tooling
+        if: matrix.shard == 'tests'
+        run: python3 -B grogu/deploy/member-worker-test.py
       - name: Report runner disk
         if: always()
         run: |

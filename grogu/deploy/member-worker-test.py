@@ -1117,6 +1117,7 @@ else:
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
+                                                 workspace_open_receipt=control.report_workspace_open,
                                                  **({"sdk_idle": engine.sdk_idle,
                                                      "memory_admission": engine.memory_admission}
                                                     if seed else {}))
@@ -1457,6 +1458,11 @@ else:
 
     def test_build_admits_canonical_recipe_but_refuses_unknown_files_before_inputs(self):
         recipe = Path(__file__).resolve().parents[1] / "member-runtime"
+        host_only_tests = {
+            "copilot-native-prompt-parity.test.mjs",
+            "copilot-native-sparky.test.mjs",
+            "send-path-invariants.test.mjs",
+        }
         for unknown in (None, "unknown.mjs", "travel/unknown.mjs", "automations/unknown.mjs"):
             with self.subTest(unknown=unknown), tempfile.TemporaryDirectory() as directory:
                 root, inputs = Path(directory) / "root", Path(directory) / "media"
@@ -1464,7 +1470,8 @@ else:
                 inputs.mkdir()
                 with tarfile.open(inputs / "recipe.tar", "w") as archive:
                     for source in sorted(recipe.iterdir()):
-                        if source.is_file() or source.name in {"travel", "automations"}:
+                        if (source.is_file() and source.name not in host_only_tests
+                                or source.name in {"travel", "automations"}):
                             archive.add(source, arcname=source.name)
                     if unknown:
                         archive.addfile(tarfile.TarInfo(unknown))

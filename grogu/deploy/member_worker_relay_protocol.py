@@ -233,7 +233,7 @@ def validate_request(value):
                 "close": set(),
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
-                         "imageCount", "traceWarmSdk", "recordModelCalls", "clientTurnId",
+                         "imageCount", "traceWarmSdk", "recordModelCalls", "compactAutomation", "clientTurnId",
                          "promptContext", "preloadSkill",
                          "seatsAero", "loadedPlugins", "commitFirstMessage",
                          "resumeFirstMessage", "displayPrompt"}
@@ -415,6 +415,11 @@ def validate_request(value):
             if "traceWarmSdk" in frame and frame["traceWarmSdk"] is not True:
                 raise Refused("invalid-request")
             if "recordModelCalls" in frame and frame["recordModelCalls"] is not True:
+                raise Refused("invalid-request")
+            if "compactAutomation" in frame and (
+                frame["compactAutomation"] is not True or not isinstance(frame["model"], str)
+                or not frame["model"].startswith("sparky/")
+            ):
                 raise Refused("invalid-request")
             if "seatsAero" in frame and frame["seatsAero"] is not True:
                 raise Refused("invalid-request")

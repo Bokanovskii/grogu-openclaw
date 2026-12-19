@@ -3250,8 +3250,15 @@ the worker can continue. A later provider failure leaves the input available
 under the original request ID. For a completed reply, the worker seals both
 files after the SDK closes. An unconfirmed close does not publish a reply.
 
-The native SDK manages compaction during live journal turns. Requests do not
-migrate or rebuild legacy history, and chat reads do not open SDK sessions.
+The native SDK manages compaction during live journal turns. For scheduled
+Sparky automations, the SDK asks for a summary of at most 3,000 tokens. The
+summary keeps topics and decisions, open tasks, and tool results needed later.
+This is an instruction, not a hard limit. The SDK uses low summarizer effort
+when the model supports it. The model and thresholds do not change. The
+retained SDK journal records compaction start and completion and the
+summarizer token counts that the provider reports.
+
+Requests do not migrate or rebuild legacy history, and chat reads do not open SDK sessions.
 Retained report excerpts and pinned shares are verified against the SDK
 journal only. Older references to the retired SQLite transcript no longer
 display a history excerpt.

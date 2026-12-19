@@ -571,6 +571,12 @@ struct ControlRequest {
             keys.insert("recordModelCalls")
             try require(try boolean(recordModelCalls), "Invalid native SDK model timing flag.")
           }
+          if let compactAutomation = frame["compactAutomation"] {
+            keys.insert("compactAutomation")
+            try require(try boolean(compactAutomation)
+              && (frame["model"] as? String)?.hasPrefix("sparky/") == true,
+              "Invalid automation compaction flag.")
+          }
           if let seats = frame["seatsAero"] {
             keys.insert("seatsAero")
             try require(try boolean(seats), "Invalid native Seats.aero turn flag.")

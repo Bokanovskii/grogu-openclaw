@@ -1819,6 +1819,8 @@ export async function runNativeCopilotSocket(
         tracingSettled ||
         frame.traceWarmSdk !== (bufferedWarm || traceJournal ? true : undefined) ||
         (frame.recordModelCalls !== undefined && frame.recordModelCalls !== true) ||
+        (frame.compactAutomation !== undefined &&
+          (frame.compactAutomation !== true || !sparkyTurn)) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
         (frame.loadedPlugins !== undefined &&
@@ -2082,6 +2084,7 @@ export async function runNativeCopilotSocket(
             reasoningSummary: frame.reasoningSummary,
             streamReasoning: frame.streamReasoning,
             contextSize: frame.contextSize,
+            compactAutomation: frame.compactAutomation,
             contextTier: frame.contextTier,
             prompt: frame.prompt,
             displayPrompt: frame.displayPrompt,

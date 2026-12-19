@@ -27,7 +27,7 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
-import { isProtectedRunDetails } from "./protected-run-details.js";
+import { projectProtectedRunDetails } from "./protected-run-details.js";
 import {
   isGmailReadFailureCode,
   isGmailReadTool,
@@ -48,13 +48,15 @@ export const deletedChatIssueSummary = "Details were removed with the deleted ch
 // Stored diagnostics require a nonempty summary, and deletion must never grow the row.
 const deletedChatSummaryMarker = "-";
 
-function parseKept<T>(raw: string | null, check: (value: unknown) => value is T): T | undefined {
+function parseKept<T>(
+  raw: string | null,
+  project: (value: unknown) => T | undefined,
+): T | undefined {
   if (raw === null) {
     return undefined;
   }
   try {
-    const value: unknown = JSON.parse(raw);
-    return check(value) ? value : undefined;
+    return project(JSON.parse(raw));
   } catch {
     return undefined;
   }
@@ -117,9 +119,13 @@ export function deletedChatRunEvidence(row: {
   tool_calls_json: string | null;
   run_details_json: string | null;
 }) {
-  const diagnostics = parseKept(row.diagnostics_json, isProtectedTurnDiagnostics);
-  const tools = parseKept(row.tool_calls_json, isProtectedToolEvidence);
-  const details = parseKept(row.run_details_json, isProtectedRunDetails);
+  const diagnostics = parseKept(row.diagnostics_json, (value) =>
+    isProtectedTurnDiagnostics(value) ? value : undefined,
+  );
+  const tools = parseKept(row.tool_calls_json, (value) =>
+    isProtectedToolEvidence(value) ? value : undefined,
+  );
+  const details = parseKept(row.run_details_json, projectProtectedRunDetails);
   return {
     chat_id: null,
     response_id: null,

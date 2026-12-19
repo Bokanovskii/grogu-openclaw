@@ -206,6 +206,7 @@ export function readProtectedOwnerReportTelemetry(
                 ? (details?.conversation ?? row.origin ?? "unclassified")
                 : row.origin,
             landmarks: details?.landmarks,
+            ...(ownsRun && details?.modelCalls && { modelCalls: details.modelCalls }),
             ...(ownsRun &&
               (details?.journalFailure || details?.sdkIdentityFailures) && {
                 sdkFailure: {

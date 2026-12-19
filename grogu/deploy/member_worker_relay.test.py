@@ -1005,16 +1005,17 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request(envelope(frame))
 
-    def test_promoted_native_timing_flag_is_only_valid_on_a_turn(self):
-        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
-                "prompt": "Answer.", "tools": [], "traceWarmSdk": True}
-        send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
-                       frame=turn)
-        self.assertEqual(protocol.validate_request(send), send)
-        for frame in ({**turn, "traceWarmSdk": False}, {**turn, "traceWarmSdk": 1},
-                      {"type": "close", "traceWarmSdk": True}):
-            with self.assertRaises(protocol.Refused):
-                protocol.validate_request({**send, "frame": frame})
+    def test_native_timing_flags_are_only_valid_on_a_turn(self):
+        for flag in ("traceWarmSdk", "recordModelCalls"):
+            turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
+                    "prompt": "Answer.", "tools": [], flag: True}
+            send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                           frame=turn)
+            self.assertEqual(protocol.validate_request(send), send)
+            for frame in ({**turn, flag: False}, {**turn, flag: 1}, {**turn, flag: None},
+                          {"type": "close", flag: True}):
+                with self.assertRaises(protocol.Refused):
+                    protocol.validate_request({**send, "frame": frame})
 
     def test_native_context_tier_is_closed_and_exclusive(self):
         turn = {"type": "turn", "turnId": REQUEST_ID, "model": "claude-haiku-5.5",

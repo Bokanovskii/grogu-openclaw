@@ -3,9 +3,12 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { Value } from "typebox/value";
-import type {
-  ProtectedTurnIssue,
-  ProtectedWorkerStartFailure,
+import {
+  protectedModelCallTimingLimit,
+  type NativeSdkModelCallTiming,
+  type ProtectedModelCallTimings,
+  type ProtectedTurnIssue,
+  type ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import {
   protectedToolCallLimit,
@@ -263,6 +266,8 @@ const processLoad = () => (sharedLoad ??= createProcessLoad());
 
 /** Only timings, counts, and bounded diagnostics leave the protected turn's timing owner. */
 export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad = processLoad()) {
+  const modelCalls: NativeSdkModelCallTiming[] = [];
+  let modelCallsTruncated = false;
   // Emit only the fixed timing record in the admission context, not private runner diagnostics.
   const emit = AsyncLocalStorage.bind((record: string) =>
     console.info("[protected-turn-timing]", record),
@@ -455,6 +460,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       const selection = { provider, model };
       nativeSdkModel = Value.Check(retainedSdkModelSchema, selection) ? selection : undefined;
     },
+    modelCall(call: NativeSdkModelCallTiming) {
+      if (modelCalls.length === protectedModelCallTimingLimit) {
+        modelCallsTruncated = true;
+      } else {
+        modelCalls.push(call);
+      }
+    },
     nativeToolExposure(snapshots: NativeToolExposure) {
       sdkToolExposure = snapshots.map(({ tools, ...sample }) => {
         if (tools === null) {
@@ -563,6 +575,24 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           },
         ]),
       );
+      let modelCallTimings: ProtectedModelCallTimings | undefined;
+      if (modelCalls.length > 0) {
+        const completeTimeline =
+          !modelCallsTruncated && modelCalls.every(({ startAtMs }) => startAtMs !== undefined);
+        let latestEndAtMs: number | undefined;
+        const timeline: ProtectedModelCallTimings["calls"] = [];
+        for (const call of modelCalls.toSorted(
+          (a, b) => (a.startAtMs ?? a.endAtMs) - (b.startAtMs ?? b.endAtMs),
+        )) {
+          if (completeTimeline && latestEndAtMs !== undefined && call.startAtMs !== undefined) {
+            timeline.push({ ...call, gapBeforeMs: Math.max(0, call.startAtMs - latestEndAtMs) });
+          } else {
+            timeline.push(call);
+          }
+          latestEndAtMs = Math.max(latestEndAtMs ?? 0, call.endAtMs);
+        }
+        modelCallTimings = { calls: timeline, truncated: modelCallsTruncated };
+      }
       emit(
         JSON.stringify({
           ...result,
@@ -591,6 +621,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       );
       return {
         ...result,
+        modelCalls: modelCallTimings,
         landmarks: {
           ...Object.fromEntries(Object.entries(marks).filter(([, elapsed]) => elapsed >= 0)),
           ...Object.fromEntries(

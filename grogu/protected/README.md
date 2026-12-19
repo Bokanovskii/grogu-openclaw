@@ -4143,6 +4143,15 @@ For a native SDK turn, `providerRequestStartMs` marks the host's call to the
 worker, not the outbound network request.
 `nativeSdkModel` names the provider and initial model for the retained SDK timing
 window. It is not the final answering model when that window includes a fallback.
+The exact run's Health detail retains up to 128 SDK-reported model calls for
+automations, visible only to the run's owner. Each receipt keeps the reported model,
+the success or failure, the completion timestamp, and any reported token counts.
+Start and first output timestamps are reconstructed from the SDK's call duration and
+time to first output; missing measurements stay absent. `gapBeforeMs` is time
+outside the observed call windows, not proof the run was idle: it may include
+tools, retry waits, or SDK work. Gaps are omitted for incomplete timelines.
+Internal transport retries that the SDK does not report separately are not counted
+as separate calls. These diagnostics do not change usage or billing totals.
 If the client supplied a UUID request ID, `requestId` links the record to that request.
 On a native SDK failure, the timing record keeps the selected provider/model,
 recognized error code and class, and known host frames when available. It keeps

@@ -480,6 +480,7 @@ async function sendTurn(
     onDelta,
     onReasoning,
     onUsage,
+    onModelCall,
     onEvent,
     onOrderEvent,
     onSdkSend,
@@ -634,6 +635,12 @@ async function sendTurn(
         blockReplay();
       }
       onOrderEvent?.(event);
+      if (
+        !event.checkpoint &&
+        (event.type === "assistant.usage" || event.type === "model.call_failure")
+      ) {
+        onModelCall?.(event);
+      }
       onEvent?.(event);
       if (event.agentId) {
         return;
@@ -1988,6 +1995,7 @@ export async function createNativeCopilotSession({
                 onDelta: turn.onDelta,
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,
+                onModelCall: turn.onModelCall,
               });
               completed = true;
               return reply;

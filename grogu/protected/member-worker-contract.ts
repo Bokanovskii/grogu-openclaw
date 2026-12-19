@@ -472,17 +472,27 @@ const nativeEvent = Type.Union([
       type: Type.Literal("continuationReady"),
       turnId: nativeId,
       failure: Type.Optional(
-        Type.Object(
-          {
-            ...nativeProviderFailure,
-            reason: Type.Union([
-              Type.Literal("timeout"),
-              Type.Literal("stall"),
-              Type.Literal("stream_disconnected"),
-            ]),
-          },
-          { additionalProperties: false },
-        ),
+        Type.Union([
+          Type.Object(
+            {
+              ...nativeProviderFailure,
+              reason: Type.Union([
+                Type.Literal("timeout"),
+                Type.Literal("stall"),
+                Type.Literal("stream_disconnected"),
+              ]),
+            },
+            { additionalProperties: false },
+          ),
+          Type.Object(
+            {
+              ...nativeProviderFailure,
+              reason: Type.Literal("overloaded"),
+              status: Type.Literal(503),
+            },
+            { additionalProperties: false },
+          ),
+        ]),
       ),
     },
     { additionalProperties: false },

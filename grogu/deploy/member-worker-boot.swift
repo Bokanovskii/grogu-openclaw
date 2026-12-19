@@ -509,9 +509,11 @@ struct BootExchange {
     }
     let anchor: HostClockSample
     let earliest: UInt64
+    let wallMinimum: Int?
     if op == "clock" {
       anchor = sent
       earliest = received.monotonicNs
+      wallMinimum = nil
     } else {
       guard op == "ready", let clock else {
         report(BootProofFailure(field: "clock", reason: "unacknowledged"))
@@ -521,11 +523,7 @@ struct BootExchange {
       earliest = clock.acknowledgedAt
       try check(sent.monotonicNs >= earliest, "hostMonotonic", "before-acknowledgement",
                 "Readiness preceded clock acknowledgement.")
-      let wallMinimum = max(0, sent.unixNs - clock.wallRoundTrip - guestDrift(sent.monotonicNs - clock.acknowledgedAt))
-      try check(
-        readback >= wallMinimum,
-        "readbackUnixTimeNs", "behind-host-clock",
-        "Guest clock is stale relative to the measured live host wall clock.")
+      wallMinimum = max(0, sent.unixNs - clock.wallRoundTrip - guestDrift(sent.monotonicNs - earliest))
       keys.formUnion(["control", "ready"])
       let reportedControl = try checking("control", "invalid-boolean") { try boolean(object["control"]) }
       try check(reportedControl == control, "control", "mismatched", "Boot proof control phase changed.")
@@ -543,6 +541,10 @@ struct BootExchange {
     let unacknowledged = "Boot clock proof is stale or unacknowledged."
     try check(epoch == anchor.unixNs, "sampledUnixTimeNs", "mismatched", unacknowledged)
     try check(sent.monotonicNs >= anchor.monotonicNs, "hostMonotonic", "before-clock-sample", unacknowledged)
+    if let wallMinimum, readback < wallMinimum {
+      report(BootProofFailure(field: "readbackUnixTimeNs", reason: "behind-host-clock"))
+      throw WorkerError.bootClockOutsideInterval
+    }
     let minimumElapsed = sent.monotonicNs > earliest ? sent.monotonicNs - earliest : 0
     let maximumElapsed = received.monotonicNs - anchor.monotonicNs
     try check(maximumElapsed <= UInt64(Int.max - epoch), "sampledUnixTimeNs", "interval-overflow",

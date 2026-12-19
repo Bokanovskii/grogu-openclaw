@@ -161,8 +161,8 @@ do {
   _ = try exchange.validate(JSONSerialization.data(withJSONObject: valid), sent: sent, received: received)
   for (field, badValue, reason) in [
     ("bootId", "not a boot ID, private synthetic detail", "mismatched"),
-    ("readbackUnixTimeNs", sample.unixNs, "behind-host-clock"),
     ("readbackUnixTimeNs", received.unixNs + 1_000_000_000, "outside-interval"),
+    ("readbackUnixTimeNs", sample.unixNs, "behind-host-clock"),
   ] as [(String, Any, String)] {
     let badFrame = try JSONSerialization.data(withJSONObject: valid.merging([field: badValue]) { _, new in new })
     refusals.removeAll()
@@ -173,9 +173,10 @@ do {
     precondition(proof == nil && refusals.count == 1)
     precondition(refusals[0].logMessage(boot: hostBoot, generation: 7) ==
       "Guest transport unavailable before member dispatch: stage=handshake-validate field=\(field) reason=\(reason) boot=\(hostBoot) generation=7")
-    try require(refusals[0].refreshClock == (reason == "outside-interval"),
-                "Only a verified control clock interval refusal can request re-admission.")
+    try require(refusals[0].refreshClock == (field == "readbackUnixTimeNs"),
+                "Both verified control clock interval refusals must request re-admission.")
   }
+  if CommandLine.arguments.last == "member-clock-handshake" { exit(0) }
   guard let clockRefusal = refusals.last else { preconditionFailure("Expected a diagnosed clock refusal.") }
   var admitted = WorkerStartup(now: 0)
   let bootClock = BootClock(sample: sample, acknowledgedAt: 105, wallRoundTrip: 10)

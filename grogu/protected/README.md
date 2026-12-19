@@ -4217,8 +4217,12 @@ evidence of zero failures. Cloudflare edge responses do not reach this log.
 Exact run lookups do not include these counts.
 
 An operator can run `turn-timings REQUEST_ID` to read the restricted
-`sdkErrorDiagnostic` for that run while the chat evidence exists. The command
-does not print this text in its bulk output. Treat this text as private.
+`sdkErrorDiagnostic` for that run while the chat evidence exists. A terminal
+SDK receipt names the provider and model of the attempt that failed, even after
+a fallback. SDK exception text is withheld after a tool call, including
+across journal continuation. Host exceptions use allowlisted details; a journal
+publish failure includes its bounded reason without the compared content.
+The command does not print this receipt in its bulk output. Treat it as private.
 Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start
 event triggers an asynchronous catalog read; sending does not wait for it.
 The guest also takes a snapshot after the first model response. After a

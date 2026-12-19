@@ -340,6 +340,8 @@ async function prepareNativeTurns(
   const scriptCompletions = new Map<string, string>();
   const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
+  const failedFallbackOpenPrompt = "Synthetic fallback session open failure.";
+  let failFallbackOpen = false;
   const emptySparkyPrompt = "Synthetic native empty Sparky question.";
   const emptySparkyJobs = new Set<string>();
   const settledSparkyPrompt = "Synthetic recovery after reading the thread.";
@@ -347,9 +349,11 @@ async function prepareNativeTurns(
   const finishedByLuna = "Luna answered from the saved thread result.";
   const settledToolPending = new Set<string>();
   let settledToolResults = 0;
-  let failSettledContinuation = false;
+  const privateContinuationDetail = "Synthetic private continuation detail.";
+  let failSettledContinuation: "sdk" | "journal" | undefined;
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
-  const sdkTimeoutDetail = "Invalid tool arguments: synthetic private argument";
+  const sdkTimeoutTurns = new Map<string, string>();
+  const sdkTimeoutDetail = "Synthetic sensitive search phrase.";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
   const unsettledPartialWorkspaces = new Set<string>();
   let disconnectAfterPartialOutput = false;
@@ -359,11 +363,12 @@ async function prepareNativeTurns(
       assert.equal(init?.method, "POST");
       assert.equal(typeof init?.body, "string");
       const text = String(init?.body);
-      if (text.includes(emptySparkyPrompt)) {
+      if (text.includes(emptySparkyPrompt) || text.includes(failedFallbackOpenPrompt)) {
+        const finishReason = text.includes(emptySparkyPrompt) ? "length" : "stop";
         return Promise.resolve(
           new Response(
             [
-              'data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}',
+              `data: {"choices":[{"index":0,"delta":{},"finish_reason":"${finishReason}"}]}`,
               'data: {"choices":[],"usage":{"prompt_tokens":128,"completion_tokens":8192,"completion_tokens_details":{"reasoning_tokens":8192}}}',
               "data: [DONE]",
               "",
@@ -759,13 +764,12 @@ async function prepareNativeTurns(
                 }
                 assert.equal(frame.selection?.model, copilotModel);
                 if (afterTools) {
-                  assert.equal(settledToolResults, failSettledContinuation ? 2 : 1);
                   assert.match(
                     job.files["events.jsonl"].toString("utf8"),
                     /Synthetic message body/u,
                   );
                 }
-                if (afterTools && failSettledContinuation) {
+                if (afterTools && failSettledContinuation === "sdk") {
                   return {
                     ...base,
                     admitted: true,
@@ -773,8 +777,13 @@ async function prepareNativeTurns(
                       type: "requestFailed",
                       turnId: frame.turnId,
                       reason: "sdk_error",
-                      status: null,
+                      status: 502,
                       replaySafe: false,
+                      diagnostic: {
+                        name: "Error",
+                        code: "ERR_INVALID_STATE",
+                        message: privateContinuationDetail,
+                      },
                     },
                   };
                 }
@@ -797,7 +806,10 @@ async function prepareNativeTurns(
                   frame: {
                     type: "complete",
                     turnId: frame.turnId,
-                    text: finishedByLuna,
+                    text:
+                      afterTools && failSettledContinuation === "journal"
+                        ? privateContinuationDetail
+                        : finishedByLuna,
                     continuationReplyEventId,
                   },
                 };
@@ -807,6 +819,20 @@ async function prepareNativeTurns(
                   return { ...base, admitted: true, frame: null };
                 }
                 emptySparkyJobs.delete(request.jobId);
+                if (job.input?.frame.prompt === failedFallbackOpenPrompt) {
+                  failFallbackOpen = true;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "requestFailed",
+                      turnId: frame.turnId,
+                      reason: "no_response",
+                      status: null,
+                      replaySafe: true,
+                    },
+                  };
+                }
                 job.files["events.jsonl"] = Buffer.concat([
                   job.files["events.jsonl"],
                   journalEvent("assistant.turn_end", { turnId: frame.turnId }),
@@ -819,6 +845,12 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "open") {
                 assert.equal(frame.sessionId, job.journal.sessionId);
+                if (frame.model === copilotModel && !frame.prepareSdk && failFallbackOpen) {
+                  failFallbackOpen = false;
+                  throw Object.assign(new TypeError("Synthetic private session detail."), {
+                    code: "ERR_INVALID_STATE",
+                  });
+                }
                 if (frame.prepareSdk) {
                   if (frame.sparky?.model === model.id) {
                     warmSparkyJobs.add(request.jobId);
@@ -871,21 +903,16 @@ async function prepareNativeTurns(
                 }
                 copilotTurns++;
                 if (frame.prompt.includes(sdkTimeoutPrompt)) {
+                  sdkTimeoutTurns.set(request.jobId, frame.turnId);
                   return {
                     ...base,
                     admitted: true,
                     frame: {
-                      type: "requestFailed",
+                      type: "activity",
                       turnId: frame.turnId,
-                      reason: "timeout",
-                      status: null,
-                      timeoutMs: 60_000,
-                      replaySafe: false,
-                      diagnostic: {
-                        name: "Error",
-                        code: "ERR_INVALID_STATE",
-                        message: sdkTimeoutDetail,
-                      },
+                      callId: "sdk-timeout-search",
+                      name: "web_search",
+                      status: "done",
                     },
                   };
                 }
@@ -927,6 +954,27 @@ async function prepareNativeTurns(
                         cacheReadTokens: 30,
                         outputTokens: 10,
                       },
+                };
+              }
+              const timeoutTurnId = sdkTimeoutTurns.get(request.jobId);
+              if (frame === null && timeoutTurnId) {
+                sdkTimeoutTurns.delete(request.jobId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "requestFailed",
+                    turnId: timeoutTurnId,
+                    reason: "timeout",
+                    status: null,
+                    timeoutMs: 60_000,
+                    replaySafe: false,
+                    diagnostic: {
+                      name: "Error",
+                      code: "ERR_INVALID_STATE",
+                      message: sdkTimeoutDetail,
+                    },
+                  },
                 };
               }
               const copilotTurn = copilotPending.get(request.jobId);
@@ -1109,9 +1157,13 @@ async function prepareNativeTurns(
                 if (
                   frame.prompt === partialFailurePrompt ||
                   frame.prompt === fallbackPrompt ||
-                  frame.prompt === emptySparkyPrompt
+                  frame.prompt === emptySparkyPrompt ||
+                  frame.prompt === failedFallbackOpenPrompt
                 ) {
-                  if (frame.prompt === emptySparkyPrompt) {
+                  if (
+                    frame.prompt === emptySparkyPrompt ||
+                    frame.prompt === failedFallbackOpenPrompt
+                  ) {
                     emptySparkyJobs.add(request.jobId);
                   }
                   return {
@@ -3056,29 +3108,89 @@ async function prepareNativeTurns(
       },
     );
     assert.equal(settledToolResults, 1);
-    failSettledContinuation = true;
-    const failedContinuation = await call("admin", `/chats/${chat.id}/turns`, {
+    for (const kind of ["sdk", "journal"] as const) {
+      failSettledContinuation = kind;
+      const previousToolResults: number = settledToolResults;
+      const failedContinuation = await call("admin", `/chats/${chat.id}/turns`, {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: settledSparkyPrompt,
+          requestId: randomUUID(),
+        },
+      });
+      const failedStream = await failedContinuation.text();
+      assert.ok(!failedStream.includes(privateContinuationDetail));
+      const failedTrace = failedStream
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.equal(failedTrace.at(-1).type, "error");
+      const failedDetails: ProtectedTurnDiagnostics = failedTrace.at(-1).diagnostics;
+      if (kind === "sdk") {
+        assert.equal(failedDetails.issue?.reason, "sdk_error");
+        assert.match(failedDetails.issue?.summary ?? "", /attempt to recover the answer failed/u);
+        assert.deepEqual(
+          failedDetails.attempts.map(({ issue }) => issue?.reason),
+          ["timeout", "sdk_error"],
+        );
+      }
+      assert.equal(
+        settledToolResults,
+        previousToolResults + 1,
+        "the failed continuation did not replay the tool",
+      );
+      const runEvidence = await readProtectedTurnToolEvidence(stateDir, failedDetails.runId);
+      const diagnostic = runEvidence?.sdkErrorDiagnostic;
+      assert.ok(diagnostic, `${kind}: expected an exact-run receipt`);
+      assert.match(diagnostic, /^native-sdk:/u);
+      assert.ok(!diagnostic.includes(privateContinuationDetail));
+      assert.partialDeepStrictEqual(JSON.parse(diagnostic.slice("native-sdk:".length)), {
+        provider: "github-copilot",
+        model: copilotModel,
+        ...(kind === "sdk"
+          ? {
+              phase: "sdk_session",
+              code: "ERR_INVALID_STATE",
+              httpStatus: 502,
+              message: "Tool-related SDK message withheld.",
+            }
+          : {
+              journal: {
+                phase: "journal_publish",
+                reason: "projection_mismatch",
+                mismatch: "terminal_text",
+              },
+            }),
+      });
+    }
+    failure = undefined;
+    const failedOpen = await call("recipient", `${fallbackPath}/turns`, {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
-        text: settledSparkyPrompt,
+        text: failedFallbackOpenPrompt,
         requestId: randomUUID(),
       },
     });
-    const failedTrace = (await failedContinuation.text())
+    const failedOpenEvents = (await failedOpen.text())
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    assert.equal(failedTrace.at(-1).type, "error");
-    const failedDetails: ProtectedTurnDiagnostics = failedTrace.at(-1).diagnostics;
-    assert.equal(failedDetails.issue?.reason, "sdk_error");
-    assert.match(failedDetails.issue?.summary ?? "", /attempt to recover the answer failed/u);
-    assert.deepEqual(
-      failedDetails.attempts.map(({ issue }) => issue?.reason),
-      ["timeout", "sdk_error"],
-    );
-    assert.equal(settledToolResults, 2, "the failed continuation did not replay the tool");
+    assert.equal(failedOpenEvents.at(-1).type, "error");
+    const failedOpenRunId = failedOpenEvents.find(({ type }) => type === "start")?.runId;
+    assert.ok(failedOpenRunId);
+    const failedOpenEvidence = await readProtectedTurnToolEvidence(stateDir, failedOpenRunId);
+    const failedOpenDiagnostic = failedOpenEvidence?.sdkErrorDiagnostic;
+    assert.ok(failedOpenDiagnostic);
+    assert.partialDeepStrictEqual(JSON.parse(failedOpenDiagnostic.slice("native-sdk:".length)), {
+      provider: "github-copilot",
+      model: copilotModel,
+      code: "ERR_INVALID_STATE",
+      message: "Exception message withheld.",
+    });
     failure = undefined;
     const fallbackTurn = await call("recipient", `${fallbackPath}/turns`, {
       method: "POST",
@@ -3122,7 +3234,7 @@ async function prepareNativeTurns(
     });
     assert.equal(timedOut.status, 200, await timedOut.clone().text());
     const timeoutStream = await timedOut.text();
-    assert.doesNotMatch(timeoutStream, /synthetic private argument/u);
+    assert.ok(!timeoutStream.includes(sdkTimeoutDetail));
     const timeoutEvents = timeoutStream
       .trim()
       .split("\n")
@@ -3151,13 +3263,13 @@ async function prepareNativeTurns(
     );
     assert.deepEqual(
       (await ok(await call("recipient", `${fallbackPath}/turn-diagnostics`))).diagnostics,
-      [timeoutError.diagnostics, fallbackDetails],
+      [timeoutError.diagnostics, fallbackDetails, failedOpenEvents.at(-1).diagnostics],
     );
     const timeoutRunId = timeoutEvents.find(({ type }) => type === "start")?.runId;
     assert.ok(timeoutRunId);
     const timeoutEvidence = await readProtectedTurnToolEvidence(stateDir, timeoutRunId);
     assert.match(timeoutEvidence?.sdkErrorDiagnostic ?? "", /Tool-related SDK message withheld/u);
-    assert.doesNotMatch(timeoutEvidence?.sdkErrorDiagnostic ?? "", /synthetic private argument/u);
+    assert.ok(!timeoutEvidence?.sdkErrorDiagnostic?.includes(sdkTimeoutDetail));
     const catalog = await ok(
       await call("recipient", "/providers/github-copilot/models", {
         method: "POST",

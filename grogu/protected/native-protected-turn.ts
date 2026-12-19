@@ -95,6 +95,7 @@ import {
   journalPublishFailure,
   providerTurnIssue,
   retainedSdkFailureSchema,
+  retainedSdkModelSchema,
   sdkFailureClasses,
   boundedNativeReplyFailure,
   sdkFailureCodes,
@@ -539,7 +540,8 @@ function nativeSdkErrorDiagnostic(
     rpcCode?: number;
     httpStatus?: number;
     message?: string;
-  },
+    journal?: Pick<NonNullable<RetainedSdkFailure["journal"]>, "phase" | "reason" | "mismatch">;
+  } & Partial<Pick<RetainedSdkFailure, "provider" | "model" | "frames">>,
   accessToken?: string,
   toolSeen = false,
 ) {
@@ -553,7 +555,8 @@ function nativeSdkErrorDiagnostic(
       bytes,
     );
   };
-  const { code, message, ...metadata } = detail;
+  const { provider, model, code, message, ...metadata } = detail;
+  const selection = { provider, model };
   const withhold =
     toolSeen ||
     /\b(?:tools?|arguments?|payload|function[_ -]?call|mcp)\b/iu.test(
@@ -561,6 +564,7 @@ function nativeSdkErrorDiagnostic(
     );
   return `${sdkErrorDiagnosticPrefix}${JSON.stringify({
     ...metadata,
+    ...(Value.Check(retainedSdkModelSchema, selection) && selection),
     code: code && /^[a-z0-9_.-]{1,96}$/iu.test(code) ? clean(code, 96) : undefined,
     message: message && withhold ? "Tool-related SDK message withheld." : clean(message, 300),
   })}`;
@@ -768,6 +772,7 @@ export async function runNativeProtectedTurn(options: {
   let emittedAnswer = false;
   let lastNativeEvent: NativeSendEvent | undefined;
   let lastNativeTool: string | undefined;
+  let nativeToolSeen = false;
   const reasoning: string[] = [];
   let selection: Selection = turn.input;
   let recoveringFinalAnswer = false;
@@ -850,12 +855,14 @@ export async function runNativeProtectedTurn(options: {
         nativeSdkErrorDiagnostic(
           {
             phase: issue.phase,
+            provider: selection.provider,
+            model: selection.model,
             code: failure.diagnostic?.code,
             httpStatus: status ?? undefined,
             message: failure.diagnostic?.message,
           },
           selection.credential?.accessToken,
-          Boolean(lastNativeTool),
+          nativeToolSeen,
         ),
       );
     }
@@ -1776,6 +1783,9 @@ export async function runNativeProtectedTurn(options: {
           turn.markStep("nativeFirstMessageCommitStarted");
         }
         lastNativeEvent = type;
+        if (type === "tool" || type === "activity") {
+          nativeToolSeen = true;
+        }
         if (tool) {
           lastNativeTool = tool;
         }
@@ -2169,6 +2179,7 @@ export async function runNativeProtectedTurn(options: {
   });
   let result: Awaited<ReturnType<NativeSession["send"]>> | undefined;
   let sendFailed = false;
+  let openingFallback: Selection | undefined;
   try {
     if (selection.accountGrantId) {
       turn.checkDelegatedModel?.(
@@ -2215,7 +2226,10 @@ export async function runNativeProtectedTurn(options: {
               target.assertCurrent?.();
               await turn.revalidate();
               acceptFallback(target);
-              return open(target, target.assertCurrent, firstMessageGeneration);
+              openingFallback = target;
+              const next = await open(target, target.assertCurrent, firstMessageGeneration);
+              openingFallback = undefined;
+              return next;
             },
             async prepareContinuation(failure) {
               if (selection.provider !== "sparky" || hasUnsettledScript()) {
@@ -2361,14 +2375,31 @@ export async function runNativeProtectedTurn(options: {
             if (journalFailure || issue.reason === "sdk_error" || issue.reason === "stream_error") {
               sdkFailure = retainedNativeSdkFailure(
                 error,
-                selection,
+                openingFallback ?? selection,
                 publicIssue.code,
                 journalFailure,
               );
             }
-            turn.nativeErrorDiagnostic?.(
-              nativeSendErrorDiagnostic(error, lastNativeEvent, lastNativeTool, journalFailure),
-            );
+            if (sdkFailure) {
+              const { journal, ...detail } = sdkFailure;
+              turn.nativeErrorDiagnostic?.(
+                nativeSdkErrorDiagnostic({
+                  phase: issue.phase,
+                  ...detail,
+                  ...(journal && {
+                    journal: {
+                      phase: journal.phase,
+                      reason: journal.reason,
+                      mismatch: journal.mismatch,
+                    },
+                  }),
+                }),
+              );
+            } else {
+              turn.nativeErrorDiagnostic?.(
+                nativeSendErrorDiagnostic(error, lastNativeEvent, lastNativeTool, journalFailure),
+              );
+            }
           } catch {
             // Diagnostic inspection cannot replace the original send failure.
           }

@@ -423,8 +423,9 @@ Native wall time must also progress within the existing five-second exchange
 bound. For readiness, let `W` be actual host wall time at request sampling and
 `D` the measured wall-time span of the latest clock exchange. Guest readback
 must be at least `W - D`. This rejects stale guest time when host wall time
-advances independently of uptime (sleep or clock correction). A refused proof
-does not trigger a clock write.
+advances independently of uptime (sleep or clock correction). If an admitted
+control reports a bound clock outside either interval, refuse that request
+before dispatch and refresh the clock through the native boot owner.
 
 The networkless guest clock free-runs, while the host wall clock is disciplined.
 Every control request repeats the readiness proof, so exact bounds failed live

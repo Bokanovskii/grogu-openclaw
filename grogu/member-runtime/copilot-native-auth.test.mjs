@@ -4785,6 +4785,7 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
 });
 
 test("native SDK loads Automations guidance and Travel tools on demand in chat", async (t) => {
+  const rejectedSkillReplies = [];
   const root = await mkdtemp(join(tmpdir(), "native-seats-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const signal = AbortSignal.timeout(30_000);
@@ -5009,7 +5010,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = loader;
         args = missing ? { name: "travel" } : { name: "travel", skill: "unknown-fixture" };
       } else {
-        assert.match(toolResult, /Failed to execute `load_plugin` tool/u);
+        rejectedSkillReplies.push(toolResult);
       }
     }
     if (next === loader && next) {
@@ -5228,13 +5229,32 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     );
     assert.equal(timings.at(-1).toolCount, 0);
     const loaded = timings.length;
+    const rejectedSkillErrors = [];
     for (const kind of ["missing", "unknown"]) {
       await session.send({
         prompt: `Fixture invalid skill ${kind}.`,
         signal,
         onPluginLoad,
+        onEvent(event) {
+          if (event.type === "tool.execution_complete" && event.data.success === false) {
+            rejectedSkillErrors.push(event.data.error?.message);
+          }
+        },
       });
     }
+    assert.equal(rejectedSkillReplies.length, 2);
+    assert.match(
+      rejectedSkillReplies[0],
+      /Invalid arguments: provide a skill ID from the plugin catalog/u,
+    );
+    assert.match(
+      rejectedSkillReplies[1],
+      /Invalid arguments: choose a listed skill ID for this plugin/u,
+    );
+    assert.deepEqual(rejectedSkillErrors, [
+      "Invalid arguments: provide a skill ID from the plugin catalog.",
+      "Invalid arguments: choose a listed skill ID for this plugin.",
+    ]);
     assert.equal(timings.length, loaded + 4);
     assert.equal(calls.length, requestCount, "Dashboard loading must not contact Seats.aero.");
     await session.send({ prompt: "Say goodbye.", signal });

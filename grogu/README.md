@@ -770,6 +770,13 @@ The live worker disk (`ai.grogu.member-worker`) and payload are always
 kept. Other names are reported as unmanaged and left alone. If the live manifest
 is missing or invalid, the job removes no release media and records a failure.
 
+After a paired cut, the job can retire `grogu-cold-<commit>/previous-input`.
+It removes only the old ingress files, not the transaction records. The
+transaction must name the installed or immediate predecessor host commit and
+match the live member disk. Cleanup requires ready entry, settled release and
+worker custody, an independent recovery root, and no open transaction files.
+The paired operator uses the same release cleanup step for closeout.
+
 The guest worker prunes its own OCI image cache to the live and predecessor
 images at boot and during maintenance.
 

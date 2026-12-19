@@ -449,6 +449,7 @@ import {
   MemberWorkerFailure,
   MemberWorkerRetirementError,
   MemberWorkerTransportFailure,
+  NATIVE_STARTUP_WARM_BUDGET_MS,
   memberWorkerAdmissionCode,
   nativeWorkerStartFailure,
   nativeSessionCredential,
@@ -2759,6 +2760,7 @@ export function createProtectedHttp(options: {
     memberId: string,
     sessionId: string,
     account: NonNullable<Awaited<ReturnType<typeof prepareOwnCopilotWarmAccount>>>,
+    prime: true | "startup" = true,
   ) => {
     const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
     const github = nativeSessionCredential(account.credential.accessToken);
@@ -2767,7 +2769,7 @@ export function createProtectedHttp(options: {
     }
     const binding = ownCopilotSpareBinding(account.authProfileId);
     void warmChatStorage(memberId, sessionId, account.assertCurrent);
-    options.turns.requestNativeChatWarm?.(
+    return options.turns.requestNativeChatWarm?.(
       {
         memberId,
         sessionId,
@@ -2781,7 +2783,7 @@ export function createProtectedHttp(options: {
       undefined,
       "github-copilot",
       undefined,
-      true,
+      prime,
     );
   };
   let memberFilesRoot: Awaited<ReturnType<typeof openProtectedMemberFilesRoot>> | undefined;
@@ -15706,6 +15708,7 @@ export function createProtectedHttp(options: {
           | "storageRecoveryMs"
           | "interruptedRunsMs"
           | "removedResearchMs"
+          | "startupChatWarmMs"
           | "memberStartupMs"
           | "managedResearchMs",
       ) => void,
@@ -15762,8 +15765,8 @@ export function createProtectedHttp(options: {
         await automationStorageRecovery.reconcile();
         automationStorageRecovery.assertSettled();
         recordStep?.("storageRecoveryMs");
-        // Start provider work during local recovery without making it a listener dependency.
-        void track(
+        // Start the spare during recovery, before scheduled work can compete for admission.
+        const startupChatWarm = track(
           runTasksWithConcurrency({
             tasks: Array.from(members.values(), (member) => async () => {
               const authority = automationAuthority(member);
@@ -15774,12 +15777,13 @@ export function createProtectedHttp(options: {
               if (!account) {
                 return;
               }
-              startOwnCopilotSpare(
+              turnCatalogRefresh.track(warmCopilotAccount(account));
+              await startOwnCopilotSpare(
                 member.profileId,
                 protectedConversationId(member.profileId, "main"),
                 account,
+                "startup",
               );
-              await warmCopilotAccount(account);
             }),
             limit: 4,
             onTaskError: (error) =>
@@ -15865,6 +15869,20 @@ export function createProtectedHttp(options: {
           }
         }
         recordStep?.("removedResearchMs");
+        const warmBudget = AbortSignal.timeout(NATIVE_STARTUP_WARM_BUDGET_MS);
+        try {
+          await racePromiseWithAbortSignal(
+            startupChatWarm,
+            AbortSignal.any([warmBudget, shutdown.signal]),
+            (signal) => signal.reason,
+          );
+        } catch (error) {
+          if (!warmBudget.aborted || error !== warmBudget.reason) {
+            throw error;
+          }
+          console.warn("[protected-copilot-startup-warm]", "readiness_budget_exhausted");
+        }
+        recordStep?.("startupChatWarmMs");
         for (const profileId of members.keys()) {
           startingAutomationMembers.set(profileId, Promise.withResolvers<void>());
         }

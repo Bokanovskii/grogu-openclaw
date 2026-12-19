@@ -1132,6 +1132,87 @@ test("guest readiness restarts a refused startup spare without member activity",
   await result.session.close();
 });
 
+test("the first Send joins the startup spare after a transient capacity refusal", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  const controlRefused = Promise.withResolvers<void>();
+  const workspaceRefused = Promise.withResolvers<void>();
+  const preparing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let controlCapacity = false;
+  let workspaceCapacity = false;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      if (!controlCapacity) {
+        controlRefused.resolve();
+        throw new MemberWorkerFailure("capacity");
+      }
+      return { ready: true, warmAdmission: true, memoryAdmission: true };
+    }
+    if (request.op === "workspace.open" && !workspaceCapacity) {
+      workspaceRefused.resolve();
+      throw new MemberWorkerFailure("capacity", request.op);
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.claim") {
+      return { claimed: true };
+    }
+    if (request.op === "native.exchange") {
+      if (request.frame?.type === "open") {
+        assert.equal(request.frame.prepareSdk, true);
+        preparing.resolve();
+        await finish.promise;
+        return { admitted: true, frame: { type: "ready", prepareSdk: true } };
+      }
+      return { admitted: true, frame: null };
+    }
+    return undefined;
+  });
+  t.after(() => {
+    finish.resolve();
+    return broker.shutdown();
+  });
+  const startup = broker.requestHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    undefined,
+    "startup",
+  );
+  await controlRefused.promise;
+  await setImmediate();
+  let settled = false;
+  const joined = broker.takeReadyHot(scope, "binding", "fixture", github);
+  void joined.then(() => (settled = true));
+  await setImmediate();
+  assert.equal(settled, false, "Send must not fall cold while the startup spare retries.");
+  assert.ok(startup, "Public startup must be able to await the spare.");
+  controlCapacity = true;
+  t.mock.timers.tick(250);
+  await workspaceRefused.promise;
+  await setImmediate();
+  assert.equal(settled, false, "Send must also wait for transient guest capacity.");
+  workspaceCapacity = true;
+  t.mock.timers.tick(250);
+  await preparing.promise;
+  assert.equal(settled, false);
+  finish.resolve();
+  await startup;
+  const available = await joined;
+  assert.equal(available.outcome, "ready");
+  assert.deepEqual(
+    calls.flatMap((request) => (request.op === "workspace.open" ? [request.priority] : [])),
+    ["warm", "warm"],
+  );
+  await available.session.close();
+});
+
 test("interactive spare claims reuse dispatched preparation and refill after custody settles", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();

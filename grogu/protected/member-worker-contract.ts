@@ -29,6 +29,7 @@ import type { HostNetworkExchange } from "./member-network/contract.js";
 
 export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
+export const NATIVE_STARTUP_WARM_BUDGET_MS = 15_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_HISTORY_RECORD_BYTES = 8 * 1024 * 1024;
 export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;

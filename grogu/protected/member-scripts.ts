@@ -19,6 +19,7 @@ import {
   MEMBER_WORKER_VERSION as version,
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
   MEMBER_WORKER_ORCHESTRATION_PROOF_MS,
+  NATIVE_STARTUP_WARM_BUDGET_MS,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
@@ -196,7 +197,7 @@ type HotLease = {
   sdkOpenStartedAt?: number;
   sdkOpenEndedAt?: number;
   renewAtExpiry?: true;
-  prime?: true | "idle";
+  prime?: true | "idle" | "startup";
   journalGeneration?: string;
   accountCurrent(): boolean;
   refill(): void;
@@ -1795,14 +1796,14 @@ export function createProtectedScriptBroker(options: {
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       journal?: WarmNativeJournal,
       prime?: HotLease["prime"],
-    ): void {
+    ): Promise<void> | undefined {
       const journalGeneration = journal?.generation ?? undefined;
       const target = hotSlot(invocation.memberId, journalGeneration);
       if (!prime) {
         broker.observeHotActivity(invocation.memberId);
       }
       if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration, prime)) {
-        return;
+        return warming.get(target);
       }
       const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
       const key = hotLeaseKey(keyParts);
@@ -1922,7 +1923,7 @@ export function createProtectedScriptBroker(options: {
             throw error;
           }
         },
-        refill: () => refill(lease.prime),
+        refill: () => refill(lease.prime === "startup" ? true : lease.prime),
         disarm: () => clearTimeout(timer),
         retire(cancelPreparation) {
           lease.disarm();
@@ -1991,10 +1992,35 @@ export function createProtectedScriptBroker(options: {
           : journal.generation === null
             ? openSpare(async () => ({ leaseId: randomUUID() }))
             : journal.withRestore(openSpare, lifetime.signal);
+      const prepareStartupSpare = async () => {
+        const budget = AbortSignal.timeout(NATIVE_STARTUP_WARM_BUDGET_MS);
+        const signal = AbortSignal.any([lifetime.signal, budget]);
+        let refusal: MemberWorkerFailure | undefined;
+        try {
+          return await retryNativeWorkerCapacity(prepareSpare, signal, (error) => {
+            if (
+              error instanceof MemberWorkerFailure &&
+              // An untagged capacity refusal is the host control reserve, before dispatch.
+              ((error.reason === "capacity" &&
+                (error.operation === undefined || error.operation === "workspace.open")) ||
+                (error.operation === "readiness.native" && error.reason === "not-ready"))
+            ) {
+              refusal = error;
+              return true;
+            }
+            return false;
+          });
+        } catch (error) {
+          if (budget.aborted && error === budget.reason && refusal) {
+            throw refusal;
+          }
+          throw error;
+        }
+      };
       const capacityBeforeAttempt = capacityEpochFor(target, "capacity");
       const usableBeforeAttempt = capacityEpochFor(target, "not-ready");
       const bootBeforeAttempt = capacityEpochFor(target, "boot-not-ready");
-      const preparation = prepareSpare()
+      const preparation = (prime === "startup" ? prepareStartupSpare() : prepareSpare())
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
             const readyMs = performance.now() - started;
@@ -2032,7 +2058,7 @@ export function createProtectedScriptBroker(options: {
               }
               noteMiss(error.reason, nativeWorkerStartFailure(error));
               const bootRefusal =
-                lease.prime === true &&
+                (lease.prime === true || lease.prime === "startup") &&
                 journalGeneration === undefined &&
                 error.reason === "not-ready" &&
                 error.operation === "readiness.native";
@@ -2062,6 +2088,7 @@ export function createProtectedScriptBroker(options: {
           drainDeferredHot();
         });
       warming.set(target, preparation);
+      return preparation;
     },
     async takeReadyHot(
       invocation: NativeInvocation,

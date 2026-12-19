@@ -2074,7 +2074,7 @@ async function prepareNativeTurns(
     ...turns,
     requestNativeChatWarm(...args) {
       warmedTargets.push(args[0].sessionId);
-      warm(...args);
+      return warm(...args);
     },
     async run(turn) {
       if (turn.input.text.startsWith("Check warm settings: traced")) {

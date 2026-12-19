@@ -191,6 +191,7 @@ export type NativeSessionFrame =
       reasoningSummary?: "concise";
       streamReasoning?: true;
       recordModelCalls?: true;
+      compactAutomation?: true;
       traceWarmSdk?: true;
       contextSize?: number;
       contextTier?: "default" | "long_context";

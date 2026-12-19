@@ -1031,6 +1031,18 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**send, "frame": frame})
 
+    def test_automation_compaction_is_only_valid_on_a_sparky_turn(self):
+        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "sparky/fixture",
+                "prompt": "Answer.", "tools": [], "compactAutomation": True}
+        send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                       frame=turn)
+        self.assertEqual(protocol.validate_request(send), send)
+        for frame in ({**turn, "model": "gpt-6-luna"}, {**turn, "model": 1},
+                      {**turn, "compactAutomation": False},
+                      {"type": "close", "compactAutomation": True}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**send, "frame": frame})
+
     def test_automation_preload_is_a_turn_only_bundled_skill(self):
         turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
                 "prompt": "Set up an automation.", "tools": [], "preloadSkill": "automations"}

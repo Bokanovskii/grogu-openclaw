@@ -2650,6 +2650,173 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
 });
 
+test("scheduled Sparky compaction carries earlier facts into the next request", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-automation-compact-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const opened = {
+    type: "open",
+    sessionId,
+    model: "sparky/fixture",
+    github: null,
+    sparky: { model: "fixture" },
+  };
+  const editor = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
+  editor.send({ ...opened, historyOnly: true, model: "grogu-journal", sparky: null });
+  assert.equal((await editor.receive()).type, "ready");
+  const facts = ["Topic is Cedar Harbor.", "Open task: check berth 9.", "Survey result: depth 42."];
+  const toolRequest = { name: "lookup_fixture", toolCallId: "survey", arguments: {} };
+  for (const [text, message] of [
+    [facts.slice(0, 2).join(" "), { role: "user" }],
+    [
+      "",
+      {
+        role: "assistant",
+        messageId: randomUUID(),
+        sourceTurnId: turnId,
+        toolRequests: [toolRequest],
+      },
+    ],
+    ["", { role: "tool", phase: "start", sourceTurnId: turnId, request: toolRequest }],
+    [
+      facts[2],
+      {
+        role: "tool",
+        phase: "complete",
+        sourceTurnId: turnId,
+        toolCallId: "survey",
+        success: true,
+      },
+    ],
+    ["Recorded the survey.", { role: "assistant", messageId: randomUUID() }],
+  ]) {
+    editor.send({ type: "historyImport", turnId, text, message });
+    assert.equal((await editor.receive()).type, "historyImported");
+  }
+  for (let index = 0; index < 24; index++) {
+    editor.send({
+      type: "historyImport",
+      turnId,
+      text: `Historic detail ${index}. ${"old data ".repeat(420)}`,
+      message: { role: "user" },
+    });
+    assert.equal((await editor.receive()).type, "historyImported");
+    editor.send({
+      type: "historyImport",
+      turnId,
+      text: `Acknowledged ${index}.`,
+      message: { role: "assistant", messageId: randomUUID() },
+    });
+    assert.equal((await editor.receive()).type, "historyImported");
+  }
+  editor.send({ type: "close" });
+  await editor.worker;
+  const resumeSession = CopilotClient.prototype.resumeSession;
+  t.mock.method(CopilotClient.prototype, "resumeSession", function (id, config) {
+    // Lower only the fixture thresholds so the real SDK compacts without a large journal.
+    return resumeSession.call(this, id, {
+      ...config,
+      infiniteSessions: {
+        enabled: true,
+        backgroundCompactionThreshold: 0.01,
+        bufferExhaustionThreshold: 0.02,
+      },
+    });
+  });
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: true, journal: true },
+  });
+  void worker.catch(() => {});
+  send(opened);
+  assert.equal((await receive()).type, "ready");
+  send({
+    type: "turn",
+    turnId,
+    clientTurnId: randomUUID(),
+    model: opened.model,
+    compactAutomation: true,
+    contextSize: 16_384,
+    prompt: "Continue the automation.",
+    tools: [],
+  });
+  const chunks = [];
+  const summary = `Topics and decisions\n${facts[0]}\nOpen tasks and next actions\n${facts[1]}\nTool results and evidence\n${facts[2]}`;
+  let compacting = false;
+  let usedSummary = false;
+  for (;;) {
+    const event = await receive();
+    assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+    if (event.type === "compaction") {
+      compacting = event.status === "running";
+    } else if (event.type === "sparkyRequest") {
+      chunks.push(Buffer.from(event.data, "base64"));
+      if (!event.last) {
+        continue;
+      }
+      const request = JSON.parse(Buffer.concat(chunks.splice(0)));
+      const input = JSON.stringify(request.messages);
+      const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
+      if (compacting) {
+        assert.match(input, /3000 tokens/u);
+        assert.match(
+          input,
+          /Topics and decisions.*Open tasks and next actions.*Tool results and evidence/u,
+        );
+        for (const fact of facts) {
+          assert.ok(input.includes(fact), `Missing earlier fact: ${fact}`);
+        }
+      } else {
+        assert.ok(request.messages.some(({ content }) => content?.includes(summary)));
+        usedSummary = true;
+      }
+      const body = `data: ${JSON.stringify({
+        id: compacting ? "summary" : "reply",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "fixture",
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: compacting ? summary : "Synthetic continuation." },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 6000, completion_tokens: 31, total_tokens: 6031 },
+      })}\n\ndata: [DONE]\n\n`;
+      send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+      send({ ...frame, phase: "data", data: Buffer.from(body).toString("base64") });
+      send({ ...frame, phase: "end" });
+    } else if (event.type === "complete") {
+      break;
+    }
+  }
+  send({ type: "close" });
+  await worker;
+  assert.ok(usedSummary, "The real SDK must use the replacement summary.");
+  const journal = await readFile(
+    join(directory, "session-state", sessionId, "events.jsonl"),
+    "utf8",
+  );
+  const events = journal.trim().split("\n").map(JSON.parse);
+  const settled = events.find(
+    ({ type, data, checkpoint }) =>
+      type === "session.compaction_complete" && checkpoint !== true && data.success,
+  );
+  assert.equal(settled?.data.compactionTokensUsed?.outputTokens, 31);
+  assert.ok(
+    events.some(
+      ({ type, data, timestamp }) =>
+        type === "session.compaction_start" &&
+        data.compactionAttemptId === settled.data.compactionAttemptId &&
+        Date.parse(timestamp) <= Date.parse(settled.timestamp),
+    ),
+    "The sealed journal must retain the start and end of the same compaction.",
+  );
+});
+
 async function checkSparkyLunaContinuation(
   t,
   withTool,

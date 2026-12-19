@@ -7,6 +7,10 @@ import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
 import { sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
+const automationCompactionPrompt = `Summarize this conversation for the next step of the same automation. Aim for at most 3000 tokens; use fewer when possible.
+Use these headings: Topics and decisions; Open tasks and next actions; Tool results and evidence.
+Keep task state, constraints, stable IDs, source links, and exact tool findings needed to continue. Distinguish settled work from pending work and verified results from guesses.
+Keep only the useful parts of large results. Do not repeat earlier summaries or add new conclusions.`;
 // Playwright needs a bound to hand the tab back: with none, a page that never reaches
 // DOMContentLoaded blocks every later step until the SDK's MCP request timeout. 60 s is
 // Playwright's own default and leaves a 1-CPU guest room for slow script-heavy pages.
@@ -1268,6 +1272,7 @@ export async function createNativeCopilotSession({
   let active = false;
   let completed = false;
   let selectedModel;
+  let automationCompaction = false;
   async function ensureBrowser(signal) {
     browserStarting ??= (async () => {
       const mcp = session.rpc.mcp;
@@ -1420,6 +1425,7 @@ export async function createNativeCopilotSession({
     }),
     async send({
       model,
+      compactAutomation,
       reasoningEffort,
       reasoningSummary,
       streamReasoning,
@@ -1534,6 +1540,17 @@ export async function createNativeCopilotSession({
       };
       try {
         let prompt = turn.prompt;
+        if (Boolean(compactAutomation) !== automationCompaction) {
+          await Promise.race([
+            setup.promise,
+            session.rpc.history.setCompactionConfig(
+              compactAutomation
+                ? { prompt: automationCompactionPrompt, reasoningEffort: "low" }
+                : {},
+            ),
+          ]);
+          automationCompaction = Boolean(compactAutomation);
+        }
         if (preloadSkill === "automations") {
           const plugin = nativePlugins[preloadSkill];
           const skill = selectPluginSkill(plugin).text;
@@ -1956,6 +1973,10 @@ export async function createNativeCopilotSession({
                 ...(sparkyTurn && { inference: { defaultProvider: null } }),
               });
               if (sparkyTurn) {
+                if (automationCompaction) {
+                  await session.rpc.history.setCompactionConfig({});
+                  automationCompaction = false;
+                }
                 const installed = await session.rpc.gitHubAuth.setCredentials({
                   credentials: { type: "token", host: "https://github.com", token: fallbackToken },
                 });

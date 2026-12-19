@@ -245,9 +245,12 @@ next control request can start a new boot through the existing launchd socket;
 interrupted requests are not replayed. A report from a previous boot, a job
 exit, or a relay connection close does not retire the worker.
 
-The protected service notifies the owner once when worker readiness fails for
-three minutes. A successful readiness check resets the alert. A failed
-filesystem check still notifies the owner immediately. The runtime logs
+The protected service notifies the owner when worker readiness fails for
+three minutes or when the worker is the terminal cause of three failed turns
+within three minutes. A successful readiness check resets the probe timer,
+but only a completed native turn resets the turn-based alert. Retries within
+a turn and interrupted turns do not count. A failed filesystem check still
+notifies the owner immediately. The runtime logs
 `protected-worker-readiness` when a sample first fails, when its reason changes,
 when a successful sample expires, and when readiness returns. These entries do
 not include chat or request content.

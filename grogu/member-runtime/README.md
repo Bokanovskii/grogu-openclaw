@@ -465,6 +465,10 @@ draft pending those gates.
 Alcove's `web_search` is the SDK's GitHub MCP `web_search` tool, authenticated
 with the session's GitHub account. The host does not register its own
 `web_search`. Native sessions keep the admitted Copilot credential for inference.
+Failed GitHub MCP searches retain the HTTP status when the SDK reports it, a
+recognized exception class, and a bounded reason. The receipt distinguishes a
+known MCP failure from an unrecognized or missing SDK error without retaining
+search queries or raw error text. Missing HTTP status is not inferred from text.
 The session filter keeps SDK shell and file tools, host-approved tools, and
 the pinned Playwright catalog. The legacy disposable worker accepts only
 host-defined tools.

@@ -492,13 +492,17 @@ function browserFailureTexts(data) {
 }
 
 function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
-  const { name, nativeShellSession, emptyArguments, finishReason } = call;
+  const { name, nativeShellSession, webSearch, emptyArguments, finishReason } = call;
   const message = data.error?.message ?? data.result?.content;
-  const diagnostic = providerDiagnostic(
+  const safeMessage = providerDiagnostic(
     typeof message === "string" ? message.slice(0, 8192) : "",
     credentials,
     1024,
   ).message;
+  const diagnostic =
+    webSearch && typeof data.error?.message === "string"
+      ? safeMessage.replace(/^(?:Error: )?MCP server 'github-mcp-server':\s*/u, "")
+      : safeMessage;
   const errorClass = /^(Error|TypeError|RangeError|TimeoutError|AbortError):\s*/u.exec(
     diagnostic,
   )?.[1];
@@ -519,7 +523,7 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   const malformedPrefix = `The arguments for the tool call '${name}' were not valid JSON. The arguments have been cleared.`;
   const malformedJson = typeof content === "string" && content.startsWith(malformedPrefix);
   // SDK exception strings can contain arguments or tool output. Keep the reason, not the payload.
-  const reason =
+  let reason =
     malformedJson ||
     /(?:invalid (?:tool )?arguments|argument validation failed|does not (?:match|conform to) the schema|missing required arguments|^invalid input:|were not valid JSON|JSON parse error)/iu.test(
       diagnostic,
@@ -548,6 +552,18 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
                   : data.result != null
                     ? "error_result"
                     : "unknown";
+  if (webSearch && (reason === "exception" || reason === "error_result" || reason === "unknown")) {
+    const mcpError = typeof data.error?.message === "string" ? diagnostic : "";
+    reason = /^MCP error -32000: Connection closed\b/iu.test(mcpError)
+      ? "mcp_connection_closed"
+      : /^MCP error -32001: Request timed out\b/iu.test(mcpError)
+        ? "timeout"
+        : mcpError.startsWith("MCP error -32603:")
+          ? "mcp_internal_error"
+          : data.error?.code || data.error?.message || data.result != null
+            ? "sdk_error_without_cause"
+            : "sdk_error_not_reported";
+  }
   const properties = parameters?.properties;
   const candidate =
     reason === "invalid_arguments" && !malformedJson

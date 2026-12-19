@@ -616,18 +616,15 @@ function sdkModelCallTiming({ type, data, timestamp, occurredAt }) {
   }
   const failed = type === "model.call_failure";
   const duration = failed ? data.durationMs : data.duration;
-  // The SDK reports elapsed time and completion, not a separate dispatch timestamp.
-  const startAtMs =
-    Number.isFinite(duration) && duration >= 0 && duration <= endAtMs
-      ? endAtMs - Math.round(duration)
-      : undefined;
+  const validElapsed = (value) => Number.isFinite(value) && value >= 0 && value <= endAtMs;
+  const outputDelay = !failed && validElapsed(data.outputTtftMs) ? data.outputTtftMs : undefined;
+  // The SDK can report whole milliseconds for duration and fractions for first output.
+  const startAtMs = validElapsed(duration)
+    ? endAtMs - Math.round(Math.max(duration, outputDelay ?? 0))
+    : undefined;
   const firstOutputAtMs =
-    !failed &&
-    startAtMs !== undefined &&
-    Number.isFinite(data.outputTtftMs) &&
-    data.outputTtftMs >= 0 &&
-    data.outputTtftMs <= duration
-      ? startAtMs + Math.round(data.outputTtftMs)
+    startAtMs !== undefined && outputDelay !== undefined
+      ? startAtMs + Math.round(outputDelay)
       : undefined;
   const tokens = (value) => Number.isSafeInteger(value) && value >= 0;
   const failureKind =

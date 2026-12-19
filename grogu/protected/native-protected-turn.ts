@@ -506,14 +506,23 @@ export function nativeSendErrorDiagnostic(
   journal?: ReturnType<typeof journalPublishFailure>,
 ): string {
   const { errorClass, httpStatus, frames } = describeNativeSendError(error);
+  const workerFailure = (failure: unknown) =>
+    failure instanceof MemberWorkerFailure ? scriptWorkerFailureDetail(failure) : undefined;
+  const journalDetail = boundedNativeReplyFailure(undefined, journal);
+  const retirement =
+    error instanceof MemberWorkerRetirementError
+      ? [
+          `primary=${workerFailure(error.primary) ?? "Exception message withheld."}`,
+          `retirement=${workerFailure(error.cause) ?? "Exception message withheld."}`,
+        ].join(" ")
+      : undefined;
   const message =
-    boundedNativeReplyFailure(undefined, journal) ??
+    journalDetail ??
     safeNativeToolFailureDetail(tool, error) ??
-    (error instanceof MemberWorkerFailure
-      ? scriptWorkerFailureDetail(error)
-      : error instanceof ProtectedError
-        ? redactSensitiveText(error.message, { mode: "tools" })
-        : "Exception message withheld.");
+    workerFailure(error) ??
+    (error instanceof ProtectedError
+      ? redactSensitiveText(error.message, { mode: "tools" })
+      : "Exception message withheld.");
   return truncateUtf8Prefix(
     [
       "Native send",
@@ -522,7 +531,8 @@ export function nativeSendErrorDiagnostic(
       event ? `event=${event}` : "",
       tool ? `tool=${tool}` : "",
       frames.length ? `stack=${frames.join(", ")}` : "",
-      message,
+      retirement,
+      (!retirement || journalDetail) && message,
     ]
       .filter(Boolean)
       .join(": "),

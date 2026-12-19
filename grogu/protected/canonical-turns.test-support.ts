@@ -6,6 +6,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { onAgentEvent } from "../../src/infra/agent-events.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
+import { MemberWorkerFailure, MemberWorkerRetirementError } from "./member-worker-contract.js";
+import { nativeSendErrorDiagnostic } from "./native-protected-turn.js";
 import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import {
@@ -471,9 +473,11 @@ export async function canonicalProtectedTurns(
           await turns.run(turn);
         } catch (error) {
           errors.push(
-            error instanceof Error && error.cause instanceof Error
-              ? error.cause.message
-              : String(error),
+            error instanceof MemberWorkerFailure || error instanceof MemberWorkerRetirementError
+              ? nativeSendErrorDiagnostic(error)
+              : error instanceof Error && error.cause instanceof Error
+                ? error.cause.message
+                : String(error),
           );
           throw error;
         }

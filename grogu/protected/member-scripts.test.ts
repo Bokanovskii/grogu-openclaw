@@ -3357,6 +3357,59 @@ test("native foreground open waits for old cleanup only under legacy host admiss
   }
 });
 
+test("native workspace close waits for the same boot to recover readiness", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bootGeneration = randomUUID();
+  const refusedReadiness = Promise.withResolvers<void>();
+  let ready = true;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      if (!ready) {
+        refusedReadiness.resolve();
+        return { error: "not-ready" };
+      }
+      return { ready: true, bootGeneration };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      return {
+        admitted: true,
+        frame: request.frame?.type === "open" ? { type: "ready" } : null,
+      };
+    }
+    if (request.op === "workspace.close") {
+      assert.equal(request.expectedBootGeneration, bootGeneration);
+      return ready ? { closing: true, settled: true } : { error: "not-ready" };
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    ready = true;
+    await broker.shutdown();
+  });
+  const session = await broker.openNativeCopilot(invocation().scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: null,
+    sparky: null,
+  });
+  ready = false;
+  const retirement = session.close().then(
+    () => ({ closed: true }),
+    (error: unknown) => ({ error }),
+  );
+  assert.equal(await Promise.race([refusedReadiness.promise, retirement]), undefined);
+  await setImmediate();
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+  ready = true;
+  t.mock.timers.tick(250);
+  assert.deepEqual(await retirement, { closed: true });
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 2);
+});
+
 test("a stopped native worker cannot strand foreground admissions on its old workspace", async (t) => {
   const originalBoot = randomUUID();
   let bootGeneration = originalBoot;

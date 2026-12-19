@@ -162,6 +162,7 @@ do {
   for (field, badValue, reason) in [
     ("bootId", "not a boot ID, private synthetic detail", "mismatched"),
     ("readbackUnixTimeNs", sample.unixNs, "behind-host-clock"),
+    ("readbackUnixTimeNs", received.unixNs + 1_000_000_000, "outside-interval"),
   ] as [(String, Any, String)] {
     let badFrame = try JSONSerialization.data(withJSONObject: valid.merging([field: badValue]) { _, new in new })
     refusals.removeAll()
@@ -172,7 +173,44 @@ do {
     precondition(proof == nil && refusals.count == 1)
     precondition(refusals[0].logMessage(boot: hostBoot, generation: 7) ==
       "Guest transport unavailable before member dispatch: stage=handshake-validate field=\(field) reason=\(reason) boot=\(hostBoot) generation=7")
+    try require(refusals[0].refreshClock == (reason == "outside-interval"),
+                "Only a verified control clock interval refusal can request re-admission.")
   }
+  guard let clockRefusal = refusals.last else { preconditionFailure("Expected a diagnosed clock refusal.") }
+  var admitted = WorkerStartup(now: 0)
+  let bootClock = BootClock(sample: sample, acknowledgedAt: 105, wallRoundTrip: 10)
+  let startupResults: [BootResult] = [.hello(guestBoot), .clock(bootClock), .ready(true)]
+  for result in startupResults {
+    let token = try admitted.begin(now: 110)
+    try require(try admitted.accept(BootProof(result: result, observedAt: 110, expiresAt: 120),
+                                    token: token, now: 110), "The control fixture was not admitted.")
+  }
+  let configuration = VZVirtualMachineConfiguration()
+  let bootLoader = VZEFIBootLoader()
+  let variables = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+    .appendingPathComponent("clock-recovery-efi")
+  bootLoader.variableStore = try VZEFIVariableStore(creatingVariableStoreAt: variables)
+  defer { _ = unlink(variables.path) }
+  configuration.bootLoader = bootLoader
+  configuration.cpuCount = VZVirtualMachineConfiguration.minimumAllowedCPUCount
+  configuration.memorySize = VZVirtualMachineConfiguration.minimumAllowedMemorySize
+  try configuration.validate()
+  let worker = WorkerService(
+    configuration: configuration, listener: -1, disk: -1,
+    peer: PeerIdentity(uid: getuid(), gid: getgid()), console: Pipe())
+  worker.startup = admitted
+  worker.refreshGuestClock(after: clockRefusal, boot: hostBoot, generation: admitted.generation)
+  worker.refreshGuestClock(after: clockRefusal, boot: admitted.bootId, generation: admitted.generation - 1)
+  try require(worker.startup.admitted, "A stale refusal revoked current clock custody.")
+  worker.refreshGuestClock(after: clockRefusal, boot: admitted.bootId, generation: admitted.generation)
+  try require(worker.startup.phase == .clock, "The current clock refusal did not start re-admission.")
+  do {
+    _ = try worker.startup.exchange(control: true)
+    preconditionFailure("Control remained available without acknowledged clock custody.")
+  } catch WorkerError.refused {}
+  let generation = worker.startup.generation
+  worker.refreshGuestClock(after: clockRefusal, boot: admitted.bootId, generation: admitted.generation)
+  try require(worker.startup.generation == generation, "A concurrent refusal restarted re-admission.")
 }
 if CommandLine.arguments.last == "member-handshake" { exit(0) }
 

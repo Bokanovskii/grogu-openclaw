@@ -973,6 +973,20 @@ These differ from the whole-file hashes passed to the native upgrader. Backend
 preparation rechecks the manifest pins under the deployment lock, before
 maintenance, so a separate entry change cannot slip in after preflight.
 
+If the release host lacks build space, build on an arm64 Mac with the same Node
+version. Put the compiled entry modules in `entry/` under an absolute artifact
+directory outside the source checkout. Run this command from the clean checkout:
+
+```sh
+bash grogu/deploy/package-protected-backend.sh "$BACKEND_SHA" "$ARTIFACT_DIR"
+```
+
+The command streams the source and build outputs straight into the compressed
+archive. Transfer the archive and its printed checksum to the release host.
+Use the native storage helper for host proof and check the archive checksum
+before qualification. An off-host build does not waive the host storage floor
+or the matched Send qualification.
+
 Add `rollbackCompatibleWith` only when review proves compatibility with that
 exact predecessor. Record the paired-revision compatibility test and both full
 commits in the release PR. Matching schema numbers alone do not certify recovery.

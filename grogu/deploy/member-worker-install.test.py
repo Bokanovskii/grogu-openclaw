@@ -273,6 +273,41 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertRaisesRegex(worker.Refused, "change only"):
             worker.media_replacement_contract()
 
+    def test_cold_staging_uses_the_reviewed_scope_not_the_available_media(self):
+        helper = SOURCE.with_name("member-worker-stage-cold-inputs.py")
+        artifacts = {
+            name: self.file(name, f"qualified synthetic {name}".encode())
+            for name in worker.LIMITS
+        }
+        pins = {
+            name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for name, path in artifacts.items()
+        }
+        for scope in ({"worker"}, {"worker", "seed.iso", "control.iso"}):
+            with self.subTest(scope=scope):
+                previous = {**pins, **dict.fromkeys(scope, "0" * 64)}
+                source = SOURCE.read_bytes() + (
+                    f"\nPRODUCTION_PINS = {pins!r}\n"
+                    f"MEDIA_REPLACEMENT_FROM_PINS = {previous!r}\n"
+                    "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True\n"
+                    f"ROOT = {os.getuid()}\n"
+                ).encode()
+                installer = self.file("reviewed-installer.py", source)
+                destination = self.path / f"staged-{len(scope)}"
+                subprocess.run([
+                    sys.executable, "-B", "-I", "-S", str(helper), str(installer),
+                    hashlib.sha256(source).hexdigest(), str(self.path),
+                    str(artifacts["root.img"]), str(destination),
+                ], check=True, capture_output=True)
+                actual = {path.name: path.read_bytes() for path in destination.iterdir()}
+                self.assertEqual(actual, {
+                    name: artifacts[name].read_bytes() for name in scope | {"root.img"}
+                })
+                for path in destination.iterdir():
+                    status = path.stat()
+                    self.assertEqual((status.st_uid, status.st_gid, status.st_mode & 0o777),
+                                     (self.path.stat().st_uid, self.path.stat().st_gid, 0o600))
+
     def test_paired_lock_admits_only_the_fixed_daemon_writable_runtime_directory(self):
         run = self.path / "run"
         leaf = run / "ai.grogu.protected.release"

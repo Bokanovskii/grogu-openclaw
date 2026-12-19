@@ -4155,7 +4155,9 @@ The exact run's Health detail retains up to 128 SDK-reported model calls for
 automations, visible only to the run's owner. Each receipt keeps the reported model,
 the success or failure, the completion timestamp, and any reported token counts.
 Start and first output timestamps are reconstructed from the SDK's call duration and
-time to first output; missing measurements stay absent. `gapBeforeMs` is time
+time to first output. If the reported duration is shorter than the first-output
+delay, the call interval extends to keep that measurement. Missing measurements
+stay absent. `gapBeforeMs` is time
 outside the observed call windows, not proof the run was idle: it may include
 tools, retry waits, or SDK work. Gaps are omitted for incomplete timelines.
 The detail includes cache reads and writes when the SDK reports them. Failed

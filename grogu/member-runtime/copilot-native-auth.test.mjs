@@ -2871,12 +2871,14 @@ async function checkSparkyLunaContinuation(
     assert.ok(sparkyCalls >= 2);
     assert.ok(
       providerCalls.some(
-        ({ outcome, startAtMs }) => outcome === "failed" && startAtMs !== undefined,
+        ({ outcome, failureKind, httpStatus }) =>
+          outcome === "failed" && failureKind === "api" && httpStatus === 503,
       ),
     );
     assert.ok(
       providerCalls.some(
-        ({ model, firstOutputAtMs }) => model === "gpt-6-luna" && firstOutputAtMs !== undefined,
+        ({ model, outcome, outputTokens }) =>
+          model === "gpt-6-luna" && outcome === "complete" && outputTokens === 5,
       ),
     );
   } else {
@@ -3185,6 +3187,13 @@ test("native automation forwards per-call SDK timings without replayed or privat
       };
       emit({ type: "assistant.usage", timestamp: end, data, checkpoint: true });
       emit({ type: "assistant.usage", timestamp: end, data });
+      for (const outputTtftMs of [0.468, 0.75]) {
+        emit({
+          type: "assistant.usage",
+          timestamp: "2026-01-01T00:00:03.000Z",
+          data: { model: data.model, duration: 0, outputTtftMs },
+        });
+      }
       emit({
         type: "model.call_failure",
         timestamp: "2026-01-01T00:00:06.000Z",
@@ -3249,6 +3258,20 @@ test("native automation forwards per-call SDK timings without replayed or privat
       outputTokens: 4,
       cacheReadTokens: 19,
       cacheWriteTokens: 0,
+    },
+    {
+      model: "fixture-model",
+      outcome: "complete",
+      startAtMs: start + 3000,
+      firstOutputAtMs: start + 3000,
+      endAtMs: start + 3000,
+    },
+    {
+      model: "fixture-model",
+      outcome: "complete",
+      startAtMs: start + 2999,
+      firstOutputAtMs: start + 3000,
+      endAtMs: start + 3000,
     },
     {
       model: "fixture-model",

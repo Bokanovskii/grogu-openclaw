@@ -609,7 +609,7 @@ class Relay:
         if self.memory_admission is not None:
             try:
                 refusal = self.memory_admission.capacity_refusal(
-                    self.workspaces.values(), self.opening, reserve_foreground_disk=warm)
+                    self.workspaces.values(), self.opening, warm=warm)
             except (OSError, ValueError):
                 LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                 raise Refused("not-ready") from None

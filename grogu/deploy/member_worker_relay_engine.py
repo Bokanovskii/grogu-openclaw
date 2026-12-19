@@ -1084,7 +1084,7 @@ def balloon_page_size():
     return os.sysconf("SC_PAGE_SIZE") if features[2] == "1" else 0
 
 
-def balloon_bytes(page_size):
+def balloon_counters():
     counts = {}
     for line in Path("/proc/vmstat").read_text().splitlines():
         name, _, value = line.partition(" ")
@@ -1095,13 +1095,15 @@ def balloon_bytes(page_size):
         counts[name] = int(value)
     if counts.keys() != {"balloon_inflate", "balloon_deflate"}:
         raise ValueError("Missing guest balloon counters.")
-    inflated = counts["balloon_inflate"] - counts["balloon_deflate"]
-    if inflated < 0:
+    inflated, deflated = counts["balloon_inflate"], counts["balloon_deflate"]
+    if inflated < deflated:
         raise ValueError("Invalid guest balloon occupancy.")
-    return inflated * page_size
+    return inflated, deflated
 
 
-def guest_memory():
+def guest_memory(*, conservative=False):
+    page_size = balloon_page_size()
+    before = balloon_counters() if page_size and conservative else None
     counts = {}
     for line in Path("/proc/meminfo").read_text().splitlines():
         name, _, rest = line.partition(":")
@@ -1112,9 +1114,14 @@ def guest_memory():
             raise ValueError("Invalid guest memory counter.")
         counts[name] = int(value) * 1024
     total, available = counts.get("MemTotal", 0), counts.get("MemAvailable", -1)
-    page_size = balloon_page_size()
     if page_size:
-        total -= balloon_bytes(page_size)
+        inflated, deflated = balloon_counters()
+        if before is not None:
+            if inflated < before[0] or deflated < before[1]:
+                raise ValueError("Guest balloon counters moved backwards.")
+            # Use the least occupancy possible while MemAvailable was sampled.
+            inflated = before[0]
+        total -= max(0, inflated - deflated) * page_size
     if not 0 <= available <= total or total <= 0:
         raise ValueError("Invalid guest memory headroom.")
     return total, available
@@ -1151,12 +1158,13 @@ class MemoryAdmission:
         self.disk_reserve = disk_reserve
         self.reclaiming = False
         self.growth_deadline = 0
-        self.shrink_pending = False
+        self.shrink_budget = None
         guest_memory()
         memory_stalled()
 
     def sample(self):
-        total, available = guest_memory()
+        total, available = (guest_memory(conservative=True) if self.shrink_budget is not None
+                            else guest_memory())
         if memory_stalled() or available * 100 < 10 * total:
             self.reclaiming = True
         elif available * 100 > 15 * total:
@@ -1165,20 +1173,29 @@ class MemoryAdmission:
 
     def prepare_budget(self, budget, total, available, *, idle):
         if budget is None:
-            self.shrink_pending = False
+            self.shrink_budget = None
             return True
-        if not idle or min(total, budget) < total - available + self.reserve_bytes:
+        projected_total = min(total, budget)
+        projected_available = projected_total - (total - available)
+        if (not idle or projected_available < self.reserve_bytes + self.startup_reservation_bytes
+                or projected_available * 100 <= 15 * projected_total):
             return False
-        self.shrink_pending = True
+        self.shrink_budget = budget
         return True
 
-    def capacity_refusal(self, workspaces, opening, *, reserve_foreground_disk=False):
-        if self.shrink_pending:
+    def capacity_refusal(self, workspaces, opening, *, warm=False):
+        if self.shrink_budget is not None and warm:
             return "memory-shrink"
         total, available = self.sample()
+        if self.shrink_budget is not None:
+            # The host may act on its existing shrink acknowledgment. Charge any
+            # contraction the guest counters have not observed yet.
+            remaining = max(0, total - self.shrink_budget)
+            total -= remaining
+            available -= remaining
         if self.reclaiming or available * 100 <= 15 * total:
             return "memory-pressure"
-        scratch_slots = len(opening) + 1 + int(reserve_foreground_disk)
+        scratch_slots = len(opening) + 1 + int(warm)
         if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + scratch_slots * SCRATCH_BYTES:
             return "scratch-reserve"
         # Charge growth that is not yet visible in the kernel's counters.

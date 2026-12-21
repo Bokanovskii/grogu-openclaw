@@ -45,7 +45,9 @@ void test("worker health samples independently of reads and alerts once per sust
   assert.deepEqual(alerts, ["runtime-unavailable"]);
 
   guestReady = true;
-  await tick();
+  for (let i = 0; i < 7; i++) {
+    await tick();
+  }
   assert.equal(health.ready(), true);
   guestReady = false;
   for (let i = 0; i < 19; i++) {
@@ -63,6 +65,36 @@ void test("worker health samples independently of reads and alerts once per sust
   await tick();
   assert.equal(samples, samplesBeforeStop);
   assert.equal(health.ready(), false);
+});
+
+void test("worker health alerts when readiness keeps flapping for three minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  let guestReady = true;
+  const alerts: unknown[] = [];
+  t.mock.method(process.stderr, "write", () => true);
+  const health = startProtectedWorkerHealth(
+    async () => {
+      const ready = guestReady;
+      guestReady = !guestReady;
+      if (!ready) {
+        throw new MemberWorkerFailure("not-ready", "readiness.native");
+      }
+    },
+    (reason) => alerts.push(reason),
+    () => clock,
+  );
+  t.after(health.stop);
+  await setImmediate();
+  // Production flapped as ready for 10 s, then unready for one 2 s retry.
+  for (let elapsed = 0; elapsed < 200_000;) {
+    const delay = guestReady ? 2_000 : 10_000;
+    clock += delay;
+    elapsed += delay;
+    t.mock.timers.tick(delay);
+    await setImmediate();
+  }
+  assert.deepEqual(alerts, ["runtime-unavailable"]);
 });
 
 void test("worker health reports recovery within seconds of an unready sample", async (t) => {
@@ -141,6 +173,7 @@ void test("worker outage alerts on repeated failed turns despite successful read
   assert.deepEqual(alerts, ["turn-failures", "runtime-unavailable"]);
   guestReady = true;
   await tick(2_000);
+  await tick(60_000);
   health.recordTurn("complete");
   for (let index = 0; index < 3; index++) {
     health.recordTurn("worker-failed");

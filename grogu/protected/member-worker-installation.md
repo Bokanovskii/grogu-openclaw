@@ -247,8 +247,9 @@ exit, or a relay connection close does not retire the worker.
 
 The protected service notifies the owner when worker readiness fails for
 three minutes or when the worker is the terminal cause of three failed turns
-within three minutes. A successful readiness check resets the probe timer,
-but only a completed native turn resets the turn-based alert. Retries within
+within three minutes. The probe timer resets only after the worker stays ready
+for one minute, so a worker that keeps recovering and failing again still
+alerts. Only a completed native turn resets the turn-based alert. Retries within
 a turn and interrupted turns do not count. A failed filesystem check still
 notifies the owner immediately. The runtime logs
 `protected-worker-readiness` when a sample first fails, when its reason changes,

@@ -341,6 +341,23 @@ async function prepareNativeTurns(
   const scriptCompletions = new Map<string, string>();
   const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
+  const automationOutagePrompt = "Synthetic scheduled Sparky outage.";
+  let simulateAutomationOutage: "first-request" | "after-output" | undefined;
+  let automationSparkyRequests = 0;
+  const automationOutageJobs = new Map<string, "first-request" | "after-output">();
+  const automationOutputPending = new Map<string, string>();
+  const automationSparkyRequest = (turnId: string) => ({
+    type: "sparkyRequest" as const,
+    turnId,
+    requestId: randomUUID(),
+    data: Buffer.from(
+      JSON.stringify({
+        model: model.id,
+        messages: [{ role: "user", content: automationOutagePrompt }],
+      }),
+    ).toString("base64"),
+    last: true,
+  });
   const failedFallbackOpenPrompt = "Synthetic fallback session open failure.";
   let failFallbackOpen = false;
   const emptySparkyPrompt = "Synthetic native empty Sparky question.";
@@ -366,6 +383,10 @@ async function prepareNativeTurns(
       assert.equal(init?.method, "POST");
       assert.equal(typeof init?.body, "string");
       const text = String(init?.body);
+      if (text.includes(automationOutagePrompt)) {
+        automationSparkyRequests++;
+        return Promise.resolve(new Response(null, { status: 502 }));
+      }
       if (text.includes(emptySparkyPrompt) || text.includes(failedFallbackOpenPrompt)) {
         const finishReason = text.includes(emptySparkyPrompt) ? "length" : "stop";
         return Promise.resolve(
@@ -869,6 +890,41 @@ async function prepareNativeTurns(
                   },
                 };
               }
+              if (frame?.type === "sparkyResponse" && automationOutageJobs.has(request.jobId)) {
+                if (frame.phase === "status") {
+                  assert.equal(frame.status, 502);
+                }
+                if (frame.phase !== "end") {
+                  return { ...base, admitted: true, frame: null };
+                }
+                if (automationOutageJobs.get(request.jobId) === "after-output") {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "complete",
+                      turnId: frame.turnId,
+                      text: "Sparky started. Sparky recovered.",
+                    },
+                  };
+                }
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "requestFailed",
+                    turnId: frame.turnId,
+                    reason: "unclassified",
+                    status: 502,
+                    replaySafe: false,
+                  },
+                };
+              }
+              const outputPending = automationOutputPending.get(request.jobId);
+              if (frame === null && outputPending) {
+                automationOutputPending.delete(request.jobId);
+                return { ...base, admitted: true, frame: automationSparkyRequest(outputPending) };
+              }
               if (frame?.type === "sparkyResponse" && emptySparkyJobs.has(request.jobId)) {
                 if (frame.phase !== "end") {
                   return { ...base, admitted: true, frame: null };
@@ -1236,6 +1292,25 @@ async function prepareNativeTurns(
                       ).toString("base64"),
                       last: true,
                     },
+                  };
+                }
+                if (
+                  simulateAutomationOutage &&
+                  frame.prompt.includes("Request the synthetic Messages read.")
+                ) {
+                  automationOutageJobs.set(request.jobId, simulateAutomationOutage);
+                  if (simulateAutomationOutage === "after-output") {
+                    automationOutputPending.set(request.jobId, frame.turnId);
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: { type: "delta", turnId: frame.turnId, text: "Sparky started. " },
+                    };
+                  }
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: automationSparkyRequest(frame.turnId),
                   };
                 }
                 if (frame.prompt.includes("Synthetic script question.")) {
@@ -3530,6 +3605,62 @@ async function prepareNativeTurns(
     assert.deepEqual(
       listed.find(({ id }: { id: string }) => id === automation.id)?.fallbackModel,
       fallbackModel,
+    );
+    const outageRun = scheduled.get(`protected-automation:${automation.id}`);
+    assert.ok(outageRun && "atMs" in outageRun);
+    simulateAutomationOutage = "first-request";
+    await outageRun.run();
+    simulateAutomationOutage = undefined;
+    assert.ifError(failure);
+    assert.equal(automationSparkyRequests, 1);
+    const { runs: outageRuns } = await ok(
+      await call("admin", `/automations/${automation.id}/run-history`, {}),
+    );
+    assert.notEqual(outageRuns[0].runChatId, researchRuns[0].runChatId);
+    const { chat: outageChat }: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${outageRuns[0].runChatId}`, {}),
+    );
+    assert.ok(
+      outageChat.messages.some(
+        ({ role, text, status }) =>
+          role === "assistant" &&
+          status === "complete" &&
+          text.includes("Synthetic Copilot reply."),
+      ),
+      "The first Sparky 502 must fall back to Luna without waiting for the SDK’s retry loop.",
+    );
+    const { diagnostics: outageDiagnostics }: { diagnostics: ProtectedTurnDiagnostics[] } =
+      await ok(await call("admin", `/chats/${outageChat.id}/turn-diagnostics`));
+    assert.deepEqual(
+      outageDiagnostics[0]?.attempts.map(({ provider: attemptedProvider, issue }) => [
+        attemptedProvider,
+        issue?.reason,
+        issue?.httpStatus,
+      ]),
+      [
+        ["sparky", "server_error", 502],
+        ["github-copilot", undefined, undefined],
+      ],
+    );
+    const laterOutageRun = scheduled.get(`protected-automation:${automation.id}`);
+    assert.ok(laterOutageRun && "atMs" in laterOutageRun);
+    simulateAutomationOutage = "after-output";
+    await laterOutageRun.run();
+    simulateAutomationOutage = undefined;
+    assert.ifError(failure);
+    assert.equal(automationSparkyRequests, 2);
+    const { runs: laterOutageRuns } = await ok(
+      await call("admin", `/automations/${automation.id}/run-history`, {}),
+    );
+    assert.notEqual(laterOutageRuns[0].runChatId, outageChat.id);
+    const { chat: laterOutageChat }: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${laterOutageRuns[0].runChatId}`, {}),
+    );
+    assert.ok(
+      laterOutageChat.messages.some(
+        ({ status, text }) => status === "complete" && text === "Sparky started. Sparky recovered.",
+      ),
+      "A 502 after visible output must stay with the SDK rather than retire the turn.",
     );
     const { chat: researchSide } = await ok(
       await call("admin", `/chats/${chat.id}/side`, {

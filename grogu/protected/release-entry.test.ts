@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   createProtectedChatDisclosures,
   proxyDisclosureHeader,
@@ -21,7 +22,11 @@ import {
   readProtectedEntryDisclosure,
 } from "./deployment-control.js";
 import { protectedListenerReadyHeader } from "./maintenance.js";
-import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
+import {
+  createProtectedEntryDisclosures,
+  createProtectedReleaseEntry,
+  inspectProtectedReleaseCustody,
+} from "./release-entry.js";
 import {
   createProtectedServer,
   protectedStreamProbeHeader,
@@ -368,6 +373,126 @@ void test("stable status survives runtime shutdown and clears only on verified r
   await entry.control("ready");
   assert.deepEqual(await status(), { status: "ready" });
   assert.equal((await entry.fetch(request("/api/protected/v1/chats", "POST"))).status, 200);
+});
+
+void test("a cold entry reopens Sends only after public readiness and owner custody both clear", async (t) => {
+  const dirs = createTempDirTracker();
+  t.after(dirs.cleanup);
+  const home = dirs.make("grogu-release-boot-");
+  const releases = path.join(home, "releases");
+  const lock = path.join(home, "release.lock");
+  const upgrade = path.join(home, "entry-upgrade");
+  const adoption = path.join(home, ".grogu-release-adoption.interrupted");
+  const generation = path.join(releases, "generation.json");
+  let guestReady = false;
+  const healthProbed = createDeferredCore();
+  const healthResponse = createDeferredCore();
+  let holdProbe = false;
+  const origin = "https://synthetic.example";
+  const entry = createProtectedReleaseEntry({
+    origin,
+    runtimeUrl: "http://127.0.0.1:19791",
+    initialMaintenance: true,
+    releaseCustody: () => inspectProtectedReleaseCustody(releases, lock, upgrade),
+    fetch: async (input) => {
+      if (String(input).endsWith("/healthz")) {
+        if (holdProbe) {
+          healthProbed.resolve();
+          await healthResponse.promise;
+        }
+        return Response.json(
+          { ready: guestReady },
+          {
+            status: guestReady ? 200 : 503,
+            headers: { [protectedListenerReadyHeader]: "true" },
+          },
+        );
+      }
+      return Response.json({ accepted: true });
+    },
+  });
+  const send = () =>
+    entry.fetch(new Request(`${origin}/api/protected/v1/chats/probe/turns`, { method: "POST" }));
+  await entry.reconcileMaintenance(0);
+  assert.equal((await send()).status, 503);
+
+  guestReady = true;
+  holdProbe = true;
+  const checking = entry.reconcileMaintenance(10_000);
+  await healthProbed.promise;
+  await mkdir(lock);
+  healthResponse.resolve();
+  await checking;
+  assert.equal((await send()).status, 503);
+
+  await mkdir(releases);
+  await writeFile(generation, "{}");
+  await rm(lock, { recursive: true });
+  await entry.reconcileMaintenance(20_000);
+  assert.equal((await send()).status, 503);
+  await rm(generation);
+  await rm(releases, { recursive: true });
+  await mkdir(adoption);
+  await entry.reconcileMaintenance(30_000);
+  assert.equal((await send()).status, 503);
+  await rm(adoption, { recursive: true });
+  await entry.reconcileMaintenance(40_000);
+  assert.deepEqual(await (await send()).json(), { accepted: true });
+
+  await entry.control("begin");
+  await entry.reconcileMaintenance(50_000);
+  assert.equal(
+    (await send()).status,
+    503,
+    "an explicit release is never reopened by boot recovery",
+  );
+});
+
+void test("unowned maintenance alerts at the entry without a turn reaching the runtime", async (t) => {
+  const alerts: Array<{
+    at: string;
+    event: string;
+    source: string;
+    reason: string;
+    elapsedMs: number;
+  }> = [];
+  t.mock.method(process.stderr, "write", (line: string) => {
+    if (line.startsWith('{"event":"protected-maintenance-unowned"')) {
+      alerts.push(JSON.parse(line));
+    }
+    return true;
+  });
+  let locked = true;
+  const entry = createProtectedReleaseEntry({
+    origin: "https://synthetic.example",
+    runtimeUrl: "http://127.0.0.1:19791",
+    initialMaintenance: true,
+    releaseCustody: () => (locked ? "locked" : "unsettled"),
+    fetch: async () => assert.fail("An unsettled deployment must not probe or forward requests."),
+  });
+  await entry.reconcileMaintenance(0);
+  await entry.reconcileMaintenance(400_000);
+  assert.deepEqual(alerts, []);
+  locked = false;
+  await entry.reconcileMaintenance(410_000);
+  await entry.reconcileMaintenance(709_999);
+  assert.deepEqual(alerts, []);
+  await entry.reconcileMaintenance(710_000);
+  await entry.reconcileMaintenance(800_000);
+  assert.deepEqual(
+    alerts.map(({ at, ...alert }) => {
+      assert.ok(Number.isFinite(Date.parse(at)));
+      return alert;
+    }),
+    [
+      {
+        event: "protected-maintenance-unowned",
+        source: "entry",
+        reason: "unsettled",
+        elapsedMs: 300_000,
+      },
+    ],
+  );
 });
 
 void test("worker outage changes public health without blocking release maintenance control", async (t) => {

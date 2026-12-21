@@ -818,9 +818,17 @@ The tunnel, Access policy, hostname, and personal Grogu Gateway stay unchanged.
 `ready` means global recovery finished and any configured guest worker passed a recent readiness check.
 Each member's automations and Main inbox remain unavailable until that
 member's startup recovery finishes. Member startup does not block chat.
-`maintenance` means that the deployment owner closed admission.
+`maintenance` means that the entry is holding admission during startup or a deployment.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.
+
+On entry startup, maintenance stays in place until the runtime and configured
+guest pass public readiness and there is no native release lock, staged
+candidate, or unsettled generation, entry adoption, or entry upgrade. The entry rechecks
+release custody immediately before reopening. It never removes release records
+or reopens maintenance explicitly started by a deployment. If maintenance
+continues for five minutes without a release lock, the entry logs one
+`protected-maintenance-unowned` alert for that episode.
 
 If script custody is uncertain, the host blocks new work and logs
 `protected-script-broker-fenced` with the phase and a bounded error code.
@@ -1133,9 +1141,9 @@ The runtime moves to loopback port 19791. The new entry keeps port 19789.
 It starts both listeners and waits up to ten minutes for runtime readiness.
 This startup wait is separate from the 120-second user drain.
 It never restarts a candidate merely because startup exceeds the drain budget.
-The entry starts in maintenance after a process restart. The release owner must
-make sure that runtime is ready before it clears that barrier. If only the entry
-restarts, use the following command:
+The entry starts in maintenance after a process restart. When no release is
+pending, it reopens automatically after public readiness succeeds. To settle
+maintenance explicitly through the native release owner, use:
 
 ```sh
 sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready

@@ -169,7 +169,7 @@ type TurnResult =
   | { type: "complete"; text: string }
   | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
 type Fallback = {
-  interceptSparkyOutage?: boolean;
+  interceptSparkyOutage?: "always" | "replay-safe";
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
@@ -1114,6 +1114,12 @@ export async function openMemberWorkerNativeSession(options: {
               } else {
                 if (next.value.phase === "status") {
                   const { status } = next.value;
+                  const canReplay = !firstMessagePending && replaySafe && sparkyRequests.size === 1;
+                  const interceptOutage =
+                    fallback?.interceptSparkyOutage === "always" ||
+                    (fallback?.interceptSparkyOutage === "replay-safe" &&
+                      canReplay &&
+                      !input.turn.resumeFirstMessage);
                   const reason =
                     status === 429
                       ? "rate_limit"
@@ -1121,7 +1127,7 @@ export async function openMemberWorkerNativeSession(options: {
                         ? fallback?.prepareContinuation && (handled.size > 0 || sawSdkTool)
                           ? undefined // The SDK owns settlement and can continue in this journal.
                           : "overloaded"
-                        : status === 530 || (fallback?.interceptSparkyOutage && status >= 500)
+                        : status === 530 || (interceptOutage && status >= 500)
                           ? "server_error"
                           : undefined;
                   if (reason) {
@@ -1129,10 +1135,7 @@ export async function openMemberWorkerNativeSession(options: {
                     await sparkyOutput.return(undefined);
                     sparkyOutput = undefined;
                     signal.throwIfAborted();
-                    throw new NativeWorkerRequestFailure(
-                      { reason, status },
-                      !firstMessagePending && replaySafe && sparkyRequests.size === 1,
-                    );
+                    throw new NativeWorkerRequestFailure({ reason, status }, canReplay);
                   }
                 }
                 if (next.value.phase !== "status" && next.value.phase !== "data") {

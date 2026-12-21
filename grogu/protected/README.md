@@ -373,6 +373,9 @@ Automations accept personal primary models and one optional
 The catalog reports `capabilities.automations.models: true` independently of connected accounts.
 Sparky remains the default. Existing definitions have no fallback.
 Both models must be available to the member, and `fallbackModel: null` clears a patch.
+If Sparky refuses the first request with a server error before producing output
+or using tools, the run can use its configured fallback without waiting for SDK
+retries. Run diagnostics retain the failed attempt's reason and HTTP status.
 The catalog reports `capabilities.automations.modelSettings`, and clients
 can set the primary `contextSize`, and the fallback's `thinking` and `contextSize`.
 The automation catalog lists available context sizes.

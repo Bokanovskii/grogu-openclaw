@@ -2233,7 +2233,7 @@ export async function runNativeProtectedTurn(options: {
       primary.input,
       !cachedFallback && (fallback || turn.prepareNativeFallback)
         ? {
-            interceptSparkyOutage: turn.prepareNativeFallback !== undefined,
+            interceptSparkyOutage: turn.prepareNativeFallback ? "always" : "replay-safe",
             async prepare(failure) {
               if (
                 selection.provider === "sparky" &&

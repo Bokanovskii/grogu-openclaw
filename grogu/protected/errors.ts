@@ -5,7 +5,10 @@ export class ProtectedError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly providerRefusal?: { reason: "rate_limit"; status: number | null },
+    readonly providerRefusal?: {
+      reason: "rate_limit" | "timeout" | "server_error" | "http_error" | "auth";
+      status: number | null;
+    },
   ) {
     super(message);
   }

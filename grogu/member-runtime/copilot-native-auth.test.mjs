@@ -3188,6 +3188,15 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
           },
         ],
         ["mcp-auth", { toolTelemetry: { metrics: { httpStatusCode: 401 } } }],
+        [
+          "mcp-rate-limited",
+          {
+            error: {
+              message:
+                "MCP server 'fixture-mcp': MCP request failed: Transport send error: Client error: HTTP 429 Too Many Requests: ",
+            },
+          },
+        ],
         ["mcp-timeout", { error: { message: "TimeoutError: upstream deadline exceeded" } }],
         [
           "search-closed",
@@ -3318,6 +3327,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["sdk-silent", { errorClass: "other", reason: "unknown" }, undefined],
     ["mcp-error-result", { errorClass: "other", reason: "error_result" }, 200],
     ["mcp-auth", { errorClass: "other", reason: "permission_denied" }, 401],
+    ["mcp-rate-limited", { errorClass: "other", reason: "http_error" }, 429],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
     ["search-closed", { errorClass: "other", reason: "mcp_connection_closed" }, undefined],
     ["search-internal", { errorClass: "other", reason: "mcp_internal_error" }, undefined],
@@ -4782,6 +4792,55 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
   }
   send({ type: "close" });
   await worker;
+});
+
+test("native Seats endpoint holds parallel searches past the relay cap instead of refusing them", async (t) => {
+  const signal = AbortSignal.timeout(10_000);
+  const turn = { id: "fan-out-turn", seatsAero: true, acceptingTools: true };
+  const published = [];
+  let publishedSignal = Promise.withResolvers();
+  const { openNativeSeatsEndpoint } = await import("./copilot-native-seats.mjs");
+  const endpoint = await openNativeSeatsEndpoint({
+    getTurn: () => turn,
+    signal,
+    async publish(frame) {
+      published.push(frame);
+      publishedSignal.resolve();
+    },
+  });
+  t.after(() => endpoint.close());
+  const until = async (count) => {
+    while (published.length < count) {
+      await publishedSignal.promise;
+      publishedSignal = Promise.withResolvers();
+    }
+  };
+  const answer = async (frame) => {
+    await endpoint.accept({ ...frame, phase: "status", status: 200 });
+    await endpoint.accept({ ...frame, phase: "end" });
+  };
+  const search = (id) =>
+    fetch(endpoint.config.url, {
+      method: "POST",
+      headers: endpoint.config.headers,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id }),
+      signal,
+    });
+  const responses = Array.from({ length: 8 }, (_, id) => search(id));
+  await until(8);
+  responses.push(search(8), search(9));
+  // Production refused the extra searches with HTTP 429 within about 50 ms.
+  assert.equal(await Promise.race([responses[8], delay(250, "held")]), "held");
+  assert.equal(published.length, 8);
+  await answer(published[0]);
+  await until(9);
+  await answer(published[1]);
+  await until(10);
+  await Promise.all(published.slice(2).map(answer));
+  assert.deepEqual(
+    (await Promise.all(responses)).map(({ status }) => status),
+    Array(10).fill(200),
+  );
 });
 
 test("native SDK loads Automations guidance and Travel tools on demand in chat", async (t) => {

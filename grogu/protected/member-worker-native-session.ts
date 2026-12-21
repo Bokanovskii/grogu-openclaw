@@ -257,6 +257,7 @@ export class NativeJournalOpenFailure extends ProtectedError {
   }
 }
 
+const seatsTurnLimit = 64;
 const unexpected = () => new MemberWorkerFailure("invalid-request");
 
 export async function openMemberWorkerNativeSession(options: {
@@ -1148,7 +1149,14 @@ export async function openMemberWorkerNativeSession(options: {
               const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
               const recoveryAuthority = continuing?.authority;
               async function* refuseSeats(): AsyncGenerator<SeatsResponsePhase, void> {
-                yield { phase: "status", status: 429 };
+                // The SDK shows this body to the model, so it can stop retrying.
+                yield { phase: "status", status: 429, contentType: "text/plain; charset=utf-8" };
+                yield {
+                  phase: "data",
+                  data: Buffer.from(
+                    `This turn used its ${seatsTurnLimit} Seats.aero requests. Answer with the results already found.`,
+                  ).toString("base64"),
+                };
                 yield { phase: "end" };
               }
               const frames = limited
@@ -1470,7 +1478,7 @@ export async function openMemberWorkerNativeSession(options: {
               ) {
                 throw unexpected();
               }
-              const limited = seatsRequests.size >= 64;
+              const limited = seatsRequests.size >= seatsTurnLimit;
               if (!limited) {
                 seatsRequests.add(event.requestId);
               }

@@ -4,10 +4,24 @@ import { createServer } from "node:http";
 
 const path = "/mcp";
 const bodyLimit = 16 * 1024;
+const concurrentLimit = 8;
+const waitingLimit = 56;
 
 export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
   const key = randomUUID();
   const pending = new Map();
+  const waiting = new Set();
+  const wake = () => {
+    for (const waiter of waiting) {
+      waiter.resolve();
+    }
+    waiting.clear();
+  };
+  const release = (requestId) => {
+    if (pending.delete(requestId)) {
+      wake();
+    }
+  };
   const server = createServer((request, response) => {
     const turn = getTurn();
     if (
@@ -35,12 +49,24 @@ export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
         }
         parts.push(part);
       }
-      if (getTurn() !== turn || !turn.acceptingTools || response.destroyed) {
-        response.writeHead(403).end();
-        return;
+      // Models fan out parallel searches; hold the extras until a relay slot frees up.
+      while (pending.size >= concurrentLimit && !response.destroyed) {
+        if (waiting.size >= waitingLimit) {
+          response.writeHead(429).end();
+          return;
+        }
+        const waiter = Promise.withResolvers();
+        waiting.add(waiter);
+        response.once("close", waiter.resolve);
+        await waiter.promise;
+        waiting.delete(waiter);
+        response.off("close", waiter.resolve);
+        signal.throwIfAborted();
       }
-      if (pending.size >= 8) {
-        response.writeHead(429).end();
+      if (getTurn() !== turn || !turn.acceptingTools || response.destroyed) {
+        if (!response.destroyed) {
+          response.writeHead(403).end();
+        }
         return;
       }
       signal.throwIfAborted();
@@ -67,7 +93,7 @@ export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
       });
     })().catch(() => {
       pending.get(requestId)?.finished.resolve();
-      pending.delete(requestId);
+      release(requestId);
       if (!response.destroyed) {
         response.writeHead(502).end();
       }
@@ -80,7 +106,10 @@ export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
       finished.resolve();
     }
   };
-  const cancellation = addAbortListener(signal, settlePending);
+  const cancellation = addAbortListener(signal, () => {
+    settlePending();
+    wake();
+  });
   return {
     config: {
       type: "http",
@@ -130,7 +159,7 @@ export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
       } else if (!entry.started || (frame.phase !== "end" && frame.phase !== "error")) {
         throw new Error("Invalid native Seats.aero response sequence.");
       }
-      pending.delete(frame.requestId);
+      release(frame.requestId);
       if (!response.destroyed) {
         if (frame.phase === "error") {
           // A truncated MCP reply must not look like a complete HTTP response.
@@ -145,6 +174,7 @@ export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
       cancellation[Symbol.dispose]();
       settlePending();
       pending.clear();
+      wake();
       const closed = new Promise((resolve) => {
         server.close(resolve);
       });

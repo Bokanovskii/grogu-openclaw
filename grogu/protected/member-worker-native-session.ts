@@ -70,6 +70,41 @@ export async function retryNativeWorkerCapacity<T>(
   }
 }
 
+const inFlightNotReadyGraceMs = 60_000;
+
+// The broker answers not-ready before it dispatches a member frame (for example while
+// the guest clock settles after boot), so an admitted turn can replay that exchange.
+async function waitOutNotReady<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  const startedAt = performance.now();
+  let refusals = 0;
+  for (let delayMs = 250; ; delayMs = Math.min(delayMs * 2, 5_000)) {
+    try {
+      const result = await operation();
+      if (refusals) {
+        process.stderr.write(
+          `[protected-worker-refusal] ${JSON.stringify({
+            op: "native.exchange",
+            reason: "not-ready",
+            outcome: "recovered",
+            refusals,
+            waitedMs: Math.round(performance.now() - startedAt),
+          })}\n`,
+        );
+      }
+      return result;
+    } catch (error) {
+      if (
+        !(error instanceof MemberWorkerFailure && error.reason === "not-ready") ||
+        performance.now() - startedAt + delayMs > inFlightNotReadyGraceMs
+      ) {
+        throw error;
+      }
+      refusals++;
+      await sleepWithAbort(delayMs, signal);
+    }
+  }
+}
+
 type Opening = Extract<NativeSessionFrame, { type: "open" }> & {
   traceSdk?: true;
   sdkCache?: string;
@@ -1004,7 +1039,11 @@ export async function openMemberWorkerNativeSession(options: {
             offset,
           };
           for (;;) {
-            const { admitted: accepted, frame } = await exchange(request, current, signal, turnId);
+            const pending = request;
+            const { admitted: accepted, frame } = await waitOutNotReady(
+              () => exchange(pending, current, signal, turnId),
+              signal,
+            );
             if (!accepted) {
               throw unexpected();
             }
@@ -1211,7 +1250,10 @@ export async function openMemberWorkerNativeSession(options: {
           if (outbound || !event) {
             const attempt = continuing?.authority ?? current;
             const attemptSignal = continuing ? AbortSignal.any([signal, attempt.signal]) : signal;
-            const received = await exchange(outbound, attempt, attemptSignal, turnId);
+            const received = await waitOutNotReady(
+              () => exchange(outbound, attempt, attemptSignal, turnId),
+              attemptSignal,
+            );
             if (!received.admitted) {
               throw unexpected();
             }

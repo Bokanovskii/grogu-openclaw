@@ -58,6 +58,36 @@ precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])
 precondition(relayConsole.consume(Data("\(closeDiagnostic)\n".utf8), uptime: 59).isEmpty)
 precondition(relayConsole.consume(Data("\(closeDiagnostic)\n".utf8), uptime: 60) == [closeDiagnostic])
+let storageConsole = GuestDeathConsole()
+_ = storageConsole.consume(Data(burst.utf8), uptime: 0)
+precondition(
+  storageConsole.consume(
+    Data("GROGU_WORKSPACE_OPEN:image-open:errno-5:settled\n".utf8), uptime: 1)
+    == ["GROGU_STORAGE_SYSCALL:open:scratch-image:errno-5"])
+precondition(
+  storageConsole.consume(Data("""
+    [  34.1234] I/O error, dev vda, sector 2401 op 0x1:(WRITE) flags 0x800 phys_seg 1
+    [  34.1235] Buffer I/O error on dev loop12, logical block 12, lost async page write
+    [  34.1236] EXT4-fs error (device vda): function:11: inode 555: comm private-name
+    [  34.1237] Aborting journal on device vda-8.
+    [  34.1238] EXT4-fs (vda): mounted filesystem
+    [  34.1239] I/O error, dev vdb, sector 2401
+    GROGU_WORKSPACE_OPEN:fallocate:errno-5:settled
+    GROGU_WORKSPACE_CLOSE:image-unlink:errno-5:retained
+    GROGU_WORKSPACE_CLOSE:image-unlink:errno-5:retained:private-name
+
+    """.utf8), uptime: 2)
+    == [
+      "GROGU_STORAGE_KERNEL:block-io:virtio-root",
+      "GROGU_STORAGE_KERNEL:buffer-io:guest-loop",
+      "GROGU_STORAGE_KERNEL:ext4-error:virtio-root",
+      "GROGU_STORAGE_KERNEL:journal-abort:virtio-root",
+      "GROGU_STORAGE_SYSCALL:unlink:scratch-image:errno-5",
+    ])
+let repeatedStorageFault = Data("GROGU_WORKSPACE_OPEN:image-open:errno-5:unsettled\n".utf8)
+precondition(storageConsole.consume(repeatedStorageFault, uptime: 59).isEmpty)
+precondition(storageConsole.consume(repeatedStorageFault, uptime: 61).first ==
+  "GROGU_STORAGE_SYSCALL:open:scratch-image:errno-5")
 precondition(
   relayConsole.consume(Data("""
     GROGU_WORKER_SHUTDOWN:maintenance

@@ -49,11 +49,51 @@ type CopilotLookupFailure = {
   status?: number;
 };
 
+function describeCopilotLookupFailure({ stage, errorClass, status }: CopilotLookupFailure): {
+  message: string;
+  refusal?: ProtectedError["providerRefusal"];
+} {
+  const during =
+    stage === "account" ? "while checking the Copilot account" : "while loading the model list";
+  switch (errorClass) {
+    case "timeout":
+      return {
+        message: `GitHub Copilot timed out ${during}. Check the network connection, then send again.`,
+        refusal: { reason: "timeout", status: null },
+      };
+    case "network":
+      return {
+        message: `GitHub Copilot could not be reached ${during}. Check the network connection, then send again.`,
+        refusal: { reason: "server_error", status: null },
+      };
+    case "http":
+      if (status === undefined) {
+        break;
+      }
+      return {
+        message: `GitHub Copilot returned HTTP ${status} ${during}.`,
+        refusal: {
+          reason:
+            status === 429
+              ? "rate_limit"
+              : status === 401 || status === 403
+                ? "auth"
+                : status >= 500
+                  ? "server_error"
+                  : "http_error",
+          status,
+        },
+      };
+  }
+  return { message: "The model list could not be loaded." };
+}
+
 export class ProtectedCopilotLookupError extends ProtectedError {
   readonly diagnostic: string;
 
   constructor(failure: CopilotLookupFailure) {
-    super(502, "provider_failed", "The model list could not be loaded.");
+    const { message, refusal } = describeCopilotLookupFailure(failure);
+    super(502, "provider_failed", message, refusal);
     this.diagnostic = `copilot-model-lookup:${JSON.stringify(failure)}`;
   }
 }

@@ -4,7 +4,9 @@ import { setImmediate } from "node:timers/promises";
 import { CopilotRuntimeAuthError } from "../../extensions/github-copilot/runtime-auth-error.js";
 import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { LiveModelCatalogHttpError } from "../../src/plugin-sdk/provider-catalog-live-runtime.js";
+import { ProtectedError } from "./errors.js";
 import { createProtectedCopilotModelLookup } from "./models.js";
+import { turnErrorIssue } from "./turn-diagnostics.js";
 
 const individual = "https://api.individual.githubcopilot.com";
 const business = "https://api.business.githubcopilot.com";
@@ -102,6 +104,7 @@ void test("account and catalog failures share one retry, and HTTP denials are no
   state.catalogFailures.push(new LiveModelCatalogHttpError("github-copilot", 502));
   await assert.rejects(lookup(credential, member), {
     code: "provider_failed",
+    message: "GitHub Copilot returned HTTP 502 while loading the model list.",
     diagnostic: 'copilot-model-lookup:{"stage":"catalog","errorClass":"http","status":502}',
   });
   assert.deepEqual(calls.splice(0), ["account", "account", individual]);
@@ -129,6 +132,24 @@ void test("a failed Copilot account retry retains a bounded network reason", asy
   await assert.rejects(lookup(credential, member), {
     code: "provider_failed",
     diagnostic: 'copilot-model-lookup:{"stage":"account","errorClass":"network"}',
+  });
+});
+
+void test("a Copilot account timeout names the lookup and its cause in the turn issue", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const { lookup, state } = fixture();
+  state.accountFailures.push(new CopilotRuntimeAuthError({ reason: "timeout", timeoutMs: 10_000 }));
+
+  await assert.rejects(lookup(credential, member), (error: unknown) => {
+    assert.ok(error instanceof ProtectedError);
+    assert.equal(error.code, "provider_failed");
+    assert.deepEqual(turnErrorIssue(error, "admission"), {
+      phase: "provider_request",
+      reason: "timeout",
+      summary:
+        "GitHub Copilot timed out while checking the Copilot account. Check the network connection, then send again.",
+    });
+    return true;
   });
 });
 

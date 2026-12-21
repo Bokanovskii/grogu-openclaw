@@ -491,6 +491,15 @@ function browserFailureTexts(data) {
     });
 }
 
+// The SDK reports a refused MCP HTTP request only in its error text, without tool telemetry.
+function mcpTransportHttpStatus(message) {
+  const status =
+    /^(?:Error: )?MCP server '[^'\r\n]{1,128}': MCP request failed: Transport send error: (?:Client|Server) error: HTTP ([45]\d\d)\b/u.exec(
+      typeof message === "string" ? message.slice(0, 512) : "",
+    )?.[1];
+  return status === undefined ? undefined : Number(status);
+}
+
 function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   const { name, nativeShellSession, webSearch, emptyArguments, finishReason } = call;
   const message = data.error?.message ?? data.result?.content;
@@ -1158,7 +1167,8 @@ function observeTools(
               (fetchText?.httpStatus ??
                 classifyNativeFetchText(data.error?.message)?.httpStatus ??
                 classifyNativeFetchText(data.result?.detailedContent)?.httpStatus ??
-                nativeFetchHttpStatus(fetchErrorDetails))))
+                nativeFetchHttpStatus(fetchErrorDetails))) ??
+            mcpTransportHttpStatus(data.error?.message))
           : undefined;
       const fetchOutcome = fetchText?.outcome;
       if (call.nativeFetch && (httpStatus === 404 || httpStatus === 200)) {

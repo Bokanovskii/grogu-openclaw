@@ -3808,7 +3808,9 @@ Do not add them to the headline, a story item, or the push preview.
 If Sparky stops without a final answer and its tools have settled, Luna can
 continue the same automation session with its admitted tools. The session keeps
 the original objective and prior tool results. The host still blocks repeated
-notification decisions and Main posts during recovery.
+notification decisions and Main posts during recovery. A recovered Main post may
+carry its Research topic's `contextId`, and linked-chat topic posts run through
+the host's normal destination and duplicate checks.
 Full-objective recovery requires the paired host worker helper and guest relay
 to accept Luna's continuation request. The host rejects a response that does
 not match its request and records `invalid-native-reply`.

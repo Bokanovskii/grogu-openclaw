@@ -429,6 +429,8 @@ must be at least `W - D`. This rejects stale guest time when host wall time
 advances independently of uptime (sleep or clock correction). If an admitted
 control reports a bound clock outside either interval, refuse that request
 before dispatch and refresh the clock through the native boot owner.
+The refusal log distinguishes `behind-sampled-interval`, `ahead-of-sampled-interval`,
+`ahead-of-host-clock`, and `behind-host-clock` without retaining clock values.
 
 The networkless guest clock free-runs, while the host wall clock is disciplined.
 Every control request repeats the readiness proof, so exact bounds failed live

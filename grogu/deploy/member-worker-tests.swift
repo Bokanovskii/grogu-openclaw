@@ -159,22 +159,27 @@ do {
     "ready": true,
   ]
   _ = try exchange.validate(JSONSerialization.data(withJSONObject: valid), sent: sent, received: received)
-  for (field, badValue, reason) in [
-    ("bootId", "not a boot ID, private synthetic detail", "mismatched"),
-    ("readbackUnixTimeNs", received.unixNs + 1_000_000_000, "outside-interval"),
-    ("readbackUnixTimeNs", sample.unixNs, "behind-host-clock"),
-  ] as [(String, Any, String)] {
+  for (field, badValue, receiptWall, reason) in [
+    ("bootId", "not a boot ID, private synthetic detail", received.unixNs, "mismatched"),
+    ("readbackUnixTimeNs", received.unixNs + 1, received.unixNs, "ahead-of-sampled-interval"),
+    ("readbackUnixTimeNs", sent.unixNs - 8, received.unixNs, "behind-sampled-interval"),
+    ("readbackUnixTimeNs", sent.unixNs + 5, sent.unixNs + 2, "ahead-of-host-clock"),
+    ("readbackUnixTimeNs", sample.unixNs, received.unixNs, "behind-host-clock"),
+  ] as [(String, Any, Int, String)] {
     let badFrame = try JSONSerialization.data(withJSONObject: valid.merging([field: badValue]) { _, new in new })
     refusals.removeAll()
     let proof = prepareGuestDispatch({ stage, failure in
       stage = .validate
-      return try exchange.validate(badFrame, sent: sent, received: received) { failure = $0 }
+      let receipt = HostClockSample(unixNs: receiptWall, monotonicNs: received.monotonicNs)
+      return try exchange.validate(badFrame, sent: sent, received: receipt) { failure = $0 }
     }, reconnect: { refusals.append($0) })
     precondition(proof == nil && refusals.count == 1)
-    precondition(refusals[0].logMessage(boot: hostBoot, generation: 7) ==
-      "Guest transport unavailable before member dispatch: stage=handshake-validate field=\(field) reason=\(reason) boot=\(hostBoot) generation=7")
+    let message = refusals[0].logMessage(boot: hostBoot, generation: 7)
+    try require(message ==
+      "Guest transport unavailable before member dispatch: stage=handshake-validate field=\(field) reason=\(reason) boot=\(hostBoot) generation=7",
+      "Expected \(reason), got \(message)")
     try require(refusals[0].refreshClock == (field == "readbackUnixTimeNs"),
-                "Both verified control clock interval refusals must request re-admission.")
+                "Verified control clock interval refusals must request re-admission.")
   }
   if CommandLine.arguments.last == "member-clock-handshake" { exit(0) }
   guard let clockRefusal = refusals.last else { preconditionFailure("Expected a diagnosed clock refusal.") }

@@ -551,11 +551,18 @@ struct BootExchange {
               "Boot clock interval overflow.")
     // The networkless guest clock free-runs while the host wall clock is disciplined.
     let drift = guestDrift(maximumElapsed)
-    guard readback >= epoch + Int(minimumElapsed) - drift
-        && readback <= epoch + Int(maximumElapsed) + drift
-        && readback <= received.unixNs + drift && received.unixNs >= sent.unixNs
-    else {
-      report(BootProofFailure(field: "readbackUnixTimeNs", reason: "outside-interval"))
+    let intervalFailure: String?
+    if readback < epoch + Int(minimumElapsed) - drift {
+      intervalFailure = "behind-sampled-interval"
+    } else if readback > epoch + Int(maximumElapsed) + drift {
+      intervalFailure = "ahead-of-sampled-interval"
+    } else if readback > received.unixNs + drift {
+      intervalFailure = "ahead-of-host-clock"
+    } else {
+      intervalFailure = nil
+    }
+    if let intervalFailure {
+      report(BootProofFailure(field: "readbackUnixTimeNs", reason: intervalFailure))
       throw WorkerError.bootClockOutsideInterval
     }
     if op == "ready", !control, let failure = object["failure"] {

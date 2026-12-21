@@ -13,6 +13,7 @@ export type ProtectedWorkerOutageReason =
   | "turn-failures";
 
 const workerOutageWindowMs = 180_000;
+const workerRecoveryWindowMs = 60_000;
 
 export function startProtectedWorkerHealth(
   probe: (signal: AbortSignal) => Promise<void>,
@@ -23,6 +24,7 @@ export function startProtectedWorkerHealth(
   let next: ReturnType<typeof setTimeout> | undefined;
   let readyUntil = -Infinity;
   let unavailableSince: number | undefined;
+  let readySince: number | undefined;
   let alerted = false;
   let turnAlerted = false;
   let failedTurnTimes: number[] = [];
@@ -63,11 +65,16 @@ export function startProtectedWorkerHealth(
         lastReason = undefined;
       }
       readyUntil = sampledAt + 15_000;
-      unavailableSince = undefined;
-      alerted = false;
-      filesystemAlerted = false;
+      readySince ??= sampledAt;
+      // A worker that recovers between samples but keeps failing is still an outage.
+      if (sampledAt - readySince >= workerRecoveryWindowMs || unavailableSince === undefined) {
+        unavailableSince = undefined;
+        alerted = false;
+        filesystemAlerted = false;
+      }
     } else {
       readyUntil = -Infinity;
+      readySince = undefined;
       unavailableSince ??= sampledAt;
       const error = result.error;
       const reason =

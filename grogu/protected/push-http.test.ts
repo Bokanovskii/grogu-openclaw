@@ -288,7 +288,7 @@ void test("members manage their own push devices and only the owner receives req
         subscription.endpoint,
         {
           title: "Alcove chat is unavailable",
-          body: "The chat worker has not answered for at least three minutes. Check the worker service on Grogubot.",
+          body: "The chat worker has not stayed ready for at least three minutes. Check the worker service on Grogubot.",
           tag: "worker-runtime-unavailable",
           url: "/",
         },

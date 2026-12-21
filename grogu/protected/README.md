@@ -4007,7 +4007,9 @@ that rule and `thinking: null` resets to the catalog default.
 Native chats and automations use the SDK's GitHub MCP `web_search`. They use
 `web_fetch` for known URLs and can open the native browser when needed. The
 protected service does not need a search API key and does not inherit search
-credentials from personal Grogu.
+credentials from personal Grogu. GitHub limits `web_search` to 20 requests per
+minute per account; calls over the limit record `rate_limited`, and the model
+receives GitHub's retry delay.
 
 Research uses the same public web tools as other Grogu turns. It does not
 register or require separate budgets for public search and fetch. Existing

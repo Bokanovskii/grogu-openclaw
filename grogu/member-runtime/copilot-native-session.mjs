@@ -561,15 +561,18 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
                     : "unknown";
   if (webSearch && (reason === "exception" || reason === "error_result" || reason === "unknown")) {
     const mcpError = typeof data.error?.message === "string" ? diagnostic : "";
-    reason = /^MCP error -32000: Connection closed\b/iu.test(mcpError)
-      ? "mcp_connection_closed"
-      : /^MCP error -32001: Request timed out\b/iu.test(mcpError)
-        ? "timeout"
-        : mcpError.startsWith("MCP error -32603:")
-          ? "mcp_internal_error"
-          : data.error?.code || data.error?.message || data.result != null
-            ? "sdk_error_without_cause"
-            : "sdk_error_not_reported";
+    // GitHub MCP returns its per-account search limit as an isError result, not an MCP error.
+    reason = /^Rate limit exceeded\b/u.test(diagnostic)
+      ? "rate_limited"
+      : /^MCP error -32000: Connection closed\b/iu.test(mcpError)
+        ? "mcp_connection_closed"
+        : /^MCP error -32001: Request timed out\b/iu.test(mcpError)
+          ? "timeout"
+          : mcpError.startsWith("MCP error -32603:")
+            ? "mcp_internal_error"
+            : data.error?.code || data.error?.message || data.result != null
+              ? "sdk_error_without_cause"
+              : "sdk_error_not_reported";
   }
   const properties = parameters?.properties;
   const candidate =

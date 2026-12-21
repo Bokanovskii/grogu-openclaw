@@ -219,7 +219,11 @@ void test("usage survives the report evidence deadline and still counts each run
       memberLabel: "Synthetic member",
       createdAt: start,
       origin: "automation" as const,
-      runDetails: { modelCalls, workerCleanupFailure: "workspace_close_unconfirmed" as const },
+      runDetails: {
+        modelCalls,
+        contextTokens: 64_175,
+        workerCleanupFailure: "workspace_close_unconfirmed" as const,
+      },
       agentId: "grogu",
       status: "failed" as const,
       chatId: randomUUID(),
@@ -292,6 +296,11 @@ void test("usage survives the report evidence deadline and still counts each run
   };
   assert.deepEqual(receipts.modelCalls, expectedModelCalls);
   assert.equal(receipts.workerCleanupFailure, "workspace_close_unconfirmed");
+  // Peak prompt stays separate from summed input so the sum is not read as prompt size.
+  assert.deepEqual(
+    [ownerHealth.runs[0]?.inputTokens, ownerHealth.runs[0]?.contextTokens],
+    [5, 64_175],
+  );
   assert.equal(otherMemberHealth.runs[0]?.health?.modelCalls, undefined);
   assert.equal(otherMemberHealth.runs[0]?.health?.workerCleanupFailure, undefined);
   assert.deepEqual(

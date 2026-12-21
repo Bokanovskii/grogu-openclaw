@@ -73,6 +73,8 @@ export const protectedRunDetailsSchema = Type.Object(
       Type.Array(ProtectedSdkIdentityFailureSchema, { minItems: 1, maxItems: 2 }),
     ),
     modelCalls: Type.Optional(ProtectedModelCallTimingsSchema),
+    // Last model call's prompt; summed run input tokens count every call.
+    contextTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
     workerCleanupFailure: Type.Optional(
       Type.Enum([
         "workspace_close_unconfirmed",

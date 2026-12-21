@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, readdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.js";
 import { protectedApiReasonHeader } from "./api-response-outcomes.js";
@@ -30,6 +32,40 @@ type PublicDisclosureRequest = {
   identified: Deferred<string | null>;
   settled: Deferred;
 };
+
+export function inspectProtectedReleaseCustody(
+  releases: string,
+  releaseLock: string,
+  entryUpgrade: string,
+) {
+  try {
+    if (lstatSync(releaseLock, { throwIfNoEntry: false })) {
+      return "locked";
+    }
+    // Initial adoption does not create releases/ until the first release.
+    const releaseDirectory = lstatSync(releases, { throwIfNoEntry: false });
+    if (releaseDirectory && !releaseDirectory.isDirectory()) {
+      return "unknown";
+    }
+    if (
+      lstatSync(entryUpgrade, { throwIfNoEntry: false }) ||
+      readdirSync(dirname(entryUpgrade)).some((name) =>
+        name.startsWith(".grogu-release-adoption."),
+      ) ||
+      (releaseDirectory &&
+        readdirSync(releases).some((name) =>
+          ["candidate", "candidate.tar", "preflight-home", "generation.json"].includes(name),
+        ))
+    ) {
+      return "unsettled";
+    }
+    return "clear";
+  } catch {
+    return "unknown";
+  }
+}
+
+const unownedMaintenanceAlertMs = 5 * 60_000;
 
 export function createProtectedEntryDisclosures() {
   const requests = new Map<string, PublicDisclosureRequest>();
@@ -145,8 +181,12 @@ export function createProtectedReleaseEntry(options: {
   fetch: typeof fetch;
   initialMaintenance?: boolean;
   disclosures?: ReturnType<typeof createProtectedEntryDisclosures>;
+  releaseCustody?: () => ReturnType<typeof inspectProtectedReleaseCustody>;
 }) {
   let maintenance = options.initialMaintenance ?? false;
+  let startupMaintenance = maintenance;
+  let unownedSince: number | undefined;
+  let unownedAlerted = false;
   let stopped = false;
   let admissionLifetime = new AbortController();
   let reportedUnavailable = false;
@@ -204,7 +244,50 @@ export function createProtectedReleaseEntry(options: {
         ? "unavailable"
         : "ready",
   });
+  const reopen = () => {
+    admissionLifetime = new AbortController();
+    maintenance = false;
+    startupMaintenance = false;
+    unownedSince = undefined;
+    unownedAlerted = false;
+  };
   return {
+    async reconcileMaintenance(now: number) {
+      const inspect = options.releaseCustody;
+      if (!inspect || stopped || !maintenance) {
+        return;
+      }
+      let custody = inspect();
+      if (startupMaintenance && custody === "clear") {
+        const unavailable = await runtimeUnavailableReason("public");
+        if (stopped || !maintenance) {
+          return;
+        }
+        // A release can claim custody while the runtime probe is in flight.
+        custody = inspect();
+        if (startupMaintenance && custody === "clear" && !unavailable) {
+          reopen();
+          return;
+        }
+      }
+      if (custody === "locked") {
+        unownedSince = undefined;
+        return;
+      }
+      unownedSince ??= now;
+      if (!unownedAlerted && now - unownedSince >= unownedMaintenanceAlertMs) {
+        unownedAlerted = true;
+        process.stderr.write(
+          `${JSON.stringify({
+            event: "protected-maintenance-unowned",
+            at: new Date().toISOString(),
+            source: "entry",
+            reason: custody === "clear" ? "no-release-lock" : custody,
+            elapsedMs: Math.round(now - unownedSince),
+          })}\n`,
+        );
+      }
+    },
     async control(action: string) {
       if (action === "begin") {
         if (maintenance) {
@@ -213,6 +296,7 @@ export function createProtectedReleaseEntry(options: {
           );
         }
         maintenance = true;
+        startupMaintenance = false;
         admissionLifetime.abort();
         return { status: "maintenance" };
       }
@@ -221,8 +305,7 @@ export function createProtectedReleaseEntry(options: {
           throw new Error("The runtime is not ready. Maintenance remains active.");
         }
         if (maintenance) {
-          admissionLifetime = new AbortController();
-          maintenance = false;
+          reopen();
         }
         return { status: "ready" };
       }

@@ -4533,6 +4533,7 @@ export function createProtectedHttp(options: {
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
           let tokens: number | null = null;
+          let contextTokens: number | undefined;
           let answeringModel: ProtectedMessage["answeringModel"];
           let fallbackReason: ProtectedMessage["fallbackReason"];
           let modelFallback: ProtectedMessage["modelFallback"];
@@ -5349,6 +5350,7 @@ export function createProtectedHttp(options: {
             const usageModel = answeringModel?.id ?? input.model;
             failed = false;
             if (usage && usage.provider === usageProvider && usage.model === usageModel) {
+              contextTokens = Math.round(usage.contextTokens);
               send({
                 type: "usage",
                 contextTokens: usage.contextTokens,
@@ -5694,6 +5696,7 @@ export function createProtectedHttp(options: {
                     : {}),
                 landmarks: timingMetrics.landmarks,
                 ...(timingMetrics.modelCalls && { modelCalls: timingMetrics.modelCalls }),
+                ...(contextTokens !== undefined && { contextTokens }),
                 ...(sdkIdentityFailures.length && { sdkIdentityFailures }),
                 ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
                 ...(outcome === "failed" &&

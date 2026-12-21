@@ -274,6 +274,7 @@ export type ProtectedTelemetryRun = {
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
   totalTokens: number | null;
+  contextTokens: number | null;
   reasoningSummaryChars: number | null;
   admissionMs: number | null;
   providerStartMs: number | null;
@@ -673,6 +674,12 @@ export function recordProtectedTurnTelemetry(
   );
 }
 
+// Summed inputTokens counts every model call; this is the last call's prompt size.
+function storedContextTokens(raw: string | null): number | null {
+  const value: unknown = raw ? JSON.parse(raw)?.contextTokens : undefined;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export const toRun = (row: StoredRun): ProtectedTelemetryRun => ({
   id: row.id,
   at: row.created_at,
@@ -691,6 +698,7 @@ export const toRun = (row: StoredRun): ProtectedTelemetryRun => ({
   cacheReadTokens: row.cache_read_tokens,
   cacheWriteTokens: row.cache_write_tokens,
   totalTokens: row.total_tokens,
+  contextTokens: storedContextTokens(row.run_details_json),
   reasoningSummaryChars: row.reasoning_summary_chars,
   admissionMs: row.admission_ms,
   providerStartMs: row.provider_start_ms,

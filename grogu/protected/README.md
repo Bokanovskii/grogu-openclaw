@@ -2038,6 +2038,11 @@ Member automation results, tool arguments, and tool results are not part of tele
 Available telemetry includes timing, model and provider usage, and known tool
 names and status. The reader filters credentials in supported formats from all
 responses.
+A run's `inputTokens` is the sum over every model call in the turn, so a
+tool-heavy turn can exceed the chosen context size. Runs also carry
+`contextTokens`, the prompt size of the turn's last model call, which is the
+number to compare with the context size. It is `null` for turns without a completed reply and
+runs recorded before this field.
 
 New native turns also retain bounded `toolCalls` evidence on the run. Each
 call records its tool and operation, outcome, elapsed time, and measured

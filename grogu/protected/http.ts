@@ -544,6 +544,7 @@ import {
   toolTurnIssue,
   turnDiagnostics,
   turnErrorIssue,
+  workerCleanupFailure,
   type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
@@ -4676,6 +4677,7 @@ export function createProtectedHttp(options: {
           let nativeIssue: ProtectedTurnIssue | undefined;
           let nativeModelSelected = false;
           let nativeSdkFailure: RetainedSdkFailure | undefined;
+          let cleanupFailure: ReturnType<typeof workerCleanupFailure>;
           const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
           let diagnostics: ProtectedTurnDiagnostics | undefined;
@@ -5443,6 +5445,7 @@ export function createProtectedHttp(options: {
               failure = capacityError;
             }
             workerStartFailure = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
+            cleanupFailure = signal.aborted ? undefined : workerCleanupFailure(error);
             const primary =
               failure instanceof MemberWorkerRetirementError ? failure.primary : failure;
             const resumeIssue =
@@ -5693,6 +5696,10 @@ export function createProtectedHttp(options: {
                 ...(timingMetrics.modelCalls && { modelCalls: timingMetrics.modelCalls }),
                 ...(sdkIdentityFailures.length && { sdkIdentityFailures }),
                 ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
+                ...(outcome === "failed" &&
+                  cleanupFailure && {
+                    workerCleanupFailure: cleanupFailure,
+                  }),
               },
               profileId: profile.id,
               memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),

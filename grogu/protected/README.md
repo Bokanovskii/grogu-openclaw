@@ -2130,6 +2130,8 @@ When a Sparky response starts and its body read then fails at the transport,
 Alcove records a disconnect separately from an idle timeout or worker failure.
 A private worker disconnect stays a worker failure in both the model attempt
 and the turn, even if the host cannot confirm workspace cleanup afterward.
+The owner's exact Health receipt keeps a separate fixed worker cleanup reason
+without replacing the original turn failure or retaining cleanup error text.
 Time-window queries omit member rows whose chat link was removed.
 
 The human owner can read `/api/protected/v1/admin/health`. An authenticated

@@ -2330,33 +2330,38 @@ export async function runNativeProtectedTurn(options: {
   } catch (error) {
     sendFailed = true;
     if (started > 0) {
+      const primaryError = error instanceof MemberWorkerRetirementError ? error.primary : error;
       const phase =
         emittedAnswer || reasoning.length || firstModelOutputMs !== null ? "stream" : "sdk_session";
       const abortReason = turn.signal.reason;
       if (abortReason instanceof ProtectedError && abortReason.code === "release") {
         record("interrupted", turnErrorIssue(abortReason, phase));
-      } else if (error instanceof NativeWorkerRequestFailure) {
-        const issue = recordFailure(error.failure);
+      } else if (primaryError instanceof NativeWorkerRequestFailure) {
+        const failure = primaryError.failure;
+        const issue = recordFailure(failure);
         turn.nativeTurnFailure?.(
           issue,
-          { reason: error.failure.reason, httpStatus: error.failure.status },
+          { reason: failure.reason, httpStatus: failure.status },
           (issue.reason === "sdk_error" || issue.reason === "no_response") && !turn.signal.aborted
-            ? retainedNativeSdkFailure(error, selection, issue.reason)
+            ? retainedNativeSdkFailure(primaryError, selection, issue.reason)
             : undefined,
         );
-        if (error.failure.reason === "timeout") {
+        if (error !== primaryError) {
+          throw error;
+        }
+        if (failure.reason === "timeout") {
           throw new ProtectedError(504, "provider_timeout", issue.summary);
         }
-        if (error.failure.reason === "context_window") {
+        if (failure.reason === "context_window") {
           throw new ProtectedError(413, "chat_too_long", issue.summary);
         }
-        if (error.failure.reason === "auth") {
+        if (failure.reason === "auth") {
           throw new ProtectedError(502, "provider_rejected", issue.summary);
         }
-        if (error.failure.reason === "plan_limit") {
+        if (failure.reason === "plan_limit") {
           throw new ProtectedError(402, "plan_limit", issue.summary);
         }
-        if (error.failure.reason === "model_unavailable") {
+        if (failure.reason === "model_unavailable") {
           throw new ProtectedError(
             422,
             "model_unavailable",
@@ -2365,9 +2370,7 @@ export async function runNativeProtectedTurn(options: {
         }
         if (
           selection.provider === "sparky" &&
-          (error.failure.status === 429 ||
-            error.failure.status === 503 ||
-            error.failure.status === 530)
+          (failure.status === 429 || failure.status === 503 || failure.status === 530)
         ) {
           throw new ProtectedError(
             503,
@@ -2375,7 +2378,7 @@ export async function runNativeProtectedTurn(options: {
             "Sparky is unavailable. Try again or choose another model.",
           );
         }
-        if (error.failure.reason === "rate_limit" || error.failure.reason === "overloaded") {
+        if (failure.reason === "rate_limit" || failure.reason === "overloaded") {
           throw new ProtectedError(503, "provider_busy", issue.summary);
         }
         throw new ProtectedError(502, "provider_failed", issue.summary);

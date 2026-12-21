@@ -76,10 +76,19 @@ export function automationReplyFinalization(
       ) {
         return resumeAutomation ? ("execute" as const) : undefined;
       }
-      if (args.mode !== "post" || args.sessionKey !== "main" || args.contextId !== undefined) {
-        return resumeAutomation
-          ? skip('During recovery, use mode "post" and sessionKey "main" for the Main post.')
-          : undefined;
+      if (
+        !resumeAutomation &&
+        (args.mode !== "post" || args.sessionKey !== "main" || args.contextId !== undefined)
+      ) {
+        return undefined;
+      }
+      if (args.mode !== "post") {
+        return skip('During recovery, use mode "post" for the post.');
+      }
+      // A resumed run keeps its full tools: Research posts carry their topic's contextId, and
+      // linked-chat posts rely on the host's destination and duplicate-staging checks.
+      if (args.sessionKey !== "main") {
+        return "execute" as const;
       }
       const refusePost = (code: RecoveredPostRefusal, message: string) => {
         notePostRefusal?.(event, code, message);

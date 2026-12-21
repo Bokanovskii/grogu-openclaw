@@ -4046,13 +4046,18 @@ test("native reply recovery settles stale notification calls without repeating w
         name: "notification_decision",
         arguments: { notify },
       });
+      const quiet = scenario === "quiet";
+      const resumeAutomation = scenario === "resume-objective";
       const post = {
         callId: "main-post",
         name: "sessions_send",
-        arguments: { mode: "post", sessionKey: scenario === "other-chat" ? "side" : "main" },
+        arguments: {
+          mode: "post",
+          sessionKey: scenario === "other-chat" ? "side" : "main",
+          // Research instructs every post, including Main, to carry its topic context.
+          ...(resumeAutomation && { contextId: "topic-context" }),
+        },
       };
-      const quiet = scenario === "quiet";
-      const resumeAutomation = scenario === "resume-objective";
       const calls = [
         ...(resumeAutomation
           ? [{ callId: "topic-update", name: "research_topics", arguments: { action: "update" } }]
@@ -4067,6 +4072,11 @@ test("native reply recovery settles stale notification calls without repeating w
                 ...post,
                 callId: "repeat-post-spaced",
                 arguments: { mode: " post ", sessionKey: "main" },
+              },
+              {
+                callId: "linked-post",
+                name: "sessions_send",
+                arguments: { mode: "post", sessionKey: "linked-chat", contextId: "topic-context" },
               },
             ]
           : []),
@@ -4251,7 +4261,7 @@ test("native reply recovery settles stale notification calls without repeating w
       assert.deepEqual(
         effects,
         resumeAutomation
-          ? ["topic-update", "decision", "main-post"]
+          ? ["topic-update", "decision", "main-post", "linked-post"]
           : scenario === "post" || scenario === "unconfirmed"
             ? ["decision", "main-post"]
             : ["decision"],
@@ -4264,7 +4274,7 @@ test("native reply recovery settles stale notification calls without repeating w
         assert.match(replies[4] ?? "", /No Main post remains due/u);
         const reply = replies[5];
         assert.ok(reply);
-        assert.match(JSON.parse(reply).reason, /sessionKey "main"/u);
+        assert.match(JSON.parse(reply).reason, /use mode "post"/u);
       }
       assert.deepEqual(
         committed,

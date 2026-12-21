@@ -4074,6 +4074,11 @@ test("native reply recovery settles stale notification calls without repeating w
                 arguments: { mode: " post ", sessionKey: "main" },
               },
               {
+                callId: "padded-main-post",
+                name: "sessions_send",
+                arguments: { mode: "post", sessionKey: " main ", contextId: "topic-context" },
+              },
+              {
                 callId: "linked-post",
                 name: "sessions_send",
                 arguments: { mode: "post", sessionKey: "linked-chat", contextId: "topic-context" },
@@ -4284,11 +4289,13 @@ test("native reply recovery settles stale notification calls without repeating w
         postRefusals,
         quiet
           ? ["main-post:post_not_due", "repeat-post:post_not_due"]
-          : scenario === "post" || resumeAutomation
-            ? ["repeat-post:post_not_due"]
-            : scenario === "unconfirmed"
-              ? ["repeat-post:post_outcome_unconfirmed"]
-              : [],
+          : resumeAutomation
+            ? ["repeat-post:post_not_due", "padded-main-post:post_not_due"]
+            : scenario === "post"
+              ? ["repeat-post:post_not_due"]
+              : scenario === "unconfirmed"
+                ? ["repeat-post:post_outcome_unconfirmed"]
+                : [],
       );
     });
   }

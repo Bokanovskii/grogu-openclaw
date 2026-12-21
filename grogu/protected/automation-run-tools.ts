@@ -86,8 +86,9 @@ export function automationReplyFinalization(
         return skip('During recovery, use mode "post" for the post.');
       }
       // A resumed run keeps its full tools: Research posts carry their topic's contextId, and
-      // linked-chat posts rely on the host's destination and duplicate-staging checks.
-      if (args.sessionKey !== "main") {
+      // linked-chat posts rely on the host's destination and duplicate-staging checks. The host
+      // trims sessionKey, so a padded "main" still takes the Main-post gate below.
+      if (typeof args.sessionKey !== "string" || args.sessionKey.trim() !== "main") {
         return "execute" as const;
       }
       const refusePost = (code: RecoveredPostRefusal, message: string) => {

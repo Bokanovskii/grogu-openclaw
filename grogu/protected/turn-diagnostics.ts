@@ -523,6 +523,7 @@ const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reas
   path_not_found: "could not find the requested path",
   mcp_connection_closed: "lost its connection to the tool server",
   mcp_internal_error: "received an internal error from the tool server",
+  rate_limited: "was rate limited",
   sdk_error_without_cause: "failed without a cause the SDK could identify",
   sdk_error_not_reported: "failed without error details from the SDK",
   error_result: "returned an error",

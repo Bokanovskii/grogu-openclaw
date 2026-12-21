@@ -3225,6 +3225,14 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         ],
         ["search-silent", {}],
         [
+          "search-limited",
+          {
+            result: {
+              content: "Rate limit exceeded (20 requests per minute). Try again in 51 seconds.",
+            },
+          },
+        ],
+        [
           "shell-missing",
           {
             error: {
@@ -3334,6 +3342,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["search-http", { errorClass: "Error", reason: "http_error" }, 503],
     ["search-opaque", { errorClass: "other", reason: "sdk_error_without_cause" }, undefined],
     ["search-silent", { errorClass: "other", reason: "sdk_error_not_reported" }, undefined],
+    ["search-limited", { errorClass: "other", reason: "rate_limited" }, undefined],
     ["shell-missing", { errorClass: "other", reason: "shell_session_gone" }, undefined],
   ]);
   send({ type: "close" });

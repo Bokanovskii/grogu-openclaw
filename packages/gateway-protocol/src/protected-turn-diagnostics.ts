@@ -80,6 +80,7 @@ const toolFailureFields = {
     "path_not_found",
     "mcp_connection_closed",
     "mcp_internal_error",
+    "rate_limited",
     "sdk_error_without_cause",
     "sdk_error_not_reported",
     "error_result",

@@ -323,6 +323,9 @@ export function activityFailureReason(
   if (detail?.httpStatus !== undefined && detail.httpStatus >= 400) {
     return `http-${detail.httpStatus}`;
   }
+  if (detail?.reason) {
+    return detail.reason;
+  }
   if (tool && isNativeBrowserTool(tool) && detail?.target) {
     // Saved browser rows carry the fixed display label plus optional page context.
     const [label = ""] = detail.target.split(" · ", 1);

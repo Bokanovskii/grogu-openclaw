@@ -1,6 +1,7 @@
 import { Type, type Static } from "typebox";
 import { id, node } from "./protected-fields.js";
 import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
+import { ProtectedToolFailureReasonSchema } from "./protected-turn-diagnostics.js";
 
 /** The `file` tool actions, in the same words as `ProtectedFileActionSchema`. */
 export const ProtectedActivityFileActionSchema = Type.Union([
@@ -28,6 +29,8 @@ export const ProtectedActivityDetailSchema = node({
   file: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })),
   // "unavailable" also requires activity-connector-failure-v1.
   failure: Type.Optional(Type.Union([Type.Literal("interrupted"), Type.Literal("unavailable")])),
+  // Failed steps only: the reason the tool's receipt recorded.
+  reason: Type.Optional(ProtectedToolFailureReasonSchema),
 });
 
 export const ProtectedActivitySchema = node({

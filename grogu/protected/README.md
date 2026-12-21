@@ -3010,7 +3010,9 @@ first navigation finishes.
 Saved native steps retain the redacted target, not the tool arguments.
 Report telemetry includes a fixed reason for each failed step when one is
 available, or `not-reported` when the tool does not supply one. It does not
-copy targets or raw error text into the failure field.
+copy targets or raw error text into the failure field. A failed tool row,
+other than a browser or HTTP failure, saves its receipt's fixed reason as
+`detail.reason`, such as `path_not_found`, so owner reads and reports name it.
 Failed open, navigate, wait, and click steps show a fixed error category and any
 known timeout limit in the owner's live and saved tool rows. Page evidence is
 the requested or last successful navigation origin within the turn, not a

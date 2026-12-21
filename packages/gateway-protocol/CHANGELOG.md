@@ -8,7 +8,8 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
-No changes outside the dated history below.
+- Add optional `ProtectedActivityDetail.reason`, the receipt's fixed tool-failure reason on failed
+  tool rows, and export `ProtectedToolFailureReasonSchema` (additive).
 
 ## Deferred to the next wire version
 

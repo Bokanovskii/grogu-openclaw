@@ -55,6 +55,27 @@ export const ProtectedModelCallTimingsSchema = node({
 });
 export type ProtectedModelCallTimings = Static<typeof ProtectedModelCallTimingsSchema>;
 
+// Why a tool call failed, as recorded on its receipt and its activity row.
+export const ProtectedToolFailureReasonSchema = Type.Enum([
+  "invalid_arguments",
+  "unavailable",
+  "permission_denied",
+  "timeout",
+  "interrupted",
+  "http_error",
+  "result_too_large",
+  "shell_session_gone",
+  "path_not_found",
+  "mcp_connection_closed",
+  "mcp_internal_error",
+  "rate_limited",
+  "sdk_error_without_cause",
+  "sdk_error_not_reported",
+  "error_result",
+  "exception",
+  "unknown",
+]);
+
 const toolFailureFields = {
   errorClass: Type.Enum([
     "Error",
@@ -68,25 +89,7 @@ const toolFailureFields = {
     "non-Error",
     "other",
   ]),
-  reason: Type.Enum([
-    "invalid_arguments",
-    "unavailable",
-    "permission_denied",
-    "timeout",
-    "interrupted",
-    "http_error",
-    "result_too_large",
-    "shell_session_gone",
-    "path_not_found",
-    "mcp_connection_closed",
-    "mcp_internal_error",
-    "rate_limited",
-    "sdk_error_without_cause",
-    "sdk_error_not_reported",
-    "error_result",
-    "exception",
-    "unknown",
-  ]),
+  reason: ProtectedToolFailureReasonSchema,
   field: Type.Optional(Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_-]{0,63}$" })),
   argumentIssue: Type.Optional(
     node({

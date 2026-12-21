@@ -5255,7 +5255,12 @@ export function createProtectedHttp(options: {
                       const { script, durationMs, tool, finishedAt, detail, ...legacy } =
                         activityForOwner(item);
                       if (item.status === "failed" || (detail?.httpStatus ?? 0) >= 400) {
-                        degradedIssue ??= toolTurnIssue(tool ?? item.label, detail?.httpStatus);
+                        degradedIssue ??= toolTurnIssue(
+                          tool ?? item.label,
+                          detail?.httpStatus,
+                          undefined,
+                          detail?.reason,
+                        );
                       }
                       // The turn stream reaches only the member who owns this chat's run.
                       send({

@@ -1471,6 +1471,7 @@ export async function runNativeProtectedTurn(options: {
       const toolName = event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL ? "file" : event.name;
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
       const evidenceId = `${event.turnId}:${event.callId}`;
+      let failureReason: ProtectedToolFailureEvidence["reason"] | undefined;
       if (event.status === "running") {
         turn.toolCalls?.start(evidenceId, event.name, event.inputBytes);
       } else {
@@ -1526,12 +1527,14 @@ export async function runNativeProtectedTurn(options: {
           ...(browserFailure && { browserFailure }),
         });
         if (failure) {
-          turn.toolFailure?.(
-            toolName,
-            httpStatus,
-            browserFailure,
-            diagnostic?.reason ?? (failure === "tool_error" ? hostFailureReason : undefined),
-          );
+          failureReason =
+            diagnostic?.reason ??
+            (failure === "tool_error"
+              ? (hostFailureReason ?? "unknown")
+              : failure === "http_error"
+                ? "http_error"
+                : "unknown");
+          turn.toolFailure?.(toolName, httpStatus, browserFailure, failureReason);
         }
       }
       const previousActivity = retainedActivity.get(event.callId);
@@ -1558,6 +1561,14 @@ export async function runNativeProtectedTurn(options: {
         } else {
           hostActivity.delete(event.callId);
           activity.status = activity.status === "failed" ? "failed" : event.status;
+          if (
+            activity.status === "failed" &&
+            failureReason &&
+            failureReason !== "http_error" &&
+            !event.browserFailure
+          ) {
+            activity.detail = { ...activity.detail, reason: failureReason };
+          }
           activity.finishedAt = Date.now();
           const start = activityStartedAt.get(event.callId);
           if (start !== undefined) {

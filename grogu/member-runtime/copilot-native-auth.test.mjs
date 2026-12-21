@@ -4617,6 +4617,17 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
       { errorClass: "other", reason: "path_not_found" },
       "view",
     ],
+    ...[
+      ["Path does not exist or cannot be accessed: /synthetic-private/file", "path_not_found"],
+      ["File too large", "result_too_large"],
+      ["Directory listing too large", "result_too_large"],
+      ["view_range out of bounds", "invalid_arguments"],
+    ].map(([message, reason], index) => [
+      `view-refused-${index}`,
+      { error: { code: "failure", message } },
+      { errorClass: "other", reason },
+      "view",
+    ]),
     [
       "grep-missing",
       { error: { code: "failure", message: "Search paths do not exist: /synthetic-private/file" } },

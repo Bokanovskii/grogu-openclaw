@@ -534,6 +534,19 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   ) {
     return { errorClass: errorClass ?? "other", reason: "path_not_found" };
   }
+  // The SDK's other view refusals are fixed strings; the sandbox form appends the path.
+  if (name === "view" && data.error?.code === "failure") {
+    const viewReason = diagnostic.startsWith("Path does not exist or cannot be accessed: ")
+      ? "path_not_found"
+      : diagnostic === "File too large" || diagnostic === "Directory listing too large"
+        ? "result_too_large"
+        : diagnostic === "view_range out of bounds" || diagnostic === "Path not provided"
+          ? "invalid_arguments"
+          : undefined;
+    if (viewReason) {
+      return { errorClass: errorClass ?? "other", reason: viewReason };
+    }
+  }
   // The SDK puts the parser's exception in error.message and names the malformed input in result.
   const content = data.result?.content;
   const malformedPrefix = `The arguments for the tool call '${name}' were not valid JSON. The arguments have been cleared.`;

@@ -472,11 +472,11 @@ void test("unowned maintenance alerts at the entry without a turn reaching the r
   });
   await entry.reconcileMaintenance(0);
   await entry.reconcileMaintenance(400_000);
-  assert.deepEqual(alerts, []);
+  assert.equal(alerts.length, 0);
   locked = false;
   await entry.reconcileMaintenance(410_000);
   await entry.reconcileMaintenance(709_999);
-  assert.deepEqual(alerts, []);
+  assert.equal(alerts.length, 0);
   await entry.reconcileMaintenance(710_000);
   await entry.reconcileMaintenance(800_000);
   assert.deepEqual(

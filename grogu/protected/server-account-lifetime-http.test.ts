@@ -16,7 +16,11 @@ import {
   MemberWorkerFailure,
   MemberWorkerRetirementError,
 } from "./member-worker-contract.js";
-import { describeHostToolValidation, nativeSendErrorDiagnostic } from "./native-protected-turn.js";
+import {
+  describeHostToolValidation,
+  nativeHostToolFailureReason,
+  nativeSendErrorDiagnostic,
+} from "./native-protected-turn.js";
 import { ScriptExecuteSchema } from "./script-tools/contract.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
 
@@ -108,6 +112,24 @@ test("native Research diagnostics preserve the worker refusal without the topic 
     /Research ledger revision changed\. Reread and reconcile before editing\./u,
   );
   assert.doesNotMatch(diagnostic, /synthetic-private-topic|private detail/u);
+});
+
+test("native Research refusals the model can correct are recorded as argument failures", () => {
+  const refusal = (code: string) => Object.assign(new Error("synthetic-private"), { code });
+  for (const code of ["research-check:revision", "research-check:monitoringState"]) {
+    assert.equal(
+      nativeHostToolFailureReason("research_topics", refusal(code)),
+      "invalid_arguments",
+    );
+  }
+  const storage = new Error("synthetic-private", {
+    cause: Object.assign(new Error("synthetic-private"), { code: "ERR_SQLITE_ERROR" }),
+  });
+  assert.equal(nativeHostToolFailureReason("research_topics", storage), "exception");
+  assert.equal(
+    nativeHostToolFailureReason("sessions_send", refusal("research-check:revision")),
+    "exception",
+  );
 });
 
 test("native Research diagnostics keep the nested SQLite class without its SQL or path", () => {

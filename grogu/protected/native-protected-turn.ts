@@ -241,6 +241,16 @@ function researchToolRefusal(error: unknown) {
   return undefined;
 }
 
+// Refusals the model can fix by changing its call are argument failures, not host exceptions.
+export function nativeHostToolFailureReason(tool: string, error: unknown) {
+  const rejected =
+    tool === "sessions_history"
+      ? safeNativeToolFailureDetail(tool, error) !== undefined
+      : tool === "research_topics" &&
+        researchToolRefusal(error)?.code.startsWith("research-check:") === true;
+  return rejected ? "invalid_arguments" : "exception";
+}
+
 function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
   if (tool === "sessions_history") {
     return error instanceof Error &&
@@ -1171,9 +1181,8 @@ export async function runNativeProtectedTurn(options: {
       const refusal =
         postRefusal?.message ??
         (research ? researchRefusal?.message : safeNativeToolFailureDetail(event.name, error));
-      const invalidHistory = event.name === "sessions_history" && refusal !== undefined;
       noteFailure(
-        invalidHistory ? "invalid_arguments" : "exception",
+        nativeHostToolFailureReason(event.name, error),
         describeNativeSendError(error).errorClass,
         undefined,
         refusal,
@@ -1206,7 +1215,7 @@ export async function runNativeProtectedTurn(options: {
             "The Research tool could not confirm the operation. Read the topic before retrying a write.",
         );
       }
-      if ((invalidHistory || event.name === "sessions_send") && refusal) {
+      if ((event.name === "sessions_history" || event.name === "sessions_send") && refusal) {
         return { type: "reply", text: refusal };
       }
       const scriptError =

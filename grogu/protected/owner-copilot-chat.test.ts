@@ -17,6 +17,7 @@ import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
 import { captureEnv } from "../../src/test-utils/env.js";
 import { ProtectedError } from "./errors.js";
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
@@ -3600,8 +3601,15 @@ async function prepareNativeTurns(
       ).status,
       204,
     );
+    const timingBeforeIsolated = timingRecords.length;
     await isolatedRun.run();
     assert.ifError(failure);
+    const isolatedTiming = timingRecords.slice(timingBeforeIsolated);
+    const [isolatedRecord] = isolatedTiming;
+    assert.ok(isolatedTiming.length === 1 && isolatedRecord);
+    const isolatedMarks = isolatedRecord.marks as Record<string, number>;
+    assert.ok(isolatedMarks.replyLastDelta !== undefined && isolatedMarks.doneSent !== undefined);
+    assert.equal(protectedWorkerOutcome(isolatedMarks), "cold:NoLookup");
     assert.equal(sawIsolatedTurn, true);
     assert.equal(claimedJobs.size, beforeAutomationClaims, "Scheduled runs never claim a spare.");
     assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));

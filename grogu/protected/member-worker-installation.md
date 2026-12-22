@@ -257,8 +257,11 @@ when a successful sample expires, and when readiness returns. These entries do
 not include chat or request content.
 
 After the native worker admits a guest, it requests a clean stop if it sees a
-guest generation mismatch followed by the guest cold-start deadline. The next
-control request can start a new boot through launchd. If the stop request fails,
+guest generation mismatch followed by the guest cold-start deadline. It does the
+same when the ready guest refuses work with
+`GROGU_WORKER_CLOSE:ready:engine-*:refused`, because a stopped guest engine
+stays stopped for the rest of that boot. The next control request can start a
+new boot through launchd. If the stop request fails,
 the worker keeps custody until Virtualization confirms that the VM stopped.
 An unacknowledged or failed stop does not count as a clean release shutdown.
 A confirmed kernel panic can still trigger the separate panic recovery path.

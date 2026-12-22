@@ -46,7 +46,10 @@ import { initializeLedgerDatabase } from "./storage.ts";
 
 type Schedule = Pick<Topic, "workState" | "monitoringReason" | "nextDueAtMs">;
 
-function schedule(topic: Schedule, changes: Partial<Schedule>): Schedule {
+function schedule(
+  topic: Schedule,
+  changes: Partial<Omit<Schedule, "monitoringReason">> & { monitoringReason?: string | null },
+): Schedule {
   const state = changes.workState ?? topic.workState;
   if (state !== "monitoring") {
     if (changes.nextDueAtMs != null || (changes.monitoringReason ?? "").trim()) {

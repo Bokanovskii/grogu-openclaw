@@ -44,18 +44,18 @@ RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "4f0672516a233f375c7e8959ced22914c8fd6d20718c0d93d47ee37f0d5b3236"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "1a0c50788ebb22609ac41c4b77c52c53e71727eac5fe04f077a24c366fd71ad4"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "control.iso": "09e8103933dfe34796ce579a873b5e82740ee070cc4f658395566bb886dc13ec",
+    "control.iso": "dac3d60a4f5bfdddac08d6594e3c85efb4014b71be85006f8111cedcf68a1ace",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "35e1830f7d7c92a3eb78b18887cd3b3658bfd6148fea1564d7f10172046de301",
+    "seed.iso": "7cbffa6d532b321308aac524819de954b28ecf09042681464f3a756fd2d48c0e",
     "worker": "1a0c50788ebb22609ac41c4b77c52c53e71727eac5fe04f077a24c366fd71ad4",
 }
 # Replace guest media with the paired protected host.
@@ -66,7 +66,7 @@ MEDIA_REPLACEMENT_FROM_PINS = {
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
     "seed.iso": "35e1830f7d7c92a3eb78b18887cd3b3658bfd6148fea1564d7f10172046de301",
-    "worker": "4f0672516a233f375c7e8959ced22914c8fd6d20718c0d93d47ee37f0d5b3236",
+    "worker": "1a0c50788ebb22609ac41c4b77c52c53e71727eac5fe04f077a24c366fd71ad4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
 MEDIA_ROLLBACK_INSTALLER_SHA256 = None

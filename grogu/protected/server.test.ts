@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
-import { protectedApiReasonHeader, readProtectedApiResponses } from "./api-response-outcomes.js";
+import {
+  protectedApiReasonHeader,
+  protectedApiResponseReason,
+  readProtectedApiResponses,
+} from "./api-response-outcomes.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
 
@@ -213,4 +218,24 @@ void test("response settlement covers bodyless replies, handler errors, and disc
   await disconnected.promise;
   resume.resolve();
   assert.deepEqual(await request.completion, { closed: true, canceled: true });
+});
+
+void test("Health names every refusal code the protected server throws", async () => {
+  // A code missing from the fixed reason list is logged as the vague `http_status`.
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const unnamed = new Set<string>();
+  for (const name of await readdir(dir)) {
+    if (!name.endsWith(".ts") || name.includes(".test.")) {
+      continue;
+    }
+    const source = await readFile(join(dir, name), "utf8");
+    for (const [, status, code] of source.matchAll(
+      /new ProtectedError\(\s*(\d{3}),\s*"([a-z0-9_]+)"/gu,
+    )) {
+      if (Number(status) >= 300 && protectedApiResponseReason(code) !== code) {
+        unnamed.add(`${name}: ${code}`);
+      }
+    }
+  }
+  assert.deepEqual([...unnamed], []);
 });

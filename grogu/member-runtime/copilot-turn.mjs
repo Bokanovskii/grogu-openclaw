@@ -312,6 +312,13 @@ export class NativeCopilotPreparationFailure extends Error {
   }
 }
 
+function sparkyServerFailure(failure) {
+  return (
+    (failure.reason === "overloaded" && failure.status === 503) ||
+    (failure.reason === "server_error" && failure.status >= 500 && failure.status <= 599)
+  );
+}
+
 function nativeRequestFailure(error, replaySafe) {
   const { dlpBlock, errorType, turnId, providerErrorCode, errorCode } = error?.data ?? {};
   const statusCode = error?.data?.statusCode ?? error?.statusCode ?? error?.status;
@@ -830,12 +837,12 @@ async function sendTurn(
       recoverSparkyTurn &&
       failure instanceof NativeCopilotRequestFailure &&
       (["timeout", "stall", "stream_disconnected"].includes(failure.reason) ||
-        (failure.reason === "overloaded" && failure.status === 503)) &&
+        sparkyServerFailure(failure)) &&
       !relayInterruptedTool &&
       !assistantStream?.finish()?.trim()
     ) {
       const continuation = continuationWithoutAnswer();
-      if (continuation && (failure.reason !== "overloaded" || continuation === "settled-tools")) {
+      if (continuation && (!sparkyServerFailure(failure) || continuation === "settled-tools")) {
         failure.journalContinuation = continuation;
       }
     }

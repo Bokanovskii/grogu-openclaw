@@ -1065,10 +1065,13 @@ struct ControlRequest {
               let failureKeys: Set<String> = ["reason", "status"]
               let reason = failure["reason"] as? String ?? ""
               try require(failureKeys.isSubset(of: Set(failure.keys)) &&
-                ["timeout", "stall", "stream_disconnected", "overloaded"].contains(reason),
+                ["timeout", "stall", "stream_disconnected", "overloaded", "server_error"]
+                  .contains(reason),
                 "Invalid native continuation failure.")
               if reason == "overloaded" {
                 _ = try boundedInteger(failure["status"], maximum: 503, minimum: 503)
+              } else if reason == "server_error" {
+                _ = try boundedInteger(failure["status"], maximum: 599, minimum: 500)
               } else if !(failure["status"] is NSNull) {
                 _ = try boundedInteger(failure["status"], maximum: 599, minimum: 100)
               }

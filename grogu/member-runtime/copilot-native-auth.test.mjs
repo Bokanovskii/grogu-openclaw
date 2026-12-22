@@ -2254,7 +2254,10 @@ test("a mid-stream Sparky disconnect hands its settled tool result to Luna witho
   checkSparkyLunaContinuation(t, true, { stall: "disconnect" }));
 
 test("a Sparky 503 after a settled tool continues the automation on Luna without replay", (t) =>
-  checkSparkyLunaContinuation(t, true, { overload: true, resumeAutomation: true }));
+  checkSparkyLunaContinuation(t, true, { overload: 503, resumeAutomation: true }));
+
+test("a Sparky 502 after a settled tool continues the automation on Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, true, { overload: 502, resumeAutomation: true }));
 
 test("Luna completes a managed notification decision and Main post after Sparky truncation", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: true }));
@@ -2943,7 +2946,7 @@ async function checkSparkyLunaContinuation(
         send({
           ...frame,
           phase: "status",
-          status: 503,
+          status: overload,
           contentType: "application/json",
           retryAfter: "0",
         });
@@ -2996,7 +2999,10 @@ async function checkSparkyLunaContinuation(
       assert.equal(toolCalls, withTool ? 1 : 0);
       continued = true;
       if (overload) {
-        assert.deepEqual(event.failure, { reason: "overloaded", status: 503 });
+        assert.deepEqual(event.failure, {
+          reason: overload === 503 ? "overloaded" : "server_error",
+          status: overload,
+        });
       } else if (stall) {
         assert.deepEqual(
           event.failure,
@@ -3039,7 +3045,7 @@ async function checkSparkyLunaContinuation(
     assert.ok(
       providerCalls.some(
         ({ outcome, failureKind, httpStatus }) =>
-          outcome === "failed" && failureKind === "api" && httpStatus === 503,
+          outcome === "failed" && failureKind === "api" && httpStatus === overload,
       ),
     );
     assert.ok(

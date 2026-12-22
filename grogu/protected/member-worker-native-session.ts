@@ -204,7 +204,6 @@ type TurnResult =
   | { type: "complete"; text: string }
   | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
 type Fallback = {
-  interceptSparkyOutage?: "always" | "replay-safe";
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
@@ -1154,21 +1153,22 @@ export async function openMemberWorkerNativeSession(options: {
                 if (next.value.phase === "status") {
                   const { status } = next.value;
                   const canReplay = !firstMessagePending && replaySafe && sparkyRequests.size === 1;
-                  const interceptOutage =
-                    fallback?.interceptSparkyOutage === "always" ||
-                    (fallback?.interceptSparkyOutage === "replay-safe" &&
-                      canReplay &&
-                      !input.turn.resumeFirstMessage);
                   const reason =
                     status === 429
                       ? "rate_limit"
-                      : status === 503
-                        ? fallback?.prepareContinuation && (handled.size > 0 || sawSdkTool)
-                          ? undefined // The SDK owns settlement and can continue in this journal.
-                          : "overloaded"
-                        : status === 530 || (interceptOutage && status >= 500)
-                          ? "server_error"
-                          : undefined;
+                      : status >= 500 &&
+                          fallback?.prepareContinuation &&
+                          (handled.size > 0 || sawSdkTool)
+                        ? undefined // The SDK owns settlement and can continue in this journal.
+                        : status === 503
+                          ? "overloaded"
+                          : status === 530 ||
+                              (fallback &&
+                                canReplay &&
+                                !input.turn.resumeFirstMessage &&
+                                status >= 500)
+                            ? "server_error"
+                            : undefined;
                   if (reason) {
                     // A refusal is not a completion. Retire before the SDK can retry it.
                     await sparkyOutput.return(undefined);

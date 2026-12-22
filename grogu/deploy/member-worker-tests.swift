@@ -1045,17 +1045,22 @@ try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
     "failure": ["reason": "stream_disconnected", "status": NSNull()],
   ],
 ]) { _, new in new }))
-func overloadContinuation(_ status: Int) throws {
+func serverContinuation(_ reason: String, _ status: Int) throws {
   try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
     "frame": [
       "type": "continuationReady", "turnId": jobID,
-      "failure": ["reason": "overloaded", "status": status],
+      "failure": ["reason": reason, "status": status],
     ],
   ]) { _, new in new }))
 }
-try overloadContinuation(503)
+try serverContinuation("overloaded", 503)
+try serverContinuation("server_error", 502)
+try serverContinuation("server_error", 599)
 expectRefusal {
-  try overloadContinuation(500)
+  try serverContinuation("overloaded", 500)
+}
+expectRefusal {
+  try serverContinuation("server_error", 499)
 }
 try finish.validateResponse(json(checkpointReply.merging([
   "frame": [

@@ -508,10 +508,12 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
     credentials,
     1024,
   ).message;
-  const diagnostic =
-    webSearch && typeof data.error?.message === "string"
-      ? safeMessage.replace(/^(?:Error: )?MCP server 'github-mcp-server':\s*/u, "")
-      : safeMessage;
+  // The SDK prefixes errors from an MCP server, including the tool's own isError text.
+  const mcpPrefix =
+    typeof data.error?.message === "string"
+      ? /^(?:Error: )?MCP server '[^'\r\n]{1,128}':\s*/u.exec(safeMessage)?.[0]
+      : undefined;
+  const diagnostic = mcpPrefix ? safeMessage.slice(mcpPrefix.length) : safeMessage;
   const errorClass = /^(Error|TypeError|RangeError|TimeoutError|AbortError):\s*/u.exec(
     diagnostic,
   )?.[1];
@@ -581,7 +583,10 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
                   : data.result != null
                     ? "error_result"
                     : "unknown";
-  if (webSearch && (reason === "exception" || reason === "error_result" || reason === "unknown")) {
+  if (
+    (webSearch || mcpPrefix) &&
+    (reason === "exception" || reason === "error_result" || reason === "unknown")
+  ) {
     const mcpError = typeof data.error?.message === "string" ? diagnostic : "";
     // GitHub MCP returns its per-account search limit as an isError result, not an MCP error.
     reason = /^Rate limit exceeded\b/u.test(diagnostic)
@@ -592,9 +597,14 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
           ? "timeout"
           : mcpError.startsWith("MCP error -32603:")
             ? "mcp_internal_error"
-            : data.error?.code || data.error?.message || data.result != null
-              ? "sdk_error_without_cause"
-              : "sdk_error_not_reported";
+            : mcpError.startsWith("MCP error -32602:")
+              ? "invalid_arguments"
+              : mcpPrefix && mcpError && !/^MCP (?:error -|request failed:)/u.test(mcpError)
+                ? // The tool answered with isError and its own explanation, which the model sees.
+                  "tool_reported_error"
+                : data.error?.code || data.error?.message || data.result != null
+                  ? "sdk_error_without_cause"
+                  : "sdk_error_not_reported";
   }
   const properties = parameters?.properties;
   const candidate =

@@ -69,6 +69,7 @@ export const ProtectedToolFailureReasonSchema = Type.Enum([
   "mcp_connection_closed",
   "mcp_internal_error",
   "rate_limited",
+  "tool_reported_error",
   "sdk_error_without_cause",
   "sdk_error_not_reported",
   "error_result",

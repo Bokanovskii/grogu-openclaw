@@ -525,6 +525,7 @@ const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reas
   mcp_connection_closed: "lost its connection to the tool server",
   mcp_internal_error: "received an internal error from the tool server",
   rate_limited: "was rate limited",
+  tool_reported_error: "was turned down by the tool server, which explained why",
   sdk_error_without_cause: "failed without a cause the SDK could identify",
   sdk_error_not_reported: "failed without error details from the SDK",
   error_result: "returned an error",

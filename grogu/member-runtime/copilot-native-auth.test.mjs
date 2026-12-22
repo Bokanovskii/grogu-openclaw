@@ -3265,6 +3265,31 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         ],
         ["mcp-timeout", { error: { message: "TimeoutError: upstream deadline exceeded" } }],
         [
+          "mcp-tool-refused",
+          {
+            error: {
+              message:
+                "MCP server 'fixture-mcp': End date cannot be in the past. Synthetic private connector context.",
+            },
+          },
+        ],
+        [
+          "mcp-invalid-params",
+          {
+            error: {
+              message: "MCP server 'fixture-mcp': MCP error -32602: private connector context",
+            },
+          },
+        ],
+        [
+          "mcp-transport",
+          {
+            error: {
+              message: "MCP server 'fixture-mcp': MCP request failed: private connector context",
+            },
+          },
+        ],
+        [
           "search-closed",
           {
             error: {
@@ -3403,6 +3428,13 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["mcp-auth", { errorClass: "other", reason: "permission_denied" }, 401],
     ["mcp-rate-limited", { errorClass: "other", reason: "http_error" }, 429],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
+    ["mcp-tool-refused", { errorClass: "other", reason: "tool_reported_error" }, undefined],
+    [
+      "mcp-invalid-params",
+      { errorClass: "other", reason: "invalid_arguments", argumentIssue: { kind: "empty_object" } },
+      undefined,
+    ],
+    ["mcp-transport", { errorClass: "other", reason: "sdk_error_without_cause" }, undefined],
     ["search-closed", { errorClass: "other", reason: "mcp_connection_closed" }, undefined],
     ["search-internal", { errorClass: "other", reason: "mcp_internal_error" }, undefined],
     ["search-http", { errorClass: "Error", reason: "http_error" }, 503],

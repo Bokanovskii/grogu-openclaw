@@ -178,6 +178,22 @@ function resolveInstant(value: string, end: boolean): number | undefined {
   }
   const [, year, month, day, hour, minute, second, fraction, offset] = match;
   const [y, m, d] = [Number(year), Number(month) - 1, Number(day)];
+  const offsetHours = offset && offset !== "Z" ? Number(offset.slice(1, 3)) : 0;
+  const offsetMinutes = offset && offset.length > 3 ? Number(offset.slice(-2)) : 0;
+  // Impossible fields go to the reader unchanged so its error names them.
+  if (
+    y < 1000 ||
+    m < 0 ||
+    m > 11 ||
+    new Date(Date.UTC(y, m, d)).getUTCDate() !== d ||
+    Number(hour ?? 0) > 23 ||
+    Number(minute ?? 0) > 59 ||
+    Number(second ?? 0) > 59 ||
+    offsetHours > 23 ||
+    offsetMinutes > 59
+  ) {
+    return undefined;
+  }
   if (hour === undefined) {
     return new Date(y, m, d + (end ? 1 : 0)).getTime();
   }
@@ -190,11 +206,7 @@ function resolveInstant(value: string, end: boolean): number | undefined {
   if (offset === undefined) {
     return new Date(y, m, d, h, mi, se, ms).getTime();
   }
-  const zoneMinutes =
-    offset === "Z"
-      ? 0
-      : (offset.startsWith("-") ? -1 : 1) *
-        (Number(offset.slice(1, 3)) * 60 + (offset.length > 3 ? Number(offset.slice(-2)) : 0));
+  const zoneMinutes = (offset.startsWith("-") ? -1 : 1) * (offsetHours * 60 + offsetMinutes);
   return Date.UTC(y, m, d, h, mi, se, ms) - zoneMinutes * 60_000;
 }
 

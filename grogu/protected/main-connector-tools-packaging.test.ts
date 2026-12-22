@@ -195,6 +195,9 @@ void test("Messages windows the reader would reject explain the exact fix", () =
     [{ since: "2026-12-22T09:30:00.25-01:30", until: "2026-12-22T11:01Z" }, undefined],
     [{ since: "last Tuesday" }, undefined],
     [{ day: "yesterday" }, undefined],
+    [{ since: "2026-12-32" }, undefined],
+    [{ since: "2026-02-30", until: "2026-03-01" }, undefined],
+    [{ since: "2026-02-29T25:00" }, undefined],
   ] as const) {
     const found = messagesWindowProblem(args, now);
     if (problem) {

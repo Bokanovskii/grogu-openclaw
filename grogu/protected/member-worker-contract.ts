@@ -497,6 +497,14 @@ const nativeEvent = Type.Union([
             },
             { additionalProperties: false },
           ),
+          Type.Object(
+            {
+              ...nativeProviderFailure,
+              reason: Type.Literal("server_error"),
+              status: Type.Integer({ minimum: 500, maximum: 599 }),
+            },
+            { additionalProperties: false },
+          ),
         ]),
       ),
     },

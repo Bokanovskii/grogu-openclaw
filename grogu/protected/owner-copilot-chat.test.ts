@@ -342,7 +342,7 @@ async function prepareNativeTurns(
   const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
   const automationOutagePrompt = "Synthetic scheduled Sparky outage.";
-  let simulateAutomationOutage: "first-request" | "after-output" | undefined;
+  let simulateAutomationOutage: "first-request" | "after-output" | "after-tool" | undefined;
   let automationSparkyRequests = 0;
   const automationOutageJobs = new Map<string, "first-request" | "after-output">();
   const automationOutputPending = new Map<string, string>();
@@ -367,7 +367,8 @@ async function prepareNativeTurns(
   const finishedByLuna = "Luna answered from the saved thread result.";
   const settledToolPending = new Set<string>();
   const settledOverloadJobs = new Set<string>();
-  let overloadAfterSettledTool = false;
+  const settledToolJobs = new Set<string>();
+  let settledSparkyFailure: 502 | 503 | undefined;
   let settledToolResults = 0;
   const privateContinuationDetail = "Synthetic private continuation detail.";
   let failSettledContinuation: "sdk" | "journal" | undefined;
@@ -407,7 +408,13 @@ async function prepareNativeTurns(
           text.includes(settledSparkyPrompt),
       );
       return Promise.resolve(
-        new Response(null, { status: text.includes(fallbackPrompt) ? 530 : 503 }),
+        new Response(null, {
+          status: text.includes(fallbackPrompt)
+            ? 530
+            : text.includes(settledSparkyPrompt)
+              ? (settledSparkyFailure ?? 503)
+              : 503,
+        }),
       );
     }
     return fetchOriginal(input, init);
@@ -723,7 +730,7 @@ async function prepareNativeTurns(
                 assert.equal(frame.model, "sparky/synthetic");
                 assert.ok(frame.tools.some(({ name }) => name === "recent_messages"));
                 settledToolPending.add(request.jobId);
-                if (overloadAfterSettledTool) {
+                if (settledSparkyFailure) {
                   return { ...base, admitted: true, frame: null };
                 }
                 job.files["events.jsonl"] = Buffer.concat([
@@ -757,6 +764,7 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "toolResult" && frame.callId === "settled-sparky-tool") {
                 settledToolResults++;
+                settledToolJobs.add(request.jobId);
                 assertMessagesResult(frame.text);
                 job.files["events.jsonl"] = Buffer.concat([
                   job.files["events.jsonl"],
@@ -768,7 +776,7 @@ async function prepareNativeTurns(
                   }),
                   journalEvent("assistant.turn_end", { turnId: frame.turnId }),
                 ]);
-                if (overloadAfterSettledTool) {
+                if (settledSparkyFailure) {
                   settledOverloadJobs.add(request.jobId);
                   return {
                     ...base,
@@ -804,7 +812,7 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "sparkyResponse" && settledOverloadJobs.has(request.jobId)) {
                 if (frame.phase === "status") {
-                  assert.equal(frame.status, 503);
+                  assert.equal(frame.status, settledSparkyFailure);
                 }
                 if (frame.phase !== "end") {
                   return { ...base, admitted: true, frame: null };
@@ -816,12 +824,15 @@ async function prepareNativeTurns(
                   frame: {
                     type: "continuationReady",
                     turnId: frame.turnId,
-                    failure: { reason: "overloaded", status: 503 },
+                    failure:
+                      settledSparkyFailure === 503
+                        ? { reason: "overloaded", status: 503 }
+                        : { reason: "server_error", status: 502 },
                   },
                 };
               }
               if (frame?.type === "continueSettledTurn") {
-                const afterTools = job.input?.frame.prompt === settledSparkyPrompt;
+                const afterTools = settledToolJobs.delete(request.jobId);
                 if (!afterTools) {
                   assert.equal(job.input?.frame.prompt, emptySparkyPrompt);
                   if (!frame.selection) {
@@ -1298,6 +1309,10 @@ async function prepareNativeTurns(
                   simulateAutomationOutage &&
                   frame.prompt.includes("Request the synthetic Messages read.")
                 ) {
+                  if (simulateAutomationOutage === "after-tool") {
+                    settledToolPending.add(request.jobId);
+                    return { ...base, admitted: true, frame: null };
+                  }
                   automationOutageJobs.set(request.jobId, simulateAutomationOutage);
                   if (simulateAutomationOutage === "after-output") {
                     automationOutputPending.set(request.jobId, frame.turnId);
@@ -3685,6 +3700,45 @@ async function prepareNativeTurns(
       ),
       "A 502 after visible output must stay with the SDK rather than retire the turn.",
     );
+    const afterToolRun = scheduled.get(`protected-automation:${automation.id}`);
+    assert.ok(afterToolRun && "atMs" in afterToolRun);
+    const toolsBeforeAutomationOutage = settledToolResults;
+    const settledContinuationFailure = failSettledContinuation;
+    failSettledContinuation = undefined;
+    simulateAutomationOutage = "after-tool";
+    settledSparkyFailure = 502;
+    await afterToolRun.run();
+    simulateAutomationOutage = undefined;
+    settledSparkyFailure = undefined;
+    failSettledContinuation = settledContinuationFailure;
+    assert.ifError(failure);
+    assert.equal(settledToolResults, toolsBeforeAutomationOutage + 1);
+    const { runs: afterToolRuns } = await ok(
+      await call("admin", `/automations/${automation.id}/run-history`, {}),
+    );
+    assert.notEqual(afterToolRuns[0].runChatId, laterOutageChat.id);
+    const { chat: afterToolChat }: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${afterToolRuns[0].runChatId}`, {}),
+    );
+    assert.ok(
+      afterToolChat.messages.some(
+        ({ status, text }) => status === "complete" && text === finishedByLuna,
+      ),
+      "A Sparky 502 after a settled tool must continue the same session on Luna.",
+    );
+    const { diagnostics: afterToolDiagnostics }: { diagnostics: ProtectedTurnDiagnostics[] } =
+      await ok(await call("admin", `/chats/${afterToolChat.id}/turn-diagnostics`));
+    assert.deepEqual(
+      afterToolDiagnostics[0]?.attempts.map(({ provider: attemptedProvider, issue }) => [
+        attemptedProvider,
+        issue?.reason,
+        issue?.httpStatus,
+      ]),
+      [
+        ["sparky", "server_error", 502],
+        ["github-copilot", undefined, undefined],
+      ],
+    );
     const { chat: researchSide } = await ok(
       await call("admin", `/chats/${chat.id}/side`, {
         method: "POST",
@@ -4038,7 +4092,7 @@ async function prepareNativeTurns(
     releaseDuringResearch = false;
     failure = undefined;
     failSettledContinuation = undefined;
-    overloadAfterSettledTool = true;
+    settledSparkyFailure = 503;
     const toolsBeforeOverload = settledToolResults;
     const overload = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
@@ -4074,5 +4128,6 @@ async function prepareNativeTurns(
       fallbackReason: "overloaded",
     });
     assert.equal(settledToolResults, toolsBeforeOverload + 1);
+    settledSparkyFailure = undefined;
   };
 }

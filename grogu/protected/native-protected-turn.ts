@@ -2073,7 +2073,9 @@ export async function runNativeProtectedTurn(options: {
         continuation && answering !== selected
           ? reason === "timeout" || reason === "stall"
             ? "timeout"
-            : reason === "stream_disconnected" || reason === "overloaded"
+            : reason === "stream_disconnected" ||
+                reason === "overloaded" ||
+                reason === "server_error"
               ? reason
               : "no_response"
           : reason !== "no_response" && Value.Check(ProtectedModelFallbackReasonSchema, reason)
@@ -2244,7 +2246,6 @@ export async function runNativeProtectedTurn(options: {
       primary.input,
       !cachedFallback && (fallback || turn.prepareNativeFallback)
         ? {
-            interceptSparkyOutage: turn.prepareNativeFallback ? "always" : "replay-safe",
             async prepare(failure) {
               if (
                 selection.provider === "sparky" &&

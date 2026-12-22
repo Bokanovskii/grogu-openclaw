@@ -393,8 +393,9 @@ it produced no visible output and did no tool work. Token usage alone does
 not prevent this fallback or mark Sparky as down.
 Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
 Completed tools and automation checks are not replayed.
-If Sparky returns HTTP 503 after all tool calls settle and before a visible
-answer, the configured Luna fallback can continue in the same SDK session.
+If Sparky returns any HTTP 5xx after all tool calls settle and before a visible
+answer, the configured Luna fallback continues in the same SDK session.
+Chats, automations and Research share this one continuation path.
 Luna receives the saved tool results. The service does not replay those calls.
 Protected chats and automation runs retry an individual HTTP 429 or 503 inference
 rejection up to twice, honoring `Retry-After` within a one-minute retry window.

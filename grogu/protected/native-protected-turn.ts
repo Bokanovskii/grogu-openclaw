@@ -272,6 +272,14 @@ export function nativeHostToolFailureReason(
   return rejected ? "invalid_arguments" : "exception";
 }
 
+export function recoveredPostRefusalFailure(postFailureCode: string): ProtectedToolFailureEvidence {
+  return {
+    stage: "host",
+    errorClass: "other",
+    reason: nativeHostToolFailureReason("sessions_send", undefined, postFailureCode),
+  };
+}
+
 function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
   if (tool === "sessions_history") {
     return error instanceof Error &&
@@ -953,16 +961,17 @@ export async function runNativeProtectedTurn(options: {
     hostFailureDetail,
   ) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
+    const toolFailure = recoveredPostRefusalFailure(postFailureCode);
     turn.toolCalls?.start(evidenceId, event.name);
     turn.toolCalls?.finish(evidenceId, {
       operation: "post",
       status: "failed",
       failure: "tool_error",
-      toolFailure: { stage: "host", errorClass: "other", reason: "error_result" },
+      toolFailure,
       postFailureCode,
       hostFailureDetail,
     });
-    hostFailureReasons.set(event.callId, "error_result");
+    hostFailureReasons.set(event.callId, toolFailure.reason);
   };
   const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     const evidenceId = `${event.turnId}:${event.callId}`;

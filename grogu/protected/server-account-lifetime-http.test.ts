@@ -20,6 +20,7 @@ import {
   describeHostToolValidation,
   nativeHostToolFailureReason,
   nativeSendErrorDiagnostic,
+  recoveredPostRefusalFailure,
 } from "./native-protected-turn.js";
 import { ScriptExecuteSchema } from "./script-tools/contract.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
@@ -150,6 +151,15 @@ test("classified result-post refusals keep a specific coarse reason", () => {
     nativeHostToolFailureReason("sessions_send", refused, "post_outcome_unconfirmed"),
     "exception",
   );
+});
+
+test("recovered result-post refusals keep a specific coarse reason", () => {
+  assert.equal(recoveredPostRefusalFailure("post_not_due").reason, "invalid_arguments");
+  assert.equal(
+    recoveredPostRefusalFailure("notification_not_requested").reason,
+    "invalid_arguments",
+  );
+  assert.equal(recoveredPostRefusalFailure("post_outcome_unconfirmed").reason, "exception");
 });
 
 test("native Research diagnostics keep the nested SQLite class without its SQL or path", () => {

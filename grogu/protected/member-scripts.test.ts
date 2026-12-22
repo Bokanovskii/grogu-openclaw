@@ -1904,7 +1904,8 @@ test("every cold Send names the last outcome of its warm slot, however old", asy
     outcome: "binding-mismatch",
     mismatch: "model",
   });
-  assert.deepEqual(await take(otherGithub), {
+  // A Copilot Send installs its own credential, so only a Sparky Send needs the warm one.
+  assert.deepEqual(await broker.takeReadyHot(scope, "binding", "sparky/other", otherGithub), {
     outcome: "binding-mismatch",
     mismatch: "github",
   });
@@ -2150,6 +2151,53 @@ test("native turns keep accepting sequential calls and reject unadmitted or repe
     }
     await session.close();
   }
+});
+
+test("a native turn installs its Copilot credential only when it differs from the session's", async (t) => {
+  const { scope } = invocation();
+  const frames: unknown[] = [];
+  const { broker } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, sdkCache: true, memoryAdmission: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange": {
+        const { frame } = request;
+        if (frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (frame?.type === "turn") {
+          frames.push(frame.github);
+          return { admitted: true, frame: { type: "complete", turnId: frame.turnId, text: "ok" } };
+        }
+        return { admitted: true, frame: null };
+      }
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  await broker.start();
+  const own = { kind: "member-oauth", token: "gho_member_synthetic" } as const;
+  const delegated = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: own,
+    sparky: null,
+  });
+  for (const github of [own, delegated, delegated, own]) {
+    await session.send({
+      authority: scope,
+      turn: { model: "fixture", prompt: "Synthetic request.", tools: [], github },
+      onEvent() {},
+      onTool: async () => assert.fail("No tool was requested."),
+    });
+  }
+  assert.deepEqual(frames, [undefined, delegated, undefined, own]);
+  await session.close();
 });
 
 test("an idle native chat can send only under the next turn's current authority", async (t) => {

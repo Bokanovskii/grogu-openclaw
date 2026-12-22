@@ -218,14 +218,20 @@ function hotKeyParts(
   traceSdk?: true,
   journalGeneration?: string,
 ): HotKeyParts {
-  // A fresh worker serves any model, provider or grant that uses the same credential; the
-  // Send's own admission checks the grant. See "a new chat claims the warm worker".
-  return {
-    binding: journalGeneration === undefined && !traceSdk ? undefined : binding,
-    github,
-    traceSdk,
-    journalGeneration,
-  };
+  // An untraced worker serves any model, provider or grant of its member; the Send's own admission
+  // checks the grant. See "a warm worker is claimable for any model".
+  return { binding: traceSdk ? binding : undefined, github, traceSdk, journalGeneration };
+}
+// Sparky turns cannot replace the SDK's GitHub credential, so they need the warm one.
+function hotCredentialClaimable(
+  lease: HotKeyParts["github"],
+  github: NativeOpening["github"],
+  sparkyTurn: boolean,
+) {
+  return (
+    JSON.stringify(lease) === JSON.stringify(github) ||
+    (!sparkyTurn && lease !== null && github !== null)
+  );
 }
 function hotLeaseKey({ binding, github, traceSdk, journalGeneration }: HotKeyParts) {
   return createHash("sha256")
@@ -2232,8 +2238,16 @@ export function createProtectedScriptBroker(options: {
       if (!lease) {
         return noLease();
       }
+      // A non-Sparky turn installs its own Copilot credential in the claimed worker.
+      const claimKey = hotCredentialClaimable(
+        lease.keyParts.github,
+        github,
+        model.startsWith("sparky/"),
+      )
+        ? hotLeaseKey({ ...keyParts, github: lease.keyParts.github })
+        : key;
       if (
-        lease.key !== key ||
+        lease.key !== claimKey ||
         (model.startsWith("sparky/")
           ? model !== `sparky/${lease.sparkyModel ?? ""}`
           : lease.sparkyOnly)

@@ -956,6 +956,7 @@ export async function createNativeCopilotSession({
 }) {
   sessionSignal.throwIfAborted();
   const token = nativeGithubCredentialToken(github);
+  let inferenceToken = token;
   if (
     (historyCompaction === true && !historyOnly) ||
     (historyOnly
@@ -1472,6 +1473,7 @@ export async function createNativeCopilotSession({
       onGeneratedImages,
       onFirstMessage,
       onFirstMessageSave,
+      github: turnGithub,
       tools = [],
       ...turn
     }) {
@@ -1592,6 +1594,25 @@ export async function createNativeCopilotSession({
             promptContext = [promptContext, skill].filter(Boolean).join("\n\n");
           } else {
             prompt = `${prompt}\n\n${skill}`;
+          }
+        }
+        if (turnGithub !== undefined) {
+          // A warm worker serves any of the member's Copilot bindings; see "a warm worker is claimable for any model".
+          const turnToken = nativeGithubCredentialToken(turnGithub);
+          if (sparkyTurn || !allowCopilotInference || !turnToken) {
+            throw new Error("This session cannot switch its admitted Copilot credential.");
+          }
+          if (turnToken !== inferenceToken) {
+            const installed = await Promise.race([
+              setup.promise,
+              session.rpc.gitHubAuth.setCredentials({
+                credentials: { type: "token", host: "https://github.com", token: turnToken },
+              }),
+            ]);
+            if (!installed.success) {
+              throw new Error("The SDK could not install the admitted Copilot credential.");
+            }
+            inferenceToken = turnToken;
           }
         }
         // Apply settings on this SDK session; see "a warm-claimed ... chat Send does no SDK preparation".
@@ -2026,6 +2047,7 @@ export async function createNativeCopilotSession({
                     cause: error,
                   });
                 }
+                inferenceToken = fallbackToken;
                 await session.rpc.options.update({
                   github: { capi: { enabled: true, enableWebSocketResponses: false } },
                 });

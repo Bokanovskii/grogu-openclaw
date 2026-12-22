@@ -534,6 +534,10 @@ struct ControlRequest {
               && (promptContext as? String).map { !$0.isEmpty && $0.utf8.count <= 64 * 1024 } == true,
               "Invalid native SDK prompt context.")
           }
+          if let github = frame["github"] {
+            keys.insert("github")
+            try require(nativeGithubCredential(github), "Invalid native turn Copilot credential.")
+          }
           if let preload = frame["preloadSkill"] {
             keys.insert("preloadSkill")
             try require(preload as? String == "automations", "Invalid native SDK skill preload.")
@@ -684,15 +688,7 @@ struct ControlRequest {
                 ["decide", "post"].contains(selection["automationReply"] as? String ?? ""),
               selection["resumeAutomation"] == nil ||
                 (model == "gpt-6-luna" && (try? boolean(selection["resumeAutomation"])) == true),
-              let github = selection["github"] as? [String: Any],
-              Set(github.keys) == ["kind", "token"],
-              let kind = github["kind"] as? String,
-              let pattern = [
-                "member-oauth": "\\Agh[ou]_[A-Za-z0-9]+\\z",
-                "delegated-copilot": "\\Agithub_pat_[A-Za-z0-9_]+\\z",
-              ][kind],
-              let token = github["token"] as? String, token.utf8.count <= 512,
-              token.range(of: pattern, options: .regularExpression) != nil
+              nativeGithubCredential(selection["github"])
             else { throw WorkerError.refused("Invalid native reply continuation selection.") }
           }
         }
@@ -1282,6 +1278,18 @@ private func journalChunkEnd(
   try require(expected <= limit && count == expected && boolean(object["eof"]) == (end == total),
     "Invalid SDK journal chunk extent.")
   return end
+}
+
+func nativeGithubCredential(_ value: Any?) -> Bool {
+  guard let github = value as? [String: Any], Set(github.keys) == ["kind", "token"],
+    let kind = github["kind"] as? String,
+    let pattern = [
+      "member-oauth": "\\Agh[ou]_[A-Za-z0-9]+\\z",
+      "delegated-copilot": "\\Agithub_pat_[A-Za-z0-9_]+\\z",
+    ][kind],
+    let token = github["token"] as? String, token.utf8.count <= 512
+  else { return false }
+  return token.range(of: pattern, options: .regularExpression) != nil
 }
 
 func nativeCallID(_ value: Any?) -> Bool {

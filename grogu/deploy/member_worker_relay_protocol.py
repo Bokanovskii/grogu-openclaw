@@ -236,7 +236,7 @@ def validate_request(value):
                          "imageCount", "traceWarmSdk", "recordModelCalls", "compactAutomation", "clientTurnId",
                          "promptContext", "preloadSkill",
                          "seatsAero", "loadedPlugins", "commitFirstMessage",
-                         "resumeFirstMessage", "displayPrompt"}
+                         "resumeFirstMessage", "displayPrompt", "github"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "historyFork":
                 optional.add("eventId")
@@ -260,7 +260,10 @@ def validate_request(value):
                             selection["resumeAutomation"] is not True or selection["model"] != "gpt-6-luna"):
                         raise Refused("invalid-request")
                     github = selection["github"]
-            if frame["type"] == "continueSettledTurn" and frame.get("selection") is not None:
+            if frame["type"] == "turn" and "github" in frame:
+                github = frame["github"]
+            if ((frame["type"] == "continueSettledTurn" and frame.get("selection") is not None)
+                    or (frame["type"] == "turn" and "github" in frame)):
                 if not isinstance(github, dict) or set(github) != {"kind", "token"}:
                     raise Refused("invalid-request")
                 kind, token = github["kind"], github["token"]

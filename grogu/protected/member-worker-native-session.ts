@@ -32,6 +32,7 @@ import {
   type NativeSessionEvent,
   type NativeSessionFrame,
   type NativeSdkTurnOrder,
+  type NativeSessionCredential,
   type NativeSettledTurnSelection,
   type SeatsResponsePhase,
 } from "./member-worker-contract.js";
@@ -310,6 +311,9 @@ export async function openMemberWorkerNativeSession(options: {
   let openingAuthority: Authority | undefined = options.authority;
   let exchangeAuthority: Authority | undefined = openingAuthority;
   const { traceSdk, sdkCache, ...opening } = options.opening;
+  // The SDK's current Copilot inference credential, or undefined once a failed rebind or
+  // continuation makes it unknown; a turn sends its credential only when it may differ.
+  let inferenceCredential: NativeSessionCredential | null | undefined = opening.github;
   const journal = options.journal;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
   let resolveCredential = warm ? undefined : options.sparky?.resolveCredential;
@@ -1079,7 +1083,16 @@ export async function openMemberWorkerNativeSession(options: {
       let continuationOffered = false;
       let continuing: SettledContinuation | undefined;
       let firstMessagePending = input.commitFirstMessage !== undefined;
-      const { reasoningSummary, streamReasoning: requestedReasoning, ...turn } = input.turn;
+      const {
+        reasoningSummary,
+        streamReasoning: requestedReasoning,
+        github: turnGithub,
+        ...turn
+      } = input.turn;
+      const rebind =
+        turnGithub && JSON.stringify(turnGithub) !== JSON.stringify(inferenceCredential)
+          ? turnGithub
+          : undefined;
       // Workers that only advertise summaries accept this setting for Luna alone.
       const summary =
         reasoningSummaries && (streamReasoningAvailable || turn.model === "gpt-6-luna")
@@ -1097,9 +1110,13 @@ export async function openMemberWorkerNativeSession(options: {
         ...(stagedTiming && { traceWarmSdk: true }),
         ...(images.length > 0 && { imageCount: images.length }),
         ...(firstMessagePending && { commitFirstMessage: true }),
+        ...(rebind && { github: rebind }),
         type: "turn",
         turnId,
       };
+      if (rebind) {
+        inferenceCredential = rebind;
+      }
       try {
         await transferImages(images, turnId, current, signal);
         for (;;) {
@@ -1346,6 +1363,9 @@ export async function openMemberWorkerNativeSession(options: {
                 turnId,
                 selection: continuing?.selection ?? null,
               };
+              if (continuing) {
+                inferenceCredential = undefined;
+              }
               break;
             case "requestFailed": {
               await closeSeatsOutput();
@@ -1590,6 +1610,9 @@ export async function openMemberWorkerNativeSession(options: {
           }
         }
       } catch (error) {
+        if (rebind) {
+          inferenceCredential = undefined;
+        }
         await closeSeatsOutput();
         try {
           return await retireAfterError(error);

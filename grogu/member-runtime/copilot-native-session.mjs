@@ -1277,6 +1277,7 @@ export async function runNativeCopilotSocket(
   let active;
   let pendingImages;
   let githubToken;
+  let reboundGithubToken;
   let sdkTiming;
   let tracingSettled = false;
   let completedTurnId;
@@ -1897,6 +1898,12 @@ export async function runNativeCopilotSocket(
           (!["default", "long_context"].includes(frame.contextTier) ||
             frame.contextSize !== undefined ||
             sparkyTurn)) ||
+        (frame.github !== undefined &&
+          (sparkyTurn ||
+            !frame.github ||
+            Object.keys(frame.github).length !== 2 ||
+            typeof frame.github.kind !== "string" ||
+            typeof frame.github.token !== "string")) ||
         (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
         (pendingImages &&
           (pendingImages.turnId !== frame.turnId || pendingImages.chunks.length > 0)) ||
@@ -1904,6 +1911,9 @@ export async function runNativeCopilotSocket(
         (!frame.prompt.trim() && !pendingImages?.blobs.length && !frame.resumeFirstMessage)
       ) {
         throw new Error("Invalid native session turn.");
+      }
+      if (frame.github) {
+        reboundGithubToken = frame.github.token;
       }
       const accepted = {
         sparkyRelayStopped: sparkyTurn ? new AbortController() : undefined,
@@ -2103,7 +2113,7 @@ export async function runNativeCopilotSocket(
         () => {
           toolEvidenceTruncated = true;
         },
-        [githubToken, sparky?.key, seatsEndpoint?.config.headers.authorization],
+        [githubToken, reboundGithubToken, sparky?.key, seatsEndpoint?.config.headers.authorization],
         classifyNativeFetchText,
         frame.tools,
       );
@@ -2113,6 +2123,7 @@ export async function runNativeCopilotSocket(
           const publisher = turnTools.find(({ name }) => name === "publish_workspace_file");
           return await session.send({
             model: frame.model,
+            ...(frame.github && { github: frame.github }),
             reasoningEffort: frame.reasoningEffort,
             reasoningSummary: frame.reasoningSummary,
             streamReasoning: frame.streamReasoning,
@@ -2386,6 +2397,7 @@ export async function runNativeCopilotSocket(
                   : {}),
                 diagnostic: providerDiagnostic(failure ? failure.cause : error, [
                   githubToken,
+                  reboundGithubToken,
                   continuationToken,
                   sparky?.key,
                   seatsEndpoint?.config.headers.authorization,

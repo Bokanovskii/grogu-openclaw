@@ -2048,13 +2048,27 @@ async function prepareNativeTurns(
                       ...base,
                       admitted: true,
                       frame: {
+                        type: "activity",
+                        turnId: turn.turnId,
+                        callId: "synthetic-fetch-refused",
+                        name: "web_fetch",
+                        status: "failed",
+                        toolFailure: { errorClass: "other", reason: "exception" },
+                        nativeFetchFailureCode: "connection",
+                      },
+                    };
+                  case 8:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
                         type: "delta",
                         turnId: turn.turnId,
                         text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
                         sdkFirstTextMs: 140,
                       },
                     };
-                  case 8:
+                  case 9:
                     return {
                       ...base,
                       admitted: true,
@@ -2069,7 +2083,7 @@ async function prepareNativeTurns(
                         websocketFallbackAfterMs: 2810,
                       },
                     };
-                  case 9:
+                  case 10:
                     if (prompts.length === 3) {
                       return {
                         ...base,
@@ -2671,6 +2685,7 @@ async function prepareNativeTurns(
           ["Fetching a source", "Web page", "running"],
           ["Fetching a source", "Web page", "failed"],
           ["Using a tool", "view", "failed"],
+          ["Fetching a source", "Web page", "failed"],
         ],
       );
       assert.equal(
@@ -2699,12 +2714,15 @@ async function prepareNativeTurns(
       { activityId: "synthetic-browser", reasoningOffset: " A \u{1F9EA} ".length },
       { activityId: "synthetic-fetch", reasoningOffset: " A \u{1F9EA} ".length },
       { activityId: "synthetic-view", reasoningOffset: " A \u{1F9EA} ".length },
+      { activityId: "synthetic-fetch-refused", reasoningOffset: " A \u{1F9EA} ".length },
     ]);
     const fetchActivity = orderedReply?.activity?.find(({ id }) => id === "synthetic-fetch");
     assert.deepEqual(fetchActivity?.detail, { target: "example.test", httpStatus: 403 });
     const viewActivity = orderedReply?.activity?.find(({ id }) => id === "synthetic-view");
     assert.equal(viewActivity?.status, "failed");
     assert.deepEqual(viewActivity?.detail, { reason: "path_not_found" });
+    const refusedFetch = orderedReply?.activity?.find(({ id }) => id === "synthetic-fetch-refused");
+    assert.deepEqual(refusedFetch?.detail, { reason: "exception", fetchFailure: "connection" });
     assert.ok(Number.isInteger(fetchActivity?.durationMs));
     assert.equal(prompts.length, 2);
     assert.equal(prompts[0], "First synthetic question.");
@@ -2762,6 +2780,7 @@ async function prepareNativeTurns(
           ["browser_click · Navigation timed out after 5 seconds", "failed"],
           ["Web page", "failed"],
           ["view", "failed"],
+          ["Web page", "failed"],
         ],
       );
       assert.equal(

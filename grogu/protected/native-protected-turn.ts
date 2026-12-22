@@ -1575,6 +1575,9 @@ export async function runNativeProtectedTurn(options: {
           ) {
             activity.detail = { ...activity.detail, reason: failureReason };
           }
+          if (activity.status === "failed" && event.nativeFetchFailureCode) {
+            activity.detail = { ...activity.detail, fetchFailure: event.nativeFetchFailureCode };
+          }
           activity.finishedAt = Date.now();
           const start = activityStartedAt.get(event.callId);
           if (start !== undefined) {

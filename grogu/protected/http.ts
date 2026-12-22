@@ -5269,6 +5269,7 @@ export function createProtectedHttp(options: {
                           detail?.httpStatus,
                           undefined,
                           detail?.reason,
+                          detail?.fetchFailure,
                         );
                       }
                       // The turn stream reaches only the member who owns this chat's run.

@@ -3029,6 +3029,9 @@ available, or `not-reported` when the tool does not supply one. It does not
 copy targets or raw error text into the failure field. A failed tool row,
 other than a browser or HTTP failure, saves its receipt's fixed reason as
 `detail.reason`, such as `path_not_found`, so owner reads and reports name it.
+A failed `web_fetch` row also saves its classified cause as `detail.fetchFailure`,
+such as `connection` or `blocked_address`, because the SDK reports every fetch
+failure as `exception`. Reports name that cause instead of the receipt reason.
 Failed open, navigate, wait, and click steps show a fixed error category and any
 known timeout limit in the owner's live and saved tool rows. Page evidence is
 the requested or last successful navigation origin within the turn, not a

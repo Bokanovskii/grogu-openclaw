@@ -3,9 +3,11 @@ import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Value } from "typebox/value";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
+  MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
   MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_TOOL_NAMES,
+  messagesWindowProblem,
   personalConnectionsReadParameters,
 } from "./contract.ts";
 import { countMainConnectorResult, serializeMainConnectorResult } from "./result.ts";
@@ -58,8 +60,23 @@ export default definePluginEntry({
                   throw new Error(`Invalid ${name} arguments.`);
                 }
                 const failed = `The ${name} read could not finish. Try again.`;
+                const messages = (MAIN_CONNECTOR_MESSAGES_TOOL_NAMES as readonly string[]).includes(
+                  name,
+                );
+                const problem = messages ? messagesWindowProblem(args, Date.now()) : undefined;
+                if (problem) {
+                  const unavailable = { status: "unavailable" as const, message: problem };
+                  return textResult(serializeMainConnectorResult(unavailable), {
+                    ...unavailable,
+                    messagesReadFailure: "invalid-arguments",
+                  });
+                }
+                const readArgs =
+                  messages && "handle" in args && typeof args.handle === "string"
+                    ? { ...args, handle: args.handle.trim() }
+                    : args;
                 try {
-                  const outcome: unknown = await read(name, args, signal);
+                  const outcome: unknown = await read(name, readArgs, signal);
                   signal?.throwIfAborted();
                   if (!outcome || typeof outcome !== "object" || !("status" in outcome)) {
                     throw new Error(failed);

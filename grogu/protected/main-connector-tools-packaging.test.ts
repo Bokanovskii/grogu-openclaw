@@ -16,7 +16,10 @@ import { PluginInstance } from "../../src/plugins/plugin-instance.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
 import { captureEnv } from "../../src/test-utils/env.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
+import {
+  messagesWindowProblem,
+  type MainConnectorBindings,
+} from "./main-connector-tools/contract.js";
 
 void test("the captured connector package supplies Calendar, Messages, and Gmail tools", async (t) => {
   const dirs = createTempDirTracker();
@@ -144,6 +147,19 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     assert.deepEqual((await tool.execute("fixture-page", {})).details, { returnedCount });
   }
 
+  const messages = tools.find(({ name }) => name === "recent_messages");
+  assert.ok(messages);
+  lastReadArgs = undefined;
+  const rejected = await messages.execute("fixture-window", { day: "today", since: "2026-12-21" });
+  assert.deepEqual(rejected.details, {
+    status: "unavailable",
+    message: "Use day or since/until, not both. Remove day to read a custom range.",
+    messagesReadFailure: "invalid-arguments",
+  });
+  assert.equal(lastReadArgs, undefined);
+  await messages.execute("fixture-handle", { handle: " +15550100 " });
+  assert.deepEqual(lastReadArgs, { handle: "+15550100" });
+
   const topicRead = { threadId: "fixture-thread", topicDeliveryContextId: "fixture-topic-context" };
   await assert.rejects(
     gmail.execute("ordinary-topic-read", topicRead),
@@ -158,4 +174,36 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.ok(managedGmail);
   await managedGmail.execute("managed-topic-read", topicRead);
   assert.deepEqual(lastReadArgs, topicRead);
+});
+
+void test("Messages windows the reader would reject explain the exact fix", () => {
+  const now = Date.UTC(2026, 11, 22, 11);
+  const local = new Date(now + 3_600_000);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const naiveNextHour = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}T${pad(local.getHours())}:00:00`;
+  for (const [args, problem] of [
+    [{ day: "today", until: "2026-12-22" }, /^Use day or since\/until, not both\./u],
+    [
+      { since: "2026-12-22T10:00:00Z", until: "2026-12-22T09:00:00Z" },
+      /^since must be before until: .*it is now \d{4}-\d{2}-\d{2}T/u,
+    ],
+    [{ since: "2026-12-22T12:00:00Z" }, /is in the future; without until the window ends now\./u],
+    [{ since: "2026-12-22T12:00:00+0100" }, /is in the future/u],
+    [{ since: naiveNextHour }, /Times without an offset are the owner's local time/u],
+    [{ since: "2026-12-22T10:00:00+01" }, undefined],
+    [{ since: "2026-12-21", until: "2026-12-21" }, undefined],
+    [{ since: "2026-12-22T09:30:00.25-01:30", until: "2026-12-22T11:01Z" }, undefined],
+    [{ since: "last Tuesday" }, undefined],
+    [{ day: "yesterday" }, undefined],
+    [{ since: "2026-12-32" }, undefined],
+    [{ since: "2026-02-30", until: "2026-03-01" }, undefined],
+    [{ since: "2026-02-29T25:00" }, undefined],
+  ] as const) {
+    const found = messagesWindowProblem(args, now);
+    if (problem) {
+      assert.match(found ?? "", problem, JSON.stringify(args));
+    } else {
+      assert.equal(found, undefined, JSON.stringify(args));
+    }
+  }
 });

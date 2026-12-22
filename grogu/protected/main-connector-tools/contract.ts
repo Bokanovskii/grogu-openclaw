@@ -166,3 +166,64 @@ export type MainConnectorBindings = Readonly<{
   ) => Promise<MainConnectorReadOutcome>;
   assertReleaseCurrent: (name: MainConnectorToolName) => void;
 }>;
+
+const isoInstant =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/u;
+
+// Mirrors the reader's window rules in this process's local time zone, which the reader shares.
+function resolveInstant(value: string, end: boolean): number | undefined {
+  const match = isoInstant.exec(value);
+  if (!match) {
+    return undefined;
+  }
+  const [, year, month, day, hour, minute, second, fraction, offset] = match;
+  const [y, m, d] = [Number(year), Number(month) - 1, Number(day)];
+  if (hour === undefined) {
+    return new Date(y, m, d + (end ? 1 : 0)).getTime();
+  }
+  const [h, mi, se, ms] = [
+    Number(hour),
+    Number(minute ?? 0),
+    Number(second ?? 0),
+    Math.floor(Number(`0.${fraction ?? 0}`) * 1000),
+  ];
+  if (offset === undefined) {
+    return new Date(y, m, d, h, mi, se, ms).getTime();
+  }
+  const zoneMinutes =
+    offset === "Z"
+      ? 0
+      : (offset.startsWith("-") ? -1 : 1) *
+        (Number(offset.slice(1, 3)) * 60 + (offset.length > 3 ? Number(offset.slice(-2)) : 0));
+  return Date.UTC(y, m, d, h, mi, se, ms) - zoneMinutes * 60_000;
+}
+
+function localClock(atMs: number) {
+  const at = new Date(atMs);
+  const offset = -at.getTimezoneOffset();
+  const pad = (value: number) => String(Math.abs(value)).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}${offset < 0 ? "-" : "+"}${pad(Math.trunc(offset / 60))}:${pad(offset % 60)}`;
+}
+
+/** Explains a Messages window the reader would reject, so the model can fix it in one retry. */
+export function messagesWindowProblem(
+  args: { day?: unknown; since?: unknown; until?: unknown },
+  nowMs: number,
+): string | undefined {
+  if (args.day !== undefined && (args.since !== undefined || args.until !== undefined)) {
+    return "Use day or since/until, not both. Remove day to read a custom range.";
+  }
+  const since = typeof args.since === "string" ? resolveInstant(args.since, false) : undefined;
+  const until = typeof args.until === "string" ? resolveInstant(args.until, true) : undefined;
+  if (since === undefined) {
+    return undefined;
+  }
+  const local = `Times without an offset are the owner's local time; it is now ${localClock(nowMs)}. Add Z or an offset only for times in another zone.`;
+  if (until !== undefined && since >= until) {
+    return `since must be before until: since is ${localClock(since)} and until is ${localClock(until)}. ${local}`;
+  }
+  if (args.until === undefined && since >= nowMs) {
+    return `since ${localClock(since)} is in the future; without until the window ends now. ${local}`;
+  }
+  return undefined;
+}

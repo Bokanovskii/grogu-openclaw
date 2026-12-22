@@ -181,6 +181,29 @@ do {
     try require(refusals[0].refreshClock == (field == "readbackUnixTimeNs"),
                 "Verified control clock interval refusals must request re-admission.")
   }
+  // After a cold boot, timed slews the host wall clock about 700 ppm while the guest follows
+  // host monotonic time. That slew is admitted; a lag beyond it still refuses.
+  let slewSample = HostClockSample(unixNs: 1_800_000_000_000_000_000, monotonicNs: 1_000_000_000)
+  let slewExchange = BootExchange(op: "ready", bootId: hostBoot, guestBootId: guestBoot,
+    clock: BootClock(sample: slewSample, acknowledgedAt: 1_001_000_000, wallRoundTrip: 1_000_000),
+    control: true)
+  let slewReadback = slewSample.unixNs + 10_000_000_000
+  let slewFrame = try JSONSerialization.data(withJSONObject: valid.merging([
+    "sampledUnixTimeNs": slewSample.unixNs, "readbackUnixTimeNs": slewReadback,
+  ]) { _, new in new })
+  for (ppm, admitted) in [(700, true), (2_000, false)] {
+    let slewSent = HostClockSample(unixNs: slewReadback + ppm * 10_000,
+                                   monotonicNs: slewSample.monotonicNs + 10_000_000_000)
+    let slewReceived = HostClockSample(unixNs: slewSent.unixNs + 10_000,
+                                       monotonicNs: slewSent.monotonicNs + 10_000)
+    var slewRefusals: [GuestHandshakeRefusal] = []
+    let proof = prepareGuestDispatch({ stage, failure in
+      stage = .validate
+      return try slewExchange.validate(slewFrame, sent: slewSent, received: slewReceived) { failure = $0 }
+    }, reconnect: { slewRefusals.append($0) })
+    try require((proof != nil) == admitted && slewRefusals.map(\.reason) == (admitted ? [] : ["behind-host-clock"]),
+                "A \(ppm) ppm host wall slew was \(proof == nil ? "refused" : "admitted").")
+  }
   if CommandLine.arguments.last == "member-clock-handshake" { exit(0) }
   guard let clockRefusal = refusals.last else { preconditionFailure("Expected a diagnosed clock refusal.") }
   var admitted = WorkerStartup(now: 0)

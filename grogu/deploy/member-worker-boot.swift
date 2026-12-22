@@ -335,6 +335,11 @@ struct HostClockSample {
 /// Bounded guest clock drift: 100 ppm of the elapsed host monotonic interval.
 func guestDrift(_ elapsed: UInt64) -> Int { Int(min(elapsed, UInt64(Int.max)) / 10_000) }
 
+/// The networkless guest free-runs on host monotonic time, but timed slews the host wall clock
+/// (about 700 ppm after a cold boot regains NTP) and steps larger offsets. Comparisons with the
+/// live host wall clock allow 1000 ppm of that slew, capped at one second.
+func hostWallSlew(_ elapsed: UInt64) -> Int { Int(min(elapsed / 1_000, 1_000_000_000)) }
+
 struct BootClock {
   let sample: HostClockSample
   let acknowledgedAt: UInt64
@@ -523,7 +528,12 @@ struct BootExchange {
       earliest = clock.acknowledgedAt
       try check(sent.monotonicNs >= earliest, "hostMonotonic", "before-acknowledgement",
                 "Readiness preceded clock acknowledgement.")
-      wallMinimum = max(0, sent.unixNs - clock.wallRoundTrip - guestDrift(sent.monotonicNs - earliest))
+      let wallElapsed = sent.monotonicNs > clock.sample.monotonicNs
+        ? sent.monotonicNs - clock.sample.monotonicNs : 0
+      wallMinimum = max(
+        0,
+        sent.unixNs - clock.wallRoundTrip - guestDrift(sent.monotonicNs - earliest)
+          - hostWallSlew(wallElapsed))
       keys.formUnion(["control", "ready"])
       let reportedControl = try checking("control", "invalid-boolean") { try boolean(object["control"]) }
       try check(reportedControl == control, "control", "mismatched", "Boot proof control phase changed.")
@@ -556,7 +566,7 @@ struct BootExchange {
       intervalFailure = "behind-sampled-interval"
     } else if readback > epoch + Int(maximumElapsed) + drift {
       intervalFailure = "ahead-of-sampled-interval"
-    } else if readback > received.unixNs + drift {
+    } else if readback > received.unixNs + drift + hostWallSlew(maximumElapsed) {
       intervalFailure = "ahead-of-host-clock"
     } else {
       intervalFailure = nil

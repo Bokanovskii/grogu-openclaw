@@ -74,7 +74,6 @@ const messagesReadFailureCode = Type.Union([
   Type.Literal("database-schema"),
   Type.Literal("database-query"),
   Type.Literal("invalid-arguments"),
-  Type.Literal("read-slot-busy"),
 ]);
 
 export type MessagesReadFailureCode = Static<typeof messagesReadFailureCode>;

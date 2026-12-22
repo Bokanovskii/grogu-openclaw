@@ -24,7 +24,6 @@ import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createDeferredCore } from "../../src/shared/deferred.js";
-import { isMessagesReadFailureCode } from "../../src/state/protected-tool-telemetry.js";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import {
   createLocalConnectionRpcClient,
@@ -34,7 +33,6 @@ import { connectionFixtureCertificates as certificates } from "./local-connectio
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
   connectorReadFailureStage,
-  createForegroundPersonalReadSlot,
   type ConnectorReadStage,
 } from "./personal-mcp-foreground-admission.js";
 import {
@@ -143,13 +141,14 @@ process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not
   });
 });
 
-void test("a Messages read refused by a busy slot records why and asks for a retry", async () => {
+void test("concurrent Messages reads on one login wait their turn instead of failing", async () => {
   const signal = new AbortController().signal;
   const authority = { profileId: "owner", signal, assertCurrent() {}, async revalidate() {} };
-  // Busy before the read starts, and taken by a concurrent read after the early check passed.
-  for (const busyEarly of [true, false]) {
-    const slot = createForegroundPersonalReadSlot();
-    let releaseSlot = busyEarly ? slot.acquire() : undefined;
+  for (const retireFails of [false, true]) {
+    const events: string[] = [];
+    const firstAdmitted = createDeferredCore<void>();
+    const releaseFirst = createDeferredCore<void>();
+    let admits = 0;
     const source = createForegroundRecentMessages({
       id: "messages",
       profileId: authority.profileId,
@@ -157,30 +156,58 @@ void test("a Messages read refused by a busy slot records why and asks for a ret
       operator: {
         sessionId: "session",
         generation: "registration",
-        slot,
         async observeStatus(binding) {
-          releaseSlot ??= slot.acquire();
           return { binding, state: "connected" };
         },
         async admit() {
-          throw new Error("A busy slot must refuse before admission.");
+          const read = ++admits;
+          events.push(`admit ${read}`);
+          if (read === 1) {
+            firstAdmitted.resolve();
+            await releaseFirst.promise;
+          }
+          throw Object.assign(new Error("fixture admit stops here"), {
+            connectorReadStage: "control-failed",
+          });
         },
-        async retire() {},
+        async retire() {
+          events.push(`retire ${admits}`);
+          if (retireFails) {
+            throw new Error("fixture retire not confirmed");
+          }
+        },
       },
     });
-    const read = source.prepareOwnerRead(authority);
-    assert.ok(read);
-    await assert.rejects(read.read({ tool: "recent_messages", args: {} }), (error: unknown) => {
-      const stage = connectorReadFailureStage(error);
-      assert.equal(stage, "read-slot-busy");
-      // Health keeps only fixed Messages failure codes as the specific reason.
-      assert.ok(isMessagesReadFailureCode(stage));
-      assert.ok(error instanceof Error);
-      assert.match(error.message, /Wait a few seconds, then call this tool again\./u);
-      return true;
+    const stageOf = async (read: Promise<unknown>) => {
+      try {
+        await read;
+        return "ok";
+      } catch (error) {
+        return connectorReadFailureStage(error);
+      }
+    };
+    const first = stageOf(
+      source.prepareOwnerRead(authority)!.read({ tool: "recent_messages", args: {} }),
+    );
+    await firstAdmitted.promise;
+    const second = stageOf(
+      source.prepareOwnerRead(authority)!.read({ tool: "recent_messages", args: {} }),
+    );
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
     });
-    assert.ok(releaseSlot);
-    releaseSlot();
+    assert.deepEqual(events, ["admit 1"], "The second read waits instead of failing busy.");
+    releaseFirst.resolve();
+    if (retireFails) {
+      assert.deepEqual(await Promise.all([first, second]), [
+        "retire-unconfirmed",
+        "retire-unconfirmed",
+      ]);
+      assert.deepEqual(events, ["admit 1", "retire 1"]);
+    } else {
+      assert.deepEqual(await Promise.all([first, second]), ["control-failed", "control-failed"]);
+      assert.deepEqual(events, ["admit 1", "retire 1", "admit 2", "retire 2"]);
+    }
   }
 });
 
@@ -1598,7 +1625,12 @@ async function proveForegroundReads(
             });
             await Promise.resolve();
             assert.equal(settled, false);
-            assert.throws(prepare, /unavailable/);
+            if (mode === "revoke during admission") {
+              assert.throws(prepare, /unavailable/);
+            } else {
+              // A pending retirement queues the next read instead of refusing it.
+              assert.ok(prepare());
+            }
             allowPendingLaunch.resolve();
             await retired.promise;
             assert.ok(signal.aborted);

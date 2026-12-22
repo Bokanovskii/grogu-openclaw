@@ -36,8 +36,8 @@ import {
   connectorReadFailureStage,
   createForegroundPersonalReadAdmission,
   type ConnectorReadStage,
+  type ForegroundPersonalReadLease,
   type ForegroundPersonalReadOperator,
-  personalReadBusyMessage,
 } from "./personal-mcp-foreground-admission.js";
 import {
   checkSeaglassOwnerReply,
@@ -239,7 +239,7 @@ export function createForegroundRecentMessages(
       throw unavailable("connection-unavailable");
     }
     if (admission && !admission.canPrepare()) {
-      throw unavailable("read-slot-busy");
+      throw unavailable("retire-unconfirmed");
     }
     const read = broker.bindPrivateRead(authority, sessionId);
     if (!read) {
@@ -409,7 +409,7 @@ export function createForegroundMessagesConversation(
         throw unavailable("connection-unavailable");
       }
       if (admission && !admission.canPrepare()) {
-        throw unavailable("read-slot-busy");
+        throw unavailable("retire-unconfirmed");
       }
       const read = broker.bindPrivateRead(
         {
@@ -510,7 +510,7 @@ export function createForegroundCalendarList(
       throw unavailable("connection-unavailable");
     }
     if (admission && !admission.canPrepare()) {
-      throw unavailable("read-slot-busy");
+      throw unavailable("retire-unconfirmed");
     }
     const read = broker.bindPrivateRead(authority, sessionHash);
     if (!read) {
@@ -582,12 +582,7 @@ const operationMs = 10_000;
 const approvalMs = 60_000;
 const replyBytes = 32 * 1024;
 const unavailable = (stage: ConnectorReadStage) =>
-  connectorReadFailure(
-    stage,
-    stage === "read-slot-busy"
-      ? personalReadBusyMessage
-      : "Personal connection or read tool is unavailable.",
-  );
+  connectorReadFailure(stage, "Personal connection or read tool is unavailable.");
 const ended = () =>
   connectorReadFailure("run-ended", "The personal connection or chat run has ended.");
 
@@ -825,40 +820,81 @@ export function createPersonalMcpBroker(
           // Take the operation before any await. The answer cannot replace its arguments.
           clear();
           const allowed = answer.decision === "allow_once";
-          return withinRun(
-            {
-              ...authority,
-              assertCurrent() {
-                authority.assertCurrent();
-                delivery.assertCurrent();
-                if (performance.now() >= approval.expires) {
-                  throw ended();
-                }
-              },
-              async revalidate() {
-                await authority.revalidate();
-                await delivery.revalidate();
-              },
-            },
-            [delivery.signal, approval.signal],
-            async (check, signal, deadline, verify) => {
-              if (!allowed) {
-                return null;
+          const { connection } = approval;
+          // Wait for an earlier read on this login before this read's deadline starts.
+          let lease: ForegroundPersonalReadLease | undefined;
+          if (allowed && "admission" in connection) {
+            const waitStarted = performance.now();
+            try {
+              lease = await connection.admission.acquire(
+                AbortSignal.any([delivery.signal, approval.signal]),
+              );
+            } catch (error) {
+              if (connectorReadFailureStage(error) !== "unclassified") {
+                throw error;
               }
-              const { connection } = approval;
-              return "admission" in connection
-                ? connection.admission.run(approval.id, signal, verify, (client) =>
+              throw authority.signal.aborted ||
+                delivery.signal.aborted ||
+                connection.revoked.aborted
+                ? ended()
+                : connectorReadFailure(
+                    "timeout",
+                    "The personal read waited for an earlier read until its approval expired.",
+                  );
+            }
+            const waitMs = Math.round(performance.now() - waitStarted);
+            if (waitMs > 0) {
+              process.stderr.write(
+                `${JSON.stringify({ event: "native-connector-read-queued", tool: approval.call.name, waitMs, at: Date.now() })}\n`,
+              );
+            }
+          }
+          let handedOff = false;
+          try {
+            return await withinRun(
+              {
+                ...authority,
+                assertCurrent() {
+                  authority.assertCurrent();
+                  delivery.assertCurrent();
+                  if (performance.now() >= approval.expires) {
+                    throw ended();
+                  }
+                },
+                async revalidate() {
+                  await authority.revalidate();
+                  await delivery.revalidate();
+                },
+              },
+              [delivery.signal, approval.signal],
+              async (check, signal, deadline, verify) => {
+                if (!allowed) {
+                  return null;
+                }
+                if (lease && "admission" in connection) {
+                  handedOff = true;
+                  return connection.admission.run(lease, approval.id, signal, verify, (client) =>
                     readText(client, approval.call, signal, deadline, check, {
                       projectText: approval.projectText,
                       admitReaderDiagnostic: connection.provider === "seaglass",
                     }),
-                  )
-                : readText(connection.client, approval.call, signal, deadline, check, {
-                    projectText: approval.projectText,
-                  });
-            },
-            delivery.release,
-          );
+                  );
+                }
+                if ("admission" in connection) {
+                  throw unavailable("broker-refused");
+                }
+                return readText(connection.client, approval.call, signal, deadline, check, {
+                  projectText: approval.projectText,
+                });
+              },
+              delivery.release,
+            );
+          } finally {
+            // The read owns the lease once started; otherwise the next waiter goes now.
+            if (!handedOff) {
+              lease?.release();
+            }
+          }
         },
       };
     },

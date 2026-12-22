@@ -22,7 +22,6 @@ export type ConnectorReadStage =
   | "selection-unavailable"
   | "contract-unavailable"
   | "status-disconnected"
-  | "read-slot-busy"
   | "broker-refused"
   | "approval-mismatch"
   | "read-declined"
@@ -41,9 +40,6 @@ export type ConnectorReadStage =
   | "read-unsupported-content"
   | "read-too-large";
 
-export const personalReadBusyMessage =
-  "Another personal read is still running. Wait a few seconds, then call this tool again.";
-
 export function connectorReadFailure(stage: ConnectorReadStage, message: string) {
   return Object.assign(new Error(message), { connectorReadStage: stage });
 }
@@ -54,21 +50,79 @@ export function connectorReadFailureStage(error: unknown): ConnectorReadStage | 
     : "unclassified";
 }
 
+/**
+ * One helper launch per login session at a time. Later reads wait in FIFO order instead
+ * of failing; an unconfirmed retirement closes the slot because a launch may still exist.
+ */
 export function createForegroundPersonalReadSlot() {
   let busy = false;
+  let closed = false;
+  const waiters: Array<{ wake: () => void; refuse: () => void }> = [];
+  const retired = () =>
+    connectorReadFailure(
+      "retire-unconfirmed",
+      "Foreground personal read helper retirement was not confirmed.",
+    );
+  const lease = () => {
+    let held = true;
+    return {
+      release() {
+        if (!held) {
+          return;
+        }
+        held = false;
+        const next = waiters.shift();
+        if (next) {
+          next.wake();
+        } else {
+          busy = false;
+        }
+      },
+      close() {
+        held = false;
+        closed = true;
+        for (const waiter of waiters.splice(0)) {
+          waiter.refuse();
+        }
+      },
+    };
+  };
   return {
-    canPrepare: () => !busy,
-    acquire() {
+    canPrepare: () => !closed,
+    async acquire(signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (closed) {
+        throw retired();
+      }
       if (busy) {
-        return undefined;
+        await new Promise<void>((resolve, reject) => {
+          const waiter = {
+            wake() {
+              signal.removeEventListener("abort", abort);
+              resolve();
+            },
+            refuse() {
+              signal.removeEventListener("abort", abort);
+              reject(retired());
+            },
+          };
+          const abort = () => {
+            waiters.splice(waiters.indexOf(waiter), 1);
+            reject(signal.reason);
+          };
+          waiters.push(waiter);
+          signal.addEventListener("abort", abort, { once: true });
+        });
       }
       busy = true;
-      return () => {
-        busy = false;
-      };
+      return lease();
     },
   };
 }
+
+export type ForegroundPersonalReadLease = Awaited<
+  ReturnType<ReturnType<typeof createForegroundPersonalReadSlot>["acquire"]>
+>;
 
 export type ForegroundPersonalReadOperator = Readonly<{
   sessionId: string;
@@ -120,13 +174,18 @@ export function createForegroundPersonalReadAdmission(
   return {
     sessionId,
     canPrepare: slot.canPrepare,
+    acquire: slot.acquire,
     async run<T>(
+      lease: ForegroundPersonalReadLease,
       runId: string,
       signal: AbortSignal,
       verify: () => Promise<void>,
       read: (client: ReturnType<typeof createBoundLocalPersonalMcpClient>) => Promise<T>,
     ): Promise<T> {
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        lease.release();
+        signal.throwIfAborted();
+      }
       const expected = Object.freeze({
         profileId,
         sessionId,
@@ -135,10 +194,6 @@ export function createForegroundPersonalReadAdmission(
         generation: randomUUID(),
         runId,
       });
-      const release = slot.acquire();
-      if (!release) {
-        throw connectorReadFailure("read-slot-busy", personalReadBusyMessage);
-      }
       let outcome: { ok: true; value: T } | { ok: false; error: unknown };
       try {
         const { binding, rpc } = await racePromiseWithAbortSignal(
@@ -170,13 +225,14 @@ export function createForegroundPersonalReadAdmission(
       try {
         await retire(expected);
       } catch {
-        // Keep the shared slot occupied if a pending launch or reader could still exist.
+        // A pending launch or reader could still exist, so no later read may start.
+        lease.close();
         throw connectorReadFailure(
           "retire-unconfirmed",
           "Foreground personal read helper retirement was not confirmed.",
         );
       }
-      release();
+      lease.release();
       if (!outcome.ok) {
         throw outcome.error;
       }

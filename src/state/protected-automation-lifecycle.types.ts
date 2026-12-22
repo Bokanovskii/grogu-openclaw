@@ -201,6 +201,7 @@ export type ProtectedAutomationLifecycleWrite = {
     scheduledAtMs: number;
   };
   check?: ProtectedAutomationCheckDecision;
+  releaseRetry?: true;
   retiredDefinition?: { id: string; profileId: string; definitionBytes: number };
   replacement?: {
     previous: ProtectedAutomationResultStorageEntry[];

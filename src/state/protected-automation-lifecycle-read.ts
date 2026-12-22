@@ -17,6 +17,7 @@ import {
   typed,
   runRows,
   chatRow,
+  hasPendingManualReleaseRetry,
   readPrivateScheduledTarget,
 } from "./protected-automation-lifecycle-storage.js";
 import { admit } from "./protected-automation-lifecycle.js";
@@ -513,6 +514,10 @@ export function readProtectedAutomationLastScheduledAttempt(
     ...(check ? { check } : {}),
     scheduledAtMs: chat?.last_scheduled_at_ms ?? null,
     run: row && chat && row.queued_at_ms === chat.last_scheduled_at_ms ? dto(row) : null,
+    ...(hasPendingManualReleaseRetry(
+      runRows(database, input.automationId).filter((run) => run.profile_id === input.profileId),
+      chat,
+    ) && { releaseRetry: true as const }),
   };
 }
 

@@ -46,6 +46,8 @@ ROOT_STATE = Path("/private/var/db/ai.grogu.host-storage")
 HOST_DB = ROOT_STATE.parent
 TELEMETRY = Path("/private/var/log/ai.grogu.host-storage.jsonl")
 TELEMETRY_LIMIT = 4 * 1024 * 1024
+DATA_VOLUME = Path("/System/Volumes/Data")
+SPOTLIGHT_INDEX = DATA_VOLUME / ".Spotlight-V100"
 LIVE_MEDIA = ("ai.grogu.member-worker", "ai.grogu.member-worker-payload")
 LEGACY_WORKER_PAYLOAD = re.compile(
     r"ai\.grogu\.member-worker-payload\.[a-z0-9-]+-(?:prior|reverse(?:[.-]used)?|displaced|recovery-saved|rollback)"
@@ -1022,7 +1024,30 @@ def worker_restart_inhibited(label):
     return matches == [b"disabled"]
 
 
+def measure_spotlight_index(record):
+    try:
+        if not stat.S_ISDIR(SPOTLIGHT_INDEX.lstat().st_mode):
+            raise ValueError("Spotlight index is not a directory")
+        result = subprocess.run(
+            ["/usr/bin/du", "-skx", str(SPOTLIGHT_INDEX)],
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+        blocks = int(result.stdout.partition("\t")[0])
+        if blocks < 0:
+            raise ValueError("invalid Spotlight index size")
+        record["spotlightIndexEstimateBytes"] = blocks * 1024
+    except FileNotFoundError as error:
+        if error.filename == str(SPOTLIGHT_INDEX):
+            record["spotlightIndexEstimateBytes"] = 0
+        else:
+            record["spotlightIndexEstimateError"] = str(error)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        record["spotlightIndexEstimateError"] = str(error)
+
+
 def publish(record):
+    if record["freeAfter"] < CLEANUP_FLOOR:
+        measure_spotlight_index(record)
     line = json.dumps(record, sort_keys=True) + "\n"
     fd = os.open(TELEMETRY, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     with os.fdopen(fd, "r+") as stream:
@@ -1035,6 +1060,14 @@ def publish(record):
           f"logical bytes), removed {len(record['removed'])}, "
           f"kept {len(record['kept'])}, failures {len(record['failures'])}, "
           f"free {record['freeBefore']} -> {record['freeAfter']}.", flush=True)
+    if "spotlightIndexEstimateBytes" in record:
+        estimate = f"{record['spotlightIndexEstimateBytes']} bytes"
+    elif "spotlightIndexEstimateError" in record:
+        estimate = f"unavailable ({record['spotlightIndexEstimateError']})"
+    else:
+        estimate = "not sampled above the cleanup floor"
+    print(f"Host disk: {record['freeAfter']} bytes free; Spotlight index estimate: {estimate}.",
+          flush=True)
     for failure in record["failures"]:
         print(f"Host storage cleanup failure: {failure['path']}: {failure['reason']}",
               file=sys.stderr, flush=True)
@@ -1435,6 +1468,9 @@ def main(args):
     elif len(args) == 2 and args[0] in ("apply", "preview", "release") and root:
         signal.signal(signal.SIGTERM, terminate)
         driver(args[1], args[0])
+    elif len(args) == 2 and args[0] == "setup" and root:
+        operator_account(args[1])
+        subprocess.run(["/usr/bin/mdutil", "-i", "off", str(DATA_VOLUME)], check=True, timeout=30)
     elif len(args) == 2 and args[0] == "closeout-paired" and root:
         signal.signal(signal.SIGTERM, terminate)
         try:
@@ -1485,7 +1521,7 @@ def main(args):
                          revision=args[2] if release else None)
         raise SystemExit(code if code >= 0 else 128 - code)
     else:
-        raise SystemExit("Use apply|preview|release|closeout-paired with the operator account as root, "
+        raise SystemExit("Use setup|apply|preview|release|closeout-paired with the operator account as root, "
                          "closeout-legacy-worker OPERATOR preview|apply, "
                          "register-candidate-media RELEASE_ID [FULL_COMMIT ...], or paired-disk-witness.")
 

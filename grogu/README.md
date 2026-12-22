@@ -847,6 +847,12 @@ bytes for removals. Read the last run with
 `tail -n 1 /private/var/log/ai.grogu.host-storage.jsonl`. The file is trimmed
 when it passes 4 MiB.
 
+The disk log reports free bytes after each sweep. Below 34 GiB free, the
+job also estimates how much disk space the Spotlight index occupies. The
+`spotlightIndexEstimateBytes` field counts allocated blocks. It does not
+promise the same gain in free space on APFS. A failed measurement does
+not block cleanup or change the release floor.
+
 Install only from a verified release revision. Install the protected runtime
 and the compatible Alcove service worker before enabling the host job. The
 job uses the installed GroguBot Node 26.12.1 and pnpm 12.15.0 tools. Preview
@@ -860,11 +866,16 @@ sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \
   /Library/PrivilegedHelperTools/ai.grogu.host-storage.py
 sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
   preview charlieward
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  setup charlieward
 sudo install -o root -g wheel -m 0644 grogu/deploy/ai.grogu.host-storage.plist \
   /Library/LaunchDaemons/ai.grogu.host-storage.plist
 sudo plutil -lint /Library/LaunchDaemons/ai.grogu.host-storage.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/ai.grogu.host-storage.plist
 ```
+
+Host setup disables Spotlight indexing on Grogubot's Data volume. Run it
+only on the dedicated host. It does not erase the existing index.
 
 Preview prints the cleanup record without removing files, pruning caches, or
 sending alerts. Use `sudo launchctl print system/ai.grogu.host-storage` to check

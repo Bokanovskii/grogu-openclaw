@@ -872,11 +872,16 @@ The native administrator grant must bind the source revision and source SHA-256 
 The receipt cannot authorize new payloads or replace live authority.
 
 The native worker records the macOS boot ID on the disk while it owns the
-exclusive disk lock. It clears that record only after Virtualization confirms
-the VM has stopped. A new process can acquire the file lock after a crash, but
-it cannot boot that disk again in the same host boot if the stop was
-unconfirmed. Retain the disk for inspection. A host reboot ends the previous
-VM's ownership; the next admitted worker can then boot the same disk.
+exclusive disk lock. It clears that record after Virtualization confirms
+the VM has stopped. Virtualization's VM helper shares the worker's open disk
+description, so it keeps the lock after the worker exits. On the next launch,
+if every process holding the disk is that helper, the worker kills it. This is
+the same forced power-off as a forced stop. The worker waits until no process
+has the disk open, then takes the lock and boots. A same-boot record without a
+confirmed stop is reclaimed only when no other process has the disk open.
+Because there is no clean-stop receipt, the boot runs the root check. If any
+other process holds the disk, the worker refuses and retains custody until a
+host reboot.
 
 Guest connection timeouts include the validated operation and opaque control request ID.
 Match that request ID to the protected runtime's `protected-worker-refusal` log
@@ -994,13 +999,17 @@ The host records why it considered a forced stop, the phase, and whether the
 disk is installed or disposable. `decision=requested` records an attempt,
 not a completed stop. `decision=exit-worker` records an unconfirmed stop
 at the watchdog deadline. Neither record grants permission to reuse a disk.
+`phase=borrow decision=terminate` records the next launch killing an orphaned
+VM helper. `phase=claim decision=reclaim` records reuse after every other
+process has closed the disk.
 
 After an unsettled member exchange, the worker gives the guest 30 seconds to
 shut down before requesting a forced stop. Only a terminal Virtualization
 state releases disk custody. The next launch checks the filesystem before
 mounting; a forced stop never earns a clean-stop receipt. If Virtualization
-cannot confirm the stop, `decision=operator-reboot` identifies the reason.
-The worker retains custody until a terminal event or operator recovery.
+cannot confirm the stop, `phase=recovery decision=exit-worker` identifies the
+reason. The worker waits 30 more seconds for a terminal event, then exits. The
+next socket activation reclaims the disk as described above.
 Release shutdown does not use this escalation.
 
 Stage the reviewed guest inputs at the fixed input path. Use

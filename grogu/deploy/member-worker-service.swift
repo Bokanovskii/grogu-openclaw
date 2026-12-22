@@ -128,11 +128,58 @@ func borrowDisk(_ state: Int32) throws -> Int32 {
   try require(fd >= 0, "The installer-owned disk is absent.")
   do {
     try inspectResource(fd, owner: workerUID, group: workerUID, mode: 0o600, directory: false)
-    try require(flock(fd, LOCK_EX | LOCK_NB) == 0, "Another worker owns this disk.")
+    if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+      try require(errno == EWOULDBLOCK, "Cannot lock the installer-owned disk.")
+      try releaseOrphanedVM(fd)
+      try require(flock(fd, LOCK_EX | LOCK_NB) == 0, "Another worker owns this disk.")
+    }
     return fd
   } catch {
     close(fd)
     throw error
+  }
+}
+
+// Same-user processes, other than this one, that have the disk open. Other users'
+// processes are not listed; root's installer excludes the worker with the flock instead.
+func diskHolders(_ disk: Int32) throws -> [pid_t] {
+  var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+  try require(fcntl(disk, F_GETPATH, &path) == 0, "Cannot locate the borrowed disk.")
+  let stride = MemoryLayout<pid_t>.stride
+  var pids = [pid_t](repeating: 0, count: 256)
+  let bytes = proc_listpidspath(
+    UInt32(PROC_ALL_PIDS), 0, path, 0, &pids, Int32(pids.count * stride))
+  try require(bytes >= 0 && Int(bytes) < pids.count * stride, "Cannot list the disk's open processes.")
+  return pids.prefix(Int(bytes) / stride).filter { $0 > 0 && $0 != getpid() }
+}
+
+let virtualizationHelper = "/System/Library/Frameworks/Virtualization.framework/Versions/A/"
+  + "XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/"
+  + "com.apple.Virtualization.VirtualMachine"
+
+// Virtualization's VM helper shares the worker's open disk description, and
+// with it the flock. A worker that exited without a confirmed stop can leave
+// that helper running a VM nothing controls. Only when every visible holder is
+// such a helper (so no worker is alive) is it killed: the same forced power-off
+// as `vm.stop`, followed by the boot-time root check.
+func releaseOrphanedVM(
+  _ disk: Int32, helper: String = virtualizationHelper, deadline: TimeInterval = 10
+) throws {
+  let holders = try diskHolders(disk)
+  let paths = holders.map { pid -> String in
+    var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+    return length > 0 ? String(cString: buffer) : ""
+  }
+  try require(!holders.isEmpty && paths.allSatisfy { $0 == helper }, "Another worker owns this disk.")
+  workerLog.error("GROGU_VM_STOP:phase=borrow reason=orphaned-vm decision=terminate holders=\(holders.count, privacy: .public)")
+  for pid in holders {
+    try require(kill(pid, SIGKILL) == 0 || errno == ESRCH, "Cannot stop the orphaned VM.")
+  }
+  let end = Date().addingTimeInterval(deadline)
+  while try !diskHolders(disk).isEmpty {
+    try require(Date() < end, "The orphaned VM did not release the disk.")
+    usleep(20_000)
   }
 }
 
@@ -165,7 +212,8 @@ struct WorkerDiskBoot {
   }
 
   // The caller holds the exclusive disk lock. A process crash releases that lock,
-  // but only confirmed VM teardown (or a host reboot) releases this boot record.
+  // but the VM helper shares it. A same-boot record is released only once no
+  // other process has the disk open; otherwise confirmed teardown or a host reboot releases it.
   func claim(_ disk: Int32) throws {
     var previous = [UInt8](repeating: 0, count: 39)
     let count = fgetxattr(disk, Self.marker, &previous, previous.count, 0, 0)
@@ -176,7 +224,11 @@ struct WorkerDiskBoot {
       let uuid = record.hasPrefix("v2:") ? String(record.dropFirst(3)) : record
       guard let owner = UUID(uuidString: uuid)
       else { throw WorkerError.refused("The previous VM stop record is invalid.") }
-      try require(owner != boot, "Previous VM stop is unconfirmed. Retain disk custody for inspection.")
+      if owner == boot {
+        try require(try diskHolders(disk).isEmpty,
+                    "Previous VM stop is unconfirmed. Retain disk custody for inspection.")
+        workerLog.error("GROGU_VM_STOP:phase=claim reason=stop-unconfirmed decision=reclaim")
+      }
     }
     try require(fremovexattr(disk, Self.cleanStopMarker, 0) == 0 || errno == ENOATTR,
                 "Cannot clear the previous clean shutdown receipt.")
@@ -2303,6 +2355,8 @@ final class WorkerService: VMOwner {
           withExtendedLifetime(controls) { dispatchMain() }
         }
         try checkDiskReservation(disk)
+        // Claim before Virtualization can hand the disk to this launch's own VM helper.
+        try WorkerDiskBoot.current().claim(disk)
         let console = Pipe()
         let configuration = try makeConfiguration(
           stage: URL(fileURLWithPath: workerBase + "/payload"),
@@ -2327,7 +2381,6 @@ final class WorkerService: VMOwner {
           signals.append(source)
         }
         DispatchQueue.main.async { service.run() }
-        try WorkerDiskBoot.current().claim(disk)
         withExtendedLifetime((service, signals)) { dispatchMain() }
       } catch {
         workerLog.error("Worker refused: \(error.localizedDescription, privacy: .public)")

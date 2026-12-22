@@ -131,7 +131,7 @@ export function parseProtectedRunDetails(raw: string | null): ProtectedRunDetail
 // Most specific miss mark wins, e.g. nativeHotMissNoLeaseCapacity over nativeHotMissNoLease.
 export function protectedWorkerOutcome(landmarks: Record<string, number> | undefined) {
   if (landmarks?.nativeHotLookupStarted === undefined) {
-    // Automation and Research runs open their own worker without looking for a spare.
+    // Background runs, and Sends that cannot use a spare, open a worker without a warm lookup.
     return landmarks?.nativePromptReady === undefined ? "none" : "cold:NoLookup";
   }
   if (landmarks.nativeHotClaimed !== undefined) {

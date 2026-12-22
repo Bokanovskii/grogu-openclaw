@@ -10,13 +10,16 @@ import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scr
 import {
   MEMBER_WORKER_CHUNK_BYTES,
   MemberWorkerConnectionLost,
-  MemberWorkerControlCapacity,
+  MEMBER_WORKER_VERSION,
   MemberWorkerFailure,
-  NATIVE_FRESH_WARM_BUDGET_MS,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   type MemberWorkerControl,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
+import {
+  createMemberWorkerControlAdmission,
+  memberWorkerControlLane,
+} from "./member-worker-control.js";
 import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
@@ -32,97 +35,112 @@ function fixture(
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
   beforeDispatch?: (request: MemberWorkerRequest) => Promise<void>,
+  admission?: ReturnType<typeof createMemberWorkerControlAdmission>,
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
   const errors: unknown[] = [];
   const control: MemberWorkerControl = {
     supportsNetworklessExecution,
-    async exchange(request, assertCurrent, _signal, onDispatch, warmLease) {
-      assertCurrent();
-      if (beforeDispatch) {
-        await beforeDispatch(request);
-        assertCurrent();
+    async exchange(request, assertCurrent, signal, onDispatch, warmLease) {
+      const lane = admission && memberWorkerControlLane(request.op, warmLease);
+      const release = lane ? await admission.admit(lane, signal) : undefined;
+      try {
+        return await dispatch(request, assertCurrent, onDispatch, warmLease);
+      } finally {
+        release?.();
       }
-      onDispatch?.();
-      calls.push(request);
-      let result: object;
-      const override = await reply?.(request, warmLease);
-      if (override !== undefined) {
-        result = override;
-      } else {
-        switch (request.op) {
-          case "readiness":
-          case "readiness.networkless":
-            result = { ready: true };
-            break;
-          case "workspace.open":
-            result = { opened: true };
-            break;
-          case "workspace.write":
-            result = {
-              nextOffset: request.offset + Buffer.from(request.data, "base64").length,
-              complete:
-                request.offset + Buffer.from(request.data, "base64").length === request.totalBytes,
-            };
-            break;
-          case "workspace.read":
-          case "workspace.output": {
-            const bytes = Buffer.from('<script>alert("inert")</script>\n', "utf8");
-            result = { data: bytes.toString("base64"), eof: true, totalBytes: bytes.length };
-            break;
-          }
-          case "workspace.edit":
-            result = { writtenBytes: 3 };
-            break;
-          case "workspace.execute":
-          case "workspace.executeLocal":
-            result = { accepted: true };
-            break;
-          case "workspace.status":
-            result = {
-              state: statuses.get(request.jobId) ?? "running",
-              settled: statuses.get(request.jobId) === "exited",
-              executionSettled: statuses.get(request.jobId) === "exited",
-              workspaceClosed: false,
-              exitCode: statuses.get(request.jobId) === "exited" ? 0 : null,
-              textBytes: 32,
-              textTruncated: false,
-            };
-            break;
-          case "workspace.cancel":
-            result = { cancelRequested: true, settled: true };
-            break;
-          case "workspace.close":
-            result = { closing: true, settled: true };
-            break;
-          case "network.exchange":
-            result = { messages: [] };
-            break;
-          default:
-            assert.fail(`Unexpected worker operation: ${request.op}`);
-        }
-      }
-      assertCurrent();
-      return {
-        version: request.version,
-        requestId: request.requestId,
-        op: request.op,
-        ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
-        ...("jobId" in request ? { jobId: request.jobId } : {}),
-        ...(request.op === "network.exchange"
-          ? { channelId: request.channelId, networkVersion: request.networkVersion }
-          : {}),
-        ...result,
-      };
     },
   };
+  async function dispatch(
+    request: MemberWorkerRequest,
+    assertCurrent: () => void,
+    onDispatch: (() => void) | undefined,
+    warmLease: Parameters<MemberWorkerControl["exchange"]>[4],
+  ) {
+    assertCurrent();
+    if (beforeDispatch) {
+      await beforeDispatch(request);
+      assertCurrent();
+    }
+    onDispatch?.();
+    calls.push(request);
+    let result: object;
+    const override = await reply?.(request, warmLease);
+    if (override !== undefined) {
+      result = override;
+    } else {
+      switch (request.op) {
+        case "readiness":
+        case "readiness.networkless":
+          result = { ready: true };
+          break;
+        case "workspace.open":
+          result = { opened: true };
+          break;
+        case "workspace.write":
+          result = {
+            nextOffset: request.offset + Buffer.from(request.data, "base64").length,
+            complete:
+              request.offset + Buffer.from(request.data, "base64").length === request.totalBytes,
+          };
+          break;
+        case "workspace.read":
+        case "workspace.output": {
+          const bytes = Buffer.from('<script>alert("inert")</script>\n', "utf8");
+          result = { data: bytes.toString("base64"), eof: true, totalBytes: bytes.length };
+          break;
+        }
+        case "workspace.edit":
+          result = { writtenBytes: 3 };
+          break;
+        case "workspace.execute":
+        case "workspace.executeLocal":
+          result = { accepted: true };
+          break;
+        case "workspace.status":
+          result = {
+            state: statuses.get(request.jobId) ?? "running",
+            settled: statuses.get(request.jobId) === "exited",
+            executionSettled: statuses.get(request.jobId) === "exited",
+            workspaceClosed: false,
+            exitCode: statuses.get(request.jobId) === "exited" ? 0 : null,
+            textBytes: 32,
+            textTruncated: false,
+          };
+          break;
+        case "workspace.cancel":
+          result = { cancelRequested: true, settled: true };
+          break;
+        case "workspace.close":
+          result = { closing: true, settled: true };
+          break;
+        case "network.exchange":
+          result = { messages: [] };
+          break;
+        default:
+          assert.fail(`Unexpected worker operation: ${request.op}`);
+      }
+    }
+    assertCurrent();
+    return {
+      version: request.version,
+      requestId: request.requestId,
+      op: request.op,
+      ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+      ...("jobId" in request ? { jobId: request.jobId } : {}),
+      ...(request.op === "network.exchange"
+        ? { channelId: request.channelId, networkVersion: request.networkVersion }
+        : {}),
+      ...result,
+    };
+  }
   const broker = makeBroker({
     enabled: true,
     control,
     onCleanupError: (error) => errors.push(error),
   });
-  return { broker, calls, statuses, errors };
+  return { broker, calls, statuses, errors, control };
 }
 
 test("guest health performs a new readiness exchange after script startup without changing admission", async () => {
@@ -1144,19 +1162,12 @@ test("the first Send joins the startup spare after a transient capacity refusal"
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
-  const controlRefused = Promise.withResolvers<void>();
-  const controlReleased = Promise.withResolvers<void>();
   const workspaceRefused = Promise.withResolvers<void>();
   const preparing = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  let controlCapacity = false;
   let workspaceCapacity = false;
   const { broker, calls } = fixture(async (request) => {
     if (request.op === "readiness.native") {
-      if (!controlCapacity) {
-        controlRefused.resolve();
-        throw new MemberWorkerControlCapacity(controlReleased.promise);
-      }
       return { ready: true, warmAdmission: true, memoryAdmission: true };
     }
     if (request.op === "workspace.open" && !workspaceCapacity) {
@@ -1194,7 +1205,7 @@ test("the first Send joins the startup spare after a transient capacity refusal"
     undefined,
     "startup",
   );
-  await controlRefused.promise;
+  await workspaceRefused.promise;
   await setImmediate();
   let settled = false;
   const joined = broker.takeReadyHot(scope, "binding", "fixture", github);
@@ -1202,11 +1213,6 @@ test("the first Send joins the startup spare after a transient capacity refusal"
   await setImmediate();
   assert.equal(settled, false, "Send must not fall cold while the startup spare retries.");
   assert.ok(startup, "Public startup must be able to await the spare.");
-  controlCapacity = true;
-  controlReleased.resolve();
-  await workspaceRefused.promise;
-  await setImmediate();
-  assert.equal(settled, false, "Send must also wait for transient guest capacity.");
   workspaceCapacity = true;
   t.mock.timers.tick(250);
   await preparing.promise;
@@ -1227,32 +1233,35 @@ test("the first Send joins the startup spare after a transient capacity refusal"
   await available.session.close();
 });
 
-for (const scenario of ["readiness", "start", "timeout", "then-not-ready"] as const) {
-  test(`a fresh Haiku Send joins a Luna spare across pre-dispatch control capacity: ${scenario}`, async (t) => {
+for (const sendDuring of ["ready", "warm-up"] as const) {
+  test(`opening Main while four automation runs hold control still claims a warm worker: Send during ${sendDuring}`, async (t) => {
     const { scope } = invocation();
-    const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
-    const refused = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const reopened = Promise.withResolvers<void>();
-    const pressureAt = scenario === "start" ? "native.start" : "readiness.native";
-    let controlBusy = true;
-    if (scenario === "timeout") {
-      t.mock.timers.enable({ apis: ["setTimeout"] });
+    const preparing = Promise.withResolvers<void>();
+    const finishPreparation = Promise.withResolvers<void>();
+    if (sendDuring === "ready") {
+      finishPreparation.resolve();
     }
-    const { broker, calls } = fixture(
+    const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+    const admission = createMemberWorkerControlAdmission();
+    const pollsHeld = Promise.withResolvers<void>();
+    const runPolls: Promise<void>[] = [];
+    const { broker, calls, control } = fixture(
       async (request) => {
         switch (request.op) {
           case "readiness.native":
-            if (scenario === "then-not-ready") {
-              return { error: "not-ready" };
-            }
-            reopened.resolve();
             return { ready: true, warmAdmission: true, memoryAdmission: true };
           case "native.start":
             return { accepted: true };
           case "native.claim":
             return { claimed: true };
           case "native.exchange":
+            if (request.jobId.startsWith("automation-")) {
+              // A guest long poll keeps its control socket until the run's next frame.
+              await pollsHeld.promise;
+            } else if (request.frame?.type === "open") {
+              preparing.resolve();
+              await finishPreparation.promise;
+            }
             return {
               admitted: true,
               frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
@@ -1263,71 +1272,69 @@ for (const scenario of ["readiness", "start", "timeout", "then-not-ready"] as co
       },
       undefined,
       undefined,
-      async (request) => {
-        if (request.op === pressureAt && controlBusy) {
-          refused.resolve();
-          throw new MemberWorkerControlCapacity(released.promise);
-        }
-      },
+      undefined,
+      admission,
     );
-    t.after(() => broker.shutdown());
-    const preparation = broker.requestHot(scope, "binding", "gpt-6-luna", github);
-    await refused.promise;
+    t.after(() => {
+      pollsHeld.resolve();
+      finishPreparation.resolve();
+      return broker.shutdown();
+    });
+    for (let run = 0; run < 4; run++) {
+      runPolls.push(
+        control
+          .exchange(
+            {
+              version: MEMBER_WORKER_VERSION,
+              requestId: randomUUID(),
+              workspaceId: randomUUID(),
+              op: "native.exchange",
+              jobId: `automation-${run}`,
+              frame: null,
+            },
+            () => {},
+            undefined,
+            undefined,
+            { backgroundRun: true },
+          )
+          .then(() => {}),
+      );
+    }
     await setImmediate();
-    const failure = {
-      operation: "control.reserve",
-      refusalReason: "capacity",
-      errorClass: "control_reserve",
-    };
-    if (scenario === "timeout") {
-      t.mock.timers.tick(NATIVE_FRESH_WARM_BUDGET_MS);
-      await preparation;
-      assert.deepEqual(await broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github), {
-        outcome: "no-lease",
-        reason: "capacity",
-        workerFailure: failure,
-      });
-      controlBusy = false;
-      released.resolve();
-      await setImmediate();
-      assert.equal(
-        calls.some(({ op }) => op === "readiness.native"),
-        true,
-      );
-      await reopened.promise;
-      const lease = await broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github);
-      assert.equal(
-        lease.outcome,
-        "ready",
-        "A later socket release must rearm the spare by itself.",
-      );
-      await lease.session.close();
-      return;
-    }
-    const resumed = broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github);
-    controlBusy = false;
-    released.resolve();
-    const lease = await resumed;
-    if (scenario === "then-not-ready") {
-      assert.deepEqual(lease, { outcome: "no-lease", reason: "not-ready", workerFailure: failure });
-      return;
-    }
     assert.equal(
-      lease.outcome,
-      "ready",
-      "Freeing only the control socket must resume preparation.",
+      calls.filter(({ op }) => op === "native.exchange").length,
+      2,
+      "Automation runs may hold at most two of the three work slots.",
     );
-    assert.deepEqual(lease.workerFailure, failure);
-    assert.equal(
-      calls.some(({ op }) => op === "workspace.close"),
-      false,
-    );
+
+    // App launch into Main warms a worker; the Send may arrive before it is ready.
+    const warming = broker.requestHot(scope, "binding", "claude-haiku-5.5", github);
+    if (sendDuring === "ready") {
+      await warming;
+    } else {
+      await preparing.promise;
+    }
+    let settled = false;
+    const send = broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github);
+    void send.then(() => (settled = true));
+    await setImmediate();
+    if (sendDuring === "warm-up") {
+      assert.equal(settled, false, "The Send must join the running warm-up.");
+      finishPreparation.resolve();
+      await warming;
+    }
+    const lease = await send;
+    assert.equal(lease.outcome, "ready", "The Send must claim the Main warm-up, not fall cold.");
+    assert.equal(lease.workerFailure, undefined);
+    assert.equal(await lease.session.claim(scope), true);
     assert.deepEqual(
       calls.flatMap((request) => (request.op === "workspace.open" ? [request.priority] : [])),
       ["warm"],
+      "No second cold worker may open for the Send.",
     );
-    assert.equal(await lease.session.claim(scope), true);
     await lease.session.close();
+    pollsHeld.resolve();
+    await Promise.all(runPolls);
   });
 }
 

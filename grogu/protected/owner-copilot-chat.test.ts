@@ -25,7 +25,6 @@ import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
-  MemberWorkerControlCapacity,
   type MemberWorkerRequest,
   type NativeSessionFrame,
 } from "./member-worker-contract.js";
@@ -442,9 +441,6 @@ async function prepareNativeTurns(
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
   const firstPreparedOpen = Promise.withResolvers<void>();
-  const warmControlRefused = Promise.withResolvers<void>();
-  const warmControlReleased = Promise.withResolvers<void>();
-  let refuseWarmControl = false;
   const firstPreparedRestore = Promise.withResolvers<void>();
   const sharedPreparedOpen = Promise.withResolvers<void>();
   const sharedPreparedRestore = Promise.withResolvers<void>();
@@ -483,11 +479,6 @@ async function prepareNativeTurns(
           case "readiness.networkless":
             return { ...base, ready: true };
           case "readiness.native":
-            if (refuseWarmControl) {
-              refuseWarmControl = false;
-              warmControlRefused.resolve();
-              throw new MemberWorkerControlCapacity(warmControlReleased.promise);
-            }
             return {
               ...base,
               ready: true,
@@ -2334,13 +2325,7 @@ async function prepareNativeTurns(
         0,
         "The disabled startup warm path must not prime this fixture.",
       );
-      refuseWarmControl = true;
-      try {
-        await ok(await call("admin", "/me", {}));
-        await warmControlRefused.promise;
-      } finally {
-        warmControlReleased.resolve();
-      }
+      await ok(await call("admin", "/me", {}));
       await firstPreparedOpen.promise;
       const missingChatId = randomUUID();
       for (const [chatId, status] of [
@@ -2391,13 +2376,9 @@ async function prepareNativeTurns(
       assert.ok(claimedRequests.has(freshId), "Fresh Send must claim its prepared worker.");
       assert.ok(!joinedRequests.has(freshId), "Fresh Send must find the spare already ready.");
       assert.ok(turnsOnClaimedJobs.has(freshId), "Fresh Send must use the claimed job.");
-      assert.deepEqual(
+      assert.equal(
         timingRecords.find(({ requestId }) => requestId === freshId)?.warmWorkerFailure,
-        {
-          operation: "control.reserve",
-          refusalReason: "capacity",
-          errorClass: "control_reserve",
-        },
+        undefined,
       );
       const chatId = warmedTargets.at(-1);
       assert.ok(chatId);

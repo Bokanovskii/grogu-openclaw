@@ -1860,6 +1860,7 @@ export async function runNativeProtectedTurn(options: {
       ...attemptAuthority,
       memberId: turn.profileId,
       sessionId: turn.target.nativeSessionId,
+      ...(turn.automationTrigger && { backgroundRun: true as const }),
     };
     const sparkyRoute =
       sparky && options.sparkyBaseUrl

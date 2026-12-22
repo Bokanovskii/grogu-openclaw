@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { Type } from "typebox";
-import { racePromiseWithAbortSignal, sleepWithAbort } from "../../packages/retry/src/index.js";
+import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import {
   nativeAttachmentImageBatchBytes,
   nativeAttachmentImageBytes,
@@ -15,7 +15,6 @@ import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
-  MemberWorkerControlCapacity,
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MemberWorkerNativeAdmissionDisconnected,
@@ -61,11 +60,7 @@ export async function retryNativeWorkerCapacity<T>(
       if (!matches(error)) {
         throw error;
       }
-      if (error instanceof MemberWorkerControlCapacity) {
-        await racePromiseWithAbortSignal(error.slotReleased, signal, (aborted) => aborted.reason);
-      } else {
-        await sleepWithAbort(250, signal);
-      }
+      await sleepWithAbort(250, signal);
     }
   }
 }
@@ -300,10 +295,6 @@ export async function openMemberWorkerNativeSession(options: {
   opening: Opening;
   sparky?: NativeSparkyRoute;
   warm?: true;
-  freshStartRetry?: {
-    signal: AbortSignal;
-    onRefusal(error: MemberWorkerControlCapacity): void;
-  };
   residentAdmission?: true;
   relayContextTiers?: boolean;
   journal?: NativeJournal;
@@ -577,20 +568,7 @@ export async function openMemberWorkerNativeSession(options: {
         throw error;
       }
     };
-    if (options.freshStartRetry) {
-      const retry = options.freshStartRetry;
-      await retryNativeWorkerCapacity(
-        start,
-        AbortSignal.any([startSignal, retry.signal]),
-        (error) => {
-          if (!(error instanceof MemberWorkerControlCapacity)) {
-            return false;
-          }
-          retry.onRefusal(error);
-          return true;
-        },
-      );
-    } else if (warm) {
+    if (warm) {
       await start();
     } else {
       await retryNativeWorkerCapacity(start, startSignal);

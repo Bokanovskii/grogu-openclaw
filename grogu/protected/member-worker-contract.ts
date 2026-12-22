@@ -975,7 +975,7 @@ export type MemberWorkerControl = {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
-    context?: MemberWorkerWarmControl | { healthProbe: true },
+    context?: MemberWorkerWarmControl | { healthProbe: true } | { backgroundRun: true },
   ) => Promise<unknown>;
 };
 
@@ -1002,12 +1002,6 @@ export class MemberWorkerFailure extends ProtectedError {
 }
 
 export class MemberWorkerNativeAdmissionRefusal extends MemberWorkerFailure {}
-
-export class MemberWorkerControlCapacity extends MemberWorkerFailure {
-  constructor(readonly slotReleased: Promise<void>) {
-    super("capacity");
-  }
-}
 
 export class MemberWorkerAdmissionFailure extends Error {
   constructor(
@@ -1069,13 +1063,6 @@ export class MemberWorkerRetirementError extends AggregateError {
 
 export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFailure | undefined {
   const error = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
-  if (error instanceof MemberWorkerControlCapacity) {
-    return {
-      operation: "control.reserve",
-      refusalReason: "capacity",
-      errorClass: "control_reserve",
-    };
-  }
   if (
     error instanceof MemberWorkerFailure &&
     error.operation === "workspace.open" &&

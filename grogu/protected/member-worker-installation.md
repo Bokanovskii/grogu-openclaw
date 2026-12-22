@@ -142,11 +142,11 @@ percent), and the aggregate cgroup's `oom` and `oom_kill` counters. An unclean
 receipt without an exit status does not prove OOM. The launcher can also report
 a kernel panic during the failed boot. Guest close labels distinguish bad framing,
 bad JSON, and value errors. When the engine stops admitting work, the readiness
-receipt preserves the first cause: browser task budget, job cleanup, workspace
+receipt preserves the first cause: browser task budget, workspace
 creation, or workspace cleanup. Host reconnect logs name the failed handshake stage.
 Neither log includes request data or exception text.
 
-If scratch cleanup fails after all workspace processes stop, look for
+If job or scratch cleanup fails, look for
 `GROGU_WORKSPACE_CLOSE:<stage>:<error>:retained` in the host unified log.
 Close returns `workspace-scratch-retained`. The guest keeps that workspace
 reserved, and other workspaces can continue within the remaining capacity.

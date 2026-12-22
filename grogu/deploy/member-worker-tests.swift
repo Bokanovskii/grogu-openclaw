@@ -53,6 +53,9 @@ precondition(workspaceConsole.consume(Data("GROGU_WORKSPACE_OPEN:loop:errno-256:
 let retirementDiagnostic = "GROGU_WORKSPACE_CLOSE:unmount:errno-5:retained"
 precondition(workspaceConsole.consume(Data("\(retirementDiagnostic)\n".utf8)) == [retirementDiagnostic])
 precondition(workspaceConsole.consume(Data("\(retirementDiagnostic):private path\n".utf8)).isEmpty)
+let jobCleanupDiagnostic = "GROGU_WORKSPACE_CLOSE:job-container:timeout:retained"
+precondition(workspaceConsole.consume(Data("\(jobCleanupDiagnostic)\n".utf8)) == [jobCleanupDiagnostic])
+precondition(workspaceConsole.consume(Data("GROGU_WORKSPACE_CLOSE:job-private:timeout:retained\n".utf8)).isEmpty)
 let burst = String(repeating: "\(closeDiagnostic)\n", count: 70)
 precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])

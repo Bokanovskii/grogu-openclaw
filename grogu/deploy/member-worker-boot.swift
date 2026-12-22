@@ -141,7 +141,7 @@ final class GuestDeathConsole: @unchecked Sendable {
   private static let workspaceOpenDiagnostic =
     #"^GROGU_WORKSPACE_OPEN:(\#(workspaceOpenFault)|\#(workspaceOpenCapacity)):(settled|unsettled)$"#
   private static let workspaceCloseDiagnostic =
-    #"^GROGU_WORKSPACE_CLOSE:(staging|unmount|loop-detach|mountpoint|cgroup|image-unlink):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused):retained$"#
+    #"^GROGU_WORKSPACE_CLOSE:(staging|unmount|loop-detach|mountpoint|cgroup|image-unlink|job-(?:container|channel|process|cgroup|browser|task-budget|sdk-cache)):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused):retained$"#
   private static let exitDiagnostic =
     "^GROGU_WORKER_EXIT:(clean-(exit|signal)|exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply)(:\(relayFailure))?$"
   private static let deathDiagnostic =

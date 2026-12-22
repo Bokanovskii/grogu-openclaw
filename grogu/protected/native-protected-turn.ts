@@ -114,6 +114,7 @@ const seatsDiscoveryReason = {
   authorization_required: "Sign-in required",
   credential_unavailable: "Could not load the connection",
   http_error: "Seats.aero rejected the request",
+  daily_quota_exhausted: "Daily request allowance is used up",
   unsafe_response: "Response was blocked by the relay",
   transport_error: "Network error",
   timeout: "Request timed out",

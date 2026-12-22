@@ -1,4 +1,5 @@
 import { addAbortListener } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { cancelUnreadResponseBody } from "../../src/infra/http-response-body.js";
 import { MEMBER_WORKER_CHUNK_BYTES, type SeatsResponsePhase } from "./member-worker-contract.js";
@@ -42,12 +43,17 @@ export type SeatsAeroCall = {
   reason?: SeatsAeroRelayFailure;
   upstreamError?: { code?: number; summary: string };
   findDealsUsesSample?: boolean;
+  rateLimitWaitMs?: number;
+  rateLimitRetries?: number;
+  quotaRemaining?: number;
+  quotaResetAt?: string;
 };
 
 type SeatsAeroRelayFailure =
   | "authorization_required"
   | "credential_unavailable"
   | "http_error"
+  | "daily_quota_exhausted"
   | "unsafe_response"
   | "transport_error"
   | "timeout";
@@ -59,6 +65,30 @@ export type SeatsAeroDiscovery = Omit<SeatsAeroCall, "tool" | "phase"> & {
 export type SeatsAeroFlightProof = { body: string; contentType?: string };
 
 class UnsafeSeatsAeroResponse extends Error {}
+
+function quotaRemaining(response: Response) {
+  const value = response.headers.get("x-ratelimit-remaining")?.trim();
+  return value && /^\d+$/u.test(value) ? Number(value) : undefined;
+}
+
+// Seats.aero's real limit is a daily allowance that resets at midnight UTC.
+function nextUtcMidnight(now: number) {
+  const reset = new Date(now);
+  reset.setUTCHours(24, 0, 0, 0);
+  return reset;
+}
+
+function retryAfterMs(response: Response, now: number) {
+  const value = response.headers.get("retry-after")?.trim();
+  if (!value) {
+    return 1_000;
+  }
+  if (/^\d+$/u.test(value)) {
+    return Number(value) * 1_000;
+  }
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? 1_000 : Math.max(0, at - now);
+}
 
 function boundedHeader(value: string | undefined) {
   return value !== undefined && /^[\x21-\x7e]+$/u.test(value) && value.length <= maxHeaderLength;
@@ -379,8 +409,8 @@ export async function* relaySeatsAeroMcp(
     yield { phase: "end" };
     return;
   }
-  const deadline = AbortSignal.timeout(12_000);
-  const signal = AbortSignal.any([turnSignal, deadline]);
+  let deadline = AbortSignal.timeout(12_000);
+  let signal = AbortSignal.any([turnSignal, deadline]);
   async function assertAdmitted() {
     await authority.revalidate();
     turnSignal.throwIfAborted();
@@ -397,6 +427,10 @@ export async function* relaySeatsAeroMcp(
   let upstreamError: SeatsAeroCall["upstreamError"];
   let response: Response | undefined;
   let sentStatus: number | undefined;
+  let rateLimitWaitMs = 0;
+  let rateLimitRetries = 0;
+  let remaining: number | undefined;
+  let quotaResetAt: string | undefined;
   let reported = false;
   function finish(reason?: SeatsAeroRelayFailure, usesSample?: boolean) {
     reported = true;
@@ -412,6 +446,9 @@ export async function* relaySeatsAeroMcp(
       ...(reason && { reason }),
       ...(upstreamError && { upstreamError }),
       ...(usesSample !== undefined && { findDealsUsesSample: usesSample }),
+      ...(rateLimitRetries > 0 && { rateLimitWaitMs, rateLimitRetries }),
+      ...(remaining !== undefined && { quotaRemaining: remaining }),
+      ...(quotaResetAt && { quotaResetAt }),
     };
     if (operation?.phase === "call") {
       onCall({ ...details, ...operation });
@@ -422,7 +459,7 @@ export async function* relaySeatsAeroMcp(
   await assertAdmitted();
   try {
     const credentialStarted = performance.now();
-    const credential = await resolveMcpOAuthAccessToken({ identity, signal });
+    let credential = await resolveMcpOAuthAccessToken({ identity, signal });
     credentialMs = Math.round(performance.now() - credentialStarted);
     await assertAdmitted();
     signal.throwIfAborted();
@@ -434,18 +471,65 @@ export async function* relaySeatsAeroMcp(
       return;
     }
     headers.set("authorization", `Bearer ${credential}`);
-    const fetchStarted = performance.now();
-    response = await fetch(seatsAeroEndpoint, {
-      method: request.method,
-      headers,
-      body: request.body,
-      redirect: "error",
-      credentials: "omit",
-      signal,
-    });
-    responseHeadersMs = Math.round(performance.now() - fetchStarted);
-    await assertAdmitted();
-    signal.throwIfAborted();
+    for (;;) {
+      const fetchStarted = performance.now();
+      response = await fetch(seatsAeroEndpoint, {
+        method: request.method,
+        headers,
+        body: request.body,
+        redirect: "error",
+        credentials: "omit",
+        signal,
+      });
+      responseHeadersMs = Math.round(performance.now() - fetchStarted);
+      await assertAdmitted();
+      signal.throwIfAborted();
+      remaining = quotaRemaining(response);
+      if (response.status !== 429) {
+        break;
+      }
+      const now = Date.now();
+      const reset = nextUtcMidnight(now);
+      const waitMs = retryAfterMs(response, now);
+      if (remaining === 0 || now + waitMs >= reset.getTime()) {
+        quotaResetAt = reset.toISOString();
+        sentStatus = 429;
+        finish("daily_quota_exhausted");
+        // The SDK shows this body to the model, so it can stop searching.
+        yield { phase: "status", status: sentStatus, contentType: "text/plain; charset=utf-8" };
+        yield {
+          phase: "data",
+          data: Buffer.from(
+            `Seats.aero's daily request allowance is used up until ${quotaResetAt}. Answer with the results already found.`,
+          ).toString("base64"),
+        };
+        yield { phase: "end" };
+        return;
+      }
+      // A short upstream throttle is pacing, not a failure: wait it out and ask again.
+      await cancelUnreadResponseBody(response);
+      response = undefined;
+      const waitStarted = performance.now();
+      await delay(waitMs, undefined, { signal: turnSignal });
+      rateLimitWaitMs += Math.round(performance.now() - waitStarted);
+      rateLimitRetries += 1;
+      await assertAdmitted();
+      deadline = AbortSignal.timeout(12_000);
+      signal = AbortSignal.any([turnSignal, deadline]);
+      // The wait can outlive the token's expiry margin; refresh before asking again.
+      const refreshed = await resolveMcpOAuthAccessToken({ identity, signal });
+      await assertAdmitted();
+      signal.throwIfAborted();
+      if (!refreshed) {
+        sentStatus = 401;
+        finish("authorization_required");
+        yield { phase: "status", status: sentStatus };
+        yield { phase: "end" };
+        return;
+      }
+      credential = refreshed;
+      headers.set("authorization", `Bearer ${credential}`);
+    }
     const authorizationRequired =
       response.status === 401 ||
       (response.status === 403 &&

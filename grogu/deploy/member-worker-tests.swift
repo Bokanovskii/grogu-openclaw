@@ -921,6 +921,17 @@ func checkNativeReplyIsolation() throws {
   ] {
     expectRefusal { _ = try continuation(selection.merging(overrides) { _, new in new }) }
   }
+  let credentialTurn = timedTurn.merging(["github": selection["github"]!]) { _, new in new }
+  _ = try timingExchange(credentialTurn)
+  _ = try timingExchange(credentialTurn.merging([
+    "github": ["kind": "member-oauth", "token": "gho_synthetic"],
+  ]) { _, new in new })
+  for github: Any in [
+    NSNull(), ["kind": "member-oauth", "token": "github_pat_synthetic"],
+    ["kind": "delegated-copilot", "token": "github_pat_synthetic", "extra": 1],
+  ] {
+    expectRefusal { _ = try timingExchange(credentialTurn.merging(["github": github]) { _, new in new }) }
+  }
   let request = try ControlRequest(json(binding.merging(["frame": NSNull()]) { _, new in new }))
   let response = binding.merging(["admitted": true]) { _, new in new }
   let identityRefusal: [String: Any] = [

@@ -1176,6 +1176,22 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request(exchange(invalid))
 
+    def test_native_turn_may_carry_an_admitted_copilot_credential(self):
+        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "claude-haiku-5.5", "prompt": "Hi",
+                "tools": [], "github": {"kind": "delegated-copilot", "token": "github_pat_synthetic"}}
+
+        def exchange(frame):
+            return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                           frame=frame)
+
+        for valid in (turn, {**turn, "github": {"kind": "member-oauth", "token": "gho_synthetic"}}):
+            self.assertEqual(protocol.validate_request(exchange(valid)), exchange(valid))
+        for github in (None, {"kind": "member-oauth", "token": "github_pat_synthetic"},
+                       {"kind": "delegated-copilot", "token": "github_pat_synthetic", "extra": 1},
+                       {"kind": "delegated-copilot", "token": "github_pat_" + "a" * 512}):
+            with self.subTest(github=github), self.assertRaises(protocol.Refused):
+                protocol.validate_request(exchange({**turn, "github": github}))
+
     def test_native_readiness_requires_the_admitted_job_network(self):
         probe = request("readiness.native")
         for network, available in ((None, True), ("grogu-native-jobs", False),

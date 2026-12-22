@@ -978,6 +978,66 @@ test("successive native sends reuse unchanged settings and apply changed model s
   );
 });
 
+test("a warm session installs the Send's Copilot credential before switching models", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const calls = [];
+  const setCredentials = t.mock.fn(async ({ credentials }) => {
+    calls.push(["credential", credentials.token]);
+    return { success: true, copilotUserResolved: true };
+  });
+  const switchTo = t.mock.fn(async ({ modelId }) => {
+    calls.push(["model", modelId]);
+    return { modelId };
+  });
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    rpc: { model: { switchTo }, gitHubAuth: { setCredentials } },
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait: async ({ prompt }) => ({ data: { content: prompt } }),
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  send({
+    type: "open",
+    sessionId: "1c5b0f1e-6c2f-4a59-9a43-6ad0b8d3f0a1",
+    model: "gpt-6-luna",
+    github: { kind: "member-oauth", token: "gho_syntheticwarm" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const shared = { kind: "delegated-copilot", token: "github_pat_synthetic_shared" };
+  for (const turnId of ["rebind", "same-credential"]) {
+    send({
+      type: "turn",
+      turnId,
+      model: "claude-haiku-5.5",
+      github: shared,
+      prompt: turnId,
+      tools: [],
+    });
+    assert.deepEqual(withoutSdkTurnOrder(await receive()), {
+      type: "complete",
+      turnId,
+      text: turnId,
+    });
+  }
+  send({
+    type: "turn",
+    turnId: "malformed",
+    model: "claude-haiku-5.5",
+    github: { kind: "delegated-copilot", token: "gho_wrongkind" },
+    prompt: "Must not be sent.",
+    tools: [],
+  });
+  assert.equal((await receive()).type, "requestFailed");
+  send({ type: "close" });
+  await worker;
+  assert.deepEqual(calls, [
+    ["credential", shared.token],
+    ["model", "claude-haiku-5.5"],
+  ]);
+});
+
 test("a reopened Luna session clears inherited effort on the first Haiku 4.5 send", async (t) => {
   const haiku = "claude-haiku-4.5";
   let sessionEffort = "medium";

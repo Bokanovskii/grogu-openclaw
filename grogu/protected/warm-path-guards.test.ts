@@ -275,6 +275,38 @@ test("warm-up does not depend on the Send's model or provider", async (t) => {
   }
 });
 
+test("a warm worker is claimable for any model the member can use", async (t) => {
+  const own = { kind: "member-oauth", token: "gho_member_synthetic" } as const;
+  const { broker, turns } = warmWorker(t);
+  const scope = member();
+  // Warm on Sparky with the member's own GitHub connection, as Alcove's Main guess does.
+  turns.requestNativeChatWarm(
+    scope,
+    bindingFor("github-copilot:member"),
+    SPARKY,
+    own,
+    undefined,
+    "sparky",
+  );
+  await settle();
+  // Send Haiku through the shared Copilot grant: another binding and another credential.
+  // The turn frame installs the Send's credential in the claimed worker.
+  const claim = await broker.takeReadyHot(scope, sharedCopilotPrime, HAIKU, delegated);
+  assert.equal(claim.outcome, "ready", JSON.stringify(claim));
+  assert.equal(await claim.session.claim(scope), true);
+  await claim.session.close();
+  await settle();
+
+  // Sparky turns cannot switch credentials, so they still need a matching warm worker.
+  const sparkyOnly = member("member-sparky");
+  turns.requestNativeChatWarm(sparkyOnly, bindingFor(null), SPARKY, own, undefined, "sparky");
+  await settle();
+  assert.deepEqual(
+    await broker.takeReadyHot(sparkyOnly, bindingFor(null), `sparky/${SPARKY}`, delegated),
+    { outcome: "binding-mismatch", mismatch: "github" },
+  );
+});
+
 test("every cold path names its reason, never a bare no-lease", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let refuse = false;

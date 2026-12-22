@@ -1665,6 +1665,8 @@ export async function runNativeProtectedTurn(options: {
       clientTurnId: journalRequestId,
       promptContext: protectedUserModelText(systemPrompt, proposalContext),
       tools: definitions,
+      // A claimed warm worker may hold another admitted credential; the turn installs its own.
+      ...(!sparky && { github }),
     };
     const requestBytes = (candidate: Send["turn"]) =>
       Buffer.byteLength(

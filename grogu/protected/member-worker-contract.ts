@@ -205,6 +205,7 @@ export type NativeSessionFrame =
       loadedPlugins?: readonly { plugin: string; skill: string }[];
       seatsAero?: true;
       displayPrompt?: string;
+      github?: NativeSessionCredential;
       tools: readonly { name: string; description: string; parameters: object }[];
     }
   | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }

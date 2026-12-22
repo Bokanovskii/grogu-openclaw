@@ -320,6 +320,30 @@ test("a warm worker is claimable for any model the member can use", async (t) =>
   await sparkyClaim.session.close();
 });
 
+test("a second warm-up for another model keeps the warm worker it could claim", async (t) => {
+  const own = { kind: "member-oauth", token: "gho_member_synthetic" } as const;
+  const { broker, turns, ops } = warmWorker(t);
+  const scope = member();
+  // Reopened Main warms on open, then again once the chat read settles the composer's model.
+  turns.requestNativeChatWarm(scope, bindingFor(null), SPARKY, own, undefined, "sparky");
+  await settle();
+  turns.requestNativeChatWarm(
+    scope,
+    sharedCopilotPrime,
+    HAIKU,
+    delegated,
+    undefined,
+    "github-copilot",
+  );
+  await settle();
+  assert.equal(ops.filter((op) => op === "workspace.open").length, 1);
+  assert.equal(ops.filter((op) => op === "workspace.close").length, 0);
+  const claim = await broker.takeReadyHot(scope, sharedCopilotPrime, HAIKU, delegated);
+  assert.equal(claim.outcome, "ready", JSON.stringify(claim));
+  assert.equal(await claim.session.claim(scope), true);
+  await claim.session.close();
+});
+
 test("every cold path names its reason, never a bare no-lease", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let refuse = false;

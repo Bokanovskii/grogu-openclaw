@@ -1524,7 +1524,8 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
     broker.requestHot({ ...scope, sessionId: randomUUID() }, "binding", opening.model, github);
   }
   const otherGithub = { kind: "member-oauth", token: "gho_other_fixture" } as const;
-  broker.requestHot(scope, "binding", opening.model, otherGithub);
+  // A traced replacement cannot claim the warm worker, so it must wait for capacity.
+  broker.requestHot(scope, "binding", opening.model, otherGithub, true);
   await setImmediate();
   assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 2);
   const workspaceClaim = broker.takeReadyHot(scope, "binding", opening.model, github);
@@ -1539,7 +1540,7 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   );
   await workspaceSpare.session.close();
   await setImmediate();
-  assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, otherGithub), {
+  assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, otherGithub, true), {
     outcome: "no-lease",
     reason: "host-busy",
   });

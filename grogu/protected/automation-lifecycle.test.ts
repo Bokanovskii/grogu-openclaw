@@ -568,14 +568,18 @@ void test("a paused automation keeps a release-stopped manual run's rerun until 
     now: 12,
     outcome: { status: "failed", errorCode: "interrupted", retry: "after-release" },
   });
-  assert.equal((await last())?.releaseRetry, true);
-
-  // The rerun consumes the retry, so neither a restart nor resuming the schedule repeats it.
-  await queue(20);
-  assert.deepEqual(await last().then((read) => read && [read.releaseRetry, read.scheduledAtMs]), [
-    undefined,
-    20,
+  assert.deepEqual(await last().then((read) => read && [read.releaseRetry, read.check?.atMs]), [
+    true,
+    12,
   ]);
+
+  // The rerun consumes the retry and its check, so neither a restart nor resuming
+  // the schedule (paced plans reuse a stored check) repeats it.
+  await queue(20);
+  assert.deepEqual(
+    await last().then((read) => read && [read.releaseRetry, read.scheduledAtMs, read.check]),
+    [undefined, 20, undefined],
+  );
 });
 
 void test("isolated automation results require a matching active run", async (t) => {

@@ -249,7 +249,16 @@ export function applyProtectedAutomationLifecycleWrite(
         db,
         k
           .updateTable("protected_automation_run_chats")
-          .set({ last_scheduled_at_ms: Math.max(previous, command.now) })
+          .set({
+            last_scheduled_at_ms: Math.max(previous, command.now),
+            // The rerun consumes the release check, so re-enabling cannot replay it.
+            ...(write.releaseRetry && {
+              pacing_revision: null,
+              pacing_next_at_ms: null,
+              pacing_reason: null,
+              pacing_failures: null,
+            }),
+          })
           .where("automation_id", "=", command.automationId),
       );
     }

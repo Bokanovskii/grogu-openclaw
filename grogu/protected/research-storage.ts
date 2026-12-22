@@ -14,6 +14,7 @@ import {
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import type { KeyedFifoLease } from "../../src/shared/keyed-fifo-lease.js";
+import { truncateUtf16WithEllipsis } from "../../src/shared/text-truncate.js";
 import type { ProtectedAutomationRetirementUncertainCommit } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
 import type { StorageValueEncryption } from "../../src/storage/encryption.js";
@@ -296,9 +297,10 @@ export async function readProtectedResearchTopic(
         .filter(({ definition }) => definition.researchTopicIds?.includes(record.id))
         .slice(0, 50)
         .map(({ id, definition }) => ({ id, name: definition.name })),
+      // Stored observations may exceed the member detail contract's 1,000-character history text.
       history: record.observations.map(({ source, atMs, text }) => ({
         atMs,
-        text,
+        text: truncateUtf16WithEllipsis(text, 1_000),
         source:
           source.kind === "automation"
             ? {

@@ -566,7 +566,12 @@ class HostStorageCleanup(unittest.TestCase):
               patch.object(cleanup.shutil, "disk_usage",
                            side_effect=[SimpleNamespace(free=free) for free in (100, 104, 104, 104)])):
             record = cleanup.cleanup(user, True)
-            with redirect_stdout(io.StringIO()):
+            index = self.home / "spotlight"
+            index.mkdir()
+            with (patch.object(cleanup, "SPOTLIGHT_INDEX", index),
+                  patch.object(cleanup.subprocess, "run",
+                               return_value=SimpleNamespace(stdout=f"768\t{index}\n")) as du,
+                  redirect_stdout(io.StringIO()) as output):
                 cleanup.publish(record)
             (self.home / "release.lock").mkdir()
             deferred = cleanup.cleanup(user, True)
@@ -574,6 +579,9 @@ class HostStorageCleanup(unittest.TestCase):
         # Removed sizes count shared clone blocks; only the free-space gain is freed.
         self.assertEqual(line["logicalBytes"], 15)
         self.assertEqual(line["freedBytes"], 4)
+        self.assertEqual(line["spotlightIndexEstimateBytes"], 786432)
+        self.assertIn("104 bytes free; Spotlight index estimate: 786432 bytes", output.getvalue())
+        self.assertEqual(du.call_args.args[0], ["/usr/bin/du", "-skx", str(index)])
         self.assertEqual(line["releases"], {"live": "a" * 40})
         self.assertEqual([item["path"] for item in line["removed"]],
                          [f"~/{cleanup.MANAGED}/grogu-build-x", "ai.grogu.matched-x"])
@@ -581,6 +589,15 @@ class HostStorageCleanup(unittest.TestCase):
             self.assertIn(key, line)
         self.assertEqual(deferred["deferred"], "protected release lock is held")
         self.assertEqual(deferred["removed"], [])
+
+    def test_setup_disables_indexing_only_on_the_data_volume(self):
+        with (patch.object(cleanup.os, "geteuid", return_value=0),
+              patch.object(cleanup, "operator_account"),
+              patch.object(cleanup.subprocess, "run") as mdutil):
+            cleanup.main(["setup", "operator"])
+        mdutil.assert_called_once_with(
+            ["/usr/bin/mdutil", "-i", "off", "/System/Volumes/Data"], check=True, timeout=30
+        )
 
     def test_scheduled_cleanup_reclaims_abandoned_qualification_stages_without_touching_running_ones(self):
         state = self.home / "state"

@@ -23,6 +23,7 @@ import {
 } from "./openclaw-state-db-schema-version.js";
 import {
   createProtectedSharedStateKeyCheck,
+  LEGACY_PROTECTED_STATE_V24,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
   PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
@@ -30,7 +31,7 @@ import {
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
-  PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
+  PROTECTED_RUN_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
@@ -46,7 +47,6 @@ import {
   PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
   PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
   PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
-  PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
   PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
   widenProtectedAutomationRunFailuresInDatabase,
@@ -123,7 +123,7 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
     | typeof PROTECTED_USAGE_RETENTION_SCHEMA_VERSION
     | typeof PROTECTED_RUN_FAILURE_SCHEMA_VERSION
-    | typeof PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION
+    | typeof LEGACY_PROTECTED_STATE_V24
     | typeof PROTECTED_INBOX_READ_SCHEMA_VERSION
     | typeof PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
     | typeof PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
@@ -132,7 +132,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION
     | typeof PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION
     | typeof PROTECTED_MODEL_GRANTS_SCHEMA_VERSION
-    | typeof PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
+    | typeof PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION
+    | typeof PROTECTED_RUN_CHAT_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -157,17 +158,6 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
       tableExists(db, "protected_automation_run_lifecycle"),
     );
   }
-  if (previousVersion < PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION) {
-    if (tableExists(db, "protected_owner_private_chats")) {
-      throw new Error("Protected owner-private chats already exist before schema publication.");
-    }
-    db.exec(PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA);
-  }
-  assertSqliteSchemaContains(
-    db,
-    "Protected owner-private chats",
-    PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
-  );
   if (previousVersion < PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
     if (tableExists(db, "protected_main_messages_consent")) {
       throw new Error("Protected Main Messages consent already exists before schema publication.");
@@ -247,6 +237,7 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "protected_feedback_requests",
     "protected_feedback_runs",
   ]);
+  db.exec("DROP TABLE IF EXISTS protected_owner_private_chats");
   const updated = db
     .prepare(
       `UPDATE schema_meta SET schema_version = ?, updated_at = ?

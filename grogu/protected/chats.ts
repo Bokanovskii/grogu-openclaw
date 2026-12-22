@@ -91,7 +91,6 @@ import {
   readCommittedSdkJournalRecords,
   retireSdkJournalGeneration,
 } from "./sdk-journal-storage.js";
-import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
   digestTranscriptRecords,
@@ -2231,33 +2230,6 @@ export function createProtectedChats(options: {
       return (entry.protectedSdkJournal.importedIdentities ?? []).flatMap(([, item]) =>
         item.runId === runId ? (item.creationIntents ?? []) : [],
       );
-    },
-    async retireLegacyMainPrivacyMarker(
-      authority: ProtectedChatAuthority & { revalidate(): Promise<void> },
-      apply: boolean,
-    ) {
-      const chatId = protectedConversationId(authority.profileId, "main");
-      const entry = await readEntry(authority, chatId);
-      if (!isExactProtectedMainChat(entry, authority.profileId) || entry.archivedAt !== undefined) {
-        return missing();
-      }
-      await authority.revalidate();
-      if (!apply) {
-        const present = await runProtectedSharing(
-          options.stateDir,
-          "protectedSharing.hasLegacyMainPrivacyMarker",
-          { ownerProfileId: authority.profileId, chatId },
-          authority.assertCurrent,
-        );
-        return { chatId, status: present ? "present" : "absent" };
-      }
-      const removed = await runProtectedSharing(
-        options.stateDir,
-        "protectedSharing.retireLegacyMainPrivacyMarker",
-        { ownerProfileId: authority.profileId, chatId },
-        authority.assertCurrent,
-      );
-      return { chatId, status: removed ? "removed" : "absent" };
     },
     async inspectMainAlertJournal(authority: ProtectedChatAuthority) {
       const chatId = protectedConversationId(authority.profileId, "main");

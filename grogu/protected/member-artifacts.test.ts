@@ -548,39 +548,22 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     },
   );
 
-  await t.test("a legacy private marker does not fence file reuse in another chat", async () => {
+  await t.test("file reuse preserves or supplies provenance across chats", async () => {
     const source = await freshScope();
     const created = await owner.execute(source, {
       action: "create",
-      filename: "race.txt",
+      filename: "reuse.txt",
       encoding: "utf8",
       content: "Original bytes",
     });
     assert.ok("artifact" in created);
-    const race = {
-      ...source,
-      chatId: secondId,
-      files: {
-        ...source.files,
-        async create(...args: Parameters<typeof source.files.create>) {
-          await source.files.create(...args);
-          const db = new DatabaseSync(resolveOpenClawStateSqlitePath(env));
-          try {
-            db.prepare(
-              "INSERT OR IGNORE INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-            ).run(source.profileId, secondId);
-          } finally {
-            db.close();
-          }
-        },
-      },
-    };
-    const updated = await owner.execute(race, {
+    const destination = { ...source, chatId: secondId };
+    const updated = await owner.execute(destination, {
       action: "update",
       id: created.artifact.id,
       expectedVersion: created.artifact.version,
       encoding: "utf8",
-      content: "Reused in a marked chat",
+      content: "Reused in another chat",
     });
     assert.ok("artifact" in updated);
     const result = await owner.execute(source, {
@@ -589,7 +572,7 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
       expectedVersion: updated.artifact.version,
     });
     assert.ok("content" in result);
-    assert.equal(Buffer.from(result.content, "base64").toString(), "Reused in a marked chat");
+    assert.equal(Buffer.from(result.content, "base64").toString(), "Reused in another chat");
 
     const unknown = await owner.execute(
       { ...source, chatId: undefined },
@@ -601,7 +584,7 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
       },
     );
     assert.ok("artifact" in unknown && !unknown.artifact.source);
-    const attributed = await owner.execute(race, {
+    const attributed = await owner.execute(destination, {
       action: "update",
       id: unknown.artifact.id,
       expectedVersion: unknown.artifact.version,

@@ -20,6 +20,7 @@ import {
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
+  PROTECTED_RUN_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
@@ -60,13 +61,6 @@ const protectedLifecycle = predecessorLifecycle.replace(
     "    'personal_read_reauthorization_required'\n  )))",
 );
 const runFailureSchema = predecessorSchema.replace(predecessorLifecycle, protectedLifecycle);
-export const PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA = `
-CREATE TABLE IF NOT EXISTS protected_owner_private_chats (
-  owner_profile_id TEXT NOT NULL,
-  chat_id TEXT NOT NULL,
-  PRIMARY KEY (owner_profile_id, chat_id)
-) STRICT;
-`;
 export const PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS protected_main_messages_consent (
   owner_profile_id TEXT NOT NULL,
@@ -79,8 +73,7 @@ CREATE TABLE IF NOT EXISTS protected_main_messages_consent (
   PRIMARY KEY (owner_profile_id, chat_id)
 ) STRICT;
 `;
-const feedbackAutomationSchema = `${runFailureSchema}\n${PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA}`;
-const mainMessagesConsentSchema = `${feedbackAutomationSchema}\n${PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA}`;
+const mainMessagesConsentSchema = `${runFailureSchema}\n${PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA}`;
 
 const disclosureTables = [lifecycleTable, "protected_automation_runs"] as const;
 const disclosureClassColumn =
@@ -252,7 +245,10 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
     return OPENCLAW_STATE_SCHEMA_SQL;
   }
   const version = getAdmittedStateSchemaVersion(db);
-  if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+  if (
+    version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
+    version === PROTECTED_RUN_CHAT_SCHEMA_VERSION
+  ) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
   if (version === PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION) {
@@ -276,10 +272,10 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
     return mainMessagesConsentSchema;
   }
-  if (version === PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION) {
-    return feedbackAutomationSchema;
-  }
-  return version === PROTECTED_RUN_FAILURE_SCHEMA_VERSION ? runFailureSchema : predecessorSchema;
+  return version === PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION ||
+    version === PROTECTED_RUN_FAILURE_SCHEMA_VERSION
+    ? runFailureSchema
+    : predecessorSchema;
 }
 
 export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
@@ -291,6 +287,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
     version === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION ||
     version === PROTECTED_MODEL_GRANTS_SCHEMA_VERSION ||
     version === PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION ||
+    version === PROTECTED_RUN_CHAT_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

@@ -43,7 +43,6 @@ type SharingDatabase = {
     recipient_profile_id: string;
     granted_at: number;
   };
-  protected_owner_private_chats: { owner_profile_id: string; chat_id: string };
 };
 
 export type ProtectedChatShareRecord = {
@@ -69,50 +68,6 @@ const queries = (db: DatabaseSync) => getNodeSqliteKysely<SharingDatabase>(db);
 const newShareId = () => randomBytes(32).toString("base64url");
 const displayName = (value: string | null | undefined) =>
   (value?.trim() || "Family member").slice(0, 40);
-
-/** Dry-run presence check for the legacy Main marker retirement command only. */
-export function hasProtectedLegacyMainPrivacyMarker(db: DatabaseSync, ref: ChatRef): boolean {
-  return (
-    isSqliteStorageValueEncryptionStrict(db) &&
-    Boolean(
-      executeSqliteQuerySync(
-        db,
-        queries(db)
-          .selectFrom("protected_owner_private_chats")
-          .select("chat_id")
-          .where("owner_profile_id", "=", ref.ownerProfileId)
-          .where("chat_id", "=", ref.chatId),
-      ).rows[0],
-    )
-  );
-}
-
-export function retireProtectedLegacyMainPrivacyMarker(
-  database: OpenClawStateDatabase,
-  input: ChatRef,
-): boolean {
-  const admit = (stage: "transaction" | "commit") =>
-    requestSqliteWorkerOperationAdmission({ stage, facts: input });
-  admit("transaction");
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      if (!isSqliteStorageValueEncryptionStrict(db) || !isActiveMember(db, input.ownerProfileId)) {
-        throw new Error("Main privacy marker retirement requires current protected membership.");
-      }
-      const { numAffectedRows } = executeSqliteQuerySync(
-        db,
-        queries(db)
-          .deleteFrom("protected_owner_private_chats")
-          .where("owner_profile_id", "=", input.ownerProfileId)
-          .where("chat_id", "=", input.chatId),
-      );
-      admit("commit");
-      return numAffectedRows === 1n;
-    },
-    { path: database.path },
-    { operationLabel: "protected.sharing.retireLegacyMainPrivacyMarker" },
-  );
-}
 
 export function enableProtectedMainMessagesConsent(
   database: OpenClawStateDatabase,

@@ -778,7 +778,7 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
   }
   if (
     matches(
-      /^(?:WebFetchRedirectError:|exceeded the redirect limit of \d+\b|too many redirects\b)/u,
+      /^(?:WebFetchRedirectError:|exceeded the redirect limit of \d+\b|too many redirects\b)|\b(?:redirect target (?:could not be resolved|uses unsupported scheme)|could not follow redirect)\b/u,
     )
   ) {
     return "redirect";
@@ -794,7 +794,7 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
     code === "EAI_AGAIN" ||
     // The SDK fetches through Rust reqwest/hyper, which reports causes in these words.
     matches(
-      /\b(?:getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|dns error|failed to lookup address information)\b/iu,
+      /\b(?:getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|dns error|failed to lookup address information|nodename nor servname|no such host)\b/iu,
     )
   ) {
     return "dns";
@@ -807,19 +807,23 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
   }
   if (
     matches(
-      /\b(?:invalid peer certificate|received fatal alert|peer is incompatible|peer misbehaved|certificate verify failed)\b/iu,
+      /\b(?:invalid peer certificate|received fatal alert|peer is incompatible|peer misbehaved|certificate verify failed|tls handshake eof|close_notify)\b/iu,
     )
   ) {
     return "tls";
   }
-  if (matches(/\b(?:error decoding response body|request or response body error)\b/u)) {
+  if (
+    matches(
+      /\b(?:error decoding response body|request or response body error|error reading a body from connection)\b/u,
+    )
+  ) {
     return "response_body";
   }
   if (
     code === "ECONNRESET" ||
     code === "ECONNREFUSED" ||
     matches(
-      /\b(?:ECONNRESET|ECONNREFUSED|error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network unreachable|broken pipe)\b/iu,
+      /\b(?:ECONNRESET|ECONNREFUSED|error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network (?:is )?unreachable|no route to host|host is down|connection aborted|broken pipe|unexpected eof|http2 error|received unexpected message from connection|error writing a body to connection|error shutting down connection)\b/iu,
     )
   ) {
     return "connection";

@@ -132,6 +132,26 @@ test("native Research refusals the model can correct are recorded as argument fa
   );
 });
 
+test("classified result-post refusals keep a specific coarse reason", () => {
+  const refused = new Error("synthetic-private");
+  assert.equal(
+    nativeHostToolFailureReason("sessions_send", refused, "notification_not_requested"),
+    "invalid_arguments",
+  );
+  assert.equal(
+    nativeHostToolFailureReason("sessions_send", refused, "member_inactive"),
+    "permission_denied",
+  );
+  assert.equal(
+    nativeHostToolFailureReason("sessions_send", refused, "storage_full"),
+    "unavailable",
+  );
+  assert.equal(
+    nativeHostToolFailureReason("sessions_send", refused, "post_outcome_unconfirmed"),
+    "exception",
+  );
+});
+
 test("native Research diagnostics keep the nested SQLite class without its SQL or path", () => {
   const failure = new Error("synthetic-private-topic", {
     cause: Object.assign(new Error("synthetic-private-sql-and-path"), { code: "ERR_SQLITE_ERROR" }),

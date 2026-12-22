@@ -242,7 +242,27 @@ function researchToolRefusal(error: unknown) {
 }
 
 // Refusals the model can fix by changing its call are argument failures, not host exceptions.
-export function nativeHostToolFailureReason(tool: string, error: unknown) {
+const postRefusalReasons: Partial<Record<string, ProtectedToolFailureEvidence["reason"]>> = {
+  post_source_unavailable: "permission_denied",
+  post_topic_context_unavailable: "permission_denied",
+  forbidden: "permission_denied",
+  member_inactive: "permission_denied",
+  quota_exceeded: "unavailable",
+  storage_full: "unavailable",
+  busy: "unavailable",
+  not_found: "unavailable",
+  post_outcome_unconfirmed: "exception",
+};
+
+export function nativeHostToolFailureReason(
+  tool: string,
+  error: unknown,
+  postRefusalCode?: string,
+): ProtectedToolFailureEvidence["reason"] {
+  // Owner reports hide another member's postFailureCode, so the coarse reason must stay specific.
+  if (postRefusalCode !== undefined) {
+    return postRefusalReasons[postRefusalCode] ?? "invalid_arguments";
+  }
   const rejected =
     tool === "sessions_history"
       ? safeNativeToolFailureDetail(tool, error) !== undefined
@@ -1182,7 +1202,7 @@ export async function runNativeProtectedTurn(options: {
         postRefusal?.message ??
         (research ? researchRefusal?.message : safeNativeToolFailureDetail(event.name, error));
       noteFailure(
-        nativeHostToolFailureReason(event.name, error),
+        nativeHostToolFailureReason(event.name, error, postRefusal?.code),
         describeNativeSendError(error).errorClass,
         undefined,
         refusal,

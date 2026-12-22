@@ -875,7 +875,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/ai.grogu.host-storage.pli
 ```
 
 Host setup disables Spotlight indexing on Grogubot's Data volume. Run it
-only on the dedicated host. It does not erase the existing index.
+only on the dedicated host. When a `.Spotlight-V100` store remains, setup
+also erases it with `mdutil -X` so a leftover index cannot fill the disk.
 
 Preview prints the cleanup record without removing files, pruning caches, or
 sending alerts. Use `sudo launchctl print system/ai.grogu.host-storage` to check

@@ -800,6 +800,16 @@ the recovery root plus the files it changed. Partial or unverified sets stay
 in place. This command runs only paired closeout; the normal release floor
 still applies.
 
+For the retired pre-December 8, 2026 worker aliases, the release operator can
+run `host-storage-cleanup.py closeout-legacy-worker charlieward preview`, then
+`apply` with the same reviewed inventory on stdin. The JSON maps each exact
+alias name to `[inode, pins]`. For a payload directory, `pins` maps every
+filename to its SHA-256 from the historical release; for a standalone
+installer, it is the SHA-256 of the historical installer. Unlisted paths and
+disk images are never eligible. Apply uses the same worker, entry, and release
+custody checks as the scheduled cleanup and refuses any registered candidate.
+New paired cuts settle through `previous-input` instead of these old aliases.
+
 The guest worker prunes its own OCI image cache to the live and predecessor
 images at boot and during maintenance.
 

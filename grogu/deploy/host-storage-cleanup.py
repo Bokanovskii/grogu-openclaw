@@ -6,7 +6,7 @@ predecessor pins, a bounded candidate registration, and running proofs.
 """
 
 import ast
-from datetime import datetime
+from datetime import datetime, timezone
 import errno
 import fcntl
 import hashlib
@@ -47,6 +47,15 @@ HOST_DB = ROOT_STATE.parent
 TELEMETRY = Path("/private/var/log/ai.grogu.host-storage.jsonl")
 TELEMETRY_LIMIT = 4 * 1024 * 1024
 LIVE_MEDIA = ("ai.grogu.member-worker", "ai.grogu.member-worker-payload")
+LEGACY_WORKER_PAYLOAD = re.compile(
+    r"ai\.grogu\.member-worker-payload\.[a-z0-9-]+-(?:prior|reverse(?:[.-]used)?|displaced|recovery-saved|rollback)"
+)
+LEGACY_WORKER_INSTALLER = re.compile(
+    r"ai\.grogu\.member-worker-install\.py\.(?:candidate-[a-f0-9]{8}|[a-z0-9-]+-recovery-saved)"
+)
+LEGACY_WORKER_FILES = {"worker", "member-worker-install.py", "kernel", "initrd"}
+# The December 8 cleanup migration retired the old wrapper's alias namespace.
+LEGACY_WORKER_CUTOFF = datetime(2026, 12, 8, tzinfo=timezone.utc).timestamp()
 RUN_MEDIA = re.compile(r"ai\.grogu\.media-([0-9a-f]{40})-[A-Za-z0-9_]{8}")
 # Commit-keyed release media written before run media existed.
 RELEASE_MEDIA = re.compile(
@@ -352,8 +361,9 @@ def candidate_registration(now):
     return operation, sorted(set(commits)), None
 
 
-def media_held(path):
-    probe = subprocess.run(["/usr/sbin/lsof", "-F", "p", "+D", str(path)],
+def media_held(path, *, directory=True):
+    target = ["+D", str(path)] if directory else ["--", str(path)]
+    probe = subprocess.run(["/usr/sbin/lsof", "-F", "p", *target],
                            capture_output=True, timeout=120, check=False)
     # macOS lsof can exit 1 even when it lists holders, so trust the listing, not the status.
     holders = {line[1:] for line in probe.stdout.decode().splitlines() if line.startswith("p")}
@@ -498,12 +508,12 @@ def read_paired_history(source):
 
 
 @contextmanager
-def paired_file(path):
+def paired_file(path, *, modes=(0o600,)):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                or stat.S_IMODE(info.st_mode) not in modes or info.st_nlink != 1):
             raise ValueError(f"Untrusted paired transaction file: {path.name}.")
         yield stream
 
@@ -680,6 +690,92 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
             record["failures"].append(entry(label, str(error)))
 
 
+def read_legacy_worker_aliases(source):
+    if not source or len(source) > 24_576:
+        raise ValueError("Expected bounded legacy worker inventory on stdin.")
+    rows = json.loads(source)
+    if not isinstance(rows, dict) or not 1 <= len(rows) <= 64:
+        raise ValueError("Expected between 1 and 64 reviewed legacy worker aliases.")
+    for name, row in rows.items():
+        if not isinstance(row, list) or len(row) != 2 or type(row[0]) is not int or row[0] <= 0:
+            raise ValueError(f"Invalid reviewed legacy worker inode: {name}.")
+        pins = row[1]
+        if LEGACY_WORKER_PAYLOAD.fullmatch(name) and isinstance(pins, dict) and pins.keys() <= LEGACY_WORKER_FILES:
+            digests = pins.values()
+        elif LEGACY_WORKER_INSTALLER.fullmatch(name) and isinstance(pins, str):
+            digests = (pins,)
+        else:
+            raise ValueError(f"Invalid legacy worker alias or inventory: {name}.")
+        if not all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin) for pin in digests):
+            raise ValueError(f"Invalid legacy worker file pin: {name}.")
+    return rows
+
+
+def retire_legacy_worker_aliases(apply, record, aliases):
+    try:
+        record["releases"] = release_commits()
+        _, registered, error = candidate_registration(time.time())
+        if error or registered:
+            raise ValueError(error or "A candidate release is registered.")
+        disk = current_paired_disk()
+    except (OSError, ValueError) as error:
+        record["failures"].append(entry("legacy worker aliases", str(error)))
+        return
+    ready = []
+    for name, (inode, pins) in sorted(aliases.items()):
+        path = HOST_DB / name
+        directory = isinstance(pins, dict)
+        try:
+            original = path.lstat()
+            if (original.st_ino != inode or original.st_dev != disk.st_dev
+                    or original.st_uid != os.geteuid() or original.st_mtime >= LEGACY_WORKER_CUTOFF
+                    or (directory and (not stat.S_ISDIR(original.st_mode)
+                                       or stat.S_IMODE(original.st_mode) != 0o700))):
+                raise ValueError("Legacy worker alias differs from the reviewed historical identity.")
+            if directory and {file.name for file in path.iterdir()} != pins.keys():
+                raise ValueError("Legacy worker payload inventory changed.")
+            files = [(path / child, pin) for child, pin in pins.items()] if directory else [(path, pins)]
+            for file, pin in files:
+                digest = hashlib.sha256()
+                with paired_file(file, modes=(0o400, 0o600)) as stream:
+                    info = os.fstat(stream.fileno())
+                    if info.st_dev != disk.st_dev or not 0 < info.st_size <= 64 * 1024**2:
+                        raise ValueError(f"Unexpected legacy worker file volume or size: {file.name}.")
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(block)
+                if digest.hexdigest() != pin:
+                    raise ValueError(f"Legacy worker file differs from its reviewed pin: {file.name}.")
+            if media_held(path, directory=directory):
+                raise ValueError("Legacy worker alias is open in a running process.")
+            ready.append((path, original, directory))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["failures"].append(entry(name, str(error)))
+    if record["failures"]:
+        return
+    retiring = ROOT_STATE / "retiring"
+    if apply:
+        retiring.mkdir(mode=0o700, exist_ok=True)
+    for path, original, directory in ready:
+        try:
+            current = path.lstat()
+            if (not os.path.samestat(current, original)
+                    or current.st_ctime_ns != original.st_ctime_ns):
+                raise ValueError("Legacy worker alias changed after verification.")
+            if directory:
+                size = (remove_tree(path, original, retiring, legacy=True)
+                        if apply else tree_bytes(path, original.st_dev))
+            else:
+                size = original.st_blocks * 512
+                if apply:
+                    if media_held(path, directory=False):
+                        raise ValueError("Legacy worker installer became open.")
+                    path.unlink()
+            record["removed"].append(entry(path.name, "reviewed legacy worker alias", size))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["failures"].append(entry(path.name, str(error)))
+            break
+
+
 def reader_launcher_pins(launcher):
     """Read the exact immutable runtime paths embedded by the signed launcher build."""
     fd = os.open(launcher, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -807,7 +903,7 @@ def sweep_account(user, label, apply, record):
         record["failures"].append(entry(label, f"scratch sweep failed: {error}"))
 
 
-def cleanup(user, apply, *, history=None):
+def cleanup(user, apply, *, history=None, worker_aliases=None):
     """Run a normal sweep or only historical paired closeout. Return one telemetry record."""
     home = Path(user.pw_dir)
     record = {"at": int(time.time()), "apply": apply, "freeBefore": shutil.disk_usage(home).free,
@@ -821,6 +917,8 @@ def cleanup(user, apply, *, history=None):
             retiring = ROOT_STATE / "retiring"
             retiring.mkdir(mode=0o700, exist_ok=True)
             retire_paired_previous_inputs(apply, retiring, record, history)
+        elif worker_aliases is not None:
+            retire_legacy_worker_aliases(apply, record, worker_aliases)
         else:
             sweep_account(user, f"~/{MANAGED}", apply, record)
             qualification_label = f"~{QUALIFICATION_USER}/{MANAGED}"
@@ -1170,6 +1268,25 @@ def closeout_paired(operator, history):
             raise SystemExit(1)
 
 
+def closeout_legacy_worker(operator, aliases, *, apply):
+    user = operator_account(operator)
+    if not apply:
+        record = cleanup(user, False, worker_aliases=aliases)
+        print(json.dumps(record, sort_keys=True))
+        if record["failures"] or "deferred" in record:
+            raise SystemExit(1)
+        return
+    ensure_root_state()
+    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True):
+        record = cleanup(user, True, worker_aliases=aliases)
+        record["mode"] = "closeout-legacy-worker"
+        if "deferred" in record:
+            record["failures"].append(entry("legacy worker aliases", record["deferred"]))
+        publish(record)
+        if record["failures"]:
+            raise SystemExit(1)
+
+
 def worker_alerts(receipt):
     service = pwd.getpwnam("groguProtected")
     sample = as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
@@ -1325,6 +1442,13 @@ def main(args):
         except ValueError as error:
             raise SystemExit(f"Historical paired closeout refused: {error}") from None
         closeout_paired(args[1], history)
+    elif len(args) == 3 and args[0] == "closeout-legacy-worker" and args[2] in ("preview", "apply") and root:
+        signal.signal(signal.SIGTERM, terminate)
+        try:
+            aliases = read_legacy_worker_aliases(sys.stdin.read(24_577))
+        except (ValueError, RecursionError) as error:
+            raise SystemExit(f"Legacy worker closeout refused: {error}") from None
+        closeout_legacy_worker(args[1], aliases, apply=args[2] == "apply")
     elif len(args) >= 2 and args[0] == "register-candidate-media" and root:
         register_candidate_media(args[1], args[2:])
     elif len(args) > 2 and args[0] == "media" and root:
@@ -1362,6 +1486,7 @@ def main(args):
         raise SystemExit(code if code >= 0 else 128 - code)
     else:
         raise SystemExit("Use apply|preview|release|closeout-paired with the operator account as root, "
+                         "closeout-legacy-worker OPERATOR preview|apply, "
                          "register-candidate-media RELEASE_ID [FULL_COMMIT ...], or paired-disk-witness.")
 
 

@@ -743,6 +743,71 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(disk.read_bytes(), b"member data")
         self.assertEqual(self.recovery_root.read_bytes(), b"synthetic pinned vendor root")
 
+    def test_legacy_worker_closeout_requires_exact_inventory_and_idle_custody(self):
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        launch = self.worker / "state"
+        launch.mkdir()
+        disk = launch / "disk.img"
+        disk.write_bytes(b"member data")
+        live = self.home / "live"
+        live.mkdir()
+        (live / "grogu-release.json").write_text(json.dumps({"sourceCommit": "a" * 40}))
+        historical = self.home / "ai.grogu.member-worker-payload.native-github-01234567-prior"
+        historical.mkdir(mode=0o700)
+        payload = historical / "worker"
+        payload.write_bytes(b"legacy worker")
+        payload.chmod(0o600)
+        installer = self.home / "ai.grogu.member-worker-install.py.candidate-01234567"
+        installer.write_bytes(b"legacy installer")
+        installer.chmod(0o400)
+        unrelated = self.home / "ai.grogu.member-worker-payload.native-github-76543210-prior"
+        unrelated.mkdir(mode=0o700)
+        before_cutoff = cleanup.LEGACY_WORKER_CUTOFF - 1
+        for path in (historical, installer, unrelated):
+            os.utime(path, (before_cutoff, before_cutoff))
+        pins = cleanup.read_legacy_worker_aliases(json.dumps({
+            historical.name: [historical.stat().st_ino, {"worker": hashlib.sha256(b"legacy worker").hexdigest()}],
+            installer.name: [installer.stat().st_ino, hashlib.sha256(b"legacy installer").hexdigest()],
+        }))
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        with (patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_ROLES", [("live", live)]),
+              patch.object(cleanup, "candidate_registration", return_value=(None, [], None)),
+              patch.object(cleanup, "media_held", return_value=False) as held):
+            with cleanup.lease(self.worker_lock, os.O_RDONLY):
+                busy = cleanup.cleanup(user, True, worker_aliases=pins)
+            self.assertIn("deferred", busy)
+            with patch.object(cleanup, "candidate_registration", return_value=("new", ["b" * 40], None)):
+                registered = cleanup.cleanup(user, True, worker_aliases=pins)
+            self.assertEqual(len(registered["failures"]), 1)
+            held.side_effect = lambda path, **_kwargs: path == installer
+            opened = cleanup.cleanup(user, True, worker_aliases=pins)
+            self.assertEqual(opened["removed"], [])
+            self.assertIn("open in a running process", opened["failures"][0]["reason"])
+            held.side_effect = [False, False, True]
+            became_open = cleanup.cleanup(user, True, worker_aliases=pins)
+            self.assertEqual(became_open["removed"], [])
+            self.assertIn("installer became open", became_open["failures"][0]["reason"])
+            held.side_effect = None
+            payload.write_bytes(b"wrong bytes")
+            mismatched = cleanup.cleanup(user, True, worker_aliases=pins)
+            self.assertEqual(mismatched["removed"], [])
+            self.assertIn("reviewed pin", mismatched["failures"][0]["reason"])
+            payload.write_bytes(b"legacy worker")
+            preview = cleanup.cleanup(user, False, worker_aliases=pins)
+            self.assertTrue(installer.exists())
+            self.assertTrue(payload.exists())
+            applied = cleanup.cleanup(user, True, worker_aliases=pins)
+        self.assertEqual(preview["removed"], applied["removed"])
+        self.assertEqual(applied["failures"], [])
+        self.assertEqual({row["path"] for row in applied["removed"]}, {historical.name, installer.name})
+        self.assertFalse(historical.exists())
+        self.assertFalse(installer.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(disk.read_bytes(), b"member data")
+
     def test_historical_closeout_reclaims_only_completed_and_pinned_ingress(self):
         state = self.home / "state"
         state.mkdir(mode=0o700)

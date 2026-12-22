@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
-import { catalogSelection } from "../../scripts/lib/alcove-warm-selection.mjs";
+import {
+  catalogSelection,
+  warmReplyMatchesModel,
+} from "../../scripts/lib/alcove-warm-selection.mjs";
 
 const luna = {
   id: "gpt-6-luna",
@@ -49,6 +52,7 @@ it("the warm gate uses Haiku 5.5's default and prefers a native reasoning change
     thinking: "medium",
     contextSize: 100_000,
   });
+
   expect(catalogSelection(haiku55, catalogSelection(luna))).toEqual({
     model: haiku55.id,
     thinking: "low",
@@ -59,4 +63,15 @@ it("the warm gate uses Haiku 5.5's default and prefers a native reasoning change
     thinking: "low",
     contextSize: 272_000,
   });
+});
+
+it("the warm gate proves answering model from done when chat GET omits it", () => {
+  const done = { type: "done", answeringModel: { provider: "github-copilot", id: luna.id } };
+  const saved = { role: "assistant", status: "complete" };
+  expect(warmReplyMatchesModel(luna.id, done, saved)).toBe(true);
+  expect(warmReplyMatchesModel(haiku.id, done, saved)).toBe(false);
+  expect(warmReplyMatchesModel(luna.id, done, undefined)).toBe(false);
+  expect(
+    warmReplyMatchesModel(luna.id, { ...done, fallbackReason: "provider_unavailable" }, saved),
+  ).toBe(false);
 });

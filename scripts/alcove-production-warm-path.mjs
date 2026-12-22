@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { closeSync, openSync, writeFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -10,7 +10,7 @@ import {
   readAlcoveOwnerProofHeaders,
   runAlcoveProofTransport,
 } from "./lib/alcove-proof-transport.mjs";
-import { catalogSelection } from "./lib/alcove-warm-selection.mjs";
+import { catalogSelection, warmReplyMatchesModel } from "./lib/alcove-warm-selection.mjs";
 
 const origin = "https://chat.bokanovski.com";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -133,7 +133,7 @@ async function removeChat(id, current) {
   assert.equal((await json(path)).status, 404);
 }
 const prompt = () =>
-  `Warm path proof ${randomUUID()}: calculate 271 × 143 plus 37. Return just the result. Do not use tools.`;
+  `Warm path proof ${randomUUID()}: find the least positive integer with remainders ${[7, 11, 13, 17, 19].map((modulus) => randomInt(modulus)).join(", ")} when divided by 7, 11, 13, 17, and 19 respectively. Use reasoning to find and verify the solution. Return only the integer. Do not use tools.`;
 function assertTail(messages, prefix, prompts) {
   assert.equal(hash(messages.slice(0, prefix.length)), hash(prefix));
   const tail = messages.slice(prefix.length);
@@ -198,6 +198,7 @@ async function turn(
   };
   let carry = "";
   let terminal;
+  let completion;
   const frame = (line) => {
     if (!line.trim()) {
       return;
@@ -224,6 +225,9 @@ async function turn(
       result.firstTokenMs ??= elapsed;
     } else if (event.type === "done" || event.type === "error") {
       terminal = event.type;
+      if (event.type === "done") {
+        completion = event;
+      }
       result.sendError = code(event.code);
     }
   };
@@ -250,10 +254,7 @@ async function turn(
     (await idle(id)).messages.find(
       ({ role, runId }) => role === "assistant" && runId === result.runId,
     );
-  const matchingModel =
-    saved?.answeringModel?.provider === "github-copilot" &&
-    saved.answeringModel.id === selection.model &&
-    !saved.modelFallback;
+  const matchingModel = warmReplyMatchesModel(selection.model, completion, saved);
   let timing;
   if (result.runId) {
     try {
@@ -467,6 +468,7 @@ async function automationCase() {
       fixture.name === name &&
       fixture.enabled === false &&
       fixture.contextAccess === "isolated" &&
+      fixture.model.provider === "github-copilot" &&
       fixture.model.id === model &&
       !fixture.fallbackModel,
   );
@@ -499,14 +501,11 @@ async function automationCase() {
     const residentClaimed = "nativeResidentClaimed" in marks;
     const nativeSdkReady = "nativeSdkReady" in marks;
     const chat = runChatId ? await idle(runChatId) : undefined;
-    const matchingModel =
+    const savedWithoutFallback =
       chat?.automationRun?.automationId === fixture.id &&
       chat.messages.some(
-        ({ role, answeringModel, modelFallback }) =>
-          role === "assistant" &&
-          answeringModel?.id === model &&
-          answeringModel.provider === "github-copilot" &&
-          !modelFallback,
+        ({ role, status, fallbackReason, modelFallback }) =>
+          role === "assistant" && status === "complete" && !fallbackReason && !modelFallback,
       );
     row({
       surface: "automation",
@@ -516,12 +515,12 @@ async function automationCase() {
       hotClaimed,
       residentClaimed,
       nativeSdkReady,
-      matchingModel,
+      savedWithoutFallback,
       passed:
         record.status === "succeeded" &&
         timing.outcome === "complete" &&
         nativeSdkReady &&
-        matchingModel &&
+        savedWithoutFallback &&
         !hotClaimed &&
         !residentClaimed,
     });
@@ -565,6 +564,7 @@ try {
     me.status === 200 && me.value?.capabilities?.admin && uuid.test(me.value?.user?.id),
     "The isolated owner-test identity is unavailable.",
   );
+  stage = "test storage identity";
   const plain = await json("/me", { plainTestClient: true });
   assert(
     plain.status === 200 &&
@@ -573,8 +573,10 @@ try {
     "The owner-test lane does not match the ordinary test client's storage profile.",
   );
   headers.set("X-Grogu-Profile", me.value.user.id);
+  stage = "test Main";
   const main = await json("/conversations/main");
   assert(main.status === 200 && uuid.test(main.value.chatId));
+  stage = "model catalog";
   const catalog = await json("/providers/github-copilot/models", {
     method: "POST",
     body: { account: "server" },

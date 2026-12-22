@@ -12,7 +12,11 @@ import {
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import { sdkErrorDiagnosticPrefix, uuidPattern } from "./protected-feedback-contract.js";
-import { isProtectedRunDetails, type ProtectedRunDetails } from "./protected-run-details.js";
+import {
+  isProtectedRunDetails,
+  storedRunFacts,
+  type ProtectedRunDetails,
+} from "./protected-run-details.js";
 import { isActiveMember } from "./protected-sharing.js";
 import {
   encodeProtectedToolEvidence,
@@ -275,6 +279,12 @@ export type ProtectedTelemetryRun = {
   cacheWriteTokens: number | null;
   totalTokens: number | null;
   contextTokens: number | null;
+  /** How the Send got its worker: claimed, joined, cold:<miss reason>, or none. */
+  worker: string | null;
+  /** Worker lookup until a claimed or newly started worker was ready for the Send. */
+  queueWaitMs: number | null;
+  /** Last reply text until the done event reached the client (journal commit and close). */
+  deliveryMs: number | null;
   reasoningSummaryChars: number | null;
   admissionMs: number | null;
   providerStartMs: number | null;
@@ -674,13 +684,8 @@ export function recordProtectedTurnTelemetry(
   );
 }
 
-// Summed inputTokens counts every model call; this is the last call's prompt size.
-function storedContextTokens(raw: string | null): number | null {
-  const value: unknown = raw ? JSON.parse(raw)?.contextTokens : undefined;
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
 export const toRun = (row: StoredRun): ProtectedTelemetryRun => ({
+  ...storedRunFacts(row.run_details_json),
   id: row.id,
   at: row.created_at,
   personId: row.profile_id,
@@ -698,7 +703,6 @@ export const toRun = (row: StoredRun): ProtectedTelemetryRun => ({
   cacheReadTokens: row.cache_read_tokens,
   cacheWriteTokens: row.cache_write_tokens,
   totalTokens: row.total_tokens,
-  contextTokens: storedContextTokens(row.run_details_json),
   reasoningSummaryChars: row.reasoning_summary_chars,
   admissionMs: row.admission_ms,
   providerStartMs: row.provider_start_ms,

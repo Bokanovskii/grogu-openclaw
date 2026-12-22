@@ -1,4 +1,7 @@
-import { protectedHealthRunLimit } from "../../src/state/protected-run-details.js";
+import {
+  protectedHealthRunLimit,
+  protectedWorkerOutcome,
+} from "../../src/state/protected-run-details.js";
 import { ProtectedError } from "./errors.js";
 import type { readProtectedOwnerReportTelemetry } from "./feedback-store.js";
 
@@ -188,20 +191,6 @@ type Bucket = {
   examples: Map<string, string>;
 };
 
-// Most specific miss mark wins, e.g. nativeHotMissNoLeaseCapacity over nativeHotMissNoLease.
-function warmOutcome(landmarks: Record<string, number> | undefined) {
-  if (landmarks?.nativeHotLookupStarted === undefined) {
-    return "none";
-  }
-  if (landmarks.nativeHotClaimed !== undefined) {
-    return landmarks.nativeHotLookupPending === undefined ? "claimed" : "joined";
-  }
-  const miss = Object.keys(landmarks)
-    .filter((mark) => mark.startsWith("nativeHotMiss"))
-    .toSorted((a, b) => b.length - a.length)[0];
-  return miss ? `cold:${miss.slice("nativeHotMiss".length)}` : "cold:Unrecorded";
-}
-
 function percentiles(values: number[]) {
   const sorted = values.toSorted((a, b) => a - b);
   return [0.5, 0.95].map((quantile) => sorted[Math.ceil(sorted.length * quantile) - 1] ?? null);
@@ -329,7 +318,7 @@ export function summarizeHealth(
         provider: run.provider,
         model: run.model,
       };
-      const outcome = warmOutcome(landmarks);
+      const outcome = protectedWorkerOutcome(landmarks);
       const totalKey = JSON.stringify(group);
       const key = JSON.stringify([group, outcome]);
       const send = warm.get(key) ?? { ...group, outcome, count: 0, sendToProvider: [] };

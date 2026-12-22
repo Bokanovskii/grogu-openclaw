@@ -222,6 +222,15 @@ void test("usage survives the report evidence deadline and still counts each run
       runDetails: {
         modelCalls,
         contextTokens: 64_175,
+        // Production Haiku Main Send beb63a4a: cold worker after a capacity miss.
+        landmarks: {
+          nativeHotLookupStarted: 151,
+          nativeHotMissNoLease: 151,
+          nativeHotMissNoLeaseCapacity: 151,
+          nativeWorkerReady: 3563,
+          replyLastDelta: 14_252,
+          doneSent: 16_567,
+        },
         workerCleanupFailure: "workspace_close_unconfirmed" as const,
       },
       agentId: "grogu",
@@ -300,6 +309,15 @@ void test("usage survives the report evidence deadline and still counts each run
   assert.deepEqual(
     [ownerHealth.runs[0]?.inputTokens, ownerHealth.runs[0]?.contextTokens],
     [5, 64_175],
+  );
+  const { worker, queueWaitMs, deliveryMs } = ownerHealth.runs[0] ?? {};
+  assert.deepEqual(
+    { worker, queueWaitMs, deliveryMs },
+    {
+      worker: "cold:NoLeaseCapacity",
+      queueWaitMs: 3412,
+      deliveryMs: 2315,
+    },
   );
   assert.equal(otherMemberHealth.runs[0]?.health?.modelCalls, undefined);
   assert.equal(otherMemberHealth.runs[0]?.health?.workerCleanupFailure, undefined);

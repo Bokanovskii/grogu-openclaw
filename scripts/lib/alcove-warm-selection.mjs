@@ -1,5 +1,7 @@
 export function catalogSelection(model, previous) {
-  if (!model) return undefined;
+  if (!model) {
+    return undefined;
+  }
   const levels = model.thinking?.levels ?? [];
   const sizes = model.contextSizes?.options ?? [];
   const defaultThinking = levels.includes(model.thinking?.default)
@@ -28,4 +30,18 @@ export function catalogSelection(model, previous) {
     return undefined;
   }
   return { model: model.id, thinking, contextSize };
+}
+
+export function warmReplyMatchesModel(modelId, completion, savedReply) {
+  // Chat GET only exposes answeringModel for a fallback. The done event also identifies normal replies.
+  const answeringModel = completion?.answeringModel;
+  return (
+    savedReply?.status === "complete" &&
+    answeringModel?.provider === "github-copilot" &&
+    answeringModel.id === modelId &&
+    !completion.fallbackReason &&
+    !completion.modelFallback &&
+    !savedReply.fallbackReason &&
+    !savedReply.modelFallback
+  );
 }

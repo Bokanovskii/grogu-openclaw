@@ -730,21 +730,24 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     assert.ok(pauseState.wake);
     pauseState.wake();
   };
+  const pause = (delay: number, _value: unknown, options: { signal: AbortSignal }) => {
+    assert.equal(delay, 250);
+    paused.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const abort = () => reject(options.signal.reason);
+      options.signal.addEventListener("abort", abort, { once: true });
+      pauseState.wake = () => {
+        options.signal.removeEventListener("abort", abort);
+        resolve();
+      };
+    });
+  };
+  // The broker calls timers.setTimeout on the default export, so replace it there as well.
   t.mock.module("node:timers/promises", {
-    namedExports: {
+    exports: {
       ...timers,
-      setTimeout: (delay: number, _value: unknown, options: { signal: AbortSignal }) => {
-        assert.equal(delay, 250);
-        paused.resolve();
-        return new Promise<void>((resolve, reject) => {
-          const abort = () => reject(options.signal.reason);
-          options.signal.addEventListener("abort", abort, { once: true });
-          pauseState.wake = () => {
-            options.signal.removeEventListener("abort", abort);
-            resolve();
-          };
-        });
-      },
+      default: { ...timers, setTimeout: pause },
+      setTimeout: pause,
     },
   });
   const envelope = (request: MemberWorkerRequest) => ({

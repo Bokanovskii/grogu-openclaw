@@ -5,7 +5,6 @@ import { createServer } from "node:http";
 const path = "/mcp";
 const bodyLimit = 16 * 1024;
 const concurrentLimit = 8;
-const waitingLimit = 56;
 
 export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
   const key = randomUUID();
@@ -51,10 +50,6 @@ export async function openNativeSeatsEndpoint({ getTurn, publish, signal }) {
       }
       // Models fan out parallel searches; hold the extras until a relay slot frees up.
       while (pending.size >= concurrentLimit && !response.destroyed) {
-        if (waiting.size >= waitingLimit) {
-          response.writeHead(429).end();
-          return;
-        }
         const waiter = Promise.withResolvers();
         waiting.add(waiter);
         response.once("close", waiter.resolve);

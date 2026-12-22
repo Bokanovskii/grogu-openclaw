@@ -287,7 +287,6 @@ export class NativeJournalOpenFailure extends ProtectedError {
   }
 }
 
-const seatsTurnLimit = 64;
 const unexpected = () => new MemberWorkerFailure("invalid-request");
 
 export async function openMemberWorkerNativeSession(options: {
@@ -1063,13 +1062,23 @@ export async function openMemberWorkerNativeSession(options: {
       const sparkyRequests = new Set<string>();
       const seatsRequests = new Set<string>();
       type SeatsRequest = Extract<NativeSessionEvent, { type: "seatsRequest" }>;
-      const seatsPending: { request: SeatsRequest; limited: boolean }[] = [];
+      const seatsPending: SeatsRequest[] = [];
+      type SeatsRead = {
+        result?: { next: IteratorResult<SeatsResponsePhase, void> } | { error: unknown };
+      };
       let seatsOutput:
-        | { requestId: string; frames: AsyncGenerator<SeatsResponsePhase, void> }
+        | {
+            requestId: string;
+            frames: AsyncGenerator<SeatsResponsePhase, void>;
+            abort: AbortController;
+            read?: SeatsRead;
+          }
         | undefined;
       const closeSeatsOutput = async () => {
         const output = seatsOutput;
         seatsOutput = undefined;
+        // Cancel a pending upstream wait so the generator can return.
+        output?.abort.abort();
         await output?.frames.return(undefined).catch(onCleanupError);
       };
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
@@ -1182,63 +1191,79 @@ export async function openMemberWorkerNativeSession(options: {
           }
           if (!outbound) {
             if (!seatsOutput && seatsPending.length) {
-              const { request, limited } = seatsPending.shift()!;
+              const request = seatsPending.shift()!;
               const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
               const recoveryAuthority = continuing?.authority;
-              async function* refuseSeats(): AsyncGenerator<SeatsResponsePhase, void> {
-                // The SDK shows this body to the model, so it can stop retrying.
-                yield { phase: "status", status: 429, contentType: "text/plain; charset=utf-8" };
-                yield {
-                  phase: "data",
-                  data: Buffer.from(
-                    `This turn used its ${seatsTurnLimit} Seats.aero requests. Answer with the results already found.`,
-                  ).toString("base64"),
-                };
-                yield { phase: "end" };
-              }
-              const frames = limited
-                ? refuseSeats()
-                : relaySeatsAeroMcp(
-                    request,
-                    {
-                      async revalidate() {
-                        await admitted.revalidate();
-                        if (current !== admitted) {
-                          await current.revalidate();
-                        }
-                        await recoveryAuthority?.revalidate();
-                      },
-                      assertCurrent() {
-                        admitted.assertCurrent();
-                        current.assertCurrent();
-                        recoveryAuthority?.assertCurrent();
-                      },
-                    },
-                    recoveryAuthority
-                      ? AbortSignal.any([signal, recoveryAuthority.signal])
-                      : signal,
-                    (call) => {
-                      // Discovery does not spend a tool call or suppress model fallback.
-                      replaySafe = false;
-                      input.onSeatsAeroCall?.(call, request.requestId);
-                    },
-                    input.onSeatsAeroDiscovery,
-                    input.onSeatsAeroFlightProof
-                      ? (result) => input.onSeatsAeroFlightProof?.(request.requestId, result)
-                      : undefined,
-                  );
-              seatsOutput = { requestId: request.requestId, frames };
+              const seatsAbort = new AbortController();
+              const frames = relaySeatsAeroMcp(
+                request,
+                {
+                  async revalidate() {
+                    await admitted.revalidate();
+                    if (current !== admitted) {
+                      await current.revalidate();
+                    }
+                    await recoveryAuthority?.revalidate();
+                  },
+                  assertCurrent() {
+                    admitted.assertCurrent();
+                    current.assertCurrent();
+                    recoveryAuthority?.assertCurrent();
+                  },
+                },
+                AbortSignal.any([
+                  signal,
+                  seatsAbort.signal,
+                  ...(recoveryAuthority ? [recoveryAuthority.signal] : []),
+                ]),
+                (call) => {
+                  // Discovery does not spend a tool call or suppress model fallback.
+                  replaySafe = false;
+                  input.onSeatsAeroCall?.(call, request.requestId);
+                },
+                input.onSeatsAeroDiscovery,
+                input.onSeatsAeroFlightProof
+                  ? (result) => input.onSeatsAeroFlightProof?.(request.requestId, result)
+                  : undefined,
+              );
+              seatsOutput = { requestId: request.requestId, frames, abort: seatsAbort };
             }
             if (seatsOutput) {
-              const { requestId, frames } = seatsOutput;
-              const next = await frames.next();
-              if (next.done) {
-                throw unexpected();
+              const output = seatsOutput;
+              if (!output.read) {
+                // An upstream throttle wait must not stop worker events.
+                const read: SeatsRead = {};
+                output.read = read;
+                void output.frames.next().then(
+                  (next) => {
+                    read.result = { next };
+                  },
+                  (error: unknown) => {
+                    read.result = { error };
+                  },
+                );
+                await Promise.resolve();
               }
-              if (next.value.phase === "end" || next.value.phase === "error") {
-                await closeSeatsOutput();
+              const result = output.read.result;
+              if (result) {
+                output.read = undefined;
+                if ("error" in result) {
+                  throw result.error;
+                }
+                const { next } = result;
+                if (next.done) {
+                  throw unexpected();
+                }
+                if (next.value.phase === "end" || next.value.phase === "error") {
+                  await closeSeatsOutput();
+                }
+                outbound = {
+                  type: "seatsResponse",
+                  turnId,
+                  requestId: output.requestId,
+                  ...next.value,
+                };
               }
-              outbound = { type: "seatsResponse", turnId, requestId, ...next.value };
             }
           }
           let event: NativeSessionEvent | null = deferred[0] ?? null;
@@ -1283,7 +1308,7 @@ export async function openMemberWorkerNativeSession(options: {
           }
           switch (event?.type) {
             case undefined:
-              if (!sparkyRead?.result && !seatsOutput && !seatsPending.length) {
+              if (!sparkyRead?.result && !seatsOutput?.read?.result && !seatsPending.length) {
                 await pause(25, undefined, { signal });
               }
               break;
@@ -1516,16 +1541,13 @@ export async function openMemberWorkerNativeSession(options: {
                 !input.onSeatsAeroCall ||
                 seatsRequests.has(event.requestId) ||
                 seatsOutput?.requestId === event.requestId ||
-                seatsPending.some(({ request }) => request.requestId === event.requestId) ||
+                seatsPending.some(({ requestId }) => requestId === event.requestId) ||
                 seatsPending.length >= 8
               ) {
                 throw unexpected();
               }
-              const limited = seatsRequests.size >= seatsTurnLimit;
-              if (!limited) {
-                seatsRequests.add(event.requestId);
-              }
-              seatsPending.push({ request: event, limited });
+              seatsRequests.add(event.requestId);
+              seatsPending.push(event);
               break;
             }
             case "tool": {

@@ -616,7 +616,7 @@ class FramingTest(unittest.TestCase):
                         identity=TRANSFER_ID, member_key=REQUEST_ID,
                         job=SimpleNamespace(
                             request={"op": "workspace.executeLocal"},
-                            status=lambda: {"settled": False},
+                            status=lambda: {"settled": False}, cleanup_failure=None,
                         ),
                     )
                 with patch.object(time, "monotonic", return_value=now):
@@ -806,7 +806,7 @@ class FramingTest(unittest.TestCase):
                         identity=REQUEST_ID, sdk_park_resident=parked, sdk_parked=parked,
                         cancel=threading.Event(), request_cancel=MagicMock(),
                         wait_for_settlement=MagicMock(return_value=True),
-                        status=MagicMock(return_value={"settled": False}),
+                        status=MagicMock(return_value={"settled": False}), cleanup_failure=None,
                     )
                     return SimpleNamespace(identity=identity, last_used=last_used, job=job,
                                            closing=False, settled=False, file_busy=False,
@@ -1220,6 +1220,7 @@ class FramingTest(unittest.TestCase):
                 def job(_engine, _workspace, frame, **_options):
                     return SimpleNamespace(
                         request=frame, thread=MagicMock(), status=lambda: {"settled": False},
+                        cleanup_failure=None,
                     )
 
                 def start(op, identity):
@@ -2149,6 +2150,7 @@ class WorkspaceCustodyTest(unittest.TestCase):
             workspace.closing = workspace.settled = workspace.scratch_released = False
             workspace.scratch_retirement_failure = None
             workspace.last_used = time.monotonic()
+            workspace.member_key = REQUEST_ID
             with patch.object(engine_module.Engine, "admit"):
                 engine = engine_module.Engine("synthetic", None, None, native_network=True)
             engine.available = engine.native_network = True
@@ -2162,6 +2164,8 @@ class WorkspaceCustodyTest(unittest.TestCase):
                 request("native.start", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID),
                 networkless=True,
             )
+            # A parked SDK resident is the other common route into an unsettled cleanup.
+            job.sdk_park_resident = job.sdk_parked = True
 
             with self.assertLogs(level="ERROR"), \
                     patch.object(engine_module, "command", side_effect=AssertionError), \
@@ -2177,12 +2181,19 @@ class WorkspaceCustodyTest(unittest.TestCase):
             self.assertIsNone(engine.failure)
             self.assertNotIn(WORKSPACE_ID, relay.warm)
             self.assertEqual(relay.dispatch(request("readiness.native")).get("ready"), True)
-            spare = SimpleNamespace(identity=REQUEST_ID, job=None, closing=False, settled=False)
+            spare = SimpleNamespace(identity=REQUEST_ID, job=None, closing=False, settled=False,
+                                    member_key=REQUEST_ID, file_busy=False)
             with patch.object(relay_module, "Workspace", return_value=spare):
                 self.assertTrue(relay.dispatch(request(
                     "workspace.open", workspaceId=REQUEST_ID, memberKey=REQUEST_ID, priority="warm",
                 ))["opened"])
             self.assertIn(REQUEST_ID, relay.warm)
+            # The retained job never settles; it must not block this member or idle reclaim.
+            self.assertFalse(relay.job_conflicts(spare, request("native.start")))
+            relay.sdk_idle = MagicMock()
+            with patch.object(relay, "begin_close") as begin_close:
+                relay.reclaim_idle()
+            begin_close.assert_called_once_with(spare)
 
     def test_boot_warmup_settles_when_boot_authority_is_revoked_after_create(self):
         engine = sys.modules["member_worker_relay_engine"]

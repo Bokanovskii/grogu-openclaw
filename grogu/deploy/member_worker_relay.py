@@ -312,6 +312,7 @@ class Relay:
             job = other.job
             if (other is not workspace and other.member_key == workspace.member_key
                     and job is not None and not job.status()["settled"]
+                    and job.cleanup_failure is None
                     and other.identity not in self.warm
                     and not (self.sdk_idle is not None and job.native_session
                              and job.sdk_park_resident and job.sdk_parked)
@@ -633,6 +634,7 @@ class Relay:
             if self.sdk_idle is not None and workspace.job is not None
             and workspace.job.sdk_park_resident and workspace.job.sdk_parked
             and not workspace.job.status()["settled"]
+            and workspace.job.cleanup_failure is None
         ]
         if any(workspace.closing for workspace in residents):
             return

@@ -127,3 +127,41 @@ export function parseProtectedRunDetails(raw: string | null): ProtectedRunDetail
   }
   return details;
 }
+
+// Most specific miss mark wins, e.g. nativeHotMissNoLeaseCapacity over nativeHotMissNoLease.
+export function protectedWorkerOutcome(landmarks: Record<string, number> | undefined) {
+  if (landmarks?.nativeHotLookupStarted === undefined) {
+    return "none";
+  }
+  if (landmarks.nativeHotClaimed !== undefined) {
+    return landmarks.nativeHotLookupPending === undefined ? "claimed" : "joined";
+  }
+  const miss = Object.keys(landmarks)
+    .filter((mark) => mark.startsWith("nativeHotMiss"))
+    .toSorted((a, b) => b.length - a.length)[0];
+  return miss ? `cold:${miss.slice("nativeHotMiss".length)}` : "cold:Unrecorded";
+}
+
+const between = (start: number | undefined, end: number | undefined) =>
+  start === undefined || end === undefined || end < start ? null : end - start;
+
+/** Run facts derived from stored run details JSON for telemetry and Health. */
+export function storedRunFacts(raw: string | null) {
+  const { contextTokens, landmarks } = raw
+    ? (projectProtectedRunDetails(JSON.parse(raw)) ?? {})
+    : {};
+  const worker = protectedWorkerOutcome(landmarks);
+  return {
+    // Summed inputTokens counts every model call; this is the last call's prompt size.
+    contextTokens: contextTokens ?? null,
+    worker: landmarks ? worker : null,
+    queueWaitMs:
+      worker === "none"
+        ? null
+        : between(
+            landmarks?.nativeHotLookupStarted,
+            landmarks?.nativeHotClaimed ?? landmarks?.nativeWorkerReady,
+          ),
+    deliveryMs: between(landmarks?.replyLastDelta, landmarks?.doneSent),
+  };
+}

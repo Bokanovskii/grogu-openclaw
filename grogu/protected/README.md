@@ -2044,6 +2044,13 @@ tool-heavy turn can exceed the chosen context size. Runs also carry
 `contextTokens`, the prompt size of the turn's last model call, which is the
 number to compare with the context size. It is `null` for turns without a completed reply and
 runs recorded before this field.
+Runs also carry three values derived from the stored turn landmarks. `worker`
+says how a native Send got its worker: `claimed` (a ready warm worker),
+`joined` (a warm-up still in progress), `cold:<miss reason>`, or `none` when the
+turn used no native worker lookup. `queueWaitMs` runs from the worker lookup
+until the claimed or newly started worker was ready. `deliveryMs` runs from the
+last reply text until the `done` event reached the client, which covers the
+journal commit and session close. Each is `null` when its landmarks are missing.
 
 New native turns also retain bounded `toolCalls` evidence on the run. Each
 call records its tool and operation, outcome, elapsed time, and measured

@@ -5631,6 +5631,36 @@ test("native web and Playwright activity crosses the socket without host wrapper
       "response_body",
     ],
     [
+      "fetch-rust-tls-eof",
+      {
+        error: {
+          message: "Failed to fetch https://example.test/private-fetch-marker: tls handshake eof",
+        },
+      },
+      "tls",
+    ],
+    [
+      "fetch-rust-no-such-host",
+      { error: { message: "network fetch failed: dns lookup: no such host" } },
+      "dns",
+    ],
+    ["fetch-rust-h2", { error: { message: "network fetch failed: http2 error" } }, "connection"],
+    [
+      "fetch-rust-body-read",
+      { error: { message: "network fetch failed: error reading a body from connection" } },
+      "response_body",
+    ],
+    [
+      "fetch-redirect-unresolved",
+      {
+        error: {
+          message:
+            "web_fetch planning failed: redirect target could not be resolved: private-fetch-marker",
+        },
+      },
+      "redirect",
+    ],
+    [
       "fetch-no-cause",
       { error: { message: "web_fetch failed with no result." } },
       "sdk_error_without_cause",

@@ -704,7 +704,30 @@ _ = try makeConfiguration(
   console: console, control: true)
 let hostBoot = try WorkerDiskBoot.current()
 try hostBoot.claim(rootFD)
+// A process that still has the disk open stands in for a surviving VM helper.
+func diskHolder(_ path: String) throws -> Process {
+  let holder = Process()
+  holder.executableURL = URL(fileURLWithPath: "/bin/sh")
+  holder.arguments = ["-c", "exec 3<\"$1\"; echo; exec /bin/sleep 60", "sh", path]
+  let ready = Pipe()
+  holder.standardOutput = ready
+  try holder.run()
+  _ = ready.fileHandleForReading.readData(ofLength: 1)
+  let holders = try diskHolders(rootFD)
+  precondition(holders == [holder.processIdentifier])
+  return holder
+}
+let rootPath = stage.appendingPathComponent("root.img").path
+let survivingVM = try diskHolder(rootPath)
 expectRefusal { try hostBoot.claim(rootFD) }
+expectRefusal { try releaseOrphanedVM(rootFD, helper: "/bin/cat") }
+precondition(survivingVM.isRunning, "Only the Virtualization helper may be terminated.")
+try releaseOrphanedVM(rootFD, helper: "/bin/sleep")
+survivingVM.waitUntilExit()
+precondition(survivingVM.terminationReason == .uncaughtSignal && survivingVM.terminationStatus == SIGKILL)
+let released = try diskHolders(rootFD)
+precondition(released.isEmpty)
+try hostBoot.claim(rootFD)
 func cleanStopReceipt(_ fd: Int32) -> String? {
   var value = [UInt8](repeating: 0, count: 160)
   let length = fgetxattr(fd, WorkerDiskBoot.cleanStopMarker, &value, value.count, 0, 0)
@@ -743,7 +766,10 @@ let replacementFD = open(stage.appendingPathComponent("root.img").path, O_RDWR |
 precondition(replacementFD >= 0)
 defer { close(replacementFD) }
 precondition(flock(replacementFD, LOCK_EX | LOCK_NB) == 0)
+let lateVM = try diskHolder(rootPath)
 expectRefusal { try hostBoot.claim(replacementFD) }
+lateVM.terminate()
+lateVM.waitUntilExit()
 try WorkerDiskBoot(boot: UUID()).claim(replacementFD)
 try WorkerDiskBoot.settle(replacementFD)
 precondition(cleanStopReceipt(replacementFD) == nil)

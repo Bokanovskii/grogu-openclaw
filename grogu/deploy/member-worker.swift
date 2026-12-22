@@ -457,8 +457,14 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
     }
   }
 
+  // A late terminal callback still settles normally. Otherwise exit so the next
+  // socket activation terminates the orphaned VM helper and reclaims the disk.
   private func reportUnconfirmedRecovery(_ reason: String) {
-    workerLog.error("GROGU_VM_STOP:phase=recovery reason=\(reason, privacy: .public) decision=operator-reboot custody=\(self.diskCustody.rawValue, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
+    workerLog.error("GROGU_VM_STOP:phase=recovery reason=\(reason, privacy: .public) decision=exit-worker custody=\(self.diskCustody.rawValue, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
+    scheduleStopDeadline(.now() + .seconds(30)) {
+      FileHandle.standardError.write(Data("VM stop unconfirmed. Exiting for disk reclaim.\n".utf8))
+      exit(70)
+    }
   }
 
   func guestDidStop(_ virtualMachine: VZVirtualMachine) {

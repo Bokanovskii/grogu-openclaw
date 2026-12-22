@@ -957,6 +957,10 @@ mode `0600`. Check this before entering maintenance and keep the same installer
 through activation. A private directory under `/private/var/tmp` is not
 sufficient: the installer rejects a writable ancestor.
 
+The host clock slew release replaces only the signed native `worker`. It keeps
+the guest OCI image, boot media, and member disk unchanged. Stage only `worker`
+for the paired transition from the worker recovery release (`41dda263dce`).
+
 The worker recovery and owner alert release changes only the native worker
 and host code. It keeps the guest OCI, seed, and control media unchanged.
 Its predecessor uses the pins from `929b58204af9647252ea0b1e233514ebdff5b567`.

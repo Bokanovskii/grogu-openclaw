@@ -10,6 +10,7 @@ import {
   MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerAdmissionFailure,
+  memberWorkerErrorKind,
   parseMemberWorkerJournalRead,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
@@ -330,6 +331,22 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   assert.equal(
     diagnostics.shift(),
     `[protected-worker-refusal] {"op":"readiness","requestId":"${warmRequest.requestId}","owner":"foreground","reason":"request-too-deep","path":"${diagnosticPath}"}\n`,
+  );
+  reply = () => {
+    current = false;
+    return refusal;
+  };
+  await assert.rejects(control.exchange(warmRequest, assertCurrent), /Revoked invocation/u);
+  current = true;
+  assert.match(
+    diagnostics.shift() ?? "",
+    /^\[protected-worker-refusal\] \{"op":"readiness","requestId":"[^"]+","owner":"foreground","reason":"unknown","errorKind":"Error@member-worker-control\.test\.ts:\d+"\}\n$/u,
+  );
+  assert.equal(
+    memberWorkerErrorKind(
+      Object.assign(new Error("write /Users/member/private"), { code: "EPIPE" }),
+    ),
+    "EPIPE",
   );
   const malformedRefusal = { ...depthRefusal, path: `${diagnosticPath}.private-key` };
   reply = () => malformedRefusal;

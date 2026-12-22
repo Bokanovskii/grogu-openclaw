@@ -1187,6 +1187,35 @@ export function memberWorkerAdmissionCode(error: unknown): MemberWorkerAdmission
   return "unknown";
 }
 
+/** Names an unmapped failure by kind only; messages can carry private member data. */
+export function memberWorkerErrorKind(error: unknown): string {
+  if (error instanceof MemberWorkerConnectionLost) {
+    return error.operation ? `connection-lost (${error.operation})` : "connection-lost";
+  }
+  if (error instanceof ProtectedError) {
+    return error.code;
+  }
+  if (error instanceof Error) {
+    if (error.name === "AbortError") {
+      return "aborted";
+    }
+    if (error.name === "TimeoutError") {
+      return "timeout";
+    }
+    const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
+    if (code && /^E[A-Z0-9_]{1,31}$/.test(code)) {
+      return code;
+    }
+    const name = /^[A-Za-z][\w.-]{0,63}$/.test(error.name) ? error.name : "Error";
+    // The first frame names the throw site; source paths and lines carry no member data.
+    const site = /\(?(?:file:\/\/)?[^\s()]*[\\/]([\w.-]+\.[cm]?[jt]s):(\d+):\d+\)?$/m.exec(
+      error.stack?.split("\n").find((line) => line.trimStart().startsWith("at ")) ?? "",
+    );
+    return site ? `${name}@${site[1]}:${site[2]}` : name;
+  }
+  return error === undefined ? "undefined" : error === null ? "null" : typeof error;
+}
+
 export function decodeMemberWorkerChunk(data: string, maximum: number) {
   const bytes = Buffer.from(data, "base64");
   if (bytes.length > maximum || bytes.toString("base64") !== data) {

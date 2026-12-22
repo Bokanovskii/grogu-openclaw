@@ -14,6 +14,7 @@ import {
   MemberWorkerFailure,
   MemberWorkerTransportFailure,
   memberWorkerAdmissionCode,
+  memberWorkerErrorKind,
   nativeWorkerStartFailure,
   parseMemberWorkerResponse,
   type MemberWorkerControl,
@@ -414,6 +415,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
             reason,
             ...(error instanceof ControlDepthRefusal && { path: error.path }),
             ...(failure && { errorClass: failure.errorClass }),
+            ...(reason === "unknown" && { errorKind: memberWorkerErrorKind(error) }),
             ...(failure && "exitCode" in failure && { exitCode: failure.exitCode }),
           })}\n`,
         );

@@ -24,7 +24,11 @@ import { ProtectedError, publicError } from "./errors.js";
 import { hasCandidateLaneSettings, withProtectedLoopbackOwner } from "./loopback-owner.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
-import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker-contract.js";
+import {
+  MemberWorkerConnectionLost,
+  MemberWorkerFailure,
+  memberWorkerErrorKind,
+} from "./member-worker-contract.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import { prepareNativeSparkyHeartbeat } from "./member-worker-native-sparky.js";
@@ -452,7 +456,7 @@ async function startProtectedRuntimeWithEntries({
       const reason =
         error instanceof MemberWorkerFailure
           ? `: ${error.reason}${error.operation ? ` (${error.operation})` : ""}`
-          : "";
+          : `: ${memberWorkerErrorKind(error)}`;
       process.stderr.write(
         `Protected script cleanup failed (${publicError(error).code}${reason}).\n`,
       );

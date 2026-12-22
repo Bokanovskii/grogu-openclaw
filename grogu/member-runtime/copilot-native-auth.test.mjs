@@ -5661,6 +5661,16 @@ test("native web and Playwright activity crosses the socket without host wrapper
       "redirect",
     ],
     [
+      "fetch-sdk-transport",
+      {
+        error: {
+          message:
+            "Failed to fetch https://example.test/private-fetch-marker: web_fetch could not retrieve this URL: a transport-level failure (DNS, connection, or TLS handshake).",
+        },
+      },
+      "connection",
+    ],
+    [
       "fetch-no-cause",
       { error: { message: "web_fetch failed with no result." } },
       "sdk_error_without_cause",

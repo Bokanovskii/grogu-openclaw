@@ -590,14 +590,19 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(deferred["deferred"], "protected release lock is held")
         self.assertEqual(deferred["removed"], [])
 
-    def test_setup_disables_indexing_only_on_the_data_volume(self):
-        with (patch.object(cleanup.os, "geteuid", return_value=0),
-              patch.object(cleanup, "operator_account"),
-              patch.object(cleanup.subprocess, "run") as mdutil):
-            cleanup.main(["setup", "operator"])
-        mdutil.assert_called_once_with(
-            ["/usr/bin/mdutil", "-i", "off", "/System/Volumes/Data"], check=True, timeout=30
-        )
+    def test_setup_disables_indexing_and_erases_a_leftover_index_on_the_data_volume(self):
+        index = self.home / ".Spotlight-V100"
+        disable = (["/usr/bin/mdutil", "-i", "off", "/System/Volumes/Data"],)
+        erase = (["/usr/bin/mdutil", "-X", "/System/Volumes/Data"],)
+        for present, expected in ((False, [disable]), (True, [disable, erase])):
+            if present:
+                index.mkdir()
+            with (patch.object(cleanup.os, "geteuid", return_value=0),
+                  patch.object(cleanup, "operator_account"),
+                  patch.object(cleanup, "SPOTLIGHT_INDEX", index),
+                  patch.object(cleanup.subprocess, "run") as mdutil):
+                cleanup.main(["setup", "operator"])
+            self.assertEqual([call.args for call in mdutil.call_args_list], expected)
 
     def test_scheduled_cleanup_reclaims_abandoned_qualification_stages_without_touching_running_ones(self):
         state = self.home / "state"

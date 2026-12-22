@@ -1471,6 +1471,9 @@ def main(args):
     elif len(args) == 2 and args[0] == "setup" and root:
         operator_account(args[1])
         subprocess.run(["/usr/bin/mdutil", "-i", "off", str(DATA_VOLUME)], check=True, timeout=30)
+        # A store left from before indexing was disabled keeps its disk space until erased.
+        if SPOTLIGHT_INDEX.is_dir() and not SPOTLIGHT_INDEX.is_symlink():
+            subprocess.run(["/usr/bin/mdutil", "-X", str(DATA_VOLUME)], check=True, timeout=300)
     elif len(args) == 2 and args[0] == "closeout-paired" and root:
         signal.signal(signal.SIGTERM, terminate)
         try:

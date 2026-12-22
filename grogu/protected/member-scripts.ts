@@ -222,16 +222,10 @@ function hotKeyParts(
   // checks the grant. See "a warm worker is claimable for any model".
   return { binding: traceSdk ? binding : undefined, github, traceSdk, journalGeneration };
 }
-// Sparky turns cannot replace the SDK's GitHub credential, so they need the warm one.
-function hotCredentialClaimable(
-  lease: HotKeyParts["github"],
-  github: NativeOpening["github"],
-  sparkyTurn: boolean,
-) {
-  return (
-    JSON.stringify(lease) === JSON.stringify(github) ||
-    (!sparkyTurn && lease !== null && github !== null)
-  );
+// A Copilot turn installs its own credential. Sparky inference uses the Sparky key and its Luna
+// fallback installs its own credential, so the warm credential only backs GitHub search.
+function hotCredentialClaimable(lease: HotKeyParts["github"], github: NativeOpening["github"]) {
+  return JSON.stringify(lease) === JSON.stringify(github) || (lease !== null && github !== null);
 }
 function hotLeaseKey({ binding, github, traceSdk, journalGeneration }: HotKeyParts) {
   return createHash("sha256")
@@ -2238,21 +2232,16 @@ export function createProtectedScriptBroker(options: {
       if (!lease) {
         return noLease();
       }
-      // A non-Sparky turn installs its own Copilot credential in the claimed worker.
-      const claimKey = hotCredentialClaimable(
-        lease.keyParts.github,
-        github,
-        model.startsWith("sparky/"),
-      )
-        ? hotLeaseKey({ ...keyParts, github: lease.keyParts.github })
-        : key;
+      const claimParts = hotCredentialClaimable(lease.keyParts.github, github)
+        ? { ...keyParts, github: lease.keyParts.github }
+        : keyParts;
       if (
-        lease.key !== claimKey ||
+        lease.key !== hotLeaseKey(claimParts) ||
         (model.startsWith("sparky/")
           ? model !== `sparky/${lease.sparkyModel ?? ""}`
           : lease.sparkyOnly)
       ) {
-        return { outcome: "binding-mismatch", mismatch: hotMismatch(lease.keyParts, keyParts) };
+        return { outcome: "binding-mismatch", mismatch: hotMismatch(lease.keyParts, claimParts) };
       }
       if (!lease.accountCurrent()) {
         lease.retire();

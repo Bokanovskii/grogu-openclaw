@@ -297,25 +297,35 @@ test("a warm worker is claimable for any model the member can use", async (t) =>
   await claim.session.close();
   await settle();
 
-  // Sparky turns cannot switch credentials, so they still need a matching warm worker.
-  const sparkyOnly = member("member-sparky");
-  turns.requestNativeChatWarm(sparkyOnly, bindingFor(null), SPARKY, own, undefined, "sparky");
-  await settle();
-  assert.deepEqual(
-    await broker.takeReadyHot(sparkyOnly, bindingFor(null), `sparky/${SPARKY}`, delegated),
-    { outcome: "binding-mismatch", mismatch: "github" },
+  // A Sparky Send claims a worker warmed on Copilot through the shared grant, then sends with the
+  // member's own GitHub connection: inference uses the Sparky key, not the warm credential.
+  const sparkyMember = member("member-sparky");
+  turns.requestNativeChatWarm(
+    sparkyMember,
+    sharedCopilotPrime,
+    HAIKU,
+    delegated,
+    undefined,
+    "github-copilot",
   );
+  await settle();
+  const sparkyClaim = await broker.takeReadyHot(
+    sparkyMember,
+    bindingFor(null),
+    `sparky/${SPARKY}`,
+    own,
+  );
+  assert.equal(sparkyClaim.outcome, "ready", JSON.stringify(sparkyClaim));
+  assert.equal(await sparkyClaim.session.claim(sparkyMember), true);
+  await sparkyClaim.session.close();
 });
 
 test("every cold path names its reason, never a bare no-lease", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let refuse = false;
   const { broker, turns } = warmWorker(t, { refuseWarmOpen: () => refuse });
-  const otherGithub = { kind: "member-oauth", token: "gho_other_synthetic" } as const;
-  const take = (
-    scope: ScriptInvocation,
-    github: typeof delegated | typeof otherGithub = delegated,
-  ) => broker.takeReadyHot(scope, bindingFor(null), `sparky/${SPARKY}`, github);
+  const take = (scope: ScriptInvocation) =>
+    broker.takeReadyHot(scope, bindingFor(null), `sparky/${SPARKY}`, delegated);
   const warm = (scope: ScriptInvocation) =>
     turns.requestNativeChatWarm(scope, bindingFor(null), SPARKY, delegated, undefined, "sparky");
 
@@ -335,14 +345,6 @@ test("every cold path names its reason, never a bare no-lease", async (t) => {
   t.mock.timers.tick(11 * 60_000);
   await settle();
   assert.deepEqual(await take(expired), { outcome: "no-lease", reason: "expired" });
-
-  const otherCredential = member("member-github");
-  warm(otherCredential);
-  await settle();
-  assert.deepEqual(await take(otherCredential, otherGithub), {
-    outcome: "binding-mismatch",
-    mismatch: "github",
-  });
 });
 
 test("the claimed path reaches the provider request within its budget", async (t) => {

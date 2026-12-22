@@ -776,6 +776,9 @@ transaction must name the installed or immediate predecessor host commit and
 match the live member disk. Cleanup requires ready entry, settled release and
 worker custody, an independent recovery root, and no open transaction files.
 The paired operator uses the same release cleanup step for closeout.
+The release wrapper must use `host-storage-cleanup.py paired-disk-witness`
+to write the transaction's `disk` file and report `DISK=` in its completion line.
+The command prints the inode and size. Do not copy the full `stat` output.
 
 For an older paired cut, the operator can supply its original `LIVE_UTC=...`
 completion line, prefixed with the reviewed SHA-256 of that cut's

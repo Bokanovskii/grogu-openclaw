@@ -60,10 +60,11 @@ LEGACY_MAINTENANCE_BUILD = re.compile(r"ai\.grogu\.legacy-once-([0-9a-f]{8})")
 COLD_PAIR = re.compile(r"grogu-cold-([0-9a-f]{40})")
 COLD_INPUTS = {"control.iso", "root.img", "seed.iso", "worker"}
 BOOT_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+PAIRED_DISK = r"[1-9][0-9]{0,19} [1-9][0-9]{0,19}"
 PAIRED_LIVE_RECEIPT = re.compile(
     rf"(?P<installer>[0-9a-f]{{64}}) LIVE_UTC=(?P<at>[0-9T:Z-]{{20}})"
     rf" HOST=(?P<host>[0-9a-f]{{40}}) GUEST=sha256:[0-9a-f]{{64}}"
-    rf" WORKER_BOOT=(?P<boot>{BOOT_ID}) DISK=(?P<disk>[1-9][0-9]{{0,19}} [1-9][0-9]{{0,19}})"
+    rf" WORKER_BOOT=(?P<boot>{BOOT_ID}) DISK=(?P<disk>{PAIRED_DISK})"
 )
 RETIRED_STATE = re.compile(r"images|helper-[0-9a-f]{8}\.py")
 PROTECTED = Path("/Users/groguProtected")
@@ -507,6 +508,28 @@ def paired_file(path):
         yield stream
 
 
+def current_paired_disk():
+    disk = (HOST_DB / "ai.grogu.member-worker/state/disk.img").lstat()
+    if not stat.S_ISREG(disk.st_mode) or disk.st_nlink != 1 or not disk.st_ino or not disk.st_size:
+        raise ValueError("The live member disk has no valid identity.")
+    return disk
+
+
+def paired_disk_witness(disk):
+    return f"{disk.st_ino} {disk.st_size}\n".encode("ascii")
+
+
+def read_paired_disk_witness(path, live_disk):
+    with paired_file(path) as stream:
+        witness = stream.read(65)
+    if re.fullmatch(PAIRED_DISK.encode("ascii") + b"\n", witness):
+        return witness
+    # A previous release wrapper wrote a diagnostic stat line as the witness.
+    if witness == f"{live_disk.st_dev}:{live_disk.st_ino}:{live_disk.st_size}\n".encode("ascii"):
+        return paired_disk_witness(live_disk)
+    raise ValueError("Invalid paired transaction disk witness.")
+
+
 def paired_installer_pins(transaction, expected=None):
     with paired_file(transaction / "install.py") as stream:
         installer = stream.read(256 * 1024 + 1)
@@ -537,7 +560,7 @@ def settled_paired_transaction(path):
             and not os.path.lexists(path / "next-input"))
 
 
-def verify_historical_ingress(transaction, inputs, receipt, disk, transactions, history):
+def verify_historical_ingress(transaction, inputs, receipt, disk, live_disk, transactions, history):
     with paired_file(transaction / "worker-boot") as stream:
         previous_boot = stream.read(64).decode("ascii").rstrip("\n")
     if (receipt["disk"].encode("ascii") + b"\n" != disk
@@ -553,9 +576,8 @@ def verify_historical_ingress(transaction, inputs, receipt, disk, transactions, 
             with paired_file(successor / "worker-boot") as stream:
                 if stream.read(64) != receipt["boot"].encode("ascii") + b"\n":
                     continue
-            with paired_file(successor / "disk") as stream:
-                if stream.read(64) != disk:
-                    continue
+            if read_paired_disk_witness(successor / "disk", live_disk) != disk:
+                continue
         except FileNotFoundError:
             continue
         successor_pins, _ = paired_installer_pins(successor)
@@ -576,9 +598,8 @@ def verify_historical_ingress(transaction, inputs, receipt, disk, transactions, 
         predecessor = transactions.get(prior["host"])
         if predecessor is None or not settled_paired_transaction(predecessor):
             raise ValueError("Sparse historical ingress predecessor is not settled.")
-        with paired_file(predecessor / "disk") as stream:
-            if stream.read(64) != disk:
-                raise ValueError("Sparse historical ingress predecessor disk differs.")
+        if read_paired_disk_witness(predecessor / "disk", live_disk) != disk:
+            raise ValueError("Sparse historical ingress predecessor disk differs.")
         before, after = paired_installer_pins(predecessor, prior["installer"])
         if after != pins:
             raise ValueError("Sparse historical ingress predecessor pins differ.")
@@ -603,10 +624,8 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
     try:
         installed = {release[0] for role, directory in RELEASE_ROLES
                      if (release := release_manifest(role, directory)) is not None}
-        disk = (HOST_DB / "ai.grogu.member-worker/state/disk.img").lstat()
-        if not stat.S_ISREG(disk.st_mode) or disk.st_nlink != 1 or not disk.st_size:
-            raise ValueError("The live member disk has no valid identity.")
-        expected_disk = f"{disk.st_ino} {disk.st_size}\n".encode("ascii")
+        disk = current_paired_disk()
+        expected_disk = paired_disk_witness(disk)
         device = HOST_DB.stat().st_dev
         registered = ()
         if history is not None:
@@ -635,10 +654,7 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
             if not known or os.path.lexists(transaction / "next-input"):
                 record["kept"].append(entry(label, "paired release settlement is not established"))
                 continue
-            with paired_file(transaction / "disk") as stream:
-                original_disk = stream.read(64)
-            if not re.fullmatch(rb"[1-9][0-9]{0,19} [1-9][0-9]{0,19}\n", original_disk):
-                raise ValueError("Invalid paired transaction disk witness.")
+            original_disk = read_paired_disk_witness(transaction / "disk", disk)
             if original_disk != expected_disk:
                 # Cold recovery can legitimately publish a replacement disk.
                 record["kept"].append(entry(label, "paired transaction disk differs from live"))
@@ -656,7 +672,7 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
                 record["kept"].append(entry(label, "open in a running process"))
                 continue
             if receipt is not None:
-                verify_historical_ingress(transaction, inputs, receipt, original_disk, transactions, history)
+                verify_historical_ingress(transaction, inputs, receipt, original_disk, disk, transactions, history)
             size = (remove_tree(previous, original, retiring, legacy=True)
                     if apply else tree_bytes(previous, device))
             record["removed"].append(entry(label, "settled paired previous input", size))
@@ -1294,7 +1310,12 @@ def run_media(revision, command):
 
 def main(args):
     root = os.geteuid() == 0
-    if len(args) == 2 and args[0] in ("apply", "preview", "release") and root:
+    if args == ["paired-disk-witness"]:
+        try:
+            print(paired_disk_witness(current_paired_disk()).decode("ascii"), end="")
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"Cannot read the paired disk witness: {error}") from None
+    elif len(args) == 2 and args[0] in ("apply", "preview", "release") and root:
         signal.signal(signal.SIGTERM, terminate)
         driver(args[1], args[0])
     elif len(args) == 2 and args[0] == "closeout-paired" and root:
@@ -1341,7 +1362,7 @@ def main(args):
         raise SystemExit(code if code >= 0 else 128 - code)
     else:
         raise SystemExit("Use apply|preview|release|closeout-paired with the operator account as root, "
-                         "or register-candidate-media RELEASE_ID [FULL_COMMIT ...].")
+                         "register-candidate-media RELEASE_ID [FULL_COMMIT ...], or paired-disk-witness.")
 
 
 def terminate(signum, _frame):

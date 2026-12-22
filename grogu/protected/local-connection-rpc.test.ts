@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import { isMessagesReadFailureCode } from "../../src/state/protected-tool-telemetry.js";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import {
   createLocalConnectionRpcClient,
@@ -33,6 +34,7 @@ import { connectionFixtureCertificates as certificates } from "./local-connectio
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
   connectorReadFailureStage,
+  createForegroundPersonalReadSlot,
   type ConnectorReadStage,
 } from "./personal-mcp-foreground-admission.js";
 import {
@@ -139,6 +141,43 @@ process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not
       );
     }
   });
+});
+
+void test("a Messages read refused by a busy slot records why and asks for a retry", async () => {
+  const signal = new AbortController().signal;
+  const authority = { profileId: "owner", signal, assertCurrent() {}, async revalidate() {} };
+  const slot = createForegroundPersonalReadSlot();
+  const releaseSlot = slot.acquire();
+  assert.ok(releaseSlot);
+  const source = createForegroundRecentMessages({
+    id: "messages",
+    profileId: authority.profileId,
+    revoked: signal,
+    operator: {
+      sessionId: "session",
+      generation: "registration",
+      slot,
+      async observeStatus(binding) {
+        return { binding, state: "connected" };
+      },
+      async admit() {
+        throw new Error("A busy slot must refuse before admission.");
+      },
+      async retire() {},
+    },
+  });
+  const read = source.prepareOwnerRead(authority);
+  assert.ok(read);
+  await assert.rejects(read.read({ tool: "recent_messages", args: {} }), (error: unknown) => {
+    const stage = connectorReadFailureStage(error);
+    assert.equal(stage, "read-slot-busy");
+    // Health keeps only fixed Messages failure codes as the specific reason.
+    assert.ok(isMessagesReadFailureCode(stage));
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Wait a few seconds, then call this tool again\./u);
+    return true;
+  });
+  releaseSlot();
 });
 
 async function bind(server: Server) {

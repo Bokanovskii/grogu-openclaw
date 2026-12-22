@@ -581,7 +581,12 @@ const operationMs = 10_000;
 const approvalMs = 60_000;
 const replyBytes = 32 * 1024;
 const unavailable = (stage: ConnectorReadStage) =>
-  connectorReadFailure(stage, "Personal connection or read tool is unavailable.");
+  connectorReadFailure(
+    stage,
+    stage === "read-slot-busy"
+      ? "Another personal read is still running. Wait a few seconds, then call this tool again."
+      : "Personal connection or read tool is unavailable.",
+  );
 const ended = () =>
   connectorReadFailure("run-ended", "The personal connection or chat run has ended.");
 

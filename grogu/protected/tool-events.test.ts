@@ -149,6 +149,21 @@ void test("native browser failures read as plain sentences that keep their reaso
   );
 });
 
+void test("a failed fetch row reports its classified cause, not the SDK exception", () => {
+  assert.equal(
+    activityFailureReason("web_fetch", { reason: "exception", fetchFailure: "connection" }),
+    "connection",
+  );
+  assert.equal(
+    activityFailureReason("web_fetch", {
+      reason: "exception",
+      fetchFailure: "dns",
+      httpStatus: 502,
+    }),
+    "http-502",
+  );
+});
+
 void test("allowed member tools have a specific activity label and category", () => {
   const allowed = [
     ...protectedAgentTools,

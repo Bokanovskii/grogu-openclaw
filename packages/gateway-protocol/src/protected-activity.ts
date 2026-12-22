@@ -31,6 +31,9 @@ export const ProtectedActivityDetailSchema = node({
   failure: Type.Optional(Type.Union([Type.Literal("interrupted"), Type.Literal("unavailable")])),
   // Failed steps only: the reason the tool's receipt recorded.
   reason: Type.Optional(ProtectedToolFailureReasonSchema),
+  // Failed web_fetch rows only: the classified cause, such as `connection` or `blocked_address`.
+  // An open code rather than an enum, so installed clients accept causes added later.
+  fetchFailure: Type.Optional(Type.String({ pattern: "^[a-z][a-z0-9_]{0,47}$" })),
 });
 
 export const ProtectedActivitySchema = node({

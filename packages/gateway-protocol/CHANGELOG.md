@@ -10,6 +10,8 @@ authoring dates (2026), not package publication dates.
 
 - Add optional `ProtectedActivityDetail.reason`, the receipt's fixed tool-failure reason on failed
   tool rows, and export `ProtectedToolFailureReasonSchema` (additive).
+- Add optional `ProtectedActivityDetail.fetchFailure`, the classified web_fetch cause on failed
+  fetch rows, as an open lowercase code so clients accept causes added later (additive).
 
 ## Deferred to the next wire version
 

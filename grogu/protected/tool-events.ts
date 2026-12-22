@@ -323,6 +323,9 @@ export function activityFailureReason(
   if (detail?.httpStatus !== undefined && detail.httpStatus >= 400) {
     return `http-${detail.httpStatus}`;
   }
+  if (detail?.fetchFailure) {
+    return detail.fetchFailure;
+  }
   if (detail?.reason) {
     return detail.reason;
   }

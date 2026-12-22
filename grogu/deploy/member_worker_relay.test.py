@@ -2133,6 +2133,57 @@ class WorkspaceCustodyTest(unittest.TestCase):
                 self.assertTrue(relay.shutdown())
             self.assertFalse(workspace.image_path.exists())
 
+    def test_spare_refill_retains_unsettled_job_cleanup_and_stays_ready(self):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = engine_module.Workspace.__new__(engine_module.Workspace)
+            workspace.identity = WORKSPACE_ID
+            workspace.group = root / "cgroup"
+            workspace.staging_group = workspace.group / "staging"
+            workspace.staging_group.mkdir(parents=True)
+            # A container cgroup that outlives docker removal leaves the job unsettled.
+            (workspace.group / "container").mkdir()
+            workspace.worker = None
+            workspace.lock = threading.RLock()
+            workspace.closing = workspace.settled = workspace.scratch_released = False
+            workspace.scratch_retirement_failure = None
+            workspace.last_used = time.monotonic()
+            with patch.object(engine_module.Engine, "admit"):
+                engine = engine_module.Engine("synthetic", None, None, native_network=True)
+            engine.available = engine.native_network = True
+            diagnostics = []
+            relay = relay_module.Relay(engine, workspace_open_receipt=diagnostics.append)
+            relay.memory_admission = MagicMock(capacity_refusal=MagicMock(return_value=None))
+            relay.workspaces[WORKSPACE_ID] = workspace
+            relay.warm[WORKSPACE_ID] = relay_module.WarmWorkspace(REQUEST_ID, time.monotonic())
+            workspace.job = job = engine_module.Job(
+                engine, workspace,
+                request("native.start", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID),
+                networkless=True,
+            )
+
+            with self.assertLogs(level="ERROR"), \
+                    patch.object(engine_module, "command", side_effect=AssertionError), \
+                    patch.object(threading.Thread, "start", lambda thread: thread.run()), \
+                    patch.object(threading.Thread, "join"):
+                job.request_cancel()
+                job.run()
+                receipt = relay.dispatch(request("workspace.close", workspaceId=WORKSPACE_ID))
+
+            self.assertEqual(receipt["error"], "workspace-scratch-retained")
+            self.assertEqual(diagnostics, ["GROGU_WORKSPACE_CLOSE:job-cgroup:refused:retained"])
+            self.assertTrue(engine.available)
+            self.assertIsNone(engine.failure)
+            self.assertNotIn(WORKSPACE_ID, relay.warm)
+            self.assertEqual(relay.dispatch(request("readiness.native")).get("ready"), True)
+            spare = SimpleNamespace(identity=REQUEST_ID, job=None, closing=False, settled=False)
+            with patch.object(relay_module, "Workspace", return_value=spare):
+                self.assertTrue(relay.dispatch(request(
+                    "workspace.open", workspaceId=REQUEST_ID, memberKey=REQUEST_ID, priority="warm",
+                ))["opened"])
+            self.assertIn(REQUEST_ID, relay.warm)
+
     def test_boot_warmup_settles_when_boot_authority_is_revoked_after_create(self):
         engine = sys.modules["member_worker_relay_engine"]
         worker = engine.Engine.__new__(engine.Engine)

@@ -660,6 +660,8 @@ class Relay:
     def close_workspace(self, workspace, *, retry_retirement=False):
         try:
             if workspace.job is not None and not workspace.job.wait_for_settlement():
+                if workspace.job.cleanup_failure is not None:
+                    raise ScratchRetirementRefused(workspace.job.cleanup_failure)
                 raise Refused("not-ready")
             try:
                 workspace.close()

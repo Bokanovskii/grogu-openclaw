@@ -280,6 +280,9 @@ Combined stdout/stderr retain at most 64 KiB. Excess output ends the execution w
 `workspaceClosed` records scratch removal.
 If execution stops but scratch removal fails, `workspace.close` returns
 `workspace-scratch-retained`. The guest keeps the workspace reserved.
+A failed job cleanup (container, channel, process, job cgroup, browser,
+task budget, or SDK cache stage) is retained the same way. It does not stop the
+guest from admitting other workspaces.
 For cancellation or close, `settled` also waits for scratch removal.
 Cancellation and close return promptly with pending settlement when necessary.
 Cancellation also removes the cancelled workspace scratch and closes its network hook.

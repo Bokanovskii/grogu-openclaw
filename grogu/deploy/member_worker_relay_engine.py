@@ -580,6 +580,7 @@ class Job:
         self.sdk_parked = False
         self.sdk_close_requested = False
         self.sdk_receipt = None
+        self.cleanup_failure = None
         self.activate = threading.Event() if self.copilot_proof else None
         self.copilot_events = []
         self.state = "running"
@@ -987,10 +988,12 @@ class Job:
                     bytes(self.text[:512]))
             if self.network is not None:
                 self.network.close()
+            cleanup_stage = "job-container"
             try:
                 # Removal owns the complete container tree, including detached descendants.
                 if create_attempted:
                     command(docker("rm", "--force", self.name))
+                cleanup_stage = "job-channel"
                 if event_path is not None:
                     event_path.unlink(missing_ok=True)
                 if event_fd is not None:
@@ -1000,6 +1003,7 @@ class Job:
                     self.native_channel.settle()
                 if self.network is not None:
                     self.network.settle()
+                cleanup_stage = "job-process"
                 if process is not None:
                     if process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
@@ -1008,16 +1012,20 @@ class Job:
                     if stderr_stream is not None:
                         stderr_stream.close()
                 # The staging helper remains in the parent leaf. Container child cgroups must not.
+                cleanup_stage = "job-cgroup"
                 if any(path.is_dir() and path != self.workspace.staging_group
                        for path in self.workspace.group.iterdir()):
                     raise Refused("not-ready")
+                cleanup_stage = "job-browser"
                 if self.request.get("language") == "browser":
                     if self.workspace.worker.call({
                         "op": "browser-release", "jobId": self.identity,
                     }) != {"settled": True}:
                         raise Refused("not-ready")
+                cleanup_stage = "job-task-budget"
                 with self.lock:
                     self._restore_task_budget()
+                cleanup_stage = "job-sdk-cache"
                 keep_journal = (self.journal is not None and self.journal_close_requested
                                 and not failed and not self.cancel.is_set() and self.exit_code == 0)
                 if keep_journal:
@@ -1056,9 +1064,11 @@ class Job:
                 self.workspace.last_used = time.monotonic()
             except (OSError, ValueError, Refused, TaskBudgetRefused, subprocess.SubprocessError) as error:
                 logging.getLogger(__name__).error("Job cleanup did not settle: %s", error)
+                # Only this workspace holds the unsettled container, channel and cgroup.
+                # Close retains it in custody instead of fencing every other workspace.
                 with self.lock:
                     self.state = "failed"
-                self.engine.fence("engine-job-cleanup")
+                    self.cleanup_failure = workspace_diagnostic(cleanup_stage, error)
             finally:
                 if event_fd is not None:
                     os.close(event_fd)

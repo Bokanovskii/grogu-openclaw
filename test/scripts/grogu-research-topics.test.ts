@@ -514,7 +514,7 @@ describe("research_topics v2", () => {
         operationId: "unit-1",
       };
       await expect(
-        tool.execute("overlong-check", { ...check, observation: "x".repeat(1_001) }),
+        tool.execute("overlong-check", { ...check, observation: "x".repeat(2_001) }),
       ).rejects.toThrow(
         /Summarize only the outcome, the strongest supporting evidence or blocker/u,
       );

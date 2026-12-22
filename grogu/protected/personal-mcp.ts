@@ -37,6 +37,7 @@ import {
   createForegroundPersonalReadAdmission,
   type ConnectorReadStage,
   type ForegroundPersonalReadOperator,
+  personalReadBusyMessage,
 } from "./personal-mcp-foreground-admission.js";
 import {
   checkSeaglassOwnerReply,
@@ -584,7 +585,7 @@ const unavailable = (stage: ConnectorReadStage) =>
   connectorReadFailure(
     stage,
     stage === "read-slot-busy"
-      ? "Another personal read is still running. Wait a few seconds, then call this tool again."
+      ? personalReadBusyMessage
       : "Personal connection or read tool is unavailable.",
   );
 const ended = () =>

@@ -41,6 +41,9 @@ export type ConnectorReadStage =
   | "read-unsupported-content"
   | "read-too-large";
 
+export const personalReadBusyMessage =
+  "Another personal read is still running. Wait a few seconds, then call this tool again.";
+
 export function connectorReadFailure(stage: ConnectorReadStage, message: string) {
   return Object.assign(new Error(message), { connectorReadStage: stage });
 }
@@ -134,10 +137,7 @@ export function createForegroundPersonalReadAdmission(
       });
       const release = slot.acquire();
       if (!release) {
-        throw connectorReadFailure(
-          "read-slot-busy",
-          "The foreground personal read helper is occupied or not settled.",
-        );
+        throw connectorReadFailure("read-slot-busy", personalReadBusyMessage);
       }
       let outcome: { ok: true; value: T } | { ok: false; error: unknown };
       try {

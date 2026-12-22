@@ -141,6 +141,76 @@ process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not
   });
 });
 
+void test("concurrent Messages reads on one login wait their turn instead of failing", async () => {
+  const signal = new AbortController().signal;
+  const authority = { profileId: "owner", signal, assertCurrent() {}, async revalidate() {} };
+  for (const retireFails of [false, true]) {
+    const events: string[] = [];
+    const firstAdmitted = createDeferredCore<void>();
+    const releaseFirst = createDeferredCore<void>();
+    let admits = 0;
+    const source = createForegroundRecentMessages({
+      id: "messages",
+      profileId: authority.profileId,
+      revoked: signal,
+      operator: {
+        sessionId: "session",
+        generation: "registration",
+        async observeStatus(binding) {
+          return { binding, state: "connected" };
+        },
+        async admit() {
+          const read = ++admits;
+          events.push(`admit ${read}`);
+          if (read === 1) {
+            firstAdmitted.resolve();
+            await releaseFirst.promise;
+          }
+          throw Object.assign(new Error("fixture admit stops here"), {
+            connectorReadStage: "control-failed",
+          });
+        },
+        async retire() {
+          events.push(`retire ${admits}`);
+          if (retireFails) {
+            throw new Error("fixture retire not confirmed");
+          }
+        },
+      },
+    });
+    const stageOf = async (read: Promise<unknown>) => {
+      try {
+        await read;
+        return "ok";
+      } catch (error) {
+        return connectorReadFailureStage(error);
+      }
+    };
+    const first = stageOf(
+      source.prepareOwnerRead(authority)!.read({ tool: "recent_messages", args: {} }),
+    );
+    await firstAdmitted.promise;
+    const second = stageOf(
+      source.prepareOwnerRead(authority)!.read({ tool: "recent_messages", args: {} }),
+    );
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    assert.deepEqual(events, ["admit 1"], "The second read waits instead of failing busy.");
+    releaseFirst.resolve();
+    if (retireFails) {
+      assert.deepEqual(await Promise.all([first, second]), [
+        "retire-unconfirmed",
+        "retire-unconfirmed",
+      ]);
+      assert.deepEqual(events, ["admit 1", "retire 1"]);
+    } else {
+      assert.deepEqual(await Promise.all([first, second]), ["control-failed", "control-failed"]);
+      assert.deepEqual(events, ["admit 1", "retire 1", "admit 2", "retire 2"]);
+    }
+  }
+});
+
 async function bind(server: Server) {
   const listening = once(server, "listening");
   server.listen(0, HOST);
@@ -1555,7 +1625,12 @@ async function proveForegroundReads(
             });
             await Promise.resolve();
             assert.equal(settled, false);
-            assert.throws(prepare, /unavailable/);
+            if (mode === "revoke during admission") {
+              assert.throws(prepare, /unavailable/);
+            } else {
+              // A pending retirement queues the next read instead of refusing it.
+              assert.ok(prepare());
+            }
             allowPendingLaunch.resolve();
             await retired.promise;
             assert.ok(signal.aborted);

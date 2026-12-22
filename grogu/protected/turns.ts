@@ -216,6 +216,7 @@ export type ProtectedTurn = {
     httpStatus?: number,
     browserFailure?: import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedBrowserFailureEvidence,
     failureReason?: import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedToolFailureEvidence["reason"],
+    fetchFailure?: import("../../src/state/protected-tool-telemetry.js").ProtectedToolCall["nativeFetchFailureCode"],
   ) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (

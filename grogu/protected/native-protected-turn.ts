@@ -1534,7 +1534,13 @@ export async function runNativeProtectedTurn(options: {
               : failure === "http_error"
                 ? "http_error"
                 : "unknown");
-          turn.toolFailure?.(toolName, httpStatus, browserFailure, failureReason);
+          turn.toolFailure?.(
+            toolName,
+            httpStatus,
+            browserFailure,
+            failureReason,
+            event.nativeFetchFailureCode,
+          );
         }
       }
       const previousActivity = retainedActivity.get(event.callId);

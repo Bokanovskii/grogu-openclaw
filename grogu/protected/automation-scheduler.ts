@@ -65,7 +65,10 @@ export function createProtectedAutomationScheduler(
             { status: failedAfter === undefined ? "succeeded" : "failed" },
             failedAfter ?? 0,
           )
-      : undefined;
+      : // A retry after an interrupted run is due once; a later attempt consumes it.
+        accepted?.version === automation.version && accepted.atMs > after
+        ? accepted
+        : undefined;
     const schedule =
       automation.schedule.kind === "every"
         ? { ...automation.schedule, anchorMs: automation.updatedAt }

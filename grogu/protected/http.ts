@@ -8165,10 +8165,11 @@ export function createProtectedHttp(options: {
                   ? (providerErrorCode ?? "turn_failed")
                   : "interrupted");
           const retry =
-            trigger === "scheduled" && !skipped && !completedTurn && !scheduledReadFailure
+            !skipped && !completedTurn && !scheduledReadFailure
               ? stoppedForRelease
                 ? ("after-release" as const)
-                : managed &&
+                : trigger === "scheduled" &&
+                    managed &&
                     (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
                       "worker_unavailable"
                   ? ("minimum" as const)

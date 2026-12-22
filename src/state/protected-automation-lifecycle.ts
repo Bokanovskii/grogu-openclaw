@@ -531,8 +531,10 @@ export function prepareProtectedAutomationLifecycle(
       ) {
         return { status: "conflict" };
       }
+      // A run that a release stopped reruns once, whatever started it.
       if (
-        row.trigger === "scheduled" &&
+        (row.trigger === "scheduled" ||
+          (outcome.status === "failed" && outcome.retry === "after-release")) &&
         automation.enabled &&
         row.definition_revision === automation.definitionRevision &&
         (outcome.status === "succeeded" ||

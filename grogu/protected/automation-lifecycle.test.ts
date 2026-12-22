@@ -447,6 +447,76 @@ void test("enabling and starting a provisioned automation reuse prepared storage
   await background;
 });
 
+void test("a manual run stopped by a release reruns once like a scheduled one", async (t) => {
+  const f = await fixture(t);
+  const owner = authority(f.ownerId);
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner.admission,
+    );
+  const check = () => {
+    const db = new DatabaseSync(
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir }),
+      {
+        readOnly: true,
+      },
+    );
+    try {
+      return db
+        .prepare(
+          "SELECT pacing_next_at_ms AS atMs, pacing_reason AS reason FROM protected_automation_run_chats WHERE automation_id = ?",
+        )
+        .get(f.automationId);
+    } finally {
+      db.close();
+    }
+  };
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  for (const [at, retry] of [
+    [10, undefined],
+    [20, "after-release"],
+  ] as const) {
+    const runId = randomUUID();
+    assert.deepEqual(
+      await write({
+        kind: "queue",
+        runId,
+        definitionRevision: f.revision,
+        contextAccess: "member",
+        trigger: "manual",
+        scheduledAtMs: at,
+        now: at,
+      }),
+      queuedAdmission(f.revision, "member"),
+    );
+    assert.deepEqual(await write({ kind: "start", runId, chatId: randomUUID(), now: at + 1 }), {
+      status: "committed",
+    });
+    assert.deepEqual(
+      await write({
+        kind: "finish",
+        runId,
+        now: at + 2,
+        outcome: { status: "failed", errorCode: "interrupted", ...(retry ? { retry } : {}) },
+      }),
+      retry
+        ? {
+            status: "committed",
+            check: {
+              version: String(f.revision),
+              atMs: 22,
+              reason: "fallback",
+              consecutiveFailures: 0,
+            },
+          }
+        : { status: "committed" },
+    );
+  }
+  assert.deepEqual({ ...check() }, { atMs: 22, reason: 2 });
+});
+
 void test("isolated automation results require a matching active run", async (t) => {
   const f = await fixture(t, { contextAccess: "isolated" });
   const owner = authority(f.ownerId);

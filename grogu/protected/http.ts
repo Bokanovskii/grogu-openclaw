@@ -4515,10 +4515,12 @@ export function createProtectedHttp(options: {
           ) {
             timing.mark("firstClientVisibleOutputMs");
           }
-          if (published && event.type === "delta") {
+          // A background run has no client; its delivery ends when the run produces done.
+          const delivered = published || context.automationRunId !== undefined;
+          if (delivered && event.type === "delta") {
             lastDeltaAt = performance.now();
           }
-          if (published && event.type === "done" && lastDeltaAt !== undefined) {
+          if (delivered && event.type === "done" && lastDeltaAt !== undefined) {
             const doneAt = performance.now();
             timing.at("replyLastDelta", lastDeltaAt);
             timing.at("doneSent", doneAt);

@@ -2046,11 +2046,14 @@ number to compare with the context size. It is `null` for turns without a comple
 runs recorded before this field.
 Runs also carry three values derived from the stored turn landmarks. `worker`
 says how a native Send got its worker: `claimed` (a ready warm worker),
-`joined` (a warm-up still in progress), `cold:<miss reason>`, or `none` when the
-turn used no native worker lookup. `queueWaitMs` runs from the worker lookup
-until the claimed or newly started worker was ready. `deliveryMs` runs from the
-last reply text until the `done` event reached the client, which covers the
-journal commit and session close. Each is `null` when its landmarks are missing.
+`joined` (a warm-up still in progress), `cold:<miss reason>`, `cold:NoLookup`
+when the turn opened its own worker without a warm lookup (automation and
+Research runs, and Sends that cannot use a spare), or `none` when the turn opened
+no native worker. `queueWaitMs` runs from the worker lookup, or from the prompt
+being ready when there was no lookup, until the claimed or newly started worker
+was ready. `deliveryMs` runs from the last reply text until the `done` event
+reached the client, or for a background run until the run produced `done`; it
+covers the journal commit and session close. Each is `null` when its landmarks are missing.
 
 New native turns also retain bounded `toolCalls` evidence on the run. Each
 call records its tool and operation, outcome, elapsed time, and measured

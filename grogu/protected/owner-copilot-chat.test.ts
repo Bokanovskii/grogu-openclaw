@@ -1467,7 +1467,7 @@ async function prepareNativeTurns(
                   assert.ok(researchTool);
                   assert.match(
                     researchTool.description,
-                    /observation string of at most 1000 characters/u,
+                    /observation string, ideally at most 1000 characters and never more than 2000/u,
                   );
                   const { parameters } = researchTool;
                   assert.ok("properties" in parameters);
@@ -1826,7 +1826,7 @@ async function prepareNativeTurns(
                       id: "synthetic-topic",
                       expectedRevision: 1,
                       operationId: "synthetic-check",
-                      observation: "🔎".repeat(1_001),
+                      observation: "🔎".repeat(2_001),
                       reason: "Synthetic value that should not be echoed.",
                       syntheticPrivateKey: "Synthetic private value.",
                     },
@@ -1839,11 +1839,11 @@ async function prepareNativeTurns(
               ) {
                 assert.match(
                   frame.text,
-                  /Use one nonblank observation string of at most 1000 characters, or omit it/u,
+                  /Use one nonblank observation string, ideally at most 1000 characters and never more than 2000, or omit it/u,
                 );
                 assert.match(
                   frame.text,
-                  /observation was 1001 characters; shorten it to at most 1000 characters and retry/u,
+                  /observation was 2001 characters; shorten it to at most 2000 characters and retry/u,
                 );
                 assert.doesNotMatch(frame.text, /🔎/u);
                 assert.match(frame.text, /Unknown: reason, 1 unexpected field/u);

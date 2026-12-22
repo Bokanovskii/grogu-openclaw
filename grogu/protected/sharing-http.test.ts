@@ -1547,6 +1547,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
         id: "synthetic-goal",
         expectedRevision: 1,
         operationId: "synthetic-check",
+        observation: "R".repeat(1_500),
       },
       "member",
       activityTime + 3,
@@ -1629,7 +1630,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
         text,
         source,
       })),
-      ["Recorded a check.", "Created the topic."].map((text) => ({
+      [`${"R".repeat(999)}…`, "Created the topic."].map((text) => ({
         text,
         source: { kind: "automation", id: "synthetic-automation", name: "Synthetic monitor" },
       })),

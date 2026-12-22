@@ -239,7 +239,7 @@ test("native send diagnostics name a terminal journal mismatch without copying i
 test("invalid research arguments name the failing field of the requested action", () => {
   const update = {
     action: "update",
-    updates: [{ id: "topic-1", expectedRevision: 1, changes: { observation: "x".repeat(1_001) } }],
+    updates: [{ id: "topic-1", expectedRevision: 1, changes: { observation: "x".repeat(2_001) } }],
     reason: "Synthetic rejected value.",
   };
   assert.deepEqual(describeHostToolValidation(memberToolSchema, update), {
@@ -247,8 +247,8 @@ test("invalid research arguments name the failing field of the requested action"
     validationIssue: {
       rule: "maxLength",
       fieldPath: "updates.changes.observation",
-      size: 1001,
-      limit: 1000,
+      size: 2001,
+      limit: 2000,
     },
   });
   assert.deepEqual(
@@ -262,7 +262,7 @@ test("invalid research arguments name the failing field of the requested action"
     },
   );
   const detail = describeInvalidRequest(update, "telemetry");
-  assert.match(detail, /updates\.0\.changes\.observation.{0,55}1000/u);
+  assert.match(detail, /updates\.0\.changes\.observation.{0,55}2000/u);
   assert.match(detail, /Unknown: 1 unexpected field\./u);
   assert.doesNotMatch(detail, /\breason\b|Synthetic rejected value|topic-1|x{100}/u);
   assert.deepEqual(

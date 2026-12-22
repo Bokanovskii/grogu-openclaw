@@ -664,6 +664,53 @@ describe("encrypted MEMBER research owner", () => {
     });
   });
 
+  it("accepts a slightly long observation and a null monitoring reason on the first call", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "topic-tolerant-args.sqlite"));
+    const id = "tolerant-args";
+    await run(
+      {
+        action: "add",
+        id,
+        title: "Tolerant arguments",
+        workState: "monitoring",
+        monitoringReason: "Watch for the release.",
+        nextDueAtMs: now + 60_000,
+        completionRule: "A person confirms the task is done.",
+      },
+      admit,
+      owner,
+    );
+    await expect(
+      run(
+        {
+          action: "update",
+          updates: [
+            {
+              id,
+              expectedRevision: 1,
+              changes: {
+                observation: "o".repeat(1_074),
+                workState: "ready",
+                monitoringReason: null,
+                nextDueAtMs: null,
+              },
+            },
+          ],
+        },
+        admit,
+        owner,
+        caller,
+        { kind: "automation", automationId: "pc", runId: "run" },
+      ),
+    ).resolves.toMatchObject({
+      topics: [{ id, workState: "ready", nextDueAtMs: null }],
+    });
+    await expect(run({ action: "get", id }, admit, owner)).resolves.toMatchObject({
+      observations: [{ text: "o".repeat(1_074) }],
+    });
+    await owner.close();
+  });
+
   it("expires a waiting topic without treating its deadline as evidence or delivery", async () => {
     const owner = open(path.join(path.dirname(databasePath), "topic-expiry.sqlite"));
     const id = "day-limited";

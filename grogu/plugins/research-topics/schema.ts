@@ -36,8 +36,10 @@ const tags = Type.Array(nonblank(80), { maxItems: 32 });
 const sessionRefs = Type.Array(sessionRef, { maxItems: 64 });
 const notesLimit = 2_000;
 export const researchBatchLimit = 20;
-const observationLimit = 1_000;
-const observationGuidance = `Use one nonblank observation string of at most ${observationLimit} characters, or omit it if there is no observation. Do not send null, a list, or an object.`;
+const observationTarget = 1_000;
+// Accept modest overshoots of the target: rejecting a 1,07x-character check costs a full model round.
+const observationLimit = 2_000;
+const observationGuidance = `Use one nonblank observation string, ideally at most ${observationTarget} characters and never more than ${observationLimit}, or omit it if there is no observation. Do not send null, a list, or an object.`;
 const checkObservationGuidance =
   "Summarize only the outcome, the strongest supporting evidence or blocker, and the next step. Do not paste source excerpts or repeat the topic brief.";
 const updateShape = "{updates: [{id, expectedRevision, changes: {...}}]}";
@@ -55,7 +57,8 @@ const newInformationField = Type.Optional(
 );
 const scheduling = {
   workState: Type.Optional(workState),
-  monitoringReason: Type.Optional(text(1_000)),
+  // null means unchanged, matching how models clear nextDueAtMs alongside it.
+  monitoringReason: Type.Optional(Type.Union([text(1_000), Type.Null()])),
   nextDueAtMs: Type.Optional(nullableTimestamp),
 };
 const topicFields = {
@@ -536,7 +539,7 @@ const topicObservationSource = Type.Union([
 ]);
 const maxTopicObservations = 8;
 const topicObservations = Type.Array(
-  object({ atMs: timestamp, source: topicObservationSource, text: nonblank(1_000) }),
+  object({ atMs: timestamp, source: topicObservationSource, text: nonblank(observationLimit) }),
   { maxItems: maxTopicObservations },
 );
 export type TopicObservationSource = Static<typeof topicObservationSource>;

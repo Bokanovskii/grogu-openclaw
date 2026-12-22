@@ -807,7 +807,7 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
   }
   if (
     matches(
-      /\b(?:invalid peer certificate|received fatal alert|peer is incompatible|peer misbehaved|certificate verify failed|tls handshake eof|close_notify)\b/iu,
+      /\b(?:invalid peer certificate|received fatal alert|peer is incompatible|peer misbehaved|certificate verify failed|tls handshake eof)\b/iu,
     )
   ) {
     return "tls";
@@ -823,7 +823,7 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
     code === "ECONNRESET" ||
     code === "ECONNREFUSED" ||
     matches(
-      /\b(?:ECONNRESET|ECONNREFUSED|error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network (?:is )?unreachable|no route to host|host is down|connection aborted|broken pipe|unexpected eof|http2 error|received unexpected message from connection|error writing a body to connection|error shutting down connection)\b/iu,
+      /\b(?:ECONNRESET|ECONNREFUSED|error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network (?:is )?unreachable|no route to host|host is down|connection aborted|broken pipe|unexpected eof|http2 error|received unexpected message from connection|error writing a body to connection|error shutting down connection|close_notify)\b/iu,
     )
   ) {
     return "connection";

@@ -822,6 +822,8 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
   if (
     code === "ECONNRESET" ||
     code === "ECONNREFUSED" ||
+    // The SDK hides DNS, connect, and TLS handshake causes behind this fixed text.
+    matches(/^web_fetch could not retrieve this URL: a transport-level failure\b/u) ||
     matches(
       /\b(?:ECONNRESET|ECONNREFUSED|error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network (?:is )?unreachable|no route to host|host is down|connection aborted|broken pipe|unexpected eof|http2 error|received unexpected message from connection|error writing a body to connection|error shutting down connection|close_notify)\b/iu,
     )

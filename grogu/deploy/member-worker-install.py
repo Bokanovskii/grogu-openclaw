@@ -51,21 +51,21 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "control.iso": "dac3d60a4f5bfdddac08d6594e3c85efb4014b71be85006f8111cedcf68a1ace",
+    "control.iso": "85fa2b6cfcba2ccde482ad43425536e5b72def131fb2322a119703136cecf198",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "7cbffa6d532b321308aac524819de954b28ecf09042681464f3a756fd2d48c0e",
+    "seed.iso": "067982693e08af8b1412a88fbd9bdf069f1a7bd6e9ddfd82d7f172f49d5702b3",
     "worker": "1a0c50788ebb22609ac41c4b77c52c53e71727eac5fe04f077a24c366fd71ad4",
 }
 # Replace guest media with the paired protected host.
 MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
 MEDIA_REPLACEMENT_FROM_PINS = {
-    "control.iso": "09e8103933dfe34796ce579a873b5e82740ee070cc4f658395566bb886dc13ec",
+    "control.iso": "dac3d60a4f5bfdddac08d6594e3c85efb4014b71be85006f8111cedcf68a1ace",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "35e1830f7d7c92a3eb78b18887cd3b3658bfd6148fea1564d7f10172046de301",
+    "seed.iso": "7cbffa6d532b321308aac524819de954b28ecf09042681464f3a756fd2d48c0e",
     "worker": "1a0c50788ebb22609ac41c4b77c52c53e71727eac5fe04f077a24c366fd71ad4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

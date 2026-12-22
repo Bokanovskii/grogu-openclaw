@@ -602,7 +602,17 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   removeProtectedChatFeedbackEvidence(database, { profileId, chatId, overheadBytes: 0 });
   const deleted = await run(requestId);
   assert.equal(deleted.code, 0, deleted.stderr);
-  assert.deepEqual(JSON.parse(deleted.stdout), { ...record(19), sdkTurnOrder });
+  // Chat deletion keeps content-free tool evidence but drops free host failure text.
+  const contentFree = structuredClone(toolEvidence);
+  for (const call of contentFree.calls) {
+    delete call.hostFailureDetail;
+  }
+  assert.deepEqual(JSON.parse(deleted.stdout), {
+    ...record(19),
+    sdkTurnOrder,
+    toolEvidence: contentFree,
+  });
+  assert.doesNotMatch(deleted.stdout, /Script worker|Synthetic SDK detail/u);
   const older = await run(olderRequestId);
   assert.equal(older.code, 0, older.stderr);
   assert.equal(JSON.parse(older.stdout).requestId, olderRequestId);

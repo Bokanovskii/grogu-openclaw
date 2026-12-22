@@ -224,8 +224,8 @@ function hotKeyParts(
 }
 // A Copilot turn installs its own credential. Sparky inference uses the Sparky key and its Luna
 // fallback installs its own credential, so the warm credential only backs GitHub search.
-function hotCredentialClaimable(lease: HotKeyParts["github"], github: NativeOpening["github"]) {
-  return JSON.stringify(lease) === JSON.stringify(github) || (lease !== null && github !== null);
+function hotClaimParts(lease: HotKeyParts, send: HotKeyParts): HotKeyParts {
+  return lease.github !== null && send.github !== null ? { ...send, github: lease.github } : send;
 }
 function hotLeaseKey({ binding, github, traceSdk, journalGeneration }: HotKeyParts) {
   return createHash("sha256")
@@ -1877,8 +1877,9 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       const existing = hotLeases.get(target);
+      // Keep a warm worker the Send could claim; see "a warm worker is claimable for any model".
       const compatible =
-        existing?.key === key &&
+        existing?.key === hotLeaseKey(hotClaimParts(existing?.keyParts ?? keyParts, keyParts)) &&
         (sparky ? existing.sparkyModel === sparky.model : !existing.sparkyOnly)
           ? existing
           : undefined;
@@ -2232,9 +2233,7 @@ export function createProtectedScriptBroker(options: {
       if (!lease) {
         return noLease();
       }
-      const claimParts = hotCredentialClaimable(lease.keyParts.github, github)
-        ? { ...keyParts, github: lease.keyParts.github }
-        : keyParts;
+      const claimParts = hotClaimParts(lease.keyParts, keyParts);
       if (
         lease.key !== hotLeaseKey(claimParts) ||
         (model.startsWith("sparky/")

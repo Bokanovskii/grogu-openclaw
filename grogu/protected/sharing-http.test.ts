@@ -6994,20 +6994,14 @@ void test("deleting a published automation unpublishes it and removes its follow
   }
 });
 
-void test("legacy private markers no longer fence file reuse or shared files", async (t) => {
-  const { call, ok, id, chats, restart, usersRoot, encryption, databasePath } =
-    await createSharingFixture(t, undefined, undefined, { maxFileBytes: null });
+void test("reused files and widgets remain available in shared chats", async (t) => {
+  const { call, ok, id, chats, restart, usersRoot, encryption } = await createSharingFixture(
+    t,
+    undefined,
+    undefined,
+    { maxFileBytes: null },
+  );
   const authority = { profileId: id("owner"), assertCurrent() {} };
-  const markPrivate = (chatId: string) => {
-    const db = new DatabaseSync(databasePath);
-    try {
-      db.prepare(
-        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-      ).run(authority.profileId, chatId);
-    } finally {
-      db.close();
-    }
-  };
   const source = await chats.create(authority);
   const destination = await chats.create(authority);
   const files = await createAuthorizedUserFiles({
@@ -7019,17 +7013,16 @@ void test("legacy private markers no longer fence file reuse or shared files", a
   });
   t.after(() => files.dispose());
   const widget = await createCanvasDocument(
-    { title: "Synthetic widget", html: "<p>Marked widget bytes</p>" },
+    { title: "Synthetic widget", html: "<p>Source widget bytes</p>" },
     { storage: { files, directory: `chats/${source.id}/widgets` } },
   );
-  markPrivate(source.id);
   const action = (chatId: string, body: object) =>
     call("owner", `/chats/${chatId}/files`, { method: "POST", body });
   const create = (chatId: string, content: string) =>
     action(chatId, { action: "create", filename: "notes.txt", encoding: "utf8", content });
   const link = (chatId: string, artifact: { id: string; version: string }) =>
     action(chatId, { action: "attach", id: artifact.id, expectedVersion: artifact.version });
-  const { artifact: file } = await ok(await create(source.id, "Marked file bytes"));
+  const { artifact: file } = await ok(await create(source.id, "Source file bytes"));
   const { artifact: publicFile } = await ok(await create(destination.id, "Public file bytes"));
   const library = await ok(await call("owner", "/artifacts", {}));
   const widgetArtifact = library.artifacts.find(
@@ -7052,13 +7045,12 @@ void test("legacy private markers no longer fence file reuse or shared files", a
   );
   assert.equal(
     await (await call("recipient", `${shared}/artifacts/${file.id}/download`, {})).text(),
-    "Marked file bytes",
+    "Source file bytes",
   );
   await ok(await call("recipient", `${shared}/artifacts/${widgetArtifact.id}/widget`, {}));
 
   const fresh = await chats.create(authority);
-  markPrivate(fresh.id);
-  const { artifact: freshFile } = await ok(await create(fresh.id, "Fresh marked bytes"));
+  const { artifact: freshFile } = await ok(await create(fresh.id, "Fresh file bytes"));
   const { artifact: reused } = await ok(await link(destination.id, freshFile));
   assert.deepEqual(reused.chatIds.toSorted(), [destination.id, fresh.id].toSorted());
   const { artifact: updated } = await ok(
@@ -7067,12 +7059,12 @@ void test("legacy private markers no longer fence file reuse or shared files", a
       id: publicFile.id,
       expectedVersion: publicFile.version,
       encoding: "utf8",
-      content: "Updated from a marked chat",
+      content: "Updated from another chat",
     }),
   );
   assert.equal(
     await (await call("recipient", `${shared}/artifacts/${updated.id}/download`, {})).text(),
-    "Updated from a marked chat",
+    "Updated from another chat",
   );
 });
 
@@ -7945,12 +7937,12 @@ void test("the reports grant returns only the member chat prefix they attached",
   assert.deepEqual(await health(runId), requestHealth);
   assert.equal((await call("recipient", `/chats/${chatId}/turn-diagnostics`)).status, 404);
 });
-void test("legacy private markers no longer hide reports, telemetry, health or Usage", async (t) => {
+void test("owner chat activity appears in reports, telemetry, Health, and Usage", async (t) => {
   const { token, digest } = issueProtectedReportReader(subjects.admin, "d".repeat(32) + ".access");
-  const { call, ok, id, stateDir, databasePath, seedJournal } = await createSharingFixture(
+  const { call, ok, id, stateDir, seedJournal } = await createSharingFixture(
     t,
     async (turn) => {
-      if (turn.input.text === "Synthetic marked provider failure") {
+      if (turn.input.text === "Synthetic provider failure") {
         throw new ProtectedError(504, "provider_timeout", "Synthetic provider timeout");
       }
     },
@@ -7969,14 +7961,6 @@ void test("legacy private markers no longer hide reports, telemetry, health or U
   await seedJournal("owner", chatId, "Synthetic question", "Synthetic answer");
   const owned = await ok(await call("owner", `/chats/${chatId}`));
   const responseId: string = owned.chat.messages.at(-1).id;
-  const db = new DatabaseSync(databasePath);
-  try {
-    db.prepare(
-      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-    ).run(id("owner"), chatId);
-  } finally {
-    db.close();
-  }
   const seed = (member: "owner" | "recipient", description: string) =>
     submitProtectedFeedbackReport(stateDir, {
       profileId: id(member),
@@ -7989,9 +7973,9 @@ void test("legacy private markers no longer hide reports, telemetry, health or U
       now: member === "owner" ? now - 1 : now,
       storageOverheadBytes: 0,
     });
-  const marked = await seed("owner", "Synthetic marked description");
+  const ownerReport = await seed("owner", "Synthetic owner description");
   const other = await seed("recipient", "Synthetic unrelated description");
-  assert.ok(marked.kind === "created" && other.kind === "created");
+  assert.ok(ownerReport.kind === "created" && other.kind === "created");
   const run = async (member: "owner" | "recipient", createdAt: number) => {
     const runId = randomUUID();
     const profileId = id(member);
@@ -8048,15 +8032,15 @@ void test("legacy private markers no longer hide reports, telemetry, health or U
 
   const reader = { headers: { Authorization: `Bearer ${token}` } };
   const reports = "/admin/reports";
-  const both = [marked.report.id, other.report.id].toSorted();
+  const both = [ownerReport.report.id, other.report.id].toSorted();
   const list = await ok(await call("admin", reports, {}));
   assert.deepEqual(list.reports.map((report: { id: string }) => report.id).toSorted(), both);
-  await ok(await call("admin", `${reports}/${marked.report.id}`, {}));
-  await ok(await call("admin", `${reports}/${marked.report.id}/chat`, {}));
+  await ok(await call("admin", `${reports}/${ownerReport.report.id}`, {}));
+  await ok(await call("admin", `${reports}/${ownerReport.report.id}/chat`, {}));
   const scoped = await ok(await call("development", "/report-reader/reports", reader));
   assert.deepEqual(scoped.reports.map((report: { id: string }) => report.id).toSorted(), both);
   await ok(
-    await call("admin", `${reports}/${marked.report.id}`, {
+    await call("admin", `${reports}/${ownerReport.report.id}`, {
       method: "PATCH",
       body: { status: "reviewed" },
     }),
@@ -8073,7 +8057,7 @@ void test("legacy private markers no longer hide reports, telemetry, health or U
 
   const reply = await call("owner", `/chats/${chatId}/turns`, {
     method: "POST",
-    body: { text: "Synthetic marked provider failure", provider: "sparky", model: "synthetic" },
+    body: { text: "Synthetic provider failure", provider: "sparky", model: "synthetic" },
   });
   assert.equal(reply.status, 200);
   await reply.text();
@@ -8418,10 +8402,10 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
   }
 });
 
-void test("retiring the legacy Main marker removes the leftover row without hiding reports", async (t) => {
+void test("Main reports retain automation context when the run chat is gone", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
-  const { call, ok, stateDir, id, chats, seedJournal, appendJournalPost, databasePath } =
+  const { call, ok, stateDir, id, chats, seedJournal, appendJournalPost } =
     await createSharingFixture(t, undefined, undefined, {
       reportReader: createProtectedReportReader({
         digest,
@@ -8431,16 +8415,6 @@ void test("retiring the legacy Main marker removes the leftover row without hidi
     });
   const profileId = id("admin");
   const main = await ok(await call("admin", "/conversations/main", {}));
-  const markerDb = new DatabaseSync(databasePath);
-  try {
-    markerDb
-      .prepare(
-        "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
-      )
-      .run(profileId, main.chatId);
-  } finally {
-    markerDb.close();
-  }
   const catalog = await ok(await call("admin", "/automations/catalog"));
   const { automation } = await ok(
     await call("admin", "/automations", {
@@ -8598,19 +8572,6 @@ void test("retiring the legacy Main marker removes the leftover row without hidi
     );
     const route = `/admin/reports/${response.report.id}`;
     assert.equal(response.feedback.reportId, response.report.id);
-    if (alertRunId === runId) {
-      await ok(await call("admin", route, {}));
-      for (const [apply, status] of [
-        [false, "present"],
-        [true, "removed"],
-        [true, "absent"],
-      ] as const) {
-        assert.deepEqual(await chats.retireLegacyMainPrivacyMarker(lifecycle, apply), {
-          chatId: main.chatId,
-          status,
-        });
-      }
-    }
     for (const status of ["open", "all"]) {
       const { reports, openCount } = await ok(
         await call("admin", `/admin/reports?status=${status}`, {}),

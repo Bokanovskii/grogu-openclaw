@@ -28,7 +28,6 @@ import {
   deleteProtectedChatShare,
   disableProtectedMainMessagesConsent,
   enableProtectedMainMessagesConsent,
-  hasProtectedLegacyMainPrivacyMarker,
   listProtectedSharedChats,
   readProtectedChatAccess,
   readProtectedChatShare,
@@ -37,7 +36,6 @@ import {
   readProtectedSharingStorageUsage,
   removeProtectedChatShareRecipient,
   resolveProtectedChatShare,
-  retireProtectedLegacyMainPrivacyMarker,
 } from "./protected-sharing.js";
 import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
 
@@ -72,10 +70,6 @@ function refreshProtectedChatSharePin(
 }
 
 export const protectedSharingOperations = {
-  "protectedSharing.retireLegacyMainPrivacyMarker": (
-    input: Parameters<typeof retireProtectedLegacyMainPrivacyMarker>[1],
-    { open },
-  ) => retireProtectedLegacyMainPrivacyMarker(open(), input),
   "protectedSharing.enableMainMessagesConsent": (
     input: Parameters<typeof enableProtectedMainMessagesConsent>[1],
     { open },
@@ -92,10 +86,6 @@ export const protectedSharingOperations = {
     input: Parameters<typeof disableProtectedMainMessagesConsent>[1],
     { open },
   ) => disableProtectedMainMessagesConsent(open(), input),
-  "protectedSharing.hasLegacyMainPrivacyMarker": (
-    input: Parameters<typeof hasProtectedLegacyMainPrivacyMarker>[1],
-    { open },
-  ) => hasProtectedLegacyMainPrivacyMarker(open().db, input),
   "protectedSharing.read": (input: Parameters<typeof readProtectedChatShare>[1], { open }) =>
     readProtectedChatShare(open(), input),
   "protectedSharing.create": (

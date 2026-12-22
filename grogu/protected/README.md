@@ -3263,17 +3263,7 @@ importing it into the replacement journal.
 
 Main runs on the same native Copilot SDK path, native history, and shared tool
 list as every other owner chat. There is no owner-private Main route: turns,
-sides, shares, and export treat Main and other chats the same way. Chats that
-an older release marked owner-private (the `protected_owner_private_chats`
-table) follow the same rules as every other chat. The leftover marker no longer
-affects reports, Usage, telemetry, Health, file reuse, model routing, tools,
-logging, sharing, or side creation, and the runtime does not create new markers.
-
-To clean up the leftover marker row for only the configured owner's Main, stop
-the protected listener and run `retire-legacy-main-privacy --json` through
-the maintenance helper. Use `{}` to inspect, then `{"apply":true}` to remove
-the row. The command keeps the chat and its reports, does not change rows for
-any other chat, and does not change runtime behavior.
+sides, shares, and export treat Main and other chats the same way.
 
 When all worker workspaces are busy, native chats wait in arrival order for up
 to 15 seconds. An explicit capacity refusal at job start can be retried
@@ -5818,9 +5808,9 @@ roll back migrated state. Use forward recovery, keep connector execution off,
 and do not trust grants from older writers or restored state without independent
 revocation continuity. Release qualification is separate from this source change.
 
-Protected schema 24 introduced owner-private chat markers. The runtime no
-longer reserves new chats with these markers. Older protected builds refuse
-schema 24. Use a compatible build for forward recovery.
+Protected schema 35 removes the unused owner-private chat markers at startup.
+The migration does not change chats, sharing, or reports. Older protected
+builds refuse schema 35. Use a compatible build for forward recovery.
 
 The protected runtime tracks active chat disclosures by owner and chat.
 Shared reads, exports, and admin feedback evidence hold their targets until the

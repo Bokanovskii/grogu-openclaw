@@ -48,10 +48,19 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 26      | Grogu protected only: native automation provenance on Main feedback reports                                                                                                                                                                                                                                                     | `Unreleased`        |
 | 27      | Grogu protected only: owner consent for Messages reads in Main                                                                                                                                                                                                                                                                  | `Unreleased`        |
 | 28      | Grogu protected only: scheduled run and result disclosure fields                                                                                                                                                                                                                                                                | `Unreleased`        |
+| 35      | Grogu protected only: remove unused owner-private chat markers                                                                                                                                                                                                                                                                  | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
 `v2026.7.2-beta.4`, and schema 6 in `v2026.7.2-beta.5`.
+
+### Grogu protected state schema 35
+
+Protected startup drops the retired marker table in the same transaction that
+publishes schema 35. Older databases without the table upgrade normally. Chats,
+shares, and reports are unchanged. Older protected builds cannot open schema 35;
+use a compatible build for forward recovery. The personal shared-state schema
+remains at 20.
 
 ### Grogu protected state schema 24
 

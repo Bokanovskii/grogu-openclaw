@@ -5199,8 +5199,14 @@ export function createProtectedHttp(options: {
                         evictServerCopilotCatalog(activeModelAccount);
                       }
                     },
-                    toolFailure: (tool, status, browserFailure, failureReason) => {
-                      const issue = toolTurnIssue(tool, status, browserFailure, failureReason);
+                    toolFailure: (tool, status, browserFailure, failureReason, fetchFailure) => {
+                      const issue = toolTurnIssue(
+                        tool,
+                        status,
+                        browserFailure,
+                        failureReason,
+                        fetchFailure,
+                      );
                       if (!degradedIssue || (issue.httpStatus && !degradedIssue.httpStatus)) {
                         degradedIssue = issue;
                       }

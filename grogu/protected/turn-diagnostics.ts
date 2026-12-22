@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type {
+  NativeFetchFailureCodeSchema,
   ProtectedTurnDiagnostics,
   ProtectedTurnIssue,
   ProtectedToolFailureEvidence,
@@ -531,11 +532,29 @@ const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reas
   exception: "failed with an internal error",
 };
 
+type NativeFetchFailureCode = Static<typeof NativeFetchFailureCodeSchema>;
+
+// The SDK reports every web_fetch failure as an exception; the classified cause is specific.
+const fetchFailureExplanations: Partial<Record<NativeFetchFailureCode, string>> = {
+  invalid_url: "was given an invalid URL",
+  dns: "could not resolve the server name",
+  timeout: "timed out",
+  connection: "could not connect to the server",
+  tls: "could not make a secure connection to the server",
+  response_body: "could not read the response body",
+  interrupted: "was interrupted",
+  permission_denied: "was refused permission to fetch the URL",
+  blocked_address: "was blocked from fetching a private or reserved address",
+  redirect: "could not follow a redirect",
+  body_too_large: "received a response larger than its size limit",
+};
+
 export function toolTurnIssue(
   tool: string,
   status?: number,
   browserFailure?: Issue["browserFailure"],
   failureReason?: ProtectedToolFailureEvidence["reason"],
+  fetchFailure?: NativeFetchFailureCode,
 ): Issue {
   const toolName = /^[A-Za-z0-9_.:-]{1,128}$/u.test(tool) ? tool : undefined;
   const httpStatus =
@@ -545,6 +564,7 @@ export function toolTurnIssue(
   const label = toolName ?? "The tool";
   const explanation =
     (httpStatus ? (toolHttpExplanations.get(httpStatus) ?? "received an error") : undefined) ??
+    (fetchFailure && fetchFailureExplanations[fetchFailure]) ??
     (failureReason && toolFailureExplanations[failureReason]) ??
     "failed without a specific error";
   return {

@@ -235,5 +235,18 @@ void test("a Sparky rate limit stays specific without a model request receipt", 
       toolTurnIssue("get_flights").summary,
       "get_flights failed without a specific error.",
     );
+    // The SDK reports transport failures as exceptions; the classified fetch cause wins.
+    assert.equal(
+      toolTurnIssue("web_fetch", undefined, undefined, "exception", "connection").summary,
+      "web_fetch could not connect to the server.",
+    );
+    assert.equal(
+      toolTurnIssue("web_fetch", undefined, undefined, "exception", "blocked_address").summary,
+      "web_fetch was blocked from fetching a private or reserved address.",
+    );
+    assert.equal(
+      toolTurnIssue("web_fetch", undefined, undefined, "exception", "unclassified").summary,
+      "web_fetch failed with an internal error.",
+    );
   });
 });

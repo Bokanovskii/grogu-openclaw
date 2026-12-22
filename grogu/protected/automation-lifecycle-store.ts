@@ -891,7 +891,11 @@ export function settleProtectedAutomationInterruptedRunForOwner(
   }
   return writeProtectedAutomationLifecycleForOwner(
     stateDir,
-    { ...identity, kind: "finish", outcome: { status: "failed", errorCode: "interrupted" } },
+    {
+      ...identity,
+      kind: "finish",
+      outcome: { status: "failed", errorCode: "interrupted", retry: "after-release" },
+    },
     authority,
   );
 }

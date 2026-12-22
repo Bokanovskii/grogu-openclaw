@@ -1063,6 +1063,13 @@ void test("a release drain saves the interruption and waits for admitted automat
   );
   const db = new DatabaseSync(databasePath, { readOnly: true });
   try {
+    const check = db
+      .prepare(
+        "SELECT pacing_next_at_ms AS atMs, pacing_reason AS reason FROM protected_automation_run_chats WHERE automation_id = ?",
+      )
+      .get(automation.id);
+    assert.equal(check?.reason, 2, "The interrupted run reruns once as a fallback check.");
+    assert.ok(Number(check?.atMs) < Date.now() + 60_000, "It reruns now, not at the hourly slot.");
     assert.equal(
       db.prepare("SELECT error_code FROM protected_feedback_runs WHERE id = ?").get(runId)
         ?.error_code,

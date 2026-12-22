@@ -1904,10 +1904,10 @@ test("every cold Send names the last outcome of its warm slot, however old", asy
     outcome: "binding-mismatch",
     mismatch: "model",
   });
-  // A Copilot Send installs its own credential, so only a Sparky Send needs the warm one.
+  // Any Send installs its own credential or, on Sparky, does not infer with the warm one.
   assert.deepEqual(await broker.takeReadyHot(scope, "binding", "sparky/other", otherGithub), {
     outcome: "binding-mismatch",
-    mismatch: "github",
+    mismatch: "model",
   });
 });
 

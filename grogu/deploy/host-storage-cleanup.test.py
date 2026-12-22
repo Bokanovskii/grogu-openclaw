@@ -671,7 +671,12 @@ class HostStorageCleanup(unittest.TestCase):
         disk = self.worker / "state" / "disk.img"
         disk.parent.mkdir()
         disk.write_bytes(b"member data")
-        witness = f"{disk.stat().st_ino} {disk.stat().st_size}\n"
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cleanup.main(["paired-disk-witness"])
+        witness = output.getvalue()
+        info = disk.stat()
+        legacy_witness = f"{info.st_dev}:{info.st_ino}:{info.st_size}\n"
         roles = []
         for role, commit in (("live", "a" * 40), ("predecessor", "b" * 40)):
             directory = self.home / role
@@ -684,7 +689,7 @@ class HostStorageCleanup(unittest.TestCase):
         for letter in "abd":
             transaction = self.home / f"grogu-cold-{letter * 40}"
             transaction.mkdir(mode=0o700)
-            (transaction / "disk").write_text(witness)
+            (transaction / "disk").write_text(legacy_witness if letter == "b" else witness)
             (transaction / "disk").chmod(0o600)
             previous = transaction / "previous-input"
             previous.mkdir(mode=0o700)
@@ -710,6 +715,10 @@ class HostStorageCleanup(unittest.TestCase):
             preview = cleanup.cleanup(user, False)
             self.assertTrue(paths[0].is_dir())
             result = cleanup.cleanup(user, True)
+            with patch.object(cleanup, "media_held", return_value=False):
+                legacy = cleanup.cleanup(user, False)
+                (paths[1].parent / "disk").write_text(f"{info.st_dev + 1}:{info.st_ino}:{info.st_size}\n")
+                wrong_volume = cleanup.cleanup(user, False)
             (paths[1].parent / "disk").write_text(f"{disk.stat().st_ino} 1\n")
             with patch.object(cleanup, "media_held", return_value=False):
                 stale = cleanup.cleanup(user, True)
@@ -718,6 +727,12 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual([item["path"] for item in result["removed"]],
                          [str(paths[0].relative_to(self.home))])
         self.assertEqual(result["failures"], [])
+        self.assertEqual([item["path"] for item in legacy["removed"]],
+                         [str(paths[1].relative_to(self.home))])
+        self.assertEqual(wrong_volume["removed"], [])
+        self.assertEqual(wrong_volume["failures"], [
+            cleanup.entry(str(paths[1].relative_to(self.home)), "Invalid paired transaction disk witness."),
+        ])
         self.assertEqual(stale["removed"], [])
         self.assertEqual(stale["failures"], [])
         self.assertIn(cleanup.entry(str(paths[1].relative_to(self.home)),

@@ -311,6 +311,35 @@ export function createProtectedScriptBroker(options: {
         : capacityRelease.epoch;
   let warmReadinessFailure: MemberWorkerConnectionLost | MemberWorkerFailure | undefined;
   let foregroundNativeOpens = 0;
+  // User Sends waiting on a warm-up, by warm slot. That warm-up's control exchanges then run
+  // in the foreground lane, so the Send never waits behind other background work.
+  const joinedWarmups = new Map<string, number>();
+  function warmControl(
+    id: string,
+    warmup: boolean,
+    noteControlWait?: (milliseconds: number) => void,
+  ): MemberWorkerWarmControl {
+    return {
+      id,
+      get background() {
+        return warmup && !joinedWarmups.has(id);
+      },
+      ...(noteControlWait && { noteControlWait }),
+    };
+  }
+  const reprioritizeControl = () => options.control?.reprioritize?.(warming.size);
+  function joinWarmup(slot: string) {
+    joinedWarmups.set(slot, (joinedWarmups.get(slot) ?? 0) + 1);
+    reprioritizeControl();
+    return () => {
+      const remaining = (joinedWarmups.get(slot) ?? 1) - 1;
+      if (remaining) {
+        joinedWarmups.set(slot, remaining);
+      } else {
+        joinedWarmups.delete(slot);
+      }
+    };
+  }
   function hasWarmScope(slot: string) {
     return [...scopes].some((scope) => scope.warm === slot);
   }
@@ -436,8 +465,8 @@ export function createProtectedScriptBroker(options: {
     } catch (error) {
       if (
         warmLease &&
-        "background" in warmLease &&
-        warmLease.background &&
+        "id" in warmLease &&
+        operation.op !== "native.claim" &&
         error instanceof MemberWorkerConnectionLost
       ) {
         warmReadinessFailure = error;
@@ -488,7 +517,7 @@ export function createProtectedScriptBroker(options: {
       assertCurrent,
       signal,
       onDispatch,
-      typeof lane === "string" ? { id: lane, background: true } : lane,
+      typeof lane === "string" ? warmControl(lane, true) : lane,
     );
     assertCurrent();
     return parseMemberWorkerResponse(operation, fields, value);
@@ -2125,9 +2154,11 @@ export function createProtectedScriptBroker(options: {
         })
         .finally(() => {
           warming.delete(target);
+          reprioritizeControl();
           drainDeferredHot();
         });
       warming.set(target, preparation);
+      reprioritizeControl();
       return preparation;
     },
     async takeReadyHot(
@@ -2182,6 +2213,7 @@ export function createProtectedScriptBroker(options: {
         if (retiring.length) {
           markLookup?.("nativeHotLookupPending");
           const waitStarted = performance.now();
+          const leaveWarmup = joinWarmup(target);
           try {
             await racePromiseWithAbortSignal(
               Promise.allSettled(retiring),
@@ -2189,6 +2221,7 @@ export function createProtectedScriptBroker(options: {
               (aborted) => aborted.reason,
             );
           } finally {
+            leaveWarmup();
             noteSetup?.("nativeWarmWaitRetirementMs", performance.now() - waitStarted);
           }
           invocation.signal.throwIfAborted();
@@ -2218,6 +2251,7 @@ export function createProtectedScriptBroker(options: {
         const waitStarted = performance.now();
         // Join the existing open; see "fresh and reopened Sends claim separate workers".
         lease.waitingClaims++;
+        const leaveWarmup = joinWarmup(target);
         try {
           await racePromiseWithAbortSignal(
             preparation,
@@ -2225,6 +2259,7 @@ export function createProtectedScriptBroker(options: {
             (aborted) => aborted.reason,
           );
         } finally {
+          leaveWarmup();
           lease.waitingClaims--;
           const waitEnded = performance.now();
           const sdkStart = lease.sdkOpenStartedAt ?? waitEnded;
@@ -2495,15 +2530,14 @@ export function createProtectedScriptBroker(options: {
                   operationSignal,
                   onDispatch,
                   scope.warm
-                    ? {
-                        id: scope.warm,
-                        background: operation.op !== "native.claim",
-                        ...(noteSetup && {
-                          noteControlWait(milliseconds) {
+                    ? warmControl(
+                        scope.warm,
+                        operation.op !== "native.claim",
+                        noteSetup &&
+                          ((milliseconds) => {
                             warmControlWaitMs = (warmControlWaitMs ?? 0) + milliseconds;
-                          },
-                        }),
-                      }
+                          }),
+                      )
                     : scope.backgroundRun
                       ? { backgroundRun: true }
                       : undefined,

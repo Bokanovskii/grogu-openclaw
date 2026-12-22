@@ -28,9 +28,9 @@ const workerGroup = 498;
 const frameLimit = 96 * 1024;
 // WorkerControls admits four sockets; keep one available for the serialized health sampler.
 const workControlSlots = 3;
-// Automation and Research runs long-poll native frames for up to 5 s per exchange. Keep one
-// slot out of their reach so user Sends and chat warm-ups never wait on background polls.
-const runControlSlots = workControlSlots - 1;
+// Warm-ups and runs (which long-poll native frames for up to 5 s) share the other slots, so a
+// user Send never waits behind background work for a control socket.
+const backgroundControlSlots = workControlSlots - 1;
 export type MemberWorkerControlLane = "foreground" | "warm" | "run";
 const controlLanePriority: Record<MemberWorkerControlLane, number> = {
   foreground: 0,
@@ -248,29 +248,36 @@ export function memberWorkerControlLane(
 }
 
 /**
- * Strict-priority admission for control sockets. Higher lanes are never refused or capped;
- * runs may hold only runControlSlots, so background polls cannot starve user work.
+ * Strict-priority admission for control sockets. Nothing is refused; warm-ups and runs together
+ * hold at most backgroundControlSlots, so the last slot is always open to user work, and runs
+ * leave one of those to warm-ups while any is in flight. A lane is read again on each wake: a
+ * warm-up that a user Send joined is foreground from then on.
  */
 export function createMemberWorkerControlAdmission() {
   let active = 0;
+  let backgroundActive = 0;
   let runActive = 0;
+  let warmups = 0;
   // Arrival order; admission picks the highest-priority admissible lane first.
-  const waiters: { lane: MemberWorkerControlLane }[] = [];
+  const waiters: { lane: () => MemberWorkerControlLane }[] = [];
   let released = Promise.withResolvers<void>();
   const wakeQueue = () => {
     released.resolve();
     released = Promise.withResolvers<void>();
   };
   const admissible = (lane: MemberWorkerControlLane) =>
-    active < workControlSlots && (lane !== "run" || runActive < runControlSlots);
+    active < workControlSlots &&
+    (lane === "foreground" ||
+      (backgroundActive < backgroundControlSlots &&
+        (lane === "warm" || runActive < backgroundControlSlots - Math.min(warmups, 1))));
   const nextWaiter = () => {
-    let next: { lane: MemberWorkerControlLane } | undefined;
+    let next: (typeof waiters)[number] | undefined;
+    let nextPriority = Infinity;
     for (const waiter of waiters) {
-      if (
-        admissible(waiter.lane) &&
-        (!next || controlLanePriority[waiter.lane] < controlLanePriority[next.lane])
-      ) {
+      const lane = waiter.lane();
+      if (admissible(lane) && controlLanePriority[lane] < nextPriority) {
         next = waiter;
+        nextPriority = controlLanePriority[lane];
       }
     }
     return next;
@@ -278,12 +285,12 @@ export function createMemberWorkerControlAdmission() {
   return {
     /** Resolves with a one-shot release once the lane holds a slot. */
     async admit(
-      lane: MemberWorkerControlLane,
+      lane: () => MemberWorkerControlLane,
       signal?: AbortSignal,
       afterWake?: () => void,
       noteWait?: (milliseconds: number) => void,
     ) {
-      if (waiters.length || !admissible(lane)) {
+      if (waiters.length || !admissible(lane())) {
         const waiter = { lane };
         waiters.push(waiter);
         const waitStarted = noteWait ? performance.now() : undefined;
@@ -303,8 +310,14 @@ export function createMemberWorkerControlAdmission() {
           noteWait?.(performance.now() - waitStarted);
         }
       }
+      const admittedLane = lane();
+      const background = admittedLane !== "foreground";
+      const run = admittedLane === "run";
       active++;
-      if (lane === "run") {
+      if (background) {
+        backgroundActive++;
+      }
+      if (run) {
         runActive++;
       }
       let held = true;
@@ -314,11 +327,19 @@ export function createMemberWorkerControlAdmission() {
         }
         held = false;
         active--;
-        if (lane === "run") {
+        if (background) {
+          backgroundActive--;
+        }
+        if (run) {
           runActive--;
         }
         wakeQueue();
       };
+    },
+    /** Warm-ups in flight changed or a Send joined one: admit by the new lanes now. */
+    reprioritize(inFlightWarmups: number) {
+      warmups = inFlightWarmups;
+      wakeQueue();
     },
   };
 }
@@ -352,6 +373,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
       supports("readiness.networkless", assertCurrent, signal),
     supportsOrchestrationProof: (assertCurrent, signal) =>
       supports("readiness.orchestration", assertCurrent, signal),
+    reprioritize: admission.reprioritize,
     async exchange(request, assertCurrent, signal, onDispatch, context) {
       const responseMilliseconds =
         request.op === "workspace.open"
@@ -360,6 +382,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
       const warmLease = context && "id" in context ? context : undefined;
       const lane = memberWorkerControlLane(request.op, context);
       const healthProbe = lane === undefined;
+      const currentLane = () => memberWorkerControlLane(request.op, context) ?? "foreground";
       const refuse: TransportRefusal = (reason, message) =>
         new MemberWorkerTransportFailure(request.op, reason, message);
       const reportFailure = (error: unknown) => {
@@ -416,7 +439,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
       const releaseWorkSlot =
         lane === undefined
           ? () => {}
-          : await admission.admit(lane, signal, admitted, warmLease?.noteControlWait);
+          : await admission.admit(currentLane, signal, admitted, warmLease?.noteControlWait);
       let socketOwnsSlot = false;
       try {
         const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint, refuse);

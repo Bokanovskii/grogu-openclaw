@@ -2355,6 +2355,8 @@ final class WorkerService: VMOwner {
           withExtendedLifetime(controls) { dispatchMain() }
         }
         try checkDiskReservation(disk)
+        // Claim before Virtualization can hand the disk to this launch's own VM helper.
+        try WorkerDiskBoot.current().claim(disk)
         let console = Pipe()
         let configuration = try makeConfiguration(
           stage: URL(fileURLWithPath: workerBase + "/payload"),
@@ -2379,7 +2381,6 @@ final class WorkerService: VMOwner {
           signals.append(source)
         }
         DispatchQueue.main.async { service.run() }
-        try WorkerDiskBoot.current().claim(disk)
         withExtendedLifetime((service, signals)) { dispatchMain() }
       } catch {
         workerLog.error("Worker refused: \(error.localizedDescription, privacy: .public)")

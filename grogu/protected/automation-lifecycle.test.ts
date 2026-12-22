@@ -517,6 +517,67 @@ void test("a manual run stopped by a release reruns once like a scheduled one", 
   assert.deepEqual({ ...check() }, { atMs: 22, reason: 2 });
 });
 
+void test("a paused automation keeps a release-stopped manual run's rerun until it runs once", async (t) => {
+  const f = await fixture(t);
+  const owner = authority(f.ownerId);
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner.admission,
+    );
+  const last = () =>
+    readProtectedAutomationLastScheduledAttempt(f.stateDir, f.automationId, owner.admission);
+  const paused = await patchProtectedAutomationWithAdmission(
+    captureProtectedStateWorkerContext(f.stateDir),
+    {
+      profileId: f.ownerId,
+      automationId: f.automationId,
+      expectedRevision: f.revision,
+      enabled: false,
+      now: 5,
+    },
+    { profileId: f.ownerId, assertCurrent: () => {}, admitStorage: () => {} },
+  );
+  assert.equal(paused.status, "updated");
+  const revision = paused.status === "updated" ? paused.automation.definitionRevision : 0;
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  const queue = async (at: number) => {
+    const runId = randomUUID();
+    assert.deepEqual(
+      await write({
+        kind: "queue",
+        runId,
+        definitionRevision: revision,
+        contextAccess: "member",
+        trigger: "manual",
+        scheduledAtMs: at,
+        now: at,
+      }),
+      queuedAdmission(revision, "member"),
+    );
+    assert.deepEqual(await write({ kind: "start", runId, chatId: randomUUID(), now: at + 1 }), {
+      status: "committed",
+    });
+    return runId;
+  };
+  const stopped = await queue(10);
+  await write({
+    kind: "finish",
+    runId: stopped,
+    now: 12,
+    outcome: { status: "failed", errorCode: "interrupted", retry: "after-release" },
+  });
+  assert.equal((await last())?.releaseRetry, true);
+
+  // The rerun consumes the retry, so neither a restart nor resuming the schedule repeats it.
+  await queue(20);
+  assert.deepEqual(await last().then((read) => read && [read.releaseRetry, read.scheduledAtMs]), [
+    undefined,
+    20,
+  ]);
+});
+
 void test("isolated automation results require a matching active run", async (t) => {
   const f = await fixture(t, { contextAccess: "isolated" });
   const owner = authority(f.ownerId);

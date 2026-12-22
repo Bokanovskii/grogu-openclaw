@@ -15956,6 +15956,7 @@ export function createProtectedHttp(options: {
           }
           assertHostCurrent();
           const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
+          const releaseRetries: ProtectedScheduledAutomation[] = [];
           const authority = automationAuthority(member);
           const publications = { member: 0, isolated: 0 };
           const countPublication = (lane: ProtectedTopicOutcomeLane) => publications[lane]++;
@@ -16027,6 +16028,20 @@ export function createProtectedHttp(options: {
                     scheduled.push(entry);
                   }),
                 );
+              } else {
+                const last = await readProtectedAutomationLastScheduledAttempt(
+                  options.stateDir,
+                  automation.id,
+                  { ...authority.authority, revalidate: authority.revalidate },
+                );
+                if (last?.releaseRetry) {
+                  releaseRetries.push({
+                    id: automation.id,
+                    version: String(automation.definitionRevision),
+                    schedule: automation.definition.schedule,
+                    updatedAt: automation.updatedAt,
+                  });
+                }
               }
             } catch (error) {
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
@@ -16050,10 +16065,12 @@ export function createProtectedHttp(options: {
             publications,
             mainItems,
           });
+          return releaseRetries;
         };
         const startAndReleaseMember = async (member: AutomationMember) => {
+          let releaseRetries: ProtectedScheduledAutomation[] | undefined;
           try {
-            await startMember(member);
+            releaseRetries = await startMember(member);
           } catch (error) {
             if (!(error instanceof ProtectedError) || error.code !== "member_inactive") {
               throw error;
@@ -16064,6 +16081,19 @@ export function createProtectedHttp(options: {
             startingAutomationMembers.delete(member.profileId);
           }
           started?.resolve();
+          // Queue after the member is ready, like Run now; the queue consumes the retry.
+          for (const automation of releaseRetries ?? []) {
+            void queueProtectedAutomationRun(member, automation, "manual", Date.now()).catch(
+              (error: unknown) => {
+                process.stderr.write(
+                  `${JSON.stringify({
+                    event: "protected-automation-release-retry-failed",
+                    code: publicError(error).code,
+                  })}\n`,
+                );
+              },
+            );
+          }
         };
         // Keep each profile's recovery ordered, but overlap independent profiles.
         const startup = await runTasksWithConcurrency({

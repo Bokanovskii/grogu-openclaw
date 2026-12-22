@@ -5508,3 +5508,83 @@ test("UTF-8 output paging preserves exact bytes at chunk and retention boundarie
     await f.broker.shutdown();
   }
 });
+
+test("an admitted turn waits out a brief worker not-ready and fails only a sustained one", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { scope } = invocation();
+  let refusals = 0;
+  let lastTurnId = "";
+  const { broker } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (request.frame?.type === "turn") {
+          lastTurnId = request.frame.turnId;
+          return { admitted: true, frame: null };
+        }
+        if (request.frame === null && lastTurnId && refusals > 0) {
+          refusals--;
+          throw new MemberWorkerFailure("not-ready", request.op);
+        }
+        return {
+          admitted: true,
+          frame:
+            request.frame === null && lastTurnId
+              ? { type: "complete", turnId: lastTurnId, text: "Done." }
+              : null,
+        };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: null,
+    sparky: null,
+  });
+  t.after(() => session.close());
+  const settle = async <T>(pending: Promise<T>) => {
+    const state = { done: false };
+    const watched = pending.finally(() => {
+      state.done = true;
+    });
+    watched.catch(() => {});
+    while (!state.done) {
+      await setImmediate();
+      now += 250;
+      t.mock.timers.tick(250);
+    }
+    return watched;
+  };
+  const send = () =>
+    session.send({
+      authority: scope,
+      turn: { model: "fixture", prompt: "Answer briefly.", tools: [] },
+      onEvent() {},
+      onTool: async () => assert.fail("No tool was requested."),
+    });
+
+  refusals = 2;
+  assert.deepEqual(await settle(send()), { type: "complete", text: "Done." });
+  assert.equal(refusals, 0);
+
+  refusals = Number.POSITIVE_INFINITY;
+  const started = now;
+  await assert.rejects(settle(send()), (error) => {
+    assert.ok(error instanceof MemberWorkerFailure);
+    assert.equal(error.reason, "not-ready");
+    return true;
+  });
+  assert.ok(now - started >= 55_000, "Only a sustained outage fails the admitted turn.");
+});

@@ -187,7 +187,7 @@ void test("Messages windows the reader would reject explain the exact fix", () =
       { since: "2026-12-22T10:00:00Z", until: "2026-12-22T09:00:00Z" },
       /^since must be before until: .*it is now \d{4}-\d{2}-\d{2}T/u,
     ],
-    [{ since: "2026-12-22T12:00:00Z" }, /is in the future; without until the window ends now\./u],
+    [{ since: "2026-12-22T12:00:00Z" }, /is in the future; without until the window ends now,/u],
     [{ since: "2026-12-22T12:00:00+0100" }, /is in the future/u],
     [{ since: naiveNextHour }, /Times without an offset are the owner's local time/u],
     [{ since: "2026-12-22T10:00:00+01" }, undefined],
@@ -206,4 +206,20 @@ void test("Messages windows the reader would reject explain the exact fix", () =
       assert.equal(found, undefined, JSON.stringify(args));
     }
   }
+});
+
+void test("a rejected future Messages window suggests a since that passes", () => {
+  const now = Date.UTC(2026, 11, 22, 11, 50);
+  const local = new Date(now + 86_400_000);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  // The live Luna and Haiku 5.5 replay sent tomorrow at 09:00 with no offset and no until.
+  const tomorrowNine = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}T09:00:00`;
+  for (const args of [{ since: tomorrowNine }, { since: tomorrowNine, until: "2026-12-21" }]) {
+    const problem = messagesWindowProblem(args, now) ?? "";
+    const suggested = /since "([^"]+)"/u.exec(problem)?.[1];
+    assert.ok(suggested, problem);
+    assert.equal(messagesWindowProblem({ since: suggested }, now), undefined, suggested);
+  }
+  assert.match(messagesWindowProblem({ since: tomorrowNine }, now) ?? "", /day "today"/u);
+  assert.equal(messagesWindowProblem({ day: "today" }, now), undefined);
 });

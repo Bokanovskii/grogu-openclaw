@@ -231,11 +231,12 @@ export function messagesWindowProblem(
     return undefined;
   }
   const local = `Times without an offset are the owner's local time; it is now ${localClock(nowMs)}. Add Z or an offset only for times in another zone.`;
+  const lastDay = `since "${localClock(nowMs - 86_400_000)}" for the last 24 hours`;
   if (until !== undefined && since >= until) {
-    return `since must be before until: since is ${localClock(since)} and until is ${localClock(until)}. ${local}`;
+    return `since must be before until: since is ${localClock(since)} and until is ${localClock(until)}. Swap them, or remove until and send ${lastDay}. ${local}`;
   }
   if (args.until === undefined && since >= nowMs) {
-    return `since ${localClock(since)} is in the future; without until the window ends now. ${local}`;
+    return `since ${localClock(since)} is in the future; without until the window ends now, and only past messages exist. Retry with an earlier since, for example ${lastDay}, or with day "today" and no since. ${local}`;
   }
   return undefined;
 }

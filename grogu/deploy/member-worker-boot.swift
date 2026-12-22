@@ -111,7 +111,7 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var relayWindowStart: TimeInterval?
   private var relayDiagnostics = 0
   private var sawGenerationMismatch = false
-  private var reportedExpiredGeneration = false
+  private var reportedUnrecoverableGuest = false
   private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
   private static let shutdownDiagnostic =
     #"^GROGU_WORKER_SHUTDOWN:(admission|commands|initializer|maintenance|relay|engine|daemons|settled)$"#
@@ -172,7 +172,7 @@ final class GuestDeathConsole: @unchecked Sendable {
   func consume(
     _ bytes: Data, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
     onPanic: (GuestPanicReason, UInt32?) -> Void = { _, _ in },
-    onExpiredGeneration: () -> Void = {}
+    onUnrecoverableGuest: (String) -> Void = { _ in }
   ) -> [String] {
     lock.lock()
     defer { lock.unlock() }
@@ -241,11 +241,19 @@ final class GuestDeathConsole: @unchecked Sendable {
             sawGenerationMismatch = true
           case "GROGU_WORKER_CLOSE:ready:cold-start-deadline:refused",
                "GROGU_WORKER_CLOSE:clock:cold-start-deadline:refused":
-            if sawGenerationMismatch && !reportedExpiredGeneration {
-              reportedExpiredGeneration = true
-              onExpiredGeneration()
+            if sawGenerationMismatch && !reportedUnrecoverableGuest {
+              reportedUnrecoverableGuest = true
+              onUnrecoverableGuest("cold-start-deadline")
             }
-          default: break
+          default:
+            // A ready guest never clears an engine fence or restarts a daemon within its boot.
+            if text.hasPrefix("GROGU_WORKER_CLOSE:ready:engine-") && text.hasSuffix(":refused")
+              && !reportedUnrecoverableGuest
+            {
+              reportedUnrecoverableGuest = true
+              onUnrecoverableGuest(String(
+                text.dropFirst("GROGU_WORKER_CLOSE:ready:".count).dropLast(":refused".count)))
+            }
           }
           if relayWindowStart.map({ uptime - $0 >= 60 }) ?? true {
             relayWindowStart = uptime

@@ -1735,12 +1735,14 @@ final class WorkerService: VMOwner {
         code: 69, message: "Guest kernel panic. Worker will restart on demand.",
         kernelPanicSupersedesStop: self.recoveringGuestFault)
     }
-    let recoverExpiredGeneration: @MainActor @Sendable () -> Void = { [weak self] in
+    let recoverUnrecoverableGuest: @MainActor @Sendable (String) -> Void = { [weak self] reason in
       guard let self, self.startup.hasAdmitted, !self.finishing else { return }
       self.recoveringGuestFault = true
+      let cause = reason == "cold-start-deadline"
+        ? "Guest service generation missed its cold-start deadline"
+        : "Guest engine stopped admitting work (\(reason))"
       self.finish(
-        code: 69,
-        message: "Guest service generation missed its cold-start deadline. Worker will restart on demand after a clean stop.",
+        code: 69, message: "\(cause). Worker will restart on demand after a clean stop.",
         graceful: true, stopFailurePolicy: .retainVM)
     }
     let stopForFilesystem: @MainActor @Sendable (RootCheckConsole.Result) -> Void = { [weak self] result in
@@ -1775,8 +1777,8 @@ final class WorkerService: VMOwner {
           }
         }
         DispatchQueue.main.async(execute: recover)
-      }, onExpiredGeneration: {
-        DispatchQueue.main.async(execute: recoverExpiredGeneration)
+      }, onUnrecoverableGuest: { reason in
+        DispatchQueue.main.async { recoverUnrecoverableGuest(reason) }
       }) {
         if report.hasPrefix("GROGU_") {
           workerLog.notice("Guest diagnostic: \(report, privacy: .public)")

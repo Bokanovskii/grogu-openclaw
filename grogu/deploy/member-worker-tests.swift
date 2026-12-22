@@ -123,6 +123,15 @@ for reason in ["engine-daemon-exited", "engine-browser-task-budget", "engine-job
     """.utf8))
       == ["GROGU_WORKER_CLOSE:\(failureDiagnostic)", "GROGU_WORKER_EXIT:signal:9:reply:\(failureDiagnostic)",
           "unclean:0:reply:-:\(failureDiagnostic)"])
+  var unrecoverable: [String] = []
+  let fenceConsole = GuestDeathConsole()
+  _ = fenceConsole.consume(Data(
+    "GROGU_WORKER_CLOSE:member-dispatch:\(reason):refused\nGROGU_WORKER_CLOSE:ready:\(reason):timeout\n".utf8),
+    onUnrecoverableGuest: { unrecoverable.append($0) })
+  precondition(unrecoverable.isEmpty, "Request refusals and transport errors must not recycle the guest.")
+  _ = fenceConsole.consume(Data(String(repeating: "GROGU_WORKER_CLOSE:\(failureDiagnostic)\n", count: 20).utf8),
+    onUnrecoverableGuest: { unrecoverable.append($0) })
+  precondition(unrecoverable == [reason], "A fenced ready guest must recycle exactly once.")
 }
 precondition(
   relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))
@@ -2076,6 +2085,18 @@ DispatchQueue.main.async {
     admittedReader.finish()
     DispatchQueue.main.async {
       precondition(!coldWorker.finishing, "A deadline without an earlier generation mismatch must not retire the VM.")
+      let fencedWorker = WorkerService(
+        configuration: production, listener: coldPair[0], disk: rootFD,
+        peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+      fencedWorker.startup = coldWorker.startup
+      let fencedReader = try! fencedWorker.makeConsoleReader()
+      try! console.fileHandleForWriting.write(contentsOf: Data(
+        "GROGU_WORKER_CLOSE:ready:engine-job-cleanup:refused\n".utf8))
+      fencedReader.finish()
+      DispatchQueue.main.async {
+      precondition(fencedWorker.finishing && fencedWorker.message.contains("engine-job-cleanup")
+        && fencedWorker.message.contains("restart on demand"),
+        "A fenced guest engine must retire the admitted worker so it restarts by itself.")
       let expiredReader = try! coldWorker.makeConsoleReader()
       try! console.fileHandleForWriting.write(contentsOf: Data(
         (String(repeating: generationMismatch, count: 16) + generationExpired).utf8))
@@ -2093,6 +2114,7 @@ DispatchQueue.main.async {
           print("Expired replacement generation retires the admitted worker; a panic supersedes recovery.")
           exit(0)
         }
+      }
       }
     }
   }

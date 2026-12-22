@@ -19,6 +19,7 @@ import {
 import {
   createMemberWorkerControlAdmission,
   memberWorkerControlLane,
+  type MemberWorkerControlLane,
 } from "./member-worker-control.js";
 import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
@@ -42,9 +43,15 @@ function fixture(
   const errors: unknown[] = [];
   const control: MemberWorkerControl = {
     supportsNetworklessExecution,
+    ...(admission && { reprioritize: admission.reprioritize }),
     async exchange(request, assertCurrent, signal, onDispatch, warmLease) {
-      const lane = admission && memberWorkerControlLane(request.op, warmLease);
-      const release = lane ? await admission.admit(lane, signal) : undefined;
+      const release =
+        admission && memberWorkerControlLane(request.op, warmLease)
+          ? await admission.admit(
+              () => memberWorkerControlLane(request.op, warmLease) ?? "foreground",
+              signal,
+            )
+          : undefined;
       try {
         return await dispatch(request, assertCurrent, onDispatch, warmLease);
       } finally {
@@ -1233,17 +1240,43 @@ test("the first Send joins the startup spare after a transient capacity refusal"
   await available.session.close();
 });
 
-for (const sendDuring of ["ready", "warm-up"] as const) {
-  test(`opening Main while four automation runs hold control still claims a warm worker: Send during ${sendDuring}`, async (t) => {
+test("user Sends never wait behind warm-ups for a control slot", async () => {
+  const admission = createMemberWorkerControlAdmission();
+  const joined = new Set<string>();
+  const warm = (id: string) => (): MemberWorkerControlLane =>
+    joined.has(id) ? "foreground" : "warm";
+  const held = [await admission.admit(warm("a")), await admission.admit(warm("b"))];
+  let thirdWarm = false;
+  const queuedWarm = admission.admit(warm("c")).then((release) => {
+    thirdWarm = true;
+    return release;
+  });
+  await setImmediate();
+  assert.equal(thirdWarm, false, "Warm-ups never take the slot kept for user work.");
+  const coldSend = await admission.admit(() => "foreground");
+  coldSend();
+  // A Send for chat c joins its warm-up, which then takes the user slot at once.
+  joined.add("c");
+  admission.reprioritize(3);
+  const promoted = await queuedWarm;
+  for (const release of [...held, promoted]) {
+    release();
+  }
+});
+
+// "queued": app launch into Main, Send within 1 s while the warm-up still waits for a slot.
+for (const sendDuring of ["queued", "warm-up", "ready"] as const) {
+  test(`opening Main while four automation runs hold control still claims a warm worker: Send ${sendDuring}`, async (t) => {
     const { scope } = invocation();
     const preparing = Promise.withResolvers<void>();
     const finishPreparation = Promise.withResolvers<void>();
-    if (sendDuring === "ready") {
+    if (sendDuring !== "warm-up") {
       finishPreparation.resolve();
     }
     const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
     const admission = createMemberWorkerControlAdmission();
-    const pollsHeld = Promise.withResolvers<void>();
+    // A guest long poll keeps its control socket until the run's next frame (at most 5 s).
+    const polls = new Map<string, PromiseWithResolvers<void>>();
     const runPolls: Promise<void>[] = [];
     const { broker, calls, control } = fixture(
       async (request) => {
@@ -1256,8 +1289,7 @@ for (const sendDuring of ["ready", "warm-up"] as const) {
             return { claimed: true };
           case "native.exchange":
             if (request.jobId.startsWith("automation-")) {
-              // A guest long poll keeps its control socket until the run's next frame.
-              await pollsHeld.promise;
+              await polls.get(request.jobId)?.promise;
             } else if (request.frame?.type === "open") {
               preparing.resolve();
               await finishPreparation.promise;
@@ -1276,11 +1308,18 @@ for (const sendDuring of ["ready", "warm-up"] as const) {
       admission,
     );
     t.after(() => {
-      pollsHeld.resolve();
+      for (const poll of polls.values()) {
+        poll.resolve();
+      }
       finishPreparation.resolve();
       return broker.shutdown();
     });
-    for (let run = 0; run < 4; run++) {
+    const pollsSent = () =>
+      calls.filter(
+        (request) => request.op === "native.exchange" && request.jobId.startsWith("automation-"),
+      ).length;
+    const poll = (jobId: string) => {
+      polls.set(jobId, Promise.withResolvers<void>());
       runPolls.push(
         control
           .exchange(
@@ -1289,7 +1328,7 @@ for (const sendDuring of ["ready", "warm-up"] as const) {
               requestId: randomUUID(),
               workspaceId: randomUUID(),
               op: "native.exchange",
-              jobId: `automation-${run}`,
+              jobId,
               frame: null,
             },
             () => {},
@@ -1299,20 +1338,25 @@ for (const sendDuring of ["ready", "warm-up"] as const) {
           )
           .then(() => {}),
       );
+    };
+    for (let run = 0; run < 4; run++) {
+      poll(`automation-${run}`);
     }
     await setImmediate();
-    assert.equal(
-      calls.filter(({ op }) => op === "native.exchange").length,
-      2,
-      "Automation runs may hold at most two of the three work slots.",
-    );
+    assert.equal(pollsSent(), 2, "Automation runs may hold at most two of the three work slots.");
 
-    // App launch into Main warms a worker; the Send may arrive before it is ready.
+    // App launch into Main warms a worker. Warm-ups and runs never take the user slot.
     const warming = broker.requestHot(scope, "binding", "claude-haiku-5.5", github);
-    if (sendDuring === "ready") {
-      await warming;
-    } else {
-      await preparing.promise;
+    await setImmediate();
+    assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 0);
+    if (sendDuring !== "queued") {
+      // One run's long poll ends and it polls again; the warm-up takes the slot it left.
+      polls.get("automation-0")?.resolve();
+      poll("automation-0-next");
+      await (sendDuring === "ready" ? warming : preparing.promise);
+      if (sendDuring === "warm-up") {
+        assert.equal(pollsSent(), 2, "Runs leave the freed slot to the warm-up in flight.");
+      }
     }
     let settled = false;
     const send = broker.takeReadyHot(scope, "binding", "claude-haiku-5.5", github);
@@ -1321,11 +1365,12 @@ for (const sendDuring of ["ready", "warm-up"] as const) {
     if (sendDuring === "warm-up") {
       assert.equal(settled, false, "The Send must join the running warm-up.");
       finishPreparation.resolve();
-      await warming;
     }
+    // A joined warm-up runs in the user lane, so it never waits on the runs' long polls.
     const lease = await send;
     assert.equal(lease.outcome, "ready", "The Send must claim the Main warm-up, not fall cold.");
     assert.equal(lease.workerFailure, undefined);
+    await warming;
     assert.equal(await lease.session.claim(scope), true);
     assert.deepEqual(
       calls.flatMap((request) => (request.op === "workspace.open" ? [request.priority] : [])),
@@ -1333,7 +1378,9 @@ for (const sendDuring of ["ready", "warm-up"] as const) {
       "No second cold worker may open for the Send.",
     );
     await lease.session.close();
-    pollsHeld.resolve();
+    for (const held of polls.values()) {
+      held.resolve();
+    }
     await Promise.all(runPolls);
   });
 }

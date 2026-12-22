@@ -959,7 +959,8 @@ export type MemberWorkerRequest =
 
 export type MemberWorkerWarmControl = {
   id: string;
-  background: boolean;
+  /** Read at each admission wake; false once a user Send joins the warm-up. */
+  readonly background: boolean;
   noteControlWait?(milliseconds: number): void;
 };
 
@@ -970,6 +971,8 @@ export type MemberWorkerControl = {
     signal: AbortSignal,
   ) => Promise<boolean>;
   supportsOrchestrationProof?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  /** Re-run control admission after warm-ups in flight changed or a Send joined one. */
+  reprioritize?: (inFlightWarmups: number) => void;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

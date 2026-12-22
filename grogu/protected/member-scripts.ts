@@ -22,7 +22,6 @@ import {
   NATIVE_FRESH_WARM_BUDGET_MS,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   MemberWorkerConnectionLost,
-  MemberWorkerControlCapacity,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
   nativeWorkerStartFailure,
@@ -108,6 +107,7 @@ type Scope = {
   retiredBoot?: true;
   memoryAdmission?: true;
   warm?: string;
+  backgroundRun?: true;
   warmPrepared?: true;
   nativeResidentIdle?: true;
   inputs: Map<string, Buffer>;
@@ -140,7 +140,10 @@ const emptyStatus = (state: ScriptStatus["state"], settled = false): ScriptStatu
 type NativeInvocation = Pick<
   ScriptInvocation,
   "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
->;
+> & {
+  // Automation and Research turns yield worker control to user turns and warm-ups.
+  backgroundRun?: true;
+};
 type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
 type NativeJournalOptions = NonNullable<
   Parameters<typeof openMemberWorkerNativeSession>[0]["journal"]
@@ -293,7 +296,6 @@ export function createProtectedScriptBroker(options: {
       start(): void;
       expires?: number;
       waiting?: { reason: "capacity" | "not-ready" | "boot-not-ready"; epoch: number };
-      waitingForControl?: boolean;
     }
   >();
   const warming = new Map<string, Promise<void>>();
@@ -322,7 +324,6 @@ export function createProtectedScriptBroker(options: {
       if (!hint || (hint.expires !== undefined && now >= hint.expires)) {
         deferredHot.delete(slot);
       } else if (
-        !hint.waitingForControl &&
         (!hint.waiting || hint.waiting.epoch < capacityEpochFor(slot, hint.waiting.reason)) &&
         !warming.has(slot) &&
         !hasWarmScope(slot)
@@ -419,7 +420,7 @@ export function createProtectedScriptBroker(options: {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
-    warmLease?: MemberWorkerWarmControl,
+    warmLease?: MemberWorkerWarmControl | { backgroundRun: true },
   ) {
     if (!options.control) {
       unavailable();
@@ -433,7 +434,12 @@ export function createProtectedScriptBroker(options: {
         warmLease,
       );
     } catch (error) {
-      if (warmLease?.background && error instanceof MemberWorkerConnectionLost) {
+      if (
+        warmLease &&
+        "background" in warmLease &&
+        warmLease.background &&
+        error instanceof MemberWorkerConnectionLost
+      ) {
         warmReadinessFailure = error;
       }
       throw error;
@@ -474,7 +480,7 @@ export function createProtectedScriptBroker(options: {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
-    warm?: string,
+    lane?: string | { backgroundRun: true },
   ): Promise<Static<TObject<T>>> {
     assertCurrent();
     const value = await exchange(
@@ -482,7 +488,7 @@ export function createProtectedScriptBroker(options: {
       assertCurrent,
       signal,
       onDispatch,
-      warm ? { id: warm, background: true } : undefined,
+      typeof lane === "string" ? { id: lane, background: true } : lane,
     );
     assertCurrent();
     return parseMemberWorkerResponse(operation, fields, value);
@@ -585,7 +591,7 @@ export function createProtectedScriptBroker(options: {
             abortBeforeDispatch?.[Symbol.dispose]();
           }
         : onDispatch,
-      scope.warm,
+      scope.warm ?? (scope.backgroundRun && { backgroundRun: true }),
     );
     return track(
       scope,
@@ -1883,10 +1889,9 @@ export function createProtectedScriptBroker(options: {
       const queued = deferredHot.get(target);
       if (
         queued?.key === key &&
-        (queued.waitingForControl ||
-          (queued.waiting?.reason === "capacity" &&
-            queued.waiting.epoch === capacityEpochFor(target, "capacity") &&
-            [...scopes].some((scope) => scope.opened || scope.opening)))
+        queued.waiting?.reason === "capacity" &&
+        queued.waiting.epoch === capacityEpochFor(target, "capacity") &&
+        [...scopes].some((scope) => scope.opened || scope.opening)
       ) {
         queued.start = () => refill(prime);
         return;
@@ -1976,10 +1981,7 @@ export function createProtectedScriptBroker(options: {
       noteMiss("replaced");
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
-      const openSpare = (
-        prepareJournal?: PrepareNativeJournal,
-        freshStartRetry?: Parameters<typeof openMemberWorkerNativeSession>[0]["freshStartRetry"],
-      ) =>
+      const openSpare = (prepareJournal?: PrepareNativeJournal) =>
         broker.openNativeCopilot(
           { ...invocation, signal: lifetime.signal },
           {
@@ -2008,13 +2010,12 @@ export function createProtectedScriptBroker(options: {
           target,
           (...note) => setupNotes.push(note),
           prepareJournal,
-          freshStartRetry,
         );
-      const prepareSpare = (freshStartRetry?: Parameters<typeof openSpare>[1]) =>
+      const prepareSpare = () =>
         !journal
-          ? openSpare(undefined, freshStartRetry)
+          ? openSpare()
           : journal.generation === null
-            ? openSpare(async () => ({ leaseId: randomUUID() }), freshStartRetry)
+            ? openSpare(async () => ({ leaseId: randomUUID() }))
             : journal.withRestore(openSpare, lifetime.signal);
       const prepareFreshSpare = async () => {
         const budget = new AbortController();
@@ -2030,23 +2031,18 @@ export function createProtectedScriptBroker(options: {
           lease.workerFailure = nativeWorkerStartFailure(error) ?? lease.workerFailure;
         };
         try {
-          return await retryNativeWorkerCapacity(
-            () => prepareSpare({ signal, onRefusal: noteRefusal }),
-            signal,
-            (error) => {
-              if (
-                error instanceof MemberWorkerControlCapacity ||
-                (prime === "startup" &&
-                  error instanceof MemberWorkerFailure &&
-                  ((error.operation === "workspace.open" && error.reason === "capacity") ||
-                    (error.operation === "readiness.native" && error.reason === "not-ready")))
-              ) {
-                noteRefusal(error);
-                return true;
-              }
-              return false;
-            },
-          );
+          return await retryNativeWorkerCapacity(prepareSpare, signal, (error) => {
+            if (
+              prime === "startup" &&
+              error instanceof MemberWorkerFailure &&
+              ((error.operation === "workspace.open" && error.reason === "capacity") ||
+                (error.operation === "readiness.native" && error.reason === "not-ready"))
+            ) {
+              noteRefusal(error);
+              return true;
+            }
+            return false;
+          });
         } catch (error) {
           if (
             refusal &&
@@ -2106,29 +2102,18 @@ export function createProtectedScriptBroker(options: {
                 journalGeneration === undefined &&
                 error.reason === "not-ready" &&
                 error.operation === "readiness.native";
-              if (journalGeneration === undefined && error instanceof MemberWorkerControlCapacity) {
-                const hint = { key, start: lease.refill, waitingForControl: true };
-                deferredHot.set(target, hint);
-                void error.slotReleased.then(() => {
-                  if (deferredHot.get(target) === hint) {
-                    hint.waitingForControl = false;
-                    drainDeferredHot();
-                  }
-                });
-              } else {
-                deferredHot.set(target, {
-                  key,
-                  start: lease.refill,
-                  waiting: {
-                    reason: bootRefusal ? "boot-not-ready" : error.reason,
-                    epoch: bootRefusal
-                      ? bootBeforeAttempt
-                      : error.reason === "capacity"
-                        ? capacityBeforeAttempt
-                        : usableBeforeAttempt,
-                  },
-                });
-              }
+              deferredHot.set(target, {
+                key,
+                start: lease.refill,
+                waiting: {
+                  reason: bootRefusal ? "boot-not-ready" : error.reason,
+                  epoch: bootRefusal
+                    ? bootBeforeAttempt
+                    : error.reason === "capacity"
+                      ? capacityBeforeAttempt
+                      : usableBeforeAttempt,
+                },
+              });
             } else {
               noteMiss("start-failed", nativeWorkerStartFailure(error) ?? lease.workerFailure);
               options.onCleanupError(error);
@@ -2312,7 +2297,6 @@ export function createProtectedScriptBroker(options: {
       warm?: string,
       noteSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["noteSetup"],
       prepareJournal?: PrepareNativeJournal,
-      freshStartRetry?: Parameters<typeof openMemberWorkerNativeSession>[0]["freshStartRetry"],
     ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || testAdmission) {
@@ -2421,6 +2405,7 @@ export function createProtectedScriptBroker(options: {
             bootGeneration: native.bootGeneration,
             memoryAdmission: native.memoryAdmission,
             warm,
+            backgroundRun: warm ? undefined : invocation.backgroundRun,
           },
         );
         try {
@@ -2479,7 +2464,6 @@ export function createProtectedScriptBroker(options: {
           },
           relayContextTiers: native.contextTiers === true,
           warm: warm ? true : undefined,
-          freshStartRetry,
           residentAdmission: journal ? undefined : native.residentAdmission,
           journal,
           sparky,
@@ -2520,7 +2504,9 @@ export function createProtectedScriptBroker(options: {
                           },
                         }),
                       }
-                    : undefined,
+                    : scope.backgroundRun
+                      ? { backgroundRun: true }
+                      : undefined,
                 ),
               );
             },
@@ -2634,7 +2620,8 @@ export function createProtectedScriptBroker(options: {
       bootGeneration,
       memoryAdmission,
       warm,
-    }: Pick<Scope, "native" | "bootGeneration" | "memoryAdmission" | "warm"> = {},
+      backgroundRun,
+    }: Pick<Scope, "native" | "bootGeneration" | "memoryAdmission" | "warm" | "backgroundRun"> = {},
   ) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
@@ -2690,6 +2677,7 @@ export function createProtectedScriptBroker(options: {
       bootGeneration,
       memoryAdmission,
       warm,
+      backgroundRun,
       inputs,
       inputReservation,
       opened: false,

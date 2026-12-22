@@ -10,7 +10,6 @@ import {
   MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerAdmissionFailure,
-  MemberWorkerFailure,
   parseMemberWorkerJournalRead,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
@@ -417,23 +416,68 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   inFlight.abort(new Error("Active job control revoked."));
   await assert.rejects(held, /Active job control revoked/u);
   await settleHeldReplies();
-  const busy = new AbortController();
-  const foreground = Array.from({ length: 3 }, () =>
-    control.exchange(warmRequest, assertCurrent, busy.signal),
-  );
-  try {
-    await assert.rejects(
-      control.exchange(warmRequest, assertCurrent, undefined, undefined, {
-        id: leaseId,
-        background: true,
-      }),
-      (error) => error instanceof MemberWorkerFailure && error.reason === "capacity",
-    );
-  } finally {
-    busy.abort();
-    await Promise.allSettled(foreground);
-    await settleHeldReplies();
-  }
+  await t.test("user work and warm-ups outrank automation runs for control slots", async () => {
+    heldReplies.length = 0;
+    holdReply = true;
+    const previousReply = reply;
+    reply = (request) => ({ ...request, ready: true });
+    let slotsHeld = Promise.withResolvers<void>();
+    let expectedHeld = 2;
+    replyArrived = () => {
+      if (heldReplies.length === expectedHeld) {
+        slotsHeld.resolve();
+      }
+    };
+    const waitForHeld = async (count: number) => {
+      if (heldReplies.length < count) {
+        expectedHeld = count;
+        await slotsHeld.promise;
+      }
+      slotsHeld = Promise.withResolvers<void>();
+    };
+    const lanes = new AbortController();
+    const request = (name: string) => ({
+      ...warmRequest,
+      requestId: `00000000-0000-4000-8000-${Buffer.from(name).toString("hex").padStart(12, "0")}`,
+    });
+    const sent = (name: string) =>
+      requests.some(({ requestId }) => requestId === request(name).requestId);
+    const run = (name: string) =>
+      control.exchange(request(name), assertCurrent, lanes.signal, undefined, {
+        backgroundRun: true,
+      });
+    const operations = [run("run1"), run("run2")];
+    try {
+      await waitForHeld(2);
+      // Two runs leave the last slot to user work even though it is free.
+      operations.push(run("run3"));
+      operations.push(control.exchange(request("user1"), assertCurrent, lanes.signal));
+      await waitForHeld(3);
+      assert.equal(sent("run3"), false);
+      operations.push(
+        control.exchange(request("warm"), assertCurrent, lanes.signal, undefined, {
+          id: leaseId,
+          background: true,
+        }),
+        control.exchange(request("user2"), assertCurrent, lanes.signal),
+      );
+      for (const count of [4, 5, 6]) {
+        heldReplies[count - 4]?.end();
+        await waitForHeld(count);
+      }
+      assert.deepEqual(
+        requests.slice(-3).map(({ requestId }) => requestId),
+        ["user2", "warm", "run3"].map((name) => request(name).requestId),
+      );
+    } finally {
+      lanes.abort();
+      await Promise.allSettled(operations);
+      await settleHeldReplies();
+      reply = previousReply;
+      response = Buffer.from('{"ready":true}');
+      replyArrived = undefined;
+    }
+  });
   heldReplies.length = 0;
   holdReply = true;
   const allDispatched = Promise.withResolvers<void>();
@@ -476,7 +520,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     holdReply = true;
     const saturated = Promise.withResolvers<void>();
     replyArrived = () => {
-      if (heldReplies.length === 2) {
+      if (heldReplies.length === 3) {
         saturated.resolve();
       }
     };
@@ -508,7 +552,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       }
     };
     const lifetime = new AbortController();
-    const operations = Array.from({ length: 2 }, () =>
+    const operations = Array.from({ length: 3 }, () =>
       control.exchange(warmRequest, assertCurrent, lifetime.signal),
     );
     try {
@@ -522,10 +566,16 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       void admission.catch(() => {});
       operations.push(admission);
       holdReply = false;
-      await control.exchange(warmRequest, assertCurrent, lifetime.signal);
+      const user = { ...warmRequest, requestId: "00000000-0000-4000-8000-000000000011" };
+      const userSend = control.exchange(user, assertCurrent, lifetime.signal);
+      operations.push(userSend);
       assert.ok(!requests.some(({ requestId }) => requestId === poll.requestId));
       heldReplies[0]?.end();
+      await userSend;
+      heldReplies[1]?.end();
       assert.deepEqual(await admission, { ...poll, admitted: true, frame: null });
+      const order = requests.map(({ requestId }) => requestId);
+      assert.ok(order.indexOf(user.requestId) < order.indexOf(poll.requestId));
       assert.equal(waits.length, 1);
       assert.ok(waits.every((milliseconds) => milliseconds > 0));
       assert.deepEqual(

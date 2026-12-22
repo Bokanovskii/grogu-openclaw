@@ -10,7 +10,6 @@ import { hasErrnoCode } from "../../src/infra/errno.js";
 import {
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
-  MemberWorkerControlCapacity,
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MemberWorkerTransportFailure,
@@ -18,6 +17,7 @@ import {
   nativeWorkerStartFailure,
   parseMemberWorkerResponse,
   type MemberWorkerControl,
+  type MemberWorkerRequest,
 } from "./member-worker-contract.js";
 
 // launchd creates the socket only where the worker account (498) may create files.
@@ -28,6 +28,15 @@ const workerGroup = 498;
 const frameLimit = 96 * 1024;
 // WorkerControls admits four sockets; keep one available for the serialized health sampler.
 const workControlSlots = 3;
+// Automation and Research runs long-poll native frames for up to 5 s per exchange. Keep one
+// slot out of their reach so user Sends and chat warm-ups never wait on background polls.
+const runControlSlots = workControlSlots - 1;
+export type MemberWorkerControlLane = "foreground" | "warm" | "run";
+const controlLanePriority: Record<MemberWorkerControlLane, number> = {
+  foreground: 0,
+  warm: 1,
+  run: 2,
+};
 const phaseMilliseconds = 5000;
 const ordinaryResponseMilliseconds = 3 * phaseMilliseconds;
 // Includes VZ connect, boot proof, workspace setup/rollback, and the host reply.
@@ -221,22 +230,104 @@ function parseFrame(bytes: Buffer): unknown {
  * proof lane passes its disposable guest's socket, which must sit in a private directory owned by
  * this service user.
  */
-export function createMemberWorkerControl(privateEndpoint?: string): MemberWorkerControl {
-  const endpoint = privateEndpoint ?? launchdEndpoint;
-  const uid = process.getuid?.();
-  const gid = process.getgid?.();
+/** Cleanup and user turns, then user warm-ups, then automation and Research runs. */
+export function memberWorkerControlLane(
+  op: MemberWorkerRequest["op"],
+  context: Parameters<MemberWorkerControl["exchange"]>[4],
+): MemberWorkerControlLane | undefined {
+  if (context && "healthProbe" in context) {
+    return undefined;
+  }
+  if (op === "workspace.close") {
+    return "foreground";
+  }
+  if (context && "id" in context && context.background) {
+    return "warm";
+  }
+  return context && "backgroundRun" in context ? "run" : "foreground";
+}
+
+/**
+ * Strict-priority admission for control sockets. Higher lanes are never refused or capped;
+ * runs may hold only runControlSlots, so background polls cannot starve user work.
+ */
+export function createMemberWorkerControlAdmission() {
   let active = 0;
-  const queue = new Set<symbol>();
-  const warmExchanges = new Set<symbol>();
+  let runActive = 0;
+  // Arrival order; admission picks the highest-priority admissible lane first.
+  const waiters: { lane: MemberWorkerControlLane }[] = [];
   let released = Promise.withResolvers<void>();
   const wakeQueue = () => {
     released.resolve();
     released = Promise.withResolvers<void>();
   };
-  const releaseWorkSlot = () => {
-    active--;
-    wakeQueue();
+  const admissible = (lane: MemberWorkerControlLane) =>
+    active < workControlSlots && (lane !== "run" || runActive < runControlSlots);
+  const nextWaiter = () => {
+    let next: { lane: MemberWorkerControlLane } | undefined;
+    for (const waiter of waiters) {
+      if (
+        admissible(waiter.lane) &&
+        (!next || controlLanePriority[waiter.lane] < controlLanePriority[next.lane])
+      ) {
+        next = waiter;
+      }
+    }
+    return next;
   };
+  return {
+    /** Resolves with a one-shot release once the lane holds a slot. */
+    async admit(
+      lane: MemberWorkerControlLane,
+      signal?: AbortSignal,
+      afterWake?: () => void,
+      noteWait?: (milliseconds: number) => void,
+    ) {
+      if (waiters.length || !admissible(lane)) {
+        const waiter = { lane };
+        waiters.push(waiter);
+        const waitStarted = noteWait ? performance.now() : undefined;
+        try {
+          while (nextWaiter() !== waiter) {
+            const availability = released.promise;
+            await (signal
+              ? racePromiseWithAbortSignal(availability, signal, (aborted) => aborted.reason)
+              : availability);
+            afterWake?.();
+          }
+        } finally {
+          waiters.splice(waiters.indexOf(waiter), 1);
+          wakeQueue();
+        }
+        if (waitStarted !== undefined) {
+          noteWait?.(performance.now() - waitStarted);
+        }
+      }
+      active++;
+      if (lane === "run") {
+        runActive++;
+      }
+      let held = true;
+      return () => {
+        if (!held) {
+          return;
+        }
+        held = false;
+        active--;
+        if (lane === "run") {
+          runActive--;
+        }
+        wakeQueue();
+      };
+    },
+  };
+}
+
+export function createMemberWorkerControl(privateEndpoint?: string): MemberWorkerControl {
+  const endpoint = privateEndpoint ?? launchdEndpoint;
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  const admission = createMemberWorkerControlAdmission();
   async function supports(
     op: "readiness.networkless" | "readiness.orchestration",
     assertCurrent: () => void,
@@ -266,8 +357,9 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         request.op === "workspace.open"
           ? workspaceOpenResponseMilliseconds
           : ordinaryResponseMilliseconds;
-      const healthProbe = context && "healthProbe" in context;
       const warmLease = context && "id" in context ? context : undefined;
+      const lane = memberWorkerControlLane(request.op, context);
+      const healthProbe = lane === undefined;
       const refuse: TransportRefusal = (reason, message) =>
         new MemberWorkerTransportFailure(request.op, reason, message);
       const reportFailure = (error: unknown) => {
@@ -294,7 +386,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
           `[protected-worker-refusal] ${JSON.stringify({
             op: request.op,
             requestId: request.requestId,
-            owner: warmLease?.background ? "warm" : "foreground",
+            owner: lane,
             leaseId: warmLease?.id,
             reason,
             ...(error instanceof ControlDepthRefusal && { path: error.path }),
@@ -320,50 +412,11 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
           "The script worker requires the existing protected service identity.",
         );
       }
-      const closing = request.op === "workspace.close";
       // The serialized health sampler checks the endpoint, not work admission.
-      if (!healthProbe) {
-        const background = warmLease?.background && !closing;
-        const keepWarm = background && request.op === "native.exchange";
-        const warmSlotAvailable = () => active < workControlSlots - 1 && queue.size === 0;
-        if (background && !keepWarm && !warmSlotAvailable()) {
-          const error = new MemberWorkerControlCapacity(released.promise);
-          reportFailure(error);
-          throw error;
-        }
-        // An exchange already has a worker. Wait instead of throwing away its preparation.
-        // Keep the foreground reserve and let queued foreground work go first.
-        const waiting = keepWarm ? warmExchanges : queue;
-        const slotAvailable = keepWarm ? warmSlotAvailable : () => active < workControlSlots;
-        const blocked = !slotAvailable();
-        const warmWaitStarted =
-          keepWarm && blocked && warmLease.noteControlWait ? performance.now() : undefined;
-        if (blocked || waiting.size) {
-          const ticket = Symbol("worker control request");
-          waiting.add(ticket);
-          try {
-            for (;;) {
-              if (slotAvailable() && waiting.values().next().value === ticket) {
-                break;
-              }
-              const availability = released.promise;
-              await (signal
-                ? racePromiseWithAbortSignal(availability, signal, (aborted) => aborted.reason)
-                : availability);
-              admitted();
-            }
-          } finally {
-            waiting.delete(ticket);
-            if (active < workControlSlots) {
-              wakeQueue();
-            }
-          }
-        }
-        if (warmWaitStarted !== undefined) {
-          warmLease?.noteControlWait?.(performance.now() - warmWaitStarted);
-        }
-        active++;
-      }
+      const releaseWorkSlot =
+        lane === undefined
+          ? () => {}
+          : await admission.admit(lane, signal, admitted, warmLease?.noteControlWait);
       let socketOwnsSlot = false;
       try {
         const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint, refuse);

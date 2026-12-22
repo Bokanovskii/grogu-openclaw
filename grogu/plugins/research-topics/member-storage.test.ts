@@ -699,9 +699,14 @@ describe("encrypted MEMBER research owner", () => {
         },
         admit,
         owner,
+        caller,
+        { kind: "automation", automationId: "pc", runId: "run" },
       ),
     ).resolves.toMatchObject({
       topics: [{ id, workState: "ready", nextDueAtMs: null }],
+    });
+    await expect(run({ action: "get", id }, admit, owner)).resolves.toMatchObject({
+      observations: [{ text: "o".repeat(1_074) }],
     });
     await owner.close();
   });

@@ -539,7 +539,7 @@ const topicObservationSource = Type.Union([
 ]);
 const maxTopicObservations = 8;
 const topicObservations = Type.Array(
-  object({ atMs: timestamp, source: topicObservationSource, text: nonblank(1_000) }),
+  object({ atMs: timestamp, source: topicObservationSource, text: nonblank(observationLimit) }),
   { maxItems: maxTopicObservations },
 );
 export type TopicObservationSource = Static<typeof topicObservationSource>;

@@ -2136,6 +2136,7 @@ export async function runNativeProtectedTurn(options: {
           firstMessageGeneration = await publishFirstMessage(sealed.manifest, sealed.source.read, {
             messageId,
             requestId: journalRequestId,
+            runId: turn.runId,
             userText: turn.input.text,
             attachments: turn.input.attachments?.map(({ metadata }) => metadata),
             modelImages,

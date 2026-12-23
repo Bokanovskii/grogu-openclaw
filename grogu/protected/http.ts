@@ -3723,7 +3723,7 @@ export function createProtectedHttp(options: {
     interactiveOwner?: true;
     humanChat?: true;
     traceNativeSdk?: true;
-    telemetryTraceId?: string;
+    runId: string;
     allowNativeHot?: true;
     onCommittedSdkJournal?: (generation: string) => void;
     /** Opts an automation run into mid-turn journal checkpoints carrying this run state. */
@@ -4224,7 +4224,7 @@ export function createProtectedHttp(options: {
         if (shutdown.signal.aborted || runs.has(id)) {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
-        const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
+        const { runId } = context;
         if (!context.automationId && tracksProtectedChatAdmission(currentEntry, profile.id)) {
           const target = { ownerProfileId: profile.id, chatId: id };
           chatWrite = chatDisclosures.admitTranscriptWrite(target);
@@ -4340,6 +4340,7 @@ export function createProtectedHttp(options: {
           !context.first &&
           !request.signal.aborted &&
           issue.code !== "busy" &&
+          issue.code !== "turn_already_admitted" &&
           issue.status !== 401 &&
           (issue.status !== 403 || issue.code === "model_account_grant_revoked") &&
           issue.status !== 404
@@ -4348,7 +4349,7 @@ export function createProtectedHttp(options: {
             await revalidate();
             const current = await chats.readEntry(authority, id);
             const diagnostics: ProtectedTurnDiagnostics = {
-              runId: context.automationRunId ?? randomUUID(),
+              runId: context.runId,
               outcome: "failed",
               durationMs: timing.elapsedMs(),
               issue: turnErrorIssue(issue, "admission", error),
@@ -5143,7 +5144,7 @@ export function createProtectedHttp(options: {
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: ProtectedModelRequestRecord[] = [];
           const modelEvents: TelemetryWrite["events"] = [];
-          const traceId = context.telemetryTraceId;
+          const traceId = run.id;
           const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           let firstAdmissionSettled = false;
@@ -6539,15 +6540,13 @@ export function createProtectedHttp(options: {
     };
   };
   const startProtectedTurn = async (
-    context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource" | "telemetryTraceId">,
+    context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource" | "runId">,
   ) => {
     const replySource: Parameters<typeof prepareProtectedTurn>[0]["replySource"] = {};
-    const telemetryTraceId = context.automationId ? context.automationRunId : randomUUID();
-    if (telemetryTraceId) {
-      context.timing.toolCalls.retainForTrace();
-    }
+    const runId = context.automationRunId ?? randomUUID();
+    context.timing.toolCalls.retainForTrace();
     try {
-      return await prepareProtectedTurn({ ...context, replySource, telemetryTraceId });
+      return await prepareProtectedTurn({ ...context, replySource, runId });
     } catch (error) {
       const issue = publicError(error);
       const hasAdmissionDiagnostics =
@@ -6555,12 +6554,10 @@ export function createProtectedHttp(options: {
         (issue.status !== 403 || issue.code === "model_account_grant_revoked") &&
         issue.status !== 404;
       const recordGrantRefusal =
-        telemetryTraceId &&
-        issue.status === 403 &&
-        issue.code === "model_account_grant_unavailable";
+        issue.status === 403 && issue.code === "model_account_grant_unavailable";
       if (replySource.validTurn && (hasAdmissionDiagnostics || recordGrantRefusal)) {
         const diagnostics: ProtectedTurnDiagnostics = replySource.diagnostics ?? {
-          runId: context.automationRunId ?? randomUUID(),
+          runId,
           outcome: "failed",
           durationMs: context.timing.elapsedMs(),
           issue: turnErrorIssue(issue, "admission", error),
@@ -6586,20 +6583,18 @@ export function createProtectedHttp(options: {
           await context.revalidate();
         }
         context.assertCurrent();
-        if (telemetryTraceId) {
-          void recordTurnTrace({
-            traceId: telemetryTraceId,
-            automationRun: context.automationRunId !== undefined,
-            requestId: replySource.requestId,
-            isSideChat: Boolean(entry.protectedSideParentId),
-            outcome: "refused",
-            readTiming: () => context.timing.qualificationSpans(telemetryTraceId),
-            issue: diagnostics.issue && {
-              ...diagnostics.issue,
-              httpStatus: diagnostics.issue.httpStatus ?? issue.status,
-            },
-          });
-        }
+        void recordTurnTrace({
+          traceId: runId,
+          automationRun: context.automationRunId !== undefined,
+          requestId: replySource.requestId,
+          isSideChat: Boolean(entry.protectedSideParentId),
+          outcome: "refused",
+          readTiming: () => context.timing.qualificationSpans(runId),
+          issue: diagnostics.issue && {
+            ...diagnostics.issue,
+            httpStatus: diagnostics.issue.httpStatus ?? issue.status,
+          },
+        });
         if (hasAdmissionDiagnostics) {
           throw new ProtectedTurnAdmissionError(issue, diagnostics);
         }
@@ -7132,7 +7127,6 @@ export function createProtectedHttp(options: {
       signal: releaseAutomations.signal,
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        requestId: runId,
         provider: definition.model.provider,
         model: definition.model.id,
         text: prompt,
@@ -8554,7 +8548,7 @@ export function createProtectedHttp(options: {
                         active?.profileId !== member.profileId ||
                         active.runId !== runId ||
                         active.version !== admission.definitionRevision ||
-                        (turn && (turn.requestId !== runId || turn.controller.signal.aborted))
+                        (turn && (turn.id !== runId || turn.controller.signal.aborted))
                       ) {
                         throw new ProtectedError(
                           409,
@@ -15935,7 +15929,12 @@ export function createProtectedHttp(options: {
         const message = chat.messages.find((item) => item.requestId === requestId);
         return json(
           message
-            ? { requestId, state: "saved", messageId: message.id }
+            ? {
+                requestId,
+                state: "saved",
+                messageId: message.id,
+                ...(message.runId && { runId: message.runId }),
+              }
             : { requestId, state: "not-admitted" },
         );
       }

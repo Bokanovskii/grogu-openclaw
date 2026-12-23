@@ -100,10 +100,20 @@ export function readProtectedOwnerReportTelemetry(
     }
   }
   const lookup = health && "runId" in input ? input.runId : undefined;
+  const admissionRefused = sql<number>`case
+    when run.agent_id is null and json_extract(run.diagnostics_json, '$.issue.phase') = 'admission'
+    then 1 else 0 end`;
   const ordered = (
-    lookup ? runs.orderBy(sql<number>`case when run.id = ${lookup} then 0 else 1 end`) : runs
+    lookup
+      ? runs.orderBy(sql<number>`case
+          when run.id = ${lookup} then 0
+          when ${admissionRefused} = 1 then 2
+          else 1
+        end`)
+      : runs
   )
     .selectAll()
+    .select((lookup ? admissionRefused : sql<number>`0`).as("admission_refused"))
     .orderBy("run.created_at", "desc")
     .orderBy("run.id", "desc");
   const pageSize = lookup ? 3 : health ? protectedHealthRunLimit : 50;
@@ -201,6 +211,7 @@ export function readProtectedOwnerReportTelemetry(
         ...(health && {
           health: {
             requestId: row.request_id ?? row.id,
+            ...(row.admission_refused === 1 && { admissionRefused: true }),
             feature:
               row.origin === "chat" || row.origin === null
                 ? (details?.conversation ?? row.origin ?? "unclassified")

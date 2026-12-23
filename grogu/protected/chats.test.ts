@@ -186,6 +186,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
         refused.publishFirstMessage(bad.manifest, bad.read, {
           messageId,
           requestId,
+          runId: randomUUID(),
           userText,
           modelImages: Array.from({ length: 2 }, () => ({
             mimeType: "image/jpeg",
@@ -230,6 +231,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
         refused.publishFirstMessage(bad.manifest, bad.read, {
           messageId,
           requestId,
+          runId: randomUUID(),
           userText,
           modelImages: expected,
         }),
@@ -254,6 +256,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   await admitted.publishFirstMessage(first.manifest, first.read, {
     messageId,
     requestId,
+    runId: randomUUID(),
     userText,
     modelImages,
     mainPostSequence: selected.through,
@@ -463,7 +466,12 @@ test("run checkpoints commit run state with each mid-turn generation", async (t)
     data: { messageId, clientTurnId: requestId, content: userText },
   };
   const first = snapshot(user);
-  await publishFirstMessage(first.manifest, first.read, { messageId, requestId, userText });
+  await publishFirstMessage(first.manifest, first.read, {
+    messageId,
+    requestId,
+    runId: randomUUID(),
+    userText,
+  });
   assert.equal((await chats.readEntry(authority, chatId)).protectedRunCheckpoint, undefined);
   const toolStep = (name: string) => {
     const stepId = randomUUID();

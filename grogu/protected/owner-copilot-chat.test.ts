@@ -2463,6 +2463,17 @@ async function prepareNativeTurns(
         }),
         201,
       );
+      const resumedRequestId = randomUUID();
+      const refused = await call("admin", `/chats/${chatId}/turns`, {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: "unconfigured-fixture-model",
+          text: "Check warm settings: refused.",
+          requestId: resumedRequestId,
+        },
+      });
+      assert.equal(refused.status, 422, await refused.text());
       for (const { label, chatId: turnChatId, selectedModel, thinking, contextSize } of [
         { label: "resumed", chatId, selectedModel: copilotModel },
         { label: "sparky reopened", chatId, selectedModel: model.id },
@@ -2477,7 +2488,7 @@ async function prepareNativeTurns(
         thinking?: string;
         contextSize?: number;
       }[]) {
-        const requestId = randomUUID();
+        const requestId = label === "resumed" ? resumedRequestId : randomUUID();
         const sparky = selectedModel === model.id;
         // The first reopened Send must use the exact worker from GET without a composer hint.
         if (label !== "resumed") {
@@ -2563,6 +2574,28 @@ async function prepareNativeTurns(
         ORDER BY kind
       `);
       const readTrace = qualification.prepare("SELECT trace_id FROM traces WHERE request_id = ?");
+      const resumedAttempts = qualification
+        .prepare(`
+        SELECT traces.trace_id, outcome, events.reason
+        FROM traces LEFT JOIN events
+          ON events.trace_id = traces.trace_id AND events.type = 'send.failed'
+        WHERE request_id = ?
+        ORDER BY outcome
+      `)
+        .all(resumedRequestId);
+      assert.deepEqual(
+        resumedAttempts.map(({ outcome, reason }) => [outcome, reason]),
+        [
+          ["complete", null],
+          ["refused", "model_unavailable"],
+        ],
+      );
+      assert.notEqual(resumedAttempts[0]?.trace_id, resumedAttempts[1]?.trace_id);
+      assert.equal(
+        qualification.prepare("SELECT outcome FROM traces WHERE request_id = ?").get(freshId)
+          ?.outcome,
+        "complete",
+      );
       const recorded = readSpans.all(traceId);
       assert.deepEqual(
         recorded.map(({ kind }) => kind),
@@ -4172,9 +4205,10 @@ async function prepareNativeTurns(
     await ok(
       await call("admin", "/model-fallback", { method: "PUT", body: { defaultModel: null } }),
     );
+    const clearedInput = sharedInput();
     const cleared = await call("second", "/first-turns", {
       method: "POST",
-      body: sharedInput(),
+      body: clearedInput,
     });
     assert.equal(cleared.status, 403);
     assert.equal(await fixture.errorCode(cleared), "model_account_grant_unavailable");
@@ -4211,6 +4245,22 @@ async function prepareNativeTurns(
     ]);
     await Promise.all([fixture.app.drainUserRequests(undefined, "release"), running]);
     await fixture.restart({ ...connectors, startAutomations: false });
+    using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+      readOnly: true,
+    });
+    const grantRefusal = telemetry
+      .prepare(`
+        SELECT traces.outcome, events.phase, events.reason, events.http_status
+        FROM traces JOIN events USING (trace_id)
+        WHERE traces.request_id = ? AND events.type = 'send.failed'
+      `)
+      .get(clearedInput.requestId);
+    assert.deepEqual(grantRefusal && { ...grantRefusal }, {
+      outcome: "refused",
+      phase: "provider_request",
+      reason: "model_unavailable",
+      http_status: 403,
+    });
     const { runs: releasedRuns } = await ok(
       await call("admin", `/automations/${researchId}/run-history`, {}),
     );

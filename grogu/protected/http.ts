@@ -528,6 +528,7 @@ import {
   storageLimitView,
 } from "./storage-limit-route.js";
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
+import type { TelemetryWrite } from "./telemetry-contract.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 import {
   activityForOwner,
@@ -985,7 +986,7 @@ export function createProtectedHttp(options: {
     );
   }
   const encryption = options.encryption ?? ownedEncryption;
-  let qualificationTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
+  let sendTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
   let ownerPushTestPending = false;
   let nextOwnerPushTestAt = 0;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
@@ -3320,6 +3321,61 @@ export function createProtectedHttp(options: {
           ...(diagnostics.webSearchUnavailable && { webSearchUnavailable: true }),
         }
       : { runId, outcome: "complete" };
+  const recordSendTrace = async ({
+    traceId,
+    requestId,
+    isSideChat,
+    outcome,
+    readTiming,
+    issue,
+  }: {
+    traceId: string;
+    requestId: string | undefined;
+    isSideChat: boolean;
+    outcome: TelemetryWrite["traces"][number]["outcome"];
+    readTiming: () => ReturnType<ProtectedTurnTimer["qualificationSpans"]>;
+    issue?: ProtectedTurnIssue;
+  }) => {
+    try {
+      assertStorageHostCurrent?.();
+      const { startedAtMs, endedAtMs, spans } = readTiming();
+      sendTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+      await sendTelemetry.write({
+        traces: [
+          {
+            trace_id: traceId,
+            request_id: requestId ?? null,
+            feature: isSideChat ? "side-chat" : "chat",
+            trigger: "send",
+            started_at_ms: startedAtMs,
+            ended_at_ms: endedAtMs,
+            outcome,
+          },
+        ],
+        spans,
+        events: issue
+          ? [
+              {
+                event_id: randomUUID(),
+                trace_id: traceId,
+                span_id: null,
+                at_ms: endedAtMs,
+                recorded_at_ms: Date.now(),
+                source: "protected-send",
+                type: "send.failed",
+                schema_version: 1,
+                phase: issue.phase,
+                reason: issue.reason,
+                http_status: issue.httpStatus ?? null,
+                facts: { duration_ms: endedAtMs - startedAtMs },
+              },
+            ]
+          : [],
+      });
+    } catch (error) {
+      console.warn("[protected-send-telemetry]", publicError(error).code);
+    }
+  };
   const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
@@ -3338,6 +3394,7 @@ export function createProtectedHttp(options: {
     interactiveOwner?: true;
     humanChat?: true;
     traceNativeSdk?: true;
+    telemetryTraceId?: string;
     allowNativeHot?: true;
     onCommittedSdkJournal?: (generation: string) => void;
     automationOwner?: true;
@@ -5687,32 +5744,22 @@ export function createProtectedHttp(options: {
               uuidPattern.test(run.id) ? run.id : undefined,
               nativeSdkFailure,
             );
-            if (context.traceNativeSdk) {
-              const qualificationTraceId = randomUUID();
-              const { startedAtMs, endedAtMs, spans } = timing.qualificationSpans(
-                qualificationTraceId,
-                input.provider === "sparky" ? input.model : undefined,
-              );
-              try {
-                assertStorageHostCurrent?.();
-                qualificationTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
-                await qualificationTelemetry.write({
-                  traces: [
-                    {
-                      trace_id: qualificationTraceId,
-                      request_id: run.requestId ?? null,
-                      feature: sessionEntry.protectedSideParentId ? "side-chat" : "chat",
-                      trigger: "send",
-                      started_at_ms: startedAtMs,
-                      ended_at_ms: endedAtMs,
-                      outcome: outcome === "interrupted" ? "stopped" : outcome,
-                    },
-                  ],
-                  spans,
-                  events: [],
-                });
-              } catch (error) {
-                console.warn("[protected-qualification-telemetry]", publicError(error).code);
+            const traceId = context.telemetryTraceId;
+            if (traceId) {
+              const recorded = recordSendTrace({
+                traceId,
+                requestId: run.requestId,
+                isSideChat: Boolean(sessionEntry.protectedSideParentId),
+                outcome: outcome === "interrupted" ? "stopped" : outcome,
+                readTiming: () =>
+                  timing.qualificationSpans(
+                    traceId,
+                    input.provider === "sparky" ? input.model : undefined,
+                  ),
+                ...(outcome === "failed" && diagnostics?.issue && { issue: diagnostics.issue }),
+              });
+              if (context.traceNativeSdk) {
+                await recorded;
               }
             }
             const telemetryRequests = modelRequests.map((record) => ({
@@ -6025,19 +6072,23 @@ export function createProtectedHttp(options: {
     };
   };
   const startProtectedTurn = async (
-    context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource">,
+    context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource" | "telemetryTraceId">,
   ) => {
     const replySource: Parameters<typeof prepareProtectedTurn>[0]["replySource"] = {};
+    const telemetryTraceId = context.automationId ? undefined : randomUUID();
     try {
-      return await prepareProtectedTurn({ ...context, replySource });
+      return await prepareProtectedTurn({ ...context, replySource, telemetryTraceId });
     } catch (error) {
       const issue = publicError(error);
-      if (
-        replySource.validTurn &&
+      const hasAdmissionDiagnostics =
         issue.status !== 401 &&
         (issue.status !== 403 || issue.code === "model_account_grant_revoked") &&
-        issue.status !== 404
-      ) {
+        issue.status !== 404;
+      const recordGrantRefusal =
+        telemetryTraceId &&
+        issue.status === 403 &&
+        issue.code === "model_account_grant_unavailable";
+      if (replySource.validTurn && (hasAdmissionDiagnostics || recordGrantRefusal)) {
         const diagnostics: ProtectedTurnDiagnostics = replySource.diagnostics ?? {
           runId: context.automationRunId ?? randomUUID(),
           outcome: "failed",
@@ -6046,25 +6097,41 @@ export function createProtectedHttp(options: {
           attempts: [],
         };
         await context.revalidate();
-        if (!context.first) {
-          await chats.readEntry(context.authority, context.id);
+        const entry =
+          context.first?.entry ?? (await chats.readEntry(context.authority, context.id));
+        if (hasAdmissionDiagnostics) {
+          try {
+            await recordProtectedAdmissionDiagnostics(
+              { ...context, requestId: replySource.requestId },
+              diagnostics,
+              issue.code,
+              error instanceof ProtectedCopilotLookupError ? error.diagnostic : undefined,
+            );
+          } catch (diagnosticError) {
+            process.stderr.write(
+              `Protected admission telemetry could not be recorded (${publicError(diagnosticError).code}).\n`,
+            );
+            logUnstoredTurnDiagnostics(context.authority, diagnostics);
+          }
+          await context.revalidate();
         }
-        try {
-          await recordProtectedAdmissionDiagnostics(
-            { ...context, requestId: replySource.requestId },
-            diagnostics,
-            issue.code,
-            error instanceof ProtectedCopilotLookupError ? error.diagnostic : undefined,
-          );
-        } catch (diagnosticError) {
-          process.stderr.write(
-            `Protected admission telemetry could not be recorded (${publicError(diagnosticError).code}).\n`,
-          );
-          logUnstoredTurnDiagnostics(context.authority, diagnostics);
-        }
-        await context.revalidate();
         context.assertCurrent();
-        throw new ProtectedTurnAdmissionError(issue, diagnostics);
+        if (telemetryTraceId) {
+          void recordSendTrace({
+            traceId: telemetryTraceId,
+            requestId: replySource.requestId,
+            isSideChat: Boolean(entry.protectedSideParentId),
+            outcome: "refused",
+            readTiming: () => context.timing.qualificationSpans(telemetryTraceId),
+            issue: diagnostics.issue && {
+              ...diagnostics.issue,
+              httpStatus: diagnostics.issue.httpStatus ?? issue.status,
+            },
+          });
+        }
+        if (hasAdmissionDiagnostics) {
+          throw new ProtectedTurnAdmissionError(issue, diagnostics);
+        }
       }
       throw error;
     }
@@ -16350,7 +16417,7 @@ export function createProtectedHttp(options: {
         await researchStorage?.close();
       } finally {
         try {
-          await qualificationTelemetry?.close();
+          await sendTelemetry?.close();
         } finally {
           ownerRouteCounts.flush();
           ownerGmail?.close();

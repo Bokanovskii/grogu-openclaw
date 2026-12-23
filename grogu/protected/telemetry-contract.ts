@@ -58,17 +58,25 @@ const eventIdentity = {
   recorded_at_ms: time,
   source: id,
 };
-export const telemetryEvent = z.strictObject({
+const issuePhase = z.enum(
+  ProtectedTurnIssueSchema.properties.phase.anyOf.map(({ const: code }) => code),
+);
+const issueReason = z.enum(
+  ProtectedTurnIssueSchema.properties.reason.anyOf.map(({ const: code }) => code),
+);
+const failureEvent = {
   ...eventIdentity,
-  type: z.literal("model.failed"),
   schema_version: z.literal(1),
-  phase: z.enum(ProtectedTurnIssueSchema.properties.phase.anyOf.map(({ const: code }) => code)),
-  reason: z.enum(ProtectedTurnIssueSchema.properties.reason.anyOf.map(({ const: code }) => code)),
+  reason: issueReason,
   http_status: z.int().min(100).max(599).nullable(),
   facts: z.strictObject({
     duration_ms: time.nullable(),
   }),
-});
+} as const;
+export const telemetryEvent = z.discriminatedUnion("type", [
+  z.strictObject({ ...failureEvent, type: z.literal("model.failed"), phase: issuePhase }),
+  z.strictObject({ ...failureEvent, type: z.literal("send.failed"), phase: issuePhase }),
+]);
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const fieldName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,47}$/u);

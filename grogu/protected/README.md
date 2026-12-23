@@ -2319,9 +2319,12 @@ The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
 state directory on first use. One worker commits traces, spans, and events
 together using SQLite's write-ahead log (WAL). A write succeeds only after
 commit.
-The listener writes timing spans only for owner qualification Sends that
-request native SDK timing. Health and existing stores are unchanged.
-Each Send attempt has its own trace ID, even when a client reuses a request ID.
+The listener records regular chat Sends, including side chats and known
+admission refusals. Each attempt has its own trace ID, even when a client
+reuses a request ID. Errors record a phase and reason, not the message text.
+Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
+proof can immediately read the recorded timings. Health and existing stores
+are unchanged. Background runs are not part of this first recording path.
 
 The `send_to_sdk_rpc` span stores the proxy score, not a provider timestamp.
 It adds time on the host before dispatch to time in the guest before SDK

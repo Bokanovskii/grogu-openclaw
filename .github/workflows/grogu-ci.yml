@@ -73,6 +73,10 @@ jobs:
             --test-concurrency=1 --test-timeout=90000 \
             --test-name-pattern="protected chunks publish without remote access work and stop at local invalidation" \
             grogu/protected/http-streaming.test.ts
+      - name: Run telemetry retention guards
+        run: |
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
+            --test-concurrency=1 --test-timeout=90000 grogu/protected/usage-retention.test.ts
       - name: Scoped typecheck and lint of changed files
         run: |
           parents=$(git show -s --format=%P HEAD)

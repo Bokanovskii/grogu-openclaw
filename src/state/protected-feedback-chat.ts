@@ -79,22 +79,40 @@ function contentFreeIssue(issue: ProtectedTurnIssue): ProtectedTurnIssue {
 function mapDiagnosticIssues(
   diagnostics: ProtectedTurnDiagnostics,
   map: (issue: ProtectedTurnIssue) => ProtectedTurnIssue,
+  mapMessage: (message: string) => string,
 ): ProtectedTurnDiagnostics {
   const attempts = diagnostics.attempts.map((attempt) =>
     attempt.issue ? { ...attempt, issue: map(attempt.issue) } : attempt,
   );
-  return diagnostics.outcome === "complete"
-    ? { ...diagnostics, attempts }
-    : { ...diagnostics, attempts, issue: map(diagnostics.issue) };
+  // Browser preparation failures carry the browser's own error text.
+  const preparation = diagnostics.browserPreparationFailure;
+  const browserPreparationFailure = preparation && {
+    ...preparation,
+    message: mapMessage(preparation.message),
+  };
+  if (diagnostics.outcome === "complete") {
+    return browserPreparationFailure
+      ? { ...diagnostics, attempts, browserPreparationFailure }
+      : { ...diagnostics, attempts };
+  }
+  return {
+    ...diagnostics,
+    attempts,
+    issue: map(diagnostics.issue),
+    ...(browserPreparationFailure && { browserPreparationFailure }),
+  };
 }
 
 export function describeDeletedChatDiagnostics(
   diagnostics: ProtectedTurnDiagnostics,
 ): ProtectedTurnDiagnostics {
-  return mapDiagnosticIssues(diagnostics, (issue) =>
-    issue.summary === deletedChatSummaryMarker
-      ? { ...issue, summary: deletedChatIssueSummary }
-      : issue,
+  return mapDiagnosticIssues(
+    diagnostics,
+    (issue) =>
+      issue.summary === deletedChatSummaryMarker
+        ? { ...issue, summary: deletedChatIssueSummary }
+        : issue,
+    (message) => (message === deletedChatSummaryMarker ? deletedChatIssueSummary : message),
   );
 }
 
@@ -131,7 +149,9 @@ export function deletedChatRunEvidence(row: {
     files_json: "[]",
     error_diagnostic: null,
     diagnostics_json: diagnostics
-      ? JSON.stringify(mapDiagnosticIssues(diagnostics, contentFreeIssue))
+      ? JSON.stringify(
+          mapDiagnosticIssues(diagnostics, contentFreeIssue, () => deletedChatSummaryMarker),
+        )
       : null,
     tool_calls_json: tools
       ? JSON.stringify({ ...tools, calls: tools.calls.map(contentFreeToolCall) })

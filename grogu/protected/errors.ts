@@ -14,6 +14,13 @@ export class ProtectedError extends Error {
   }
 }
 
+/** A rejected request that names its invalid field. The name is fixed by the server, never taken from input. */
+export class ProtectedRequestFieldError extends ProtectedError {
+  constructor(readonly field: string) {
+    super(400, "invalid_request", "The request is invalid.");
+  }
+}
+
 export function unavailable(message: string): never {
   throw new ProtectedError(503, "unavailable", message);
 }

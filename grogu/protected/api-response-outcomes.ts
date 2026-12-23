@@ -7,6 +7,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 
 export const protectedApiReasonHeader = "x-alcove-private-api-reason";
+/** The server-named request field behind an invalid_request rejection; never a client-supplied key or value. */
+export const protectedApiFieldHeader = "x-alcove-private-api-field";
+const requestFieldName = /^[A-Za-z][A-Za-z0-9_]{0,39}$/u;
 /** Runtime-to-entry handoff so the single outcome-log writer records client failures. The name predates crash and stream records; host and guest release separately, so it stays. */
 export const protectedClientFailureHeader = "x-alcove-private-client-rejection";
 // Rows written by the #1774 recorder before client failures had their own record.
@@ -527,6 +530,7 @@ export function recordProtectedApiResponse(
   status: number,
   reason: string | null | undefined,
   elapsed: number,
+  field?: string,
 ) {
   if (!isNonSuccessStatus(status)) {
     return;
@@ -545,6 +549,7 @@ export function recordProtectedApiResponse(
       route,
       status,
       reason: protectedApiResponseReason(reason) ?? "http_status",
+      ...(field && requestFieldName.test(field) && { field }),
       latencyMs: Math.max(0, Math.round(elapsed)),
     })}\n`,
   });

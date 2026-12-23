@@ -202,6 +202,7 @@ import {
 import { createProtectedAgentCatalog, type ProtectedAgentExtension } from "./agents.js";
 import {
   encodeProtectedClientFailure,
+  protectedApiFieldHeader,
   protectedApiReasonHeader,
   protectedApiResponseReason,
   protectedClientFailureHeader,
@@ -357,7 +358,7 @@ import type {
   ExistingChatPrivacyAuthority,
   WithClosedProtectedChatAdmission,
 } from "./deployment-control.js";
-import { ProtectedError, publicError, unavailable } from "./errors.js";
+import { ProtectedError, ProtectedRequestFieldError, publicError, unavailable } from "./errors.js";
 import {
   expireProtectedReportEvidence,
   findProtectedFeedbackSubmission,
@@ -548,6 +549,7 @@ import {
   toolTurnIssue,
   turnDiagnostics,
   turnErrorIssue,
+  turnRequestField,
   workerCleanupFailure,
   type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
@@ -642,12 +644,16 @@ type MainMessagesSettingsEnable = {
   ): Promise<() => void>;
 };
 
-function json(data: unknown, status = 200) {
+function json(data: unknown, status = 200, field?: string) {
   const error = status >= 300 && isRecord(data) ? data.error : undefined;
   const reason = protectedApiResponseReason(isRecord(error) ? error.code : error);
   return Response.json(data, {
     status,
-    headers: reason ? { ...commonHeaders, [protectedApiReasonHeader]: reason } : commonHeaders,
+    headers: {
+      ...commonHeaders,
+      ...(reason && { [protectedApiReasonHeader]: reason }),
+      ...(field && { [protectedApiFieldHeader]: field }),
+    },
   });
 }
 function notFound(): never {
@@ -659,6 +665,13 @@ function unauthorized(): never {
 function invalid(): never {
   throw new ProtectedError(400, "invalid_request", "The request is invalid.");
 }
+function invalidField(field: string): never {
+  throw new ProtectedRequestFieldError(field);
+}
+const requestFieldError = (error: ProtectedError) => {
+  const original = error instanceof ProtectedTurnAdmissionError ? error.original : error;
+  return original instanceof ProtectedRequestFieldError ? original : undefined;
+};
 function noContent() {
   return new Response(null, { status: 204, headers: commonHeaders });
 }
@@ -3416,16 +3429,16 @@ export function createProtectedHttp(options: {
     } else if (isProtectedTurnRequest(upload.data)) {
       data = upload.data;
     } else {
-      return invalid();
+      return invalidField(turnRequestField(upload.data));
     }
     if (data.timeZone !== undefined && !resolveTimezone(data.timeZone)) {
       throw new ProtectedError(400, "invalid_time_zone", "Use a named IANA time zone.");
     }
-    if (
-      (upload.attachments.length && !data.requestId) ||
-      (!data.text.trim() && !upload.attachments.length)
-    ) {
-      return invalid();
+    if (upload.attachments.length && !data.requestId) {
+      return invalidField("requestId");
+    }
+    if (!data.text.trim() && !upload.attachments.length) {
+      return invalidField("text");
     }
     context.replySource.validTurn = true;
     if (data.requestId && uuidPattern.test(data.requestId)) {
@@ -3434,10 +3447,10 @@ export function createProtectedHttp(options: {
     const replyContextText = data.replyTo ? quotedReplyPost(data.replyTo) : undefined;
     const fixedModel = configuredTurnModel(data);
     if (data.account && (data.provider !== "github-copilot" || data.credential)) {
-      return invalid();
+      return invalidField("account");
     }
     if (data.accountGrantId && (data.account !== "server" || !data.model)) {
-      return invalid();
+      return invalidField("accountGrantId");
     }
     const scheduledCopilot =
       context.ownerCopilot === "scheduled" || context.ownerCopilot === "scheduled-test-grant";
@@ -3555,7 +3568,7 @@ export function createProtectedHttp(options: {
     let fallbackServerAccount: Awaited<ReturnType<typeof modelAccounts.prepare>> | undefined;
     const credential = serverAccount?.credential ?? data.credential;
     if (credential !== undefined && (!isRecord(credential) || data.provider === "sparky")) {
-      return invalid();
+      return invalidField("credential");
     }
     const expiresAt = isRecord(credential) ? credential.expiresAt : undefined;
     if (
@@ -3644,7 +3657,7 @@ export function createProtectedHttp(options: {
     if (context.fallbackModel) {
       const selection = context.fallbackModel;
       if (selection.accountGrantId && selection.provider !== "github-copilot") {
-        return invalid();
+        return invalidField("fallbackModel");
       }
       const fallbackAccount =
         selection.provider === "github-copilot"
@@ -15401,6 +15414,7 @@ export function createProtectedHttp(options: {
           },
         },
         issue.status,
+        requestFieldError(issue)?.field,
       );
     } finally {
       if (!gmailSearchStarted) {

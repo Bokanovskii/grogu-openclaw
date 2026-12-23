@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import {
+  protectedApiFieldHeader,
   protectedApiReasonHeader,
   protectedClientFailureHeader,
   recordProtectedApiResponse,
@@ -85,7 +86,7 @@ export function createProtectedServer(
   return createServer({ requestTimeout: 300_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
     const started = performance.now();
     const ingress = incoming.headers[protectedStreamProbeHeader] === "1" ? started : undefined;
-    const record = (status: number, reason?: string) => {
+    const record = (status: number, reason?: string, field?: string) => {
       // The public entry owns forwarded failures, including refusals produced by the entry itself.
       if (stateDir && streamProbeHop !== "runtime-proxy" && (status < 200 || status >= 300)) {
         const pathname = URL.parse(`${origin}${incoming.url}`)?.pathname;
@@ -99,6 +100,7 @@ export function createProtectedServer(
           status,
           reason,
           performance.now() - started,
+          field,
         );
       }
     };
@@ -148,10 +150,12 @@ export function createProtectedServer(
         const responseHeaders = Object.fromEntries(response.headers);
         const requestId = responseHeaders[protectedStreamProbeHeader];
         const reason = responseHeaders[protectedApiReasonHeader];
+        const field = responseHeaders[protectedApiFieldHeader];
         const clientFailure = responseHeaders[protectedClientFailureHeader];
         if (streamProbeHop !== "runtime-proxy") {
           delete responseHeaders[protectedStreamProbeHeader];
           delete responseHeaders[protectedApiReasonHeader];
+          delete responseHeaders[protectedApiFieldHeader];
           delete responseHeaders[protectedClientFailureHeader];
           if (stateDir && clientFailure) {
             recordProtectedClientFailure(stateDir, clientFailure);
@@ -177,7 +181,7 @@ export function createProtectedServer(
           });
         }
         outgoing.writeHead(response.status, responseHeaders);
-        record(response.status, reason);
+        record(response.status, reason, field);
         if (!response.body) {
           outgoing.end();
           return;

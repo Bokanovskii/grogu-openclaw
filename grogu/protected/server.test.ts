@@ -9,6 +9,7 @@ import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import {
   encodeProtectedClientFailure,
+  protectedApiFieldHeader,
   protectedApiReasonHeader,
   protectedApiResponseReason,
   protectedClientFailureHeader,
@@ -51,6 +52,15 @@ void test("API Health counts only final non-success responses without identifier
             : { [protectedApiReasonHeader]: "invalid_request" },
         });
       }
+      if (requestPath.endsWith("/turns")) {
+        return new Response(null, {
+          status: 400,
+          headers: {
+            [protectedApiReasonHeader]: "invalid_request",
+            [protectedApiFieldHeader]: request.headers.get("x-test-field") ?? "",
+          },
+        });
+      }
       if (requestPath.endsWith("/me")) {
         return new Response(null, {
           status: 304,
@@ -89,6 +99,16 @@ void test("API Health counts only final non-success responses without identifier
     const response = await fetch(`${entryUrl}${route}`, { method, redirect: "manual" });
     assert.equal(response.status, status);
     assert.equal(response.headers.has(protectedApiReasonHeader), false);
+    await response.body?.cancel();
+  }
+  // The runtime names the rejected request field; the entry logs only a well-formed name.
+  for (const field of ["text", "private-value!"]) {
+    const response = await fetch(`${entryUrl}/api/protected/v1/chats/private-chat-id/turns`, {
+      method: "POST",
+      headers: { "x-test-field": field },
+    });
+    assert.equal(response.status, 400);
+    assert.equal(response.headers.has(protectedApiFieldHeader), false);
     await response.body?.cancel();
   }
   const report = {
@@ -164,6 +184,13 @@ void test("API Health counts only final non-success responses without identifier
     await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"),
     /private-|secret/u,
   );
+  assert.deepEqual(
+    (await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"))
+      .split("\n")
+      .filter((line) => line.includes('"reason":"invalid_request"') && line.includes("/turns"))
+      .map((line) => (JSON.parse(line) as { field?: string }).field),
+    ["text", undefined],
+  );
   // A row the #1774 recorder wrote before client failures had their own record.
   await appendFile(
     join(stateDir, "logs", "api-response-outcomes.log"),
@@ -199,6 +226,13 @@ void test("API Health counts only final non-success responses without identifier
         status: 404,
         reason: "not_found",
         count: 1,
+      },
+      {
+        method: "POST",
+        route: "/api/protected/v1/chats/:chat/turns",
+        status: 400,
+        reason: "invalid_request",
+        count: 2,
       },
       {
         method: "POST",

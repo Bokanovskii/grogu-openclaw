@@ -7,7 +7,7 @@ import {
   encodeProtectedToolEvidence,
   parseProtectedToolEvidence,
 } from "../../src/state/protected-tool-telemetry.js";
-import { publicError } from "./errors.js";
+import { ProtectedRequestFieldError, publicError } from "./errors.js";
 import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
@@ -23,6 +23,7 @@ import {
   toolTurnIssue,
   turnDiagnostics,
   turnErrorIssue,
+  turnRequestField,
   workerCleanupFailure,
 } from "./turn-diagnostics.js";
 
@@ -255,5 +256,24 @@ void test("a Sparky rate limit stays specific without a model request receipt", 
       toolTurnIssue("web_fetch", undefined, undefined, "exception", "unclassified").summary,
       "web_fetch failed with an internal error.",
     );
+  });
+});
+
+void test("a rejected Send names the invalid schema field, never a client key or value", () => {
+  const send = { text: "hello", provider: "sparky" };
+  assert.deepEqual(
+    [
+      { provider: "sparky" },
+      { ...send, text: 3 },
+      { ...send, credential: { privateKey: "private-value" } },
+      { ...send, "private-key": "private-value" },
+      "private-value",
+    ].map(turnRequestField),
+    ["text", "text", "credential", "unknown_field", "body"],
+  );
+  assert.deepEqual(turnErrorIssue(new ProtectedRequestFieldError("accountGrantId"), "admission"), {
+    phase: "admission",
+    reason: "admission_rejected",
+    summary: 'The request field "accountGrantId" was invalid.',
   });
 });

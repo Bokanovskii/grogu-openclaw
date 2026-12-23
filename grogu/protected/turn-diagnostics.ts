@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { ProtectedTurnRequestSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type {
@@ -19,7 +20,7 @@ import {
 } from "../../src/state/protected-run-details.js";
 import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
 import { NOTIFICATION_DECISION_TOOL_NAME } from "./automations-chat/contract.js";
-import { ProtectedError } from "./errors.js";
+import { ProtectedError, ProtectedRequestFieldError } from "./errors.js";
 import {
   MemberWorkerConnectionLost,
   MemberWorkerControlTimeout,
@@ -300,6 +301,20 @@ export function workerCleanupFailure(error: unknown): ProtectedRunDetails["worke
   return "retirement_unconfirmed";
 }
 
+const turnRequestFields = new Set(Object.keys(ProtectedTurnRequestSchema.properties));
+/** Names the first rejected turn field from the fixed schema; client-only keys are never echoed. */
+export function turnRequestField(value: unknown) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return "body";
+  }
+  const failure = Value.Errors(ProtectedTurnRequestSchema, value)[0];
+  const field =
+    failure?.keyword === "required" && failure.instancePath === ""
+      ? (failure.params as { requiredProperties?: string[] }).requiredProperties?.[0]
+      : /^#\/properties\/([^/]+)/u.exec(failure?.schemaPath ?? "")?.[1];
+  return field && turnRequestFields.has(field) ? field : "unknown_field";
+}
+
 export function turnErrorIssue(
   error: ProtectedError,
   phase: Issue["phase"],
@@ -440,6 +455,13 @@ export function turnErrorIssue(
   }
   if (phase === "persistence") {
     return { phase, reason: "save_failed", summary: "The result could not be saved." };
+  }
+  if (phase === "admission" && error instanceof ProtectedRequestFieldError) {
+    return {
+      phase,
+      reason: "admission_rejected",
+      summary: `The request field "${error.field}" was invalid.`,
+    };
   }
   return phase === "admission"
     ? { phase, reason: "admission_rejected", summary: "The turn could not start." }

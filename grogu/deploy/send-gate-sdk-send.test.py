@@ -16,11 +16,18 @@ REQUESTS = {
     "baseline": "33333333-3333-4333-8333-333333333333",
     "candidate": "44444444-4444-4444-8444-444444444444",
 }
+# Scrubbed cycle 1 captures from 91e389c8. Timing offsets, not wall-clock timestamps.
+CAPTURE = {
+    ("gpt-6-luna", "fresh"): (2094, 1867, 2062, 18355, 18479, 20371),
+    ("gpt-6-luna", "reopened"): (1492, 1368, 1452, 0, 8, 1402),
+    ("claude-haiku-5.5", "fresh"): (1799, 1570, 1758, 18378, 18482, 20080),
+    ("claude-haiku-5.5", "reopened"): (1535, 1405, 1501, 0, 12, 1450),
+}
 
 
 def arm(root, label, rpc=1552, transit=20, dispatch=None, sdk_version="2.0.4",
         boot=None, guest_boot=None, repeat_receipt=False, missing_cycle=False,
-        media_seal="a" * 64, expected_seal=None, truncated=False):
+        media_seal="a" * 64, expected_seal=None, client_delay=0, invalid=None):
     boot = boot or (BOOT if label == "baseline" else NEXT_BOOT)
     row_path = root / f"{label}.jsonl"
     db_path = root / f"{label}.sqlite"
@@ -52,34 +59,40 @@ def arm(root, label, rpc=1552, transit=20, dispatch=None, sdk_version="2.0.4",
             changed = selected and cycle > 0
             if selected and missing_cycle and cycle == 20:
                 continue
-            rows.append({
+            row = {
                 "requestId": request_id, "sendEpochMs": 1_800_000_000_000 + index, "firstTokenMs": 2100,
                 "model": model, "group": group, "cycle": cycle, "warmup": cycle == 0, "terminal": "done",
                 "warmHttp": 204, "sendHttp": 200,
-            })
+            }
+            rows.append(row)
             db.execute("INSERT INTO traces VALUES (?, ?, 'complete', 0, 2200)", (index, request_id))
             http_delay = dispatch if changed else None
             if expected_seal is not None:
-                http_delay = 20 if http_delay is None else http_delay
-                timings.append({
+                token, ttft, host, send, sdk_send, delta = CAPTURE[
+                    model, "reopened" if group == "reopened" else "fresh"]
+                row["firstTokenMs"] = token + (client_delay if changed else 0)
+                row["toolOrFallback"] = False
+                timing = {
                     "requestId": request_id,
                     "outcome": "complete",
                     "nativeSdkModel": {"provider": "github-copilot", "model": model},
+                    "modelRequests": 1,
+                    "modelFirstOutputMs": ttft,
+                    "firstProviderOutputMs": host,
                     "nativeSdk": {
-                        "status": "truncated" if changed and truncated else "recorded",
-                        "sdkSendStartMs": 50,
-                        "spans": [
-                            {"phase": "session.timing.model_http_to_response_headers",
-                             "stage": "warm", "startMs": 51},
-                            {"phase": "session.timing.model_http_to_response_headers",
-                             "startMs": 50 + http_delay},
-                        ],
+                        "status": "boundaries" if group == "reopened" else "recorded",
+                        "sendMs": send,
+                        "sdkSendStartMs": sdk_send,
+                        "firstPublicDeltaMs": delta,
                     },
-                })
+                }
+                if changed and invalid:
+                    invalid(row, timing)
+                timings.append(timing)
             db.executemany(
                 "INSERT INTO spans VALUES (?, ?, 'github-copilot', ?, 'complete', 0, ?)",
                 [(index, kind, model, duration) for kind, duration in (
-                    ("send_to_sdk_rpc", rpc if changed else 1552),
+                    ("send_to_sdk_rpc", None if expected_seal else rpc if changed else 1552),
                     ("sdk_rpc_to_provider_dispatch", http_delay),
                 ) if duration is not None],
             )
@@ -148,24 +161,45 @@ class SdkSendGateTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(result["failures"], ["Baseline and candidate used different worker media seals."])
 
-    def test_paired_release_requires_each_seal_and_scores_outbound_request_not_sdk_proxy(self):
+    def test_paired_release_requires_each_seal_and_scores_derived_start(self):
         paired = {"media_seal": "b" * 64, "expected_seal": "b" * 64}
-        code, result = self.run_gate(**paired, dispatch=170)
+        code, result = self.run_gate(**paired, client_delay=150)
         self.assertEqual(code, 0)
-        self.assertEqual(result["candidate"]["summary"]["gpt-6-luna/reopened"]["p95Ms"], 1722)
-
-        for kwargs, error in (
-            ({"dispatch": 171}, "provider request sent p95 increased by more than 150 ms"),
-            ({"truncated": True}, "missing provider request sent boundary"),
-        ):
-            with self.subTest(error=error):
-                code, result = self.run_gate(**paired, **kwargs)
-                self.assertEqual(code, 1)
-                self.assertEqual(result["failures"], [f"gpt-6-luna/reopened: {error}"])
+        candidate = result["candidate"]
+        self.assertEqual(candidate["metric"], "Send to model call start (derived)")
+        summary = candidate["summary"]["gpt-6-luna/reopened"]
+        self.assertEqual(summary["p95Ms"], 274)
+        self.assertEqual(summary["hostDerivedTelemetry"]["p95Ms"], 84)
+        code, result = self.run_gate(**paired, client_delay=151)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["failures"], [
+            "gpt-6-luna/reopened: derived model call start p95 increased by more than 150 ms",
+        ])
 
         run = self.run_probe(**(paired | {"expected_seal": "a" * 64}))
         self.assertEqual(run.returncode, 1)
         self.assertIn("different seal from its reviewed media", run.stderr)
+
+    def test_paired_release_rejects_unscorable_sends(self):
+        for rule, invalid in (
+            ("missing SDK TTFT", lambda row, timing: timing.pop("modelFirstOutputMs")),
+            ("missing client output", lambda row, timing: row.pop("firstTokenMs")),
+            ("missing host output", lambda row, timing: timing.pop("firstProviderOutputMs")),
+            ("multiple requests", lambda row, timing: timing.update(modelRequests=2)),
+            ("missing client activity evidence", lambda row, timing: row.pop("toolOrFallback")),
+            ("client saw tool or fallback", lambda row, timing: row.update(toolOrFallback=True)),
+            ("transport fallback ran", lambda row, timing: timing.update(nativeFirstRequestStartedWsFallback=1)),
+            ("negative client score", lambda row, timing: row.update(firstTokenMs=1367)),
+            ("crossed guest floor", lambda row, timing: timing["nativeSdk"].update(firstPublicDeltaMs=1370)),
+            ("unbound request", lambda row, timing: timing.pop("requestId")),
+            ("truncated receipt", lambda row, timing: timing["nativeSdk"].update(status="truncated")),
+        ):
+            with self.subTest(rule=rule):
+                code, result = self.run_gate(media_seal="b" * 64, expected_seal="b" * 64, invalid=invalid)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["failures"], [
+                    "gpt-6-luna/reopened: missing derived model call start boundary",
+                ])
 
     def test_equal_timings_cannot_pass_with_a_missing_cycle(self):
         run = self.run_probe(missing_cycle=True)

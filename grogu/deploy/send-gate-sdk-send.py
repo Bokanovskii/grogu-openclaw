@@ -12,10 +12,10 @@ from pathlib import Path
 
 
 METRIC = "Send → nativeSdk.sdkSendStartMs"
-EGRESS_METRIC = "Send → provider request sent"
-HTTP_PHASE = "session.timing.model_http_to_response_headers"
+DERIVED_METRIC = "Send to model call start (derived)"
 TURN_TIMING = re.compile(r"^\d+ \[protected-turn-timing\] (.+)$")
 ROUNDING_MS = 3
+GUEST_ROUNDING_MS = 5
 MAX_SDK_INCREASE_MS = 150
 MAX_TRANSIT_INCREASE_MS = 150
 MAX_FRAME_NS = 5_000_000_000
@@ -91,26 +91,37 @@ def transit_bounds(logs, request_ids):
     return bounds
 
 
-def provider_egress(row, timing, trace, rpc, dispatch):
+def derived_start(row, timing, trace):
     sdk = timing.get("nativeSdk", {})
-    if timing.get("outcome") != "complete" or timing.get("nativeSdkModel") != {
-        "provider": "github-copilot", "model": row["model"],
-    } or sdk.get("status") != "recorded":
-        return None
-    boundary = sdk.get("sdkSendStartMs")
-    if not milliseconds(boundary) or rpc is None or not dispatch:
-        return None
-    if (dispatch["provider"], dispatch["model"]) != ("github-copilot", row["model"]):
-        return None
-    starts = [span["startMs"] for span in sdk["spans"]
-              if span["phase"] == HTTP_PHASE and span.get("stage") != "warm"
-              and milliseconds(span["startMs"]) and span["startMs"] >= boundary]
-    elapsed = rpc + dispatch["duration_ms"]
-    if (starts and abs(dispatch["duration_ms"] - (min(starts) - boundary)) <= 1
-            and elapsed <= trace["duration_ms"]
-            and elapsed <= row["firstTokenMs"] + ROUNDING_MS):
-        return elapsed
-    return None
+    if (not trace or trace["outcome"] != "complete" or timing.get("outcome") != "complete"
+            or row.get("terminal") != "done" or row.get("warmHttp") != 204
+            or row.get("sendHttp") != 200
+            or timing.get("nativeSdkModel") != {"provider": "github-copilot", "model": row["model"]}
+            or sdk.get("status") not in {"recorded", "boundaries"}):
+        return "missing-or-inconsistent-sdk-timing", None, None
+    if (type(timing.get("modelRequests")) is not int or timing["modelRequests"] != 1
+            or row.get("toolOrFallback") is not False or timing.get("toolCalls", 0) != 0
+            or "toolStarted" in timing.get("marks", {})
+            or timing.get("nativeGithubSearchStartupTimeouts")
+            or timing.get("nativeFirstRequestStartedWsFallback")):
+        return "not-a-single-tool-free-model-call", None, None
+    ttft = timing.get("modelFirstOutputMs")
+    client_output = row.get("firstTokenMs")
+    host_output = timing.get("firstProviderOutputMs")
+    worker_send, sdk_send_start, worker_output = (
+        sdk.get(field) for field in ("sendMs", "sdkSendStartMs", "firstPublicDeltaMs")
+    )
+    if not all(milliseconds(value) for value in (
+        ttft, client_output, host_output, worker_send, sdk_send_start, worker_output,
+    )):
+        return "missing-model-first-output-timing", None, None
+    client_start = client_output - ttft
+    if client_start < 0:
+        return "client-output-precedes-model-ttft", None, None
+    if sdk_send_start < worker_send or worker_output - ttft < sdk_send_start - GUEST_ROUNDING_MS:
+        return "derived-model-start-precedes-sdk-send", None, None
+    # The host output mark is relative to admission; it is not the client score.
+    return None, client_start, host_output - ttft
 
 
 def collect(rows, database, worker_logs, host_timings=None):
@@ -159,8 +170,9 @@ def collect(rows, database, worker_logs, host_timings=None):
                     spans[span["kind"]] = span
         failure, score = sdk_send(row, traces[0], spans) if traces else ("missing-request-receipt", None)
         dispatch = spans.get("sdk_rpc_to_provider_dispatch")
-        egress = (provider_egress(row, host_timings.get(row["requestId"], {}), traces[0], score, dispatch)
-                  if host_timings is not None and traces else None)
+        if host_timings is not None:
+            failure, call_start, host_call_start = derived_start(
+                row, host_timings.get(row["requestId"], {}), traces[0] if traces else None)
         boot, transit = transit_by_request.get(row["requestId"], (None, None))
         output.append({
             **{name: row.get(name) for name in (
@@ -169,7 +181,8 @@ def collect(rows, database, worker_logs, host_timings=None):
             )},
             "sdkSendStartProxyMs": score,
             "sdkSendStartToHttpDispatchMs": dispatch["duration_ms"] if dispatch else None,
-            **({"providerRequestSentMs": egress} if host_timings is not None else {}),
+            **({"derivedModelCallStartMs": call_start, "derivedHostModelCallStartMs": host_call_start}
+               if host_timings is not None else {}),
             "hostToGuestTransitMs": sum(transit) / 2 if transit else None,
             "hostToGuestTransitBoundsMs": transit,
             "workerBootId": boot,
@@ -182,7 +195,7 @@ def collect(rows, database, worker_logs, host_timings=None):
         if not row["warmup"]:
             cells.setdefault(f'{row["model"]}/{row["group"]}', []).append(row)
     summary = {}
-    score_key = "providerRequestSentMs" if host_timings is not None else "sdkSendStartProxyMs"
+    score_key = "derivedModelCallStartMs" if host_timings is not None else "sdkSendStartProxyMs"
     for cell, measured in sorted(cells.items()):
         scores = sorted(row[score_key] for row in measured if row[score_key] is not None)
         http = sorted(row["sdkSendStartToHttpDispatchMs"] for row in measured
@@ -206,8 +219,12 @@ def collect(rows, database, worker_logs, host_timings=None):
                 "p95UpperMs": quantile(sorted(high for _, high in transit_bounds_ms), 0.95),
             },
         }
+        if host_timings is not None:
+            host = sorted(row["derivedHostModelCallStartMs"] for row in measured
+                          if row["derivedHostModelCallStartMs"] is not None)
+            summary[cell]["hostDerivedTelemetry"] = {"n": len(host), "p95Ms": quantile(host, 0.95)}
     boots = sorted({row["workerBootId"] for row in output if row["workerBootId"]})
-    return {"metric": EGRESS_METRIC if host_timings is not None else METRIC,
+    return {"metric": DERIVED_METRIC if host_timings is not None else METRIC,
             "summary": summary, "rows": output, "workerBootIds": boots}
 
 
@@ -267,9 +284,9 @@ def compare(baseline, candidate):
     if {row["requestId"] for row in baseline["rows"]} & {row["requestId"] for row in candidate["rows"]}:
         raise ValueError("Candidate repeats baseline Send identities.")
     failures = []
-    paired = baseline["metric"] == EGRESS_METRIC
-    score_key = "providerRequestSentMs" if paired else "sdkSendStartProxyMs"
-    boundary = "provider request sent" if paired else "SDK Send"
+    paired = baseline["metric"] == DERIVED_METRIC
+    score_key = "derivedModelCallStartMs" if paired else "sdkSendStartProxyMs"
+    boundary = "derived model call start" if paired else "SDK Send"
     if baseline["sdkVersion"] != candidate["sdkVersion"]:
         failures.append("Baseline and candidate used different Copilot SDK versions.")
     if not paired and baseline["mediaSeal"] != candidate["mediaSeal"]:
@@ -314,7 +331,7 @@ def main():
     parser.add_argument("--candidate-lane-evidence", type=Path, required=True)
     for label in ("baseline", "candidate"):
         parser.add_argument(f"--{label}-paired-release", nargs=2, metavar=("SEAL", "HOST_TIMING"),
-                            help="Reviewed media seal and request-bound host timing log.")
+                            help="Reviewed media seal and host timing log for the derived model call start score.")
     args = parser.parse_args()
     if bool(args.baseline_paired_release) != bool(args.candidate_paired_release):
         parser.error("Supply paired-release evidence for both arms or neither.")

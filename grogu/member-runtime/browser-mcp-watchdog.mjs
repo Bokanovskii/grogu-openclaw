@@ -243,6 +243,13 @@ export function createPageWatchdog({
         initialize = message;
       } else if (message?.method === "notifications/initialized") {
         initialized = line;
+      } else if (message?.method === "notifications/cancelled") {
+        // A cancelled request gets no reply, so its deadlines must end here.
+        const id = message.params?.requestId;
+        clearTimeout(closing.get(id));
+        closing.delete(id);
+        pending.delete(id);
+        armPing();
       }
       if (typeof message?.method === "string" && message.id !== undefined) {
         pending.set(message.id, { started: now(), method: message.method, name });

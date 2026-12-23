@@ -215,6 +215,20 @@ test("a close that hangs on a responsive server stops the browser and succeeds",
   watchdog.close();
 });
 
+test("a cancelled close never restarts the server", (t) => {
+  t.after(() => mock.timers.reset());
+  let restarts = 0;
+  const { watchdog, toClient, advance, call } = harness(() => (restarts += 1));
+  call(1, "browser_close");
+  watchdog.fromClient(
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } }),
+  );
+  advance(closeAnswerMs + pageProbeAfterMs + serverAnswerMs);
+  assert.equal(restarts, 0);
+  assert.deepEqual(toClient, []);
+  watchdog.close();
+});
+
 test("a close that answers in time keeps the server", (t) => {
   t.after(() => mock.timers.reset());
   let restarts = 0;

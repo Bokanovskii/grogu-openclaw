@@ -556,7 +556,8 @@ def receive_exact(connection, count, deadline):
     return bytes(result)
 
 
-def receive(connection, *, deadline=None, limit=FRAME_BYTES, validator=validate_request):
+def receive(connection, *, deadline=None, limit=FRAME_BYTES, validator=validate_request,
+            observed_payload=None):
     integer(limit, 1, FRAME_BYTES)
     if deadline is None:
         deadline = time.monotonic() + FRAME_SECONDS
@@ -564,6 +565,8 @@ def receive(connection, *, deadline=None, limit=FRAME_BYTES, validator=validate_
     if not 0 < size <= limit:
         raise Refused("invalid_frame")
     payload = receive_exact(connection, size, deadline)
+    if observed_payload is not None:
+        observed_payload()
     try:
         value = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object,
                            parse_constant=invalid_constant)

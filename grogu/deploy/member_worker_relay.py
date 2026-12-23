@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from time import monotonic_ns
 
 if __name__ == "__main__":
     library = Path(__file__).resolve().parent
@@ -799,6 +800,7 @@ class Service:
                     relay = self.bootstrap.relay
                     self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
                 phase = "boot-write"
+                ready_send_ns = monotonic_ns() if relay is not None and request["control"] else None
                 send(connection, result, deadline=deadline, limit=BOOT_FRAME_BYTES)
                 if time.monotonic() >= deadline:
                     raise Refused("transport_timeout")
@@ -807,7 +809,13 @@ class Service:
                 if request["op"] != "ready" or not request["control"] or not result["ready"]:
                     return
                 phase = "member-read"
-                member_request = receive(connection, deadline=deadline)
+                payload_received_ns = None
+
+                def observe_payload():
+                    nonlocal payload_received_ns
+                    payload_received_ns = monotonic_ns()
+
+                member_request = receive(connection, deadline=deadline, observed_payload=observe_payload)
                 if time.monotonic() >= deadline:
                     raise Refused("transport_timeout")
                 phase = "member-dispatch"
@@ -819,6 +827,11 @@ class Service:
                 phase = "member-write"
                 self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
                 send(connection, member_result, deadline=deadline)
+                frame = member_request.get("frame") if member_request["op"] == "native.exchange" else None
+                if (frame and frame["type"] == "turn" and frame.get("traceWarmSdk") is True
+                        and ready_send_ns is not None and payload_received_ns is not None):
+                    self.bootstrap.report_send_transit(
+                        request["bootId"], member_request["requestId"], payload_received_ns - ready_send_ns)
         except Refused as error:
             reason = error.code.replace("_", "-") if error.code in FRAME_REFUSALS else "protocol-refused"
             self.report_close(phase, reason, "refused")

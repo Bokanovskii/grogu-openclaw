@@ -45,6 +45,11 @@ precondition(
     == ["GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused", "GROGU_FSCK_INODE:88540", "GROGU_FSCK_EXIT:1"])
 let relayConsole = GuestDeathConsole()
 let closeDiagnostic = "GROGU_WORKER_CLOSE:boot-read:truncated-frame:refused"
+let transitConsole = GuestDeathConsole()
+let transitDiagnostic =
+  "GROGU_SEND_TRANSIT_GUEST:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:20000000"
+precondition(transitConsole.consume(Data("\(transitDiagnostic)\n".utf8)) == [transitDiagnostic])
+precondition(transitConsole.consume(Data("\(transitDiagnostic):private path\n".utf8)).isEmpty)
 let workspaceConsole = GuestDeathConsole()
 let workspaceDiagnostic = "GROGU_WORKSPACE_OPEN:fallocate:errno-28:settled"
 precondition(workspaceConsole.consume(Data("\(workspaceDiagnostic)\n".utf8)) == [workspaceDiagnostic])

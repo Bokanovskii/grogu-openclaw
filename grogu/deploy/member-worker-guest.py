@@ -1300,6 +1300,12 @@ class GuestBoot:
     def boot_refusal_reason(error):
         return error.reason if isinstance(error, BootRefused) else None
 
+    def report_send_transit(self, boot_id, exchange_id, elapsed_ns):
+        try:
+            write_console_line(f"GROGU_SEND_TRANSIT_GUEST:{boot_id}:{exchange_id}:{elapsed_ns}")
+        except OSError:
+            print("Guest Send transit observation did not reach the native console.", file=sys.stderr)
+
     def record_connection_failure(self, diagnostic):
         if self.death is not None:
             self.death.record_failure(diagnostic)

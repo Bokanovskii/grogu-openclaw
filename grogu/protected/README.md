@@ -7035,6 +7035,14 @@ child if the serving worker's `/healthz` fails. They never operate the installed
 worker. Run the real-account check after installing the exact reviewed release:
 the public origin cannot prove a candidate that is not serving yet.
 
+Use `grogu/deploy/candidate-tool-rerun-proof.mjs` with an admitted
+`member-worker-warm-lane.mjs` lease. Pass `--stage`, `--host`, `--host-commit`,
+`--inputs`, `--pin`, and a new private `--receipt` path. The proof checks tool
+calls in regular, side, Main, and automation chats, then observes one restart
+with both an enabled and a paused automation. Each interrupted run must rerun
+once with a new run ID and post one result. Never run this proof on an installed
+host or with a real member profile.
+
 Before a browser proof, sign in with the candidate client and call
 `prepareBrowserProfile()`. It saves a synthetic display name on the disposable
 loopback account if setup is required. Without a name, the app shows account

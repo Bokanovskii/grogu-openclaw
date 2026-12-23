@@ -3632,8 +3632,10 @@ the existing quota, closure, retirement, and unsettled-write recovery owners.
 This design changes no production state under the current approval.
 
 Admitted chats and automation runs use `sessions_send mode=post`. The host resolves
-`main` or an exact linked reference from the selected topic. Topic posts use the
-current `deliveryContextId` from `research_topics`. Each retry uses the same
+`main` or an exact linked reference from the selected topic. A topic post uses
+`topicIds` with one ID from `research_topics`; the host resolves its current
+revision. Exact Personal Connections reads use the same `topicIds` as the post.
+Each retry uses the same
 `operationId`. The host binds the actual source, lane, and destination. Model
 arguments cannot choose native source identities. The tool returns
 `staged` with `pending-source-commit`, not a saved-message receipt. For an
@@ -3643,8 +3645,12 @@ returns the Main chat and message IDs only after the post is saved.
 Ordinary chat sources retain their native session, lifecycle revision, run, and
 committed response association. They do not invent automation records or topics.
 A post without a topic can reach only Main. Recovery uses the exact saved
-run-to-response association, never the latest reply. Source and destination
-replacement fence pending operations. Delivery starts no model turn.
+run-to-response association, never the latest reply. A failed or stopped chat
+discards its staged posts once the host confirms there is no committed reply.
+After a restart, startup delivers posts for committed replies and discards
+unbound posts from interrupted runs with no committed reply.
+Source and destination replacement fence pending operations. Delivery starts
+no model turn.
 
 Every automation run starts a new Grogu chat and SDK journal. The journal
 retains that run's input and reply. Later runs do not replay it. Saved
@@ -3935,7 +3941,7 @@ If Sparky stops without a final answer and its tools have settled, Luna can
 continue the same automation session with its admitted tools. The session keeps
 the original objective and prior tool results. The host still blocks repeated
 notification decisions and Main posts during recovery. A recovered Main post may
-carry its Research topic's `contextId`, and linked-chat topic posts run through
+carry one Research ID in `topicIds`, and linked-chat topic posts run through
 the host's normal destination and duplicate checks.
 Full-objective recovery requires the paired host worker helper and guest relay
 to accept Luna's continuation request. The host rejects a response that does

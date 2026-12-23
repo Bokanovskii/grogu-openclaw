@@ -28,6 +28,12 @@ export function readSessionsSendTimeout(
 
 export function readSessionsSendMode(params: Record<string, unknown>) {
   const mode = readToolStringParam(params, "mode");
+  if ("contextId" in params) {
+    throw new ToolInputError("Replace contextId with topicIds containing one current topic ID.");
+  }
+  if ("topicIds" in params && mode !== "post") {
+    throw new ToolInputError("Use topicIds only with mode post.");
+  }
   if (
     mode !== undefined &&
     mode !== "notify" &&

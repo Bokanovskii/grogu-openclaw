@@ -42,12 +42,11 @@ export const SessionsSendResultPostProperties = {
       description: "Optional for post. If omitted, the host uses the tool call ID.",
     }),
   ),
-  contextId: Type.Optional(
-    Type.String({
-      minLength: 1,
-      maxLength: 512,
-      description:
-        "Optional host-provided delivery context, not a destination or native session ID.",
+  topicIds: Type.Optional(
+    Type.Array(Type.String({ pattern: "\\S", maxLength: 96 }), {
+      minItems: 1,
+      maxItems: 1,
+      description: "One topic ID per post.",
     }),
   ),
 };
@@ -74,6 +73,7 @@ export function createSessionsSendToolContract(placed: boolean, canPostResult: b
           },
           {
             if: Type.Object({ mode: Type.Literal("post") }),
+            // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema conditional keyword.
             then: Type.Object({ sessionKey: Type.String({ pattern: "\\S", maxLength: 512 }) }),
           },
         )

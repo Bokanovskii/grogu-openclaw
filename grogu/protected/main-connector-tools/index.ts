@@ -7,8 +7,10 @@ import {
   MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_TOOL_NAMES,
+  connectorTopicSelectionProblem,
   messagesWindowProblem,
   personalConnectionsReadParameters,
+  type MainConnectorReadOutcome,
 } from "./contract.ts";
 import { countMainConnectorResult, serializeMainConnectorResult } from "./result.ts";
 
@@ -56,6 +58,11 @@ export default definePluginEntry({
               label: name,
               async execute(_id, args, signal) {
                 context.assertInvocationCurrent();
+                const topicProblem = connectorTopicSelectionProblem(name, args, bindTopicReads);
+                if (topicProblem) {
+                  const unavailable = { status: "unavailable", message: topicProblem };
+                  return textResult(JSON.stringify(unavailable), unavailable);
+                }
                 if (!Value.Check(parameters, args)) {
                   throw new Error(`Invalid ${name} arguments.`);
                 }
@@ -83,12 +90,20 @@ export default definePluginEntry({
                   }
                   if (outcome.status === "unavailable") {
                     context.assertInvocationCurrent();
-                    const unavailable = {
-                      status: "unavailable" as const,
+                    const unavailable: MainConnectorReadOutcome = {
+                      status: "unavailable",
                       message:
                         "message" in outcome && typeof outcome.message === "string"
                           ? outcome.message
                           : failed,
+                      ...("gmailReadFailure" in outcome &&
+                        outcome.gmailReadFailure === "gmail-invalid-request" && {
+                          gmailReadFailure: outcome.gmailReadFailure,
+                        }),
+                      ...("messagesReadFailure" in outcome &&
+                        outcome.messagesReadFailure === "invalid-arguments" && {
+                          messagesReadFailure: outcome.messagesReadFailure,
+                        }),
                     };
                     return textResult(serializeMainConnectorResult(unavailable), {
                       ...unavailable,

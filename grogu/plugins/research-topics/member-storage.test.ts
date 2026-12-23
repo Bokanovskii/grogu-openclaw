@@ -855,9 +855,9 @@ describe("encrypted MEMBER research owner", () => {
     await owner.close();
     owner = open(filename);
     expect(await stage()).toMatchObject({ ...staged, replayed: true });
-    await expect(stage({ ...input, message: "Different finding" })).rejects.toThrow(
-      "different request",
-    );
+    await expect(stage({ ...input, message: "Different finding" })).rejects.toMatchObject({
+      code: "research-check:publicationOperationConflict",
+    });
     const [publication] = (await page()).operations;
     expect(publication).toMatchObject({
       automationId: null,
@@ -1206,6 +1206,22 @@ describe("encrypted MEMBER research owner", () => {
     await expect(
       write((scope) => scope.execute({ type: "hostStagePublication", input: mainPost })),
     ).rejects.toMatchObject({ code: "research-check:publicationAlreadyStaged" });
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostStagePublication",
+          input: {
+            ...mainPost,
+            source: {
+              kind: "chat",
+              ...caller,
+              lifecycleRevision: "fixture-chat-revision",
+              runId: "another-chat-run",
+            },
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "research-check:publicationAlreadyStaged" });
     const pending = (await page()).operations;
     expect(pending).toHaveLength(2);
     expect(pending.every((item) => item.resultId === null && item.receiptJson === null)).toBe(true);
@@ -1284,7 +1300,7 @@ describe("encrypted MEMBER research owner", () => {
           input: { ...host, request: { ...post, message: "Changed wording" } },
         }),
       ),
-    ).rejects.toThrow("different request");
+    ).rejects.toMatchObject({ code: "research-check:publicationOperationConflict" });
     await expect(
       write((scope) =>
         scope.execute({
@@ -1296,7 +1312,7 @@ describe("encrypted MEMBER research owner", () => {
           },
         }),
       ),
-    ).rejects.toThrow("different request");
+    ).rejects.toMatchObject({ code: "research-check:publicationOperationConflict" });
     const resultId = "fixture-native-result";
     const first = pending[0];
     if (!first) {
@@ -1334,9 +1350,16 @@ describe("encrypted MEMBER research owner", () => {
       scope.execute({
         type: "hostStagePublication",
         input: {
-          ...host,
-          runId: "fixture-failed-run",
-          request: { ...notice, operationId: "failed-run-notice" },
+          source: {
+            kind: "automation",
+            automationId: host.automationId,
+            runId: "fixture-failed-run",
+          },
+          destination: mainPost.destination,
+          mainSession,
+          operationId: "failed-run-notice",
+          message: "An unbound notice from a failed run.",
+          now,
         },
       }),
     );
@@ -1420,6 +1443,14 @@ describe("encrypted MEMBER research owner", () => {
       ).rejects.toThrow("cannot become deferred");
     }
     expect((await page()).operations).toEqual([]);
+    await expect(
+      write((scope) =>
+        scope.execute({
+          type: "hostStagePublication",
+          input: { ...mainPost, source: { ...mainPost.source, runId: "another-run" } },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "research-check:publicationAlreadyCompleted" });
     for (const file of readdirSync(path.dirname(filename))) {
       if (file.startsWith("publications.sqlite")) {
         const bytes = readFileSync(path.join(path.dirname(filename), file));

@@ -132,8 +132,16 @@ class Ledger {
 
   publication(input: LedgerOperations["publication"]["input"]) {
     return runSqliteDeferredTransactionSync(this.records.db, () => {
+      if (input.expectedRevision === undefined) {
+        this.records.assertOpen(input.id);
+        if (!this.records.findTopic(input.id)) {
+          throw new ResearchCheckRefusal("publicationTopicSelection");
+        }
+      }
       const topic = this.records.get(input.id);
-      this.records.expectRevision(topic, input.expectedRevision);
+      if (input.expectedRevision !== undefined) {
+        this.records.expectRevision(topic, input.expectedRevision);
+      }
       return topic;
     });
   }

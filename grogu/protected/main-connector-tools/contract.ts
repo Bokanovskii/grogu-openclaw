@@ -1,4 +1,5 @@
 import { Type, type TObject } from "typebox";
+import { Value } from "typebox/value";
 import type { MessagesReadFailureCode } from "../../../src/state/protected-tool-telemetry.js";
 
 export const MAIN_CONNECTOR_PLUGIN_ID = "alcove-main-connectors";
@@ -115,9 +116,40 @@ export type PersonalConnectionsSourceTool =
   | "search_messages";
 
 export function isPersonalConnectionsSourceTool(
-  name: MainConnectorToolName,
+  name: string,
 ): name is PersonalConnectionsSourceTool {
   return name === "gmail_read_thread" || name === "recent_messages" || name === "search_messages";
+}
+
+export const personalConnectionsTopicIds = Type.Array(
+  Type.String({ pattern: "\\S", maxLength: 96 }),
+  {
+    minItems: 1,
+    maxItems: 1,
+    description: "One topic ID to bind this exact read.",
+  },
+);
+
+export function connectorTopicSelectionProblem(
+  name: string,
+  args: unknown,
+  bindTopicReads: boolean,
+): string | undefined {
+  if (typeof args !== "object" || args === null) {
+    return;
+  }
+  if ("topicDeliveryContextId" in args) {
+    return "Use topicIds with one current topic ID instead of topicDeliveryContextId.";
+  }
+  if (!("topicIds" in args)) {
+    return;
+  }
+  if (!bindTopicReads || !isPersonalConnectionsSourceTool(name)) {
+    return "Use topicIds only on an exact Personal Connections read.";
+  }
+  return Value.Check(personalConnectionsTopicIds, args.topicIds)
+    ? undefined
+    : "Set topicIds to an array with one current topic ID.";
 }
 
 export function personalConnectionsReadParameters(name: MainConnectorToolName) {
@@ -125,14 +157,7 @@ export function personalConnectionsReadParameters(name: MainConnectorToolName) {
     ? Type.Object(
         {
           ...MAIN_CONNECTOR_PARAMETERS[name].properties,
-          topicDeliveryContextId: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 512,
-              description:
-                "The topic's existing deliveryContextId. Binds this exact read to a Main topic alert. For Messages, use limit: 1 and narrow the time or query to the matching message.",
-            }),
-          ),
+          topicIds: Type.Optional(personalConnectionsTopicIds),
         },
         closed,
       )

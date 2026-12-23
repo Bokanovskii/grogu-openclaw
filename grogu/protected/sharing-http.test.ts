@@ -2659,6 +2659,157 @@ void test("ordinary chat deletion drains through native share and side cascade c
   assert.equal((await invoke(`/chats/${unrelatedChat.id}`)).status, 404);
 });
 
+void test("chat Research completion posts settle after failure, Stop and release restart", async (t) => {
+  const topicId = "chat-completion";
+  const committedTopic = "committed-chat-completion";
+  const stoppedRun = Promise.withResolvers<string>();
+  const releaseRuns = {
+    interrupted: Promise.withResolvers<void>(),
+    committed: Promise.withResolvers<void>(),
+  };
+  const stagedTurns: string[] = [];
+  const factory = memberResearchFactory();
+  const fixture = await createSharingFixture(t, async (turn) => {
+    const text = turn.input.text;
+    const topic =
+      text.endsWith("committed topic") || text === "Commit reply before release"
+        ? committedTopic
+        : topicId;
+    if (text.startsWith("Prepare ")) {
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      const added = await tool.execute("add-topic", {
+        action: "add",
+        id: topic,
+        title: "Synthetic chat Research",
+        completionRule: "The result is confirmed.",
+      });
+      assert.ok(isRecord(added.details) && typeof added.details.revision === "number");
+      const completed = await tool.execute("complete-topic", {
+        action: "complete",
+        id: topic,
+        expectedRevision: added.details.revision,
+        reason: "The result is confirmed.",
+      });
+      assert.ok(isRecord(completed.details) && completed.details.status === "completion_pending");
+      return;
+    }
+    const post = turn.sessionAccess.postResult;
+    assert.ok(post);
+    const staged = await post({
+      reference: "main",
+      message: `Synthetic completion: ${text}.`,
+      operationId: turn.runId,
+      topicId: topic,
+      assertCurrent: turn.assertCurrent,
+    });
+    assert.equal(staged.status, "staged");
+    stagedTurns.push(text);
+    if (text === "Fail after staging") {
+      throw new Error("Synthetic failure after staging");
+    }
+    if (text === "Commit reply before release") {
+      await publishSyntheticReply(turn, "Synthetic saved reply before release.");
+    }
+    if (
+      ["Stop after staging", "Release after staging", "Commit reply before release"].includes(text)
+    ) {
+      await new Promise<void>((resolve) => {
+        turn.signal.throwIfAborted();
+        turn.signal.addEventListener("abort", () => resolve(), { once: true });
+        if (text === "Stop after staging") {
+          stoppedRun.resolve(turn.runId);
+        } else {
+          releaseRuns[text === "Release after staging" ? "interrupted" : "committed"].resolve();
+        }
+      });
+      turn.signal.throwIfAborted();
+    }
+  });
+  const { call, id, ok, restart, chats } = fixture;
+  await fixture.app.startAutomations(() => {});
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const settle = async () => {
+    const admission = await fixture.app.chatDisclosures.closeTrackedAdmission(
+      { ownerProfileId: id("owner"), chatId: chat.id },
+      t.signal,
+    );
+    assert.equal(admission.status, "closed");
+    admission.reopen();
+  };
+  const send = async (text: string, chatId = chat.id) => {
+    const response = await call("owner", `/chats/${chatId}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic" },
+    });
+    assert.equal(response.status, 200);
+    return response;
+  };
+  assert.match(await (await send("Prepare topic")).text(), /"type":"done"/u);
+  assert.match(await (await send("Fail after staging")).text(), /"type":"error"/u);
+  await settle();
+
+  const stopping = await send("Stop after staging");
+  const runId = await Promise.race([
+    stoppedRun.promise,
+    stopping
+      .clone()
+      .text()
+      .then((stream) => assert.fail(stream)),
+  ]);
+  await ok(await call("owner", `/chats/${chat.id}/runs/${runId}/stop`, { method: "POST" }));
+  assert.match(await stopping.text(), /"code":"interrupted"/u);
+  await settle();
+
+  const { chat: committedChat } = await ok(
+    await call("owner", "/chats", { method: "POST", body: {} }),
+  );
+  assert.match(
+    await (await send("Prepare committed topic", committedChat.id)).text(),
+    /"type":"done"/u,
+  );
+  const waitForStage = (response: Response, ready: Promise<void>) =>
+    Promise.race([
+      ready,
+      response
+        .clone()
+        .text()
+        .then((stream) => assert.fail(stream)),
+    ]);
+  const released = await send("Release after staging");
+  await waitForStage(released, releaseRuns.interrupted.promise);
+  const committed = await send("Commit reply before release", committedChat.id);
+  await waitForStage(committed, releaseRuns.committed.promise);
+  const drained = await fixture.app.drainUserRequests(AbortSignal.abort(), "release");
+  assert.equal(drained.drained, false);
+  await restart();
+  for (const response of [released, committed]) {
+    assert.match(await response.text(), /"code":"interrupted"/u);
+  }
+  const { chatId: mainId } = await ok(await call("owner", "/conversations/main"));
+  const authority = { profileId: id("owner"), assertCurrent() {} };
+  const completionPosts = async () =>
+    (await chats.read(authority, mainId)).messages
+      .map(({ text }) => text)
+      .filter((text) => text.startsWith("Synthetic completion:"));
+  assert.deepEqual(await completionPosts(), ["Synthetic completion: Commit reply before release."]);
+  await ok(await call("owner", "/automations/inbox"));
+  assert.deepEqual(await completionPosts(), ["Synthetic completion: Commit reply before release."]);
+  assert.match(await (await send("Retry completion")).text(), /"type":"done"/u);
+  assert.deepEqual(stagedTurns, [
+    "Fail after staging",
+    "Stop after staging",
+    "Release after staging",
+    "Commit reply before release",
+    "Retry completion",
+  ]);
+});
+
 void test("protected topics and result posts bind ordinary and side turns to their native conversation", async (t) => {
   const factory = memberResearchFactory();
   const results = new Map<string, unknown>();
@@ -2684,7 +2835,8 @@ void test("protected topics and result posts bind ordinary and side turns to the
         ).details;
         results.set(turn.input.text, topic);
         if (turn.input.text === "http-side") {
-          assert.ok(isRecord(topic) && typeof topic.deliveryContextId === "string");
+          assert.ok(isRecord(topic) && typeof topic.id === "string");
+          assert.equal("deliveryContextId" in topic, false);
           const post = turn.sessionAccess.postResult;
           assert.ok(post);
           for (const reference of ["main", turn.id]) {
@@ -2693,7 +2845,7 @@ void test("protected topics and result posts bind ordinary and side turns to the
                 reference,
                 message: `Synthetic posted finding for ${reference === "main" ? "Main" : "side"}.`,
                 operationId: `native-side-post-${reference}`,
-                contextId: topic.deliveryContextId,
+                topicId: topic.id,
                 assertCurrent: turn.assertCurrent,
               };
             const staged: Awaited<
@@ -2972,10 +3124,7 @@ void test("member automation checks its followed Research topic on Run now", asy
         turn.input.text,
         /First call research_topics lookup with automationId "[^"]+" and status active/u,
       );
-      assert.match(
-        turn.input.text,
-        /one sessions_send post per destination with the returned deliveryContextId/u,
-      );
+      assert.match(turn.input.text, /one topic ID in topicIds for each sessions_send post/u);
       const largeMarkers = { connectorPosition: '🔖"'.repeat(4_000) };
       await state.execute("stage-large-markers", { action: "set", markers: largeMarkers });
       let markerOffset: number | null = 0;
@@ -3330,6 +3479,17 @@ void test("scheduled Personal Connections keeps its notification decision and st
   let notify = false;
   const pending: unknown[] = [];
   const prompts: string[] = [];
+  const unboundPostCounts: unknown[] = [];
+  const info = console.info;
+  t.mock.method(console, "info", (label: unknown, ...args: unknown[]) => {
+    if (label === "[protected-turn-timing]" && typeof args[0] === "string") {
+      const timing: unknown = JSON.parse(args[0]);
+      if (isRecord(timing) && "automationUnboundMainPostsAfterTopicUpdate" in timing) {
+        unboundPostCounts.push(timing.automationUnboundMainPostsAfterTopicUpdate);
+      }
+    }
+    info(label, ...args);
+  });
   const factory = memberResearchFactory();
   // A record admitted before an objective change keeps its saved copy; runs must use the host's.
   const { draft } = managedPersonalConnectionsDefinition;
@@ -3365,14 +3525,16 @@ void test("scheduled Personal Connections keeps its notification decision and st
             : { action: "add", id: "fixture-booking", title: "Fixture booking" },
         )
       ).details;
-      assert.ok(isRecord(topic) && typeof topic.deliveryContextId === "string");
+      assert.ok(
+        isRecord(topic) && typeof topic.id === "string" && typeof topic.revision === "number",
+      );
       const connectors = turn.nativeConnectors;
       assert.ok(connectors);
-      const readSource = async (topicDeliveryContextId?: string, limit = 1) => {
+      const readSource = async (topicId?: string, limit = 1) => {
         const read = await connectors.read("recent_messages", {
           day: "today",
           limit,
-          ...(topicDeliveryContextId && { topicDeliveryContextId }),
+          ...(topicId && { topicIds: [topicId] }),
         });
         assert.equal(read.status, "ok");
         return read.text;
@@ -3391,9 +3553,21 @@ void test("scheduled Personal Connections keeps its notification decision and st
           operationId: "personal-connections-finding",
           assertCurrent: turn.assertCurrent,
         };
-        const topicPost = { ...postInput, contextId: topic.deliveryContextId };
+        const topicPost = { ...postInput, topicId: topic.id };
         const sourceRequired = (error: unknown) =>
           error instanceof ProtectedError && error.code === "post_connector_source_required";
+        assert.deepEqual(
+          await connectors.read("recent_messages", {
+            day: "today",
+            limit: 1,
+            topicIds: ["unknown-fixture-booking"],
+          }),
+          {
+            status: "unavailable",
+            message: "Use research_topics lookup for a current ID to pass in topicIds.",
+            messagesReadFailure: "invalid-arguments",
+          },
+        );
         // The previous run's successful read cannot authorize this run's post.
         await assert.rejects(post(topicPost), sourceRequired);
         const unbound = await readSource();
@@ -3405,15 +3579,29 @@ void test("scheduled Personal Connections keeps its notification decision and st
             title: "Another fixture booking",
           })
         ).details;
-        assert.ok(isRecord(other) && typeof other.deliveryContextId === "string");
-        await readSource(other.deliveryContextId);
+        assert.ok(isRecord(other) && typeof other.id === "string");
+        await readSource(other.id);
         await assert.rejects(post(topicPost), sourceRequired);
-        await readSource(topic.deliveryContextId, 2);
+        await readSource(topic.id, 2);
         await assert.rejects(post(topicPost), sourceRequired);
-        assert.equal(await readSource(topic.deliveryContextId), unbound);
+        assert.equal(await readSource(topic.id), unbound);
+        const edit = async (title: string, expectedRevision: number) => {
+          await tool.execute("edit-after-exact-read", {
+            action: "update",
+            updates: [{ id: topic.id, expectedRevision, changes: { title } }],
+          });
+          const edited = (await tool.execute("read-edited-topic", { action: "get", id: topic.id }))
+            .details;
+          assert.ok(isRecord(edited) && typeof edited.revision === "number");
+          assert.equal(edited.title, title);
+          assert.ok(edited.revision > expectedRevision);
+          return edited.revision;
+        };
+        const revision = await edit("Verified fixture booking", topic.revision);
         assert.equal(turn.pendingAutomationReply?.(), "post");
         const receipt = await post(topicPost);
         assert.equal(receipt.status, "staged");
+        await edit("Verified fixture booking for Friday", revision);
         assert.deepEqual(await post(topicPost), receipt);
         await post({
           ...postInput,
@@ -3424,7 +3612,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
         pending.push(turn.pendingAutomationReply?.());
       } else {
         assert.deepEqual(result.details, { status: "decided", notify: false, writeApplied: false });
-        await readSource(topic.deliveryContextId);
+        await readSource(topic.id);
       }
     },
     undefined,
@@ -3514,6 +3702,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
   }
   assert.deepEqual(pending, ["decide", undefined, "decide", "post", undefined]);
   assert.equal(prompts.length, 2);
+  assert.deepEqual(unboundPostCounts, [1]);
   const batchInstruction = /Process each connector page before reading the next/gu;
   assert.equal([...current.instructions.matchAll(batchInstruction)].length, 1);
   for (const prompt of prompts) {

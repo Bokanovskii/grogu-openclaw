@@ -294,19 +294,19 @@ const researchCheckRefusals = {
     'A due time or monitoringReason needs workState "monitoring" in the same call. Add workState monitoring to schedule a recheck, or remove nextDueAtMs and monitoringReason.',
   monitoringFields: "Monitoring/retry requires an actual monitoringReason and nextDueAtMs.",
   observation: "Describe the new information in observation before extending inactivity.",
-  deliveryContext: "Use the topic's current host-provided deliveryContextId.",
-  publicationTopicClosed: "Research goal is closing or closed; its content cannot be changed.",
-  publicationTopicExpired: "This Research topic expired. Do not send an update.",
-  publicationTopicRetired: "Result staging belongs to a retired topic generation.",
-  publicationCompletionChanged: "Result staging requires the current completion identity.",
-  publicationTargetInvalid: "Result staging requires its actual Main or a recorded conversation.",
-  publicationLinkedTopicRequired: "A linked-chat result requires its recorded topic context.",
+  publicationTopicSelection: "Use research_topics lookup for a current ID to pass in topicIds.",
+  publicationTopicClosed: "Skip this topic because it is closing or closed.",
+  publicationTopicExpired: "Skip this post because the topic expired.",
+  publicationTopicRetired: "This topic was retired or completed, so do not post for it again.",
+  publicationAlreadyCompleted:
+    "Do not post again to this destination because it already received the completion.",
+  publicationCompletionChanged: "Read the topic again before posting for its current completion.",
+  publicationTargetInvalid: "Use main or a current linked-chat reference for this topic.",
+  publicationLinkedTopicRequired: "Set topicIds to the topic linked to this chat.",
   publicationMainReferenceRequired:
     "Use the Main reference for the recorded Main completion destination.",
-  publicationOperationConflict:
-    "Result publication operation already describes a different request.",
-  publicationAlreadyStaged:
-    "This run already staged this topic's update for this destination. Do not send it again.",
+  publicationOperationConflict: "Reuse this operationId only for an identical post.",
+  publicationAlreadyStaged: "Do not repeat the post already staged for this topic and destination.",
   publicationInvalid: "Result staging requires its bounded host-owned source and destination.",
   inactive:
     "Research completion is pending. Content is frozen; explicitly reopen for an owner correction, confirm/finalize, or explicitly forget.",
@@ -736,7 +736,7 @@ export type LedgerOperations = {
     output: { storedBytes: number };
   };
   publication: {
-    input: { id: string; expectedRevision: number };
+    input: { id: string; expectedRevision?: number };
     output: TopicRecord;
   };
 
@@ -1139,7 +1139,7 @@ export const memberToolDescription =
   "Use the shared web tools directly for public search and fetch. They need no Research source budget. " +
   sourceBudgetDescription +
   "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
-  "For topic updates, pass the current topic's deliveryContextId as contextId; never invent native destination identities. " +
+  "Set topicIds to one Research topic ID per post. " +
   "A staged pending-source-commit result is not a delivery receipt and starts no model turn. " +
   "Do not claim delivery without native evidence. Complete only when the host can support the required destinations; " +
   "The host finalizes only after every destination has a native receipt. If delivery is unavailable, report the blocker " +

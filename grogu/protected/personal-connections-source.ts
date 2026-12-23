@@ -1,32 +1,37 @@
 import { createHmac } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
-import type { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
+import type { TopicRecord } from "../plugins/research-topics/schema.js";
 import type { PersonalConnectionsSourceTool } from "./main-connector-tools/contract.ts";
 import { serializeMainConnectorResult } from "./main-connector-tools/result.ts";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 
-type TopicContext = Pick<ReturnType<typeof parseTopicDeliveryContext>, "id" | "createdAtMs">;
+type TopicContext = Pick<TopicRecord, "id" | "createdAtMs">;
 
 // A producer may update the topic's revision after reading its source.
 const topicKey = ({ id, createdAtMs }: TopicContext) => JSON.stringify([id, createdAtMs]);
 
 /** Match only this run's admitted topic reads. The opaque receipt never enters the SDK journal. */
-export function bindPersonalConnectionsSources(key: Buffer, runId: string) {
-  const bindings = new Map<string, { reference?: string }>();
+export function bindPersonalConnectionsSources(
+  key: Buffer,
+  runId: string,
+  resolveTopic: (id: string) => Promise<TopicContext>,
+) {
+  const bindings = new Map<string, { incarnation?: string; reference?: string }>();
   const citations = new Map<string, string>();
   return {
-    prepare(topic: TopicContext, tool: PersonalConnectionsSourceTool) {
-      const selected = topicKey(topic);
-      const prior = bindings.get(selected)?.reference;
+    async prepare(id: string, tool: PersonalConnectionsSourceTool) {
+      const prior = bindings.get(id)?.reference;
       if (prior) {
         citations.delete(prior);
       }
-      const binding: { reference?: string } = {};
-      bindings.set(selected, binding);
+      const binding: { incarnation?: string; reference?: string } = {};
+      bindings.set(id, binding);
+      const selected = topicKey(await resolveTopic(id));
+      binding.incarnation = selected;
       return (text: string) => {
         if (
-          bindings.get(selected) !== binding ||
+          bindings.get(id) !== binding ||
           Buffer.byteLength(serializeMainConnectorResult({ status: "ok", text })) >
             MEMBER_WORKER_TOOL_RESULT_BYTES
         ) {
@@ -82,7 +87,8 @@ export function bindPersonalConnectionsSources(key: Buffer, runId: string) {
       };
     },
     get(topic: TopicContext) {
-      const reference = bindings.get(topicKey(topic))?.reference;
+      const binding = bindings.get(topic.id);
+      const reference = binding?.incarnation === topicKey(topic) ? binding.reference : undefined;
       return reference === undefined ? undefined : citations.get(reference);
     },
   };

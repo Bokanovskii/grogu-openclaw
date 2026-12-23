@@ -117,12 +117,25 @@ export function stagePublication(
       ]),
     )
     .digest("hex");
+  const existing = executeSqliteQuerySync(
+    r.db,
+    r.query.selectFrom("research_publications").selectAll().where("operationId", "=", operationId),
+  ).rows[0];
+  if (existing) {
+    assertPublicationTopic(r, existing);
+    if (existing.completionId !== (post.topic?.completionId ?? null)) {
+      throw new ResearchCheckRefusal("publicationCompletionChanged");
+    }
+  }
+  // Host-selected revisions can change between identical calls; compare with the staged revision.
+  const fingerprintRevision =
+    ("source" in input ? existing?.topicRevision : undefined) ?? post.topic?.expectedRevision;
   const requestFingerprint = createHash("sha256")
     .update(
       JSON.stringify([
         destination.kind === "main" ? "notify_main" : "post_update",
         topic?.id ?? null,
-        post.topic?.expectedRevision ?? null,
+        fingerprintRevision ?? null,
         post.operationId,
         post.message,
         destination.kind === "session" ? (post.topic?.completionId ?? null) : null,
@@ -130,12 +143,7 @@ export function stagePublication(
       ]),
     )
     .digest("hex");
-  const existing = executeSqliteQuerySync(
-    r.db,
-    r.query.selectFrom("research_publications").selectAll().where("operationId", "=", operationId),
-  ).rows[0];
   if (existing) {
-    assertPublicationTopic(r, existing);
     if (existing.requestFingerprint !== requestFingerprint) {
       throw new ResearchCheckRefusal("publicationOperationConflict");
     }
@@ -147,24 +155,37 @@ export function stagePublication(
       throw new ResearchCheckRefusal("publicationCompletionChanged");
     }
     if (
-      source.kind === "automation" &&
-      executeSqliteQuerySync(
-        r.db,
-        r.query
-          .selectFrom("research_publications")
-          .select("operationId")
-          .where("runId", "=", source.runId)
-          .where("automationId", "=", source.automationId)
-          .where("topicId", "=", topic.id)
-          .where("topicCreatedAtMs", "=", topic.createdAtMs)
-          .where("completionId", topic.completionId === null ? "is" : "=", topic.completionId)
-          .where("kind", "=", destination.kind)
-          .where("sessionKey", "=", destination.sessionKey)
-          .where("sessionId", "=", destination.sessionId)
-          .limit(1),
-      ).rows.length !== 0
+      topic.completionId !== null &&
+      r
+        .destinations(topic.id)
+        .some(
+          (item) =>
+            item.kind === destination.kind &&
+            item.sessionKey === destination.sessionKey &&
+            item.sessionId === destination.sessionId &&
+            item.receiptJson !== null,
+        )
     ) {
-      throw new ResearchCheckRefusal("publicationAlreadyStaged");
+      throw new ResearchCheckRefusal("publicationAlreadyCompleted");
+    }
+    if (topic.completionId !== null || source.kind === "automation") {
+      let staged = r.query
+        .selectFrom("research_publications")
+        .select("operationId")
+        .where("topicId", "=", topic.id)
+        .where("topicCreatedAtMs", "=", topic.createdAtMs)
+        .where("completionId", topic.completionId === null ? "is" : "=", topic.completionId)
+        .where("kind", "=", destination.kind)
+        .where("sessionKey", "=", destination.sessionKey)
+        .where("sessionId", "=", destination.sessionId);
+      if (topic.completionId === null && source.kind === "automation") {
+        staged = staged
+          .where("runId", "=", source.runId)
+          .where("automationId", "=", source.automationId);
+      }
+      if (executeSqliteQuerySync(r.db, staged.limit(1)).rows.length !== 0) {
+        throw new ResearchCheckRefusal("publicationAlreadyStaged");
+      }
     }
   }
   executeSqliteQuerySync(

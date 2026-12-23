@@ -15,10 +15,10 @@ export const mainAutomationPostRefusals = {
 export const resultPostRefusals = {
   ...mainAutomationPostRefusals,
   post_source_unavailable: "This run has no publication source grant.",
-  post_topic_context_unavailable: "This turn has no topic context grant.",
-  post_topic_context_changed: "The topic context changed. Read the current delivery context.",
+  post_topic_context_unavailable: "Use topicIds only in a turn with Research access.",
+  post_topic_context_changed: "Read the current topic before posting again with topicIds.",
   post_connector_source_required:
-    "Before posting this topic to Main, read the exact Gmail thread or Messages row with the topic's deliveryContextId in topicDeliveryContextId.",
+    "Before posting, read the exact Gmail thread or Messages row with the same topicIds.",
   post_destination_unavailable: "Use main or an exact linked-chat reference from this topic.",
   post_main_reference_required: "Use main for Main delivery.",
   quota_exceeded: "There is not enough member storage to stage this post.",

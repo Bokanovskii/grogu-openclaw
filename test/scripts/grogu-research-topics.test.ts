@@ -259,7 +259,9 @@ describe("research_topics v2", () => {
     }
     try {
       expect(one.description).toContain("When sessions_send provides mode=post");
-      expect(one.description).toContain("never invent native destination identities");
+      expect(one.description).toContain("Set topicIds to one Research topic ID per post.");
+      expect(one.description).not.toContain("deliveryContextId");
+      expect(one.description).not.toContain("contextId");
       expect(one.description).toContain("Do not claim delivery without native evidence");
       expect(one.description).toContain("every destination has a native receipt");
       expect(one.description).not.toContain("message tool");

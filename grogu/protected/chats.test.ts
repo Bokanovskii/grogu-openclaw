@@ -466,7 +466,12 @@ test("run checkpoints commit run state with each mid-turn generation", async (t)
     data: { messageId, clientTurnId: requestId, content: userText },
   };
   const first = snapshot(user);
-  await publishFirstMessage(first.manifest, first.read, { messageId, requestId, userText });
+  await publishFirstMessage(first.manifest, first.read, {
+    messageId,
+    requestId,
+    runId: randomUUID(),
+    userText,
+  });
   assert.equal((await chats.readEntry(authority, chatId)).protectedRunCheckpoint, undefined);
   const toolStep = (name: string) => {
     const stepId = randomUUID();

@@ -13,6 +13,7 @@ import { useTestStorageKey } from "./storage-key.test-support.js";
 void test("candidate proof evidence is identity-bound and omits private fields", async () => {
   const requestId = randomUUID();
   const runId = randomUUID();
+  let recordedRequestId = requestId;
   const client = createCandidateLaneClient({
     base: "https://alcove.example/api/protected/v1",
     origin: "https://alcove.example",
@@ -20,42 +21,87 @@ void test("candidate proof evidence is identity-bound and omits private fields",
     fetch: async (input) => {
       assert.equal(new URL(String(input)).searchParams.get("requestId"), requestId);
       return Response.json({
-        requestId,
-        runId,
-        at: 10,
-        feature: "research",
-        status: "failed",
-        phase: "provider_request",
-        reason: "server_error",
-        errorCode: "provider_failed",
-        diagnostics: { issue: { summary: "private summary", httpStatus: 503 } },
-        landmarks: { completionMs: 15 },
-        modelChain: [
-          { provider: "sparky", model: "private model", outcome: "failed", wallDurationMs: 9 },
-        ],
-        tools: [
+        historyStartsAtMs: 10,
+        run: {
+          requestId: recordedRequestId,
+          runId,
+          area: "research",
+          outcome: "failed",
+          startedAtMs: 10,
+          endedAtMs: 25,
+          durationMs: 15,
+          model: { key: "sparky/private-model", provider: "sparky", model: "private-model" },
+        },
+        spans: [
           {
-            tool: "web_fetch",
-            status: "failed",
-            durationMs: 6,
+            id: "attempt",
+            parentId: null,
+            kind: "model",
+            outcome: "failed",
+            startedAtMs: 11,
+            endedAtMs: 20,
+            provider: "sparky",
+            model: "private model",
+          },
+        ],
+        events: [
+          {
+            id: "failure",
+            spanId: "attempt",
+            atMs: 20,
+            type: "model.failed",
+            phase: "provider_request",
+            reason: "server_error",
+            httpStatus: 503,
+            facts: { duration_ms: 9, summary: "private summary" },
+          },
+          {
+            id: "tool",
+            spanId: null,
+            atMs: 25,
+            type: "tool.call",
+            phase: null,
+            reason: null,
             httpStatus: 503,
             arguments: { url: "private url" },
+            facts: { tool: "web_fetch", status: "failed", duration_ms: 6 },
           },
         ],
       });
     },
   });
   const evidence = await client.runEvidence(requestId);
-  assert.equal(evidence.runId, runId);
-  assert.equal(evidence.httpStatus, 503);
-  assert.deepEqual(evidence.landmarks, { completionMs: 15 });
-  assert.deepEqual(evidence.modelChain, [
-    { provider: "sparky", outcome: "failed", wallDurationMs: 9 },
-  ]);
-  assert.deepEqual(evidence.tools, [
-    { tool: "web_fetch", status: "failed", durationMs: 6, httpStatus: 503, reason: undefined },
-  ]);
+  assert.ok("run" in evidence);
+  assert.equal(evidence.run.runId, runId);
+  assert.equal(evidence.run.requestId, requestId);
+  assert.equal(evidence.run.durationMs, 15);
+  assert.equal(evidence.run.provider, "sparky");
+  assert.deepEqual(evidence.spans[0], {
+    id: "attempt",
+    parentId: null,
+    kind: "model",
+    outcome: "failed",
+    startedAtMs: 11,
+    endedAtMs: 20,
+    provider: "sparky",
+  });
+  assert.equal(evidence.events.find(({ type }) => type === "model.failed")?.httpStatus, 503);
+  assert.deepEqual(
+    evidence.events.find(({ type }) => type === "tool.call"),
+    {
+      id: "tool",
+      spanId: null,
+      atMs: 25,
+      type: "tool.call",
+      phase: null,
+      reason: null,
+      httpStatus: 503,
+      facts: { tool: "web_fetch", status: "failed", duration_ms: 6 },
+    },
+  );
   assert.doesNotMatch(JSON.stringify(evidence), /private|arguments/u);
+  recordedRequestId = randomUUID();
+  await assert.rejects(client.runEvidence(requestId), /does not match its request/u);
 });
 
 void test("the candidate lane client follows the real protected HTTP contract", async (t) => {

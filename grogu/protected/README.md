@@ -2057,7 +2057,10 @@ no measurement rather than zero when there are no samples. It counts Sends
 with missing timing records separately from Sends with no SDK compaction event.
 The timing record uses the retained run ID when the client supplies no request ID.
 Timing records without a match in the report grant count as unmatched. They do
-not enter the Send totals.
+not enter the Send totals. The `background` field reports the same compaction
+measurements separately for each other feature, such as automation and
+research. It lists timed, measured and unsettled runs, p95, maximum and samples
+above 1 second, so slow automation compaction is visible.
 
 Pass a report ID to read its description and retained evidence. The owner gets
 the full saved transcript and linked automation result for their own reports.

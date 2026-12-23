@@ -25,14 +25,24 @@ const maxResponseBytes = 4 * 1024 * 1024;
 type ProviderFrame = Extract<NativeSessionFrame, { type: "sparkyResponse" }>;
 type ObserveTools = (names: string[] | null) => void;
 
-const inferenceDispatcher = {
-  dispatch(options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler) {
-    // Keep the configured dispatcher (including proxy routing), but let the turn own cancellation.
-    return loadUndiciGlobalDispatcherDeps()
-      .getGlobalDispatcher()
-      .dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler);
-  },
-};
+function createInferenceDispatcher(onRequestSent?: () => void) {
+  return {
+    dispatch(options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler) {
+      if (onRequestSent) {
+        const upstreamOnSent = handler.onRequestSent;
+        handler.onRequestSent = () => {
+          onRequestSent();
+          upstreamOnSent?.call(handler);
+        };
+      }
+      // Keep the configured dispatcher (including proxy routing), but let the turn own cancellation.
+      return loadUndiciGlobalDispatcherDeps()
+        .getGlobalDispatcher()
+        .dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler);
+    },
+  };
+}
+const inferenceDispatcher = createInferenceDispatcher();
 
 function parseSparkyRequest(body: string, model: string) {
   let input: unknown;
@@ -270,6 +280,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
     signal: AbortSignal,
     observeTools?: ObserveTools,
     onDispatch?: (requestedOutputTokens: number | undefined) => void,
+    onSent?: () => void,
   ) {
     const started = performance.now();
     const heartbeatResult = (evidence: Omit<HeartbeatEvidence, "requestMs">) =>
@@ -290,6 +301,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
       }
       throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
     }
+    const dispatcher = onSent ? createInferenceDispatcher(onSent) : inferenceDispatcher;
     const post = (payload: object, requestSignal: AbortSignal, accept: string) =>
       fetch(destination, {
         method: "POST",
@@ -301,7 +313,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
         redirect: "error",
         body: JSON.stringify(payload),
         signal: requestSignal,
-        ...(!heartbeat && { dispatcher: inferenceDispatcher }),
+        ...(!heartbeat && { dispatcher }),
       });
     if (heartbeat) {
       if (
@@ -390,22 +402,35 @@ export async function* exchangeNativeSparkyResponse(
   requestId: string,
   observeTools?: ObserveTools,
   observeReply?: (facts: NonNullable<ReplyRepeatEvidence["provider"]>) => void,
-  observeOutcome?: (outcome: SparkyRequestOutcome, openedAt: number) => void,
+  observeOutcome?: (outcome: SparkyRequestOutcome, openedAt: number, sentAt?: number) => void,
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
   let openedAt: number | undefined;
+  let sentAt: number | undefined;
   let requestedOutputTokens: number | undefined;
   let upstream: Awaited<ReturnType<typeof relay>>;
   try {
-    upstream = await relay(body, authority, signal, observeTools, (budget) => {
-      openedAt = performance.now();
-      requestedOutputTokens = budget;
-    });
+    upstream = await relay(
+      body,
+      authority,
+      signal,
+      observeTools,
+      (budget) => {
+        openedAt = performance.now();
+        requestedOutputTokens = budget;
+      },
+      observeOutcome
+        ? () => {
+            sentAt ??= performance.now();
+          }
+        : undefined,
+    );
   } catch (error) {
     if (openedAt !== undefined) {
       observeOutcome?.(
         requestedOutputTokens === undefined ? {} : { requestedOutputTokens },
         openedAt,
+        sentAt,
       );
     }
     throw error;
@@ -502,6 +527,7 @@ export async function* exchangeNativeSparkyResponse(
           ...(termination && { termination, responseBytes: bytes }),
         },
         openedAt,
+        sentAt,
       );
     }
     if (reader) {

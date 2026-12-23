@@ -1847,10 +1847,10 @@ export async function runNativeProtectedTurn(options: {
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
       onSdkTurnOrder: turn.noteNativeSdkTurnOrder,
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
-      onSparkyRequestOutcome(outcome, openedAt) {
+      onSparkyRequestOutcome(outcome, openedAt, sentAt) {
         sparkyReachedOutputLimit = outcome.finishReason === "length";
         outputLimitStops += Number(sparkyReachedOutputLimit);
-        turn.noteSparkyRequestOutcome?.(outcome, openedAt);
+        turn.noteSparkyRequestOutcome?.(outcome, openedAt, sentAt);
       },
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
       onFrame(type, tool) {

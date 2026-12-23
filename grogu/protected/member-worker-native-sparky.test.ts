@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:https";
 import { test } from "node:test";
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
+import {
+  PROXY_FIXTURE_CERTIFICATE,
+  PROXY_FIXTURE_KEY,
+} from "../../src/test-helpers/proxy-tls-fixture.js";
 import { openNativeSparkyEndpoint } from "../member-runtime/copilot-native-sparky.mjs";
 import { MemberWorkerFailure, type NativeSessionFrame } from "./member-worker-contract.js";
 import {
@@ -31,7 +38,10 @@ for (const status of [undefined, 530] as const) {
       "request",
       undefined,
       undefined,
-      (outcome) => receipts.push(outcome),
+      (outcome, _openedAt, sentAt) => {
+        assert.equal(sentAt, undefined);
+        receipts.push(outcome);
+      },
     );
     const statuses: number[] = [];
     for await (const frame of frames) {
@@ -49,6 +59,63 @@ for (const status of [undefined, 530] as const) {
     );
   });
 }
+
+void test("Sparky marks the actual request send before the provider replies", async (t) => {
+  let receivedAt: number | undefined;
+  const provider = createServer(
+    { cert: PROXY_FIXTURE_CERTIFICATE, key: PROXY_FIXTURE_KEY },
+    (request, response) => {
+      request.resume();
+      request.once("end", () => {
+        receivedAt = performance.now();
+        response.writeHead(503, { "content-type": "application/json" }).end("{}");
+      });
+    },
+  );
+  const previous = getGlobalDispatcher();
+  const trusted = new Agent({ connect: { ca: PROXY_FIXTURE_CERTIFICATE } });
+  setGlobalDispatcher(trusted);
+  t.after(async () => {
+    setGlobalDispatcher(previous);
+    try {
+      await trusted.close();
+    } finally {
+      await provider[Symbol.asyncDispose]();
+    }
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const address = provider.address();
+  assert.ok(address && typeof address === "object");
+
+  const timings: Array<{ openedAt: number; sentAt: number | undefined }> = [];
+  const frames = exchangeNativeSparkyResponse(
+    prepareNativeSparkyRelay({
+      baseUrl: `https://127.0.0.1:${address.port}/v1`,
+      model: "fixture",
+      resolveCredential: async () => "synthetic",
+    }),
+    JSON.stringify({ model: "fixture", messages: [] }),
+    { assertCurrent() {}, async revalidate() {} },
+    new AbortController().signal,
+    "turn",
+    "request",
+    undefined,
+    undefined,
+    (_outcome, openedAt, sentAt) => timings.push({ openedAt, sentAt }),
+  );
+  const statuses: number[] = [];
+  for await (const frame of frames) {
+    if (frame.phase === "status") {
+      statuses.push(frame.status);
+    }
+  }
+  assert.deepEqual(statuses, [503]);
+  assert.equal(timings.length, 1);
+  const [timing] = timings;
+  assert.ok(timing && timing.sentAt !== undefined && receivedAt !== undefined);
+  assert.ok(timing.openedAt <= timing.sentAt && timing.sentAt <= receivedAt);
+});
 
 void test("the Sparky guest and host admit a 14 MiB request, but not another byte", async (t) => {
   const limit = 14 * 1024 * 1024;

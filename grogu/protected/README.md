@@ -3097,8 +3097,9 @@ receive `detail.failure: "unavailable"` on that row. The connector does not dist
 permission failures from timeouts. It never includes arguments, result content,
 or error text. Shared recipients receive no failure detail.
 
-The native runtime starts Playwright only when the model first needs a browser
-action in that session. The first action takes one extra model request.
+The native runtime makes Playwright tools available in the first model request
+without starting the private display or Playwright. The first browser action
+starts both; it does not need a separate model request to load the tools.
 When `web_fetch` fails, is refused (such as HTTP 403), or returns no readable
 content, raw HTML, or only a JavaScript shell, the model should inspect the same
 page in Playwright before answering from search snippets. It stops if the
@@ -4384,9 +4385,8 @@ publish failure includes its bounded reason without the compared content.
 The command does not print this receipt in its bulk output. Treat it as private.
 Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start
 event triggers an asynchronous catalog read; sending does not wait for it.
-The guest also takes a snapshot after the first model response. After a
-Playwright connection it waits for the next SDK usage event, after the SDK
-refreshes its catalog. The trace keeps tool names, the SDK's deferral flags
+The guest also takes a snapshot after the first model response. The trace
+keeps tool names, the SDK's deferral flags
 (`null` when not reported), and a SHA-256 hash of each sorted list. It excludes
 descriptions, schemas, arguments, and tool output. A null list means usable
 metadata was not captured before the turn ended. The trace is bounded and can
@@ -4395,9 +4395,8 @@ report them. These snapshots show the SDK catalog, not the exact tools sent to
 the provider. Native Copilot uses the same builtin allow-list across inference
 sessions and skips SDK instruction-file discovery. SDK Tool Search is disabled, so
 every model family loads the same host tools eagerly; the SDK still picks each
-family's own builtin file tools. Plugins load through `load_plugin`. Browser
-navigation is available from the first request and starts Playwright on demand.
-`open_alcove_browser` loads the remaining browser tools without visiting a page.
+family's own builtin file tools. Plugins load through `load_plugin`. Playwright
+tools are available on the first request and start the browser on demand.
 
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.

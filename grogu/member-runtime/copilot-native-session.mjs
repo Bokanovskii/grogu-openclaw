@@ -455,7 +455,6 @@ function browserActivityTarget(name, args) {
 }
 
 const browserStages = new Map([
-  ["open_alcove_browser", "open"],
   ["browser_navigate", "navigate"],
   ["browser_navigate_back", "navigate"],
   ["browser_wait_for", "wait"],
@@ -892,11 +891,15 @@ function browserFailureCode(text, stage) {
   if (text.includes("The page stopped responding for ")) {
     return "page-unresponsive";
   }
-  // The watchdog restarts a browser server that stops answering and fails its stuck calls.
+  // The watchdog retires a hung server so the next action can start a new one.
   if (text.includes("The browser stopped responding for ")) {
     return "browser-restarted";
   }
-  if (/\bMCP error -32000: Connection closed\b/iu.test(text)) {
+  if (
+    /\bMCP error -32000: Connection closed\b|^Playwright (?:could not (?:start|initialize)|exited before answering|transport closed)/iu.test(
+      text,
+    )
+  ) {
     return "mcp-transport-closed";
   }
   if (/\bMCP error -32001: Request timed out\b/iu.test(text)) {
@@ -1136,7 +1139,7 @@ function observeTools(
         navigation = undefined;
       }
       const stage = browserStages.get(name) ?? (browser ? "action" : undefined);
-      if (stage && (browser || name === "open_alcove_browser")) {
+      if (stage && browser) {
         browserCalls.set(callId, {
           stage,
           origin:
@@ -2048,12 +2051,17 @@ export async function runNativeCopilotSocket(
         orderTruncated = false;
         replyCandidate = undefined;
       }
+      let browserPreparationFailure;
       const withExposure = (event) => {
         const current = finishOrder(event.type === "complete");
         const attempts = primaryOrder
           ? [primaryOrder, truncateOrder(current, 128 - primaryOrder.events.length)]
           : [current];
-        let terminal = toolEvidenceTruncated ? { ...event, toolEvidenceTruncated: true } : event;
+        let terminal = {
+          ...event,
+          ...(toolEvidenceTruncated && { toolEvidenceTruncated: true }),
+          ...(browserPreparationFailure && { browserPreparationFailure }),
+        };
         for (let count = 128; count > 0; count = Math.floor(count / 2)) {
           const withOrder = {
             ...terminal,
@@ -2234,6 +2242,18 @@ export async function runNativeCopilotSocket(
             }),
             onPluginLoad(event) {
               writeFrame(socket, { type: "pluginLoad", turnId: accepted.id, ...event });
+            },
+            onBrowserPreparationFailure({ error, durationMs }, browserKey) {
+              const { message, code, name } = providerDiagnostic(
+                error,
+                [githubToken, reboundGithubToken, sparky?.key, browserKey],
+                240,
+              );
+              browserPreparationFailure = {
+                phase: "browser-discovery",
+                durationMs,
+                message: message || code || name,
+              };
             },
             ...(!flushTiming &&
               sdkTiming && {

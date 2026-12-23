@@ -48,10 +48,12 @@ RUN --mount=type=bind,source=artifacts/binaries,target=/tmp/artifacts/binaries \
 ENV PATH="/tmp/node/bin:${PATH}" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 WORKDIR /opt/member-runtime
 COPY package.json package-lock.json requirements.txt ./
+COPY browser-tool-catalog.json generate-browser-tool-catalog.mjs ./
 RUN --mount=type=bind,source=artifacts/npm-cache,target=/tmp/npm-seed \
     --mount=type=bind,source=artifacts/wheels,target=/tmp/wheels \
     cp -a /tmp/npm-seed /tmp/npm-cache \
     && npm ci --offline --cache /tmp/npm-cache --omit=dev --ignore-scripts --no-audit --no-fund \
+    && node generate-browser-tool-catalog.mjs --check \
     && python3 -m venv /tmp/build-python \
     && /tmp/build-python/bin/python -m pip install \
        --disable-pip-version-check --no-cache-dir --no-compile \

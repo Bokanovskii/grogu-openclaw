@@ -623,9 +623,11 @@ async function verifyNativeToolCatalog(t) {
     import("../../src/test-utils/env.ts"),
   ]);
   const stateDir = await mkdtemp(join(tmpdir(), "protected-tool-catalog-"));
+  const checkout = process.cwd();
   const env = captureEnv(["OPENCLAW_STATE_DIR"]);
   process.env.OPENCLAW_STATE_DIR = stateDir;
   t.after(async () => {
+    process.chdir(checkout);
     env.restore();
     await rm(stateDir, { recursive: true, force: true });
   });
@@ -667,6 +669,8 @@ async function verifyNativeToolCatalog(t) {
   const model = "qwen3.8-flash-next";
   const workspaceDir = join(stateDir, "workspace");
   await mkdir(workspaceDir);
+  // The embedded SDK stores the eager MCP catalog under its base directory.
+  process.chdir(workspaceDir);
   const coreTools = [
     createSessionsListTool(),
     createSessionsHistoryTool(),

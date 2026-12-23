@@ -4708,6 +4708,7 @@ export function createProtectedHttp(options: {
           const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
           let webSearchUnavailable: true | undefined;
+          let browserPreparationFailure: ProtectedTurnDiagnostics["browserPreparationFailure"];
           let diagnostics: ProtectedTurnDiagnostics | undefined;
           let phase: ProtectedTurnIssue["phase"] = "admission";
           const attemptIssues = new Map<string, ProtectedTurnIssue>();
@@ -5137,6 +5138,9 @@ export function createProtectedHttp(options: {
                     noteWebSearchUnavailable: () => {
                       webSearchUnavailable = true;
                     },
+                    noteBrowserPreparationFailure: (failure) => {
+                      browserPreparationFailure = failure;
+                    },
                     noteNativeSdkTiming: timing.nativeSdk,
                     ...(context.automationRunId && { modelCallTiming: timing.modelCall }),
                     noteNativeToolExposure: timing.nativeToolExposure,
@@ -5411,7 +5415,7 @@ export function createProtectedHttp(options: {
               fallbackReason
                 ? providerTurnIssue({ reason: fallbackReason, status: null })
                 : degradedIssue,
-              webSearchUnavailable,
+              { webSearchUnavailable, browserPreparationFailure },
             );
             run.terminal = true;
             // The reply is committed. Close Stop before saving the outcome that done exposes.
@@ -5574,6 +5578,8 @@ export function createProtectedHttp(options: {
               modelRequests,
               attemptIssues,
               terminal,
+              undefined,
+              { browserPreparationFailure },
             );
             if (!signal.aborted && primary instanceof MemberWorkerTransportFailure) {
               errorDiagnostic = `Native worker transport refusal: ${primary.transportReason} (${primary.operation}).`;
@@ -5615,6 +5621,8 @@ export function createProtectedHttp(options: {
                 modelRequests,
                 attemptIssues,
                 turnErrorIssue(interruption, phase),
+                undefined,
+                { browserPreparationFailure },
               );
             }
             run.terminal = true;
@@ -6101,6 +6109,12 @@ export function createProtectedHttp(options: {
           httpStatus,
           timeoutMs,
           ...(diagnostics.webSearchUnavailable && { webSearchUnavailable: true }),
+          ...(diagnostics.browserPreparationFailure && {
+            browserPreparationFailure: {
+              phase: diagnostics.browserPreparationFailure.phase,
+              durationMs: diagnostics.browserPreparationFailure.durationMs,
+            },
+          }),
         })}\n`,
       );
     } catch {
@@ -6206,6 +6220,9 @@ export function createProtectedHttp(options: {
       const updated = {
         ...diagnostics,
         ...(previous?.webSearchUnavailable && { webSearchUnavailable: true as const }),
+        ...(previous?.browserPreparationFailure && {
+          browserPreparationFailure: previous.browserPreparationFailure,
+        }),
         attempts: previous?.attempts ?? existing.attempts,
       };
       const current = {

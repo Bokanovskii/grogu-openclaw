@@ -284,9 +284,21 @@ async function prepareNativeTurns(
   const githubToolJobs = new Set<string>();
   const delegatedGithubToolJobs = new Set<string>();
   const twoCallPrompt = "Synthetic question answered after a second model call.";
+  const browserDiscoveryPrompt = "Synthetic browser discovery failure question.";
+  const browserPreparationFailure = {
+    phase: "browser-discovery",
+    durationMs: 17,
+    message: "Synthetic catalog unavailable.",
+  } as const;
   const copilotPending = new Map<
     string,
-    { id: string; reasoning: boolean; secondCall: boolean; partial?: "send" | "fail" }
+    {
+      id: string;
+      reasoning: boolean;
+      secondCall: boolean;
+      partial?: "send" | "fail";
+      browserDiscoveryFailed?: true;
+    }
   >();
   let setupRetryTurnId: string | undefined;
   let copilotTurns = 0;
@@ -1088,6 +1100,9 @@ async function prepareNativeTurns(
                   reasoning: frame.reasoningSummary === "concise",
                   secondCall: frame.prompt.includes(twoCallPrompt),
                   ...(frame.prompt.includes(partialFailurePrompt) && { partial: "send" }),
+                  ...(frame.prompt.includes(browserDiscoveryPrompt) && {
+                    browserDiscoveryFailed: true,
+                  }),
                 });
                 return {
                   ...base,
@@ -1198,6 +1213,7 @@ async function prepareNativeTurns(
                     type: "complete",
                     turnId: copilotTurn.id,
                     text: "Synthetic Copilot reply.",
+                    ...(copilotTurn.browserDiscoveryFailed && { browserPreparationFailure }),
                   },
                 };
               }
@@ -3611,6 +3627,27 @@ async function prepareNativeTurns(
     assert.equal(healthySearchDone.type, "done");
     assert.equal(healthySearchDone.diagnostics?.webSearchUnavailable, undefined);
     assert.equal((await ok(await call("admin", `/chats/${chat.id}`))).latestTurnIssue, null);
+    const browserDiscoveryReply = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: "github-copilot",
+        model: copilotModel,
+        text: browserDiscoveryPrompt,
+        requestId: randomUUID(),
+        account: "server",
+      },
+    });
+    const browserDone = (await browserDiscoveryReply.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .at(-1);
+    assert.equal(browserDone.type, "done");
+    assert.equal(browserDone.diagnostics.outcome, "complete");
+    assert.equal(browserDone.diagnostics.issue, undefined);
+    assert.deepEqual(browserDone.diagnostics.browserPreparationFailure, browserPreparationFailure);
+    const savedBrowser = await ok(await call("admin", `/chats/${chat.id}/turn-diagnostics`));
+    assert.deepEqual(savedBrowser.diagnostics[0], browserDone.diagnostics);
     const timeoutRunId = timeoutEvents.find(({ type }) => type === "start")?.runId;
     assert.ok(timeoutRunId);
     const timeoutEvidence = await readProtectedTurnToolEvidence(stateDir, timeoutRunId);

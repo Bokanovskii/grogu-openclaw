@@ -3,11 +3,15 @@
 // in flight this proxy asks the server whether the page still answers; a page that
 // does not is closed, so the stuck call fails fast and the next navigation works.
 // While any request is in flight it also pings the server itself. A server that
-// stops answering is restarted, so its stuck calls fail and the next call works.
+// stops answering is retired, so its stuck calls fail and the next call can start it again.
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
+import mcp from "playwright-core/lib/utilsBundle";
+import catalog from "./browser-tool-catalog.json" with { type: "json" };
 
 export const pageProbeAfterMs = 15_000;
 const pageAnswerMs = 3_000;
@@ -17,7 +21,6 @@ export const serverAnswerMs = 20_000;
 export const closeAnswerMs = 10_000;
 const probePrefix = "alcove-page-probe-";
 const pingPrefix = "alcove-server-ping-";
-const reinitPrefix = "alcove-server-reinit-";
 // Navigation has its own Playwright deadline; tab listing and closing never touch the renderer.
 const unwatchedTools = new Set([
   "browser_navigate",
@@ -41,7 +44,7 @@ export function unresponsivePageText(detectedAfterMs) {
 
 export function restartedServerText(detectedAfterMs) {
   const seconds = Math.round(detectedAfterMs / 1000);
-  return `### Error\nError: The browser stopped responding for ${seconds} s while this step ran, so Alcove restarted it. Navigate to the page again to continue.`;
+  return `### Error\nError: The browser stopped responding for ${seconds} s while this step ran, so Alcove stopped it. Navigate to the page again to start a new browser.`;
 }
 
 export function forcedCloseText(detectedAfterMs) {
@@ -112,8 +115,6 @@ export function createPageWatchdog({
   let ping;
   let pings = 0;
   let lastHeard = -Infinity;
-  let initialize;
-  let initialized;
   const closing = new Map();
   const clearClosing = () => {
     for (const deadline of closing.values()) {
@@ -138,23 +139,21 @@ export function createPageWatchdog({
     ping.deadline.unref?.();
     toServer(JSON.stringify({ jsonrpc: "2.0", id: ping.id, method: "ping" }));
   };
-  const restartServer = (closedId) => {
+  const failPending = (describe, closedId) => {
     clearTimeout(ping?.deadline);
     ping = undefined;
     clearClosing();
     clearTimeout(timer);
     timer = undefined;
+    clearTimeout(pingTimer);
+    const held = probe?.held;
     probe = undefined;
     const stuck = [...pending];
     pending.clear();
     watched.clear();
     recovered.clear();
-    restart();
-    if (initialize) {
-      toServer(JSON.stringify({ ...initialize, id: `${reinitPrefix}${pings}` }));
-    }
-    if (initialized) {
-      toServer(initialized);
+    for (const { reply } of held?.values() ?? []) {
+      toClient(JSON.stringify(reply));
     }
     for (const [id, { started, method }] of stuck) {
       if (id === closedId) {
@@ -162,7 +161,7 @@ export function createPageWatchdog({
         toClient(JSON.stringify({ jsonrpc: "2.0", id, result: { content } }));
         continue;
       }
-      const text = restartedServerText(now() - started);
+      const text = describe(now() - started);
       toClient(
         JSON.stringify(
           method === "tools/call"
@@ -171,6 +170,10 @@ export function createPageWatchdog({
         ),
       );
     }
+  };
+  const restartServer = (closedId) => {
+    restart();
+    failPending(restartedServerText, closedId);
   };
   const arm = () => {
     clearTimeout(timer);
@@ -236,20 +239,24 @@ export function createPageWatchdog({
     }
   };
   return {
-    fromClient(line) {
+    fromClient(line, { watchPage = true } = {}) {
       const message = parse(line);
       const name = message?.params?.name;
-      if (message?.method === "initialize") {
-        initialize = message;
-      } else if (message?.method === "notifications/initialized") {
-        initialized = line;
-      } else if (message?.method === "notifications/cancelled") {
+      if (message?.method === "notifications/cancelled") {
         // A cancelled request gets no reply, so its deadlines must end here.
         const id = message.params?.requestId;
         clearTimeout(closing.get(id));
         closing.delete(id);
         pending.delete(id);
+        watched.delete(id);
+        recovered.delete(id);
+        probe?.held.delete(id);
+        if (!pending.size) {
+          clearTimeout(ping?.deadline);
+          ping = undefined;
+        }
         armPing();
+        arm();
       }
       if (typeof message?.method === "string" && message.id !== undefined) {
         pending.set(message.id, { started: now(), method: message.method, name });
@@ -262,6 +269,7 @@ export function createPageWatchdog({
         }
       }
       if (
+        watchPage &&
         message?.method === "tools/call" &&
         message.id !== undefined &&
         typeof name === "string" &&
@@ -279,9 +287,6 @@ export function createPageWatchdog({
         clearTimeout(ping.deadline);
         ping = undefined;
         armPing();
-        return;
-      }
-      if (typeof message?.id === "string" && message.id.startsWith(reinitPrefix)) {
         return;
       }
       const request =
@@ -321,6 +326,7 @@ export function createPageWatchdog({
       }
       toClient(line);
     },
+    failPending,
     close() {
       clearClosing();
       clearTimeout(timer);
@@ -373,56 +379,230 @@ function killServerTree(root) {
   }
 }
 
-function run([command, ...args]) {
-  if (!command) {
-    process.stderr.write("Usage: browser-mcp-watchdog.mjs <command> [args...]\n");
-    process.exit(2);
-  }
-  let server;
-  let generation = 0;
-  const start = () => {
-    const current = ++generation;
-    server = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
-    const live = () => current === generation;
-    createInterface({ input: server.stdout, crlfDelay: Infinity }).on(
-      "line",
-      (line) => live() && watchdog.fromServer(line),
-    );
-    server.stdin.on("error", () => undefined);
-    // Exit with the server so the SDK sees the connection close instead of waiting on a dead pipe.
-    server.on("close", (code, signal) => {
-      if (!live()) {
-        return;
-      }
-      watchdog.close();
-      const status = code ?? 128 + (signal === "SIGINT" ? 2 : 15);
-      process.stdout.end(() => process.exit(status));
-    });
-    server.on("error", (error) => {
-      if (live()) {
-        process.stderr.write(`Alcove could not start the browser server: ${error.message}\n`);
-        process.exit(1);
-      }
+export async function openBrowserEndpoint({ command, args, env, workingDirectory }) {
+  const initializeId = randomUUID();
+  const readyId = randomUUID();
+  const key = randomUUID();
+  const transport = new mcp.StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
+  const progress = new Map();
+  const requests = new Map();
+  const cancelledBeforeCall = new Set();
+  const clearRequest = (id) => {
+    progress.delete(requests.get(id)?.token);
+    return requests.delete(id);
+  };
+  const send = (packet) => {
+    const relatedRequestId = progress.get(packet.params?.progressToken);
+    if (packet.id !== undefined && packet.method === undefined) {
+      clearRequest(packet.id);
+    }
+    void transport.send({ jsonrpc: "2.0", ...packet }, { relatedRequestId }).catch(() => {
+      process.stderr.write("Alcove could not deliver a browser MCP response.\n");
     });
   };
-  const watchdog = createPageWatchdog({
-    toServer: (line) => server.stdin.write(`${line}\n`),
-    toClient: (line) => process.stdout.write(`${line}\n`),
-    restart() {
-      const wedged = server;
-      start();
-      killServerTree(wedged);
+  let initialize;
+  let backend;
+  const start = () => {
+    const child = spawn(command, args, {
+      cwd: workingDirectory,
+      env: { PATH: process.env.PATH, ...env },
+      detached: true,
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    const state = { child, ready: false, waiting: new Map() };
+    backend = state;
+    const retire = () => {
+      backend = undefined;
+      if (child.pid) {
+        killServerTree(child);
+      }
+    };
+    const failWaiting = (message) => {
+      for (const id of state.waiting.keys()) {
+        send({ id, result: { isError: true, content: [{ type: "text", text: message }] } });
+      }
+      state.waiting.clear();
+    };
+    const fail = (message) => {
+      if (backend !== state) {
+        return;
+      }
+      retire();
+      watchdog.failPending(() => message);
+      failWaiting(message);
+    };
+    const watchdog = createPageWatchdog({
+      toServer: (line) => child.stdin.write(`${line}\n`),
+      toClient(line) {
+        let packet;
+        try {
+          packet = JSON.parse(line);
+          if (!packet || typeof packet !== "object") {
+            throw new Error("Expected a JSON-RPC object.");
+          }
+        } catch {
+          fail("Playwright transport closed: invalid JSON-RPC response.");
+          return;
+        }
+        const { id, result, error, method } = packet;
+        if (method !== undefined || (id !== initializeId && id !== readyId)) {
+          const closed = requests.get(id)?.name === "browser_close" && result && !result.isError;
+          send(packet);
+          if (closed) {
+            fail("Playwright transport closed: the browser was closed.");
+          }
+          return;
+        }
+        if (backend !== state) {
+          return;
+        }
+        if (id === initializeId && result && !error) {
+          watchdog.fromClient(
+            JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+          );
+          // The pinned CLI creates Chromium before validating tool arguments.
+          // An empty wait request reaches that boundary without opening a tab or waiting.
+          watchdog.fromClient(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: readyId,
+              method: "tools/call",
+              params: { name: "browser_wait_for", arguments: {} },
+            }),
+            { watchPage: false },
+          );
+          return;
+        }
+        const text = result?.content?.find(({ type }) => type === "text")?.text;
+        if (
+          id !== readyId ||
+          !result?.isError ||
+          !text?.includes("Either time, text or textGone must be provided")
+        ) {
+          fail(
+            `Playwright could not initialize: ${error?.message ?? text ?? "No result returned."}`,
+          );
+        } else {
+          state.ready = true;
+          for (const request of state.waiting.values()) {
+            watchdog.fromClient(request);
+          }
+        }
+        state.waiting.clear();
+      },
+      restart() {
+        retire();
+        failWaiting("Playwright transport closed: the server stopped answering during startup.");
+      },
+    });
+    state.watchdog = watchdog;
+    child.on("error", (error) => fail(`Playwright could not start: ${error.message}`));
+    child.on("close", (code, signal) =>
+      fail(`Playwright exited before answering (${signal ?? `exit ${code}`}).`),
+    );
+    child.stdin.on("error", (error) => fail(`Playwright transport closed: ${error.message}`));
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+      if (backend === state) {
+        watchdog.fromServer(line);
+      }
+    });
+    watchdog.fromClient(JSON.stringify({ ...initialize, id: initializeId }));
+    return state;
+  };
+  const stop = () => {
+    requests.clear();
+    progress.clear();
+    cancelledBeforeCall.clear();
+    const current = backend;
+    backend = undefined;
+    current?.watchdog.close();
+    if (current?.child.pid) {
+      killServerTree(current.child);
+    }
+  };
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes callback properties, not EventTarget.
+  transport.onmessage = (request) => {
+    const { id, method, params } = request;
+    const line = JSON.stringify(request);
+    if (method === "initialize") {
+      initialize = request;
+      send({
+        id,
+        result: {
+          protocolVersion: params.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: "Alcove Playwright", version: "1" },
+        },
+      });
+    } else if (method === "tools/list") {
+      send({ id, result: { tools: catalog } });
+    } else if (method === "ping") {
+      send({ id, result: {} });
+    } else if (method === "tools/call" && initialize) {
+      if (cancelledBeforeCall.delete(id)) {
+        send({ id, error: { code: -32800, message: "Browser action cancelled." } });
+        return;
+      }
+      const token = params?._meta?.progressToken;
+      requests.set(id, { token, name: params?.name });
+      if (token !== undefined) {
+        progress.set(token, id);
+      }
+      const current = backend ?? start();
+      if (current.ready) {
+        current.watchdog.fromClient(line);
+      } else {
+        current.waiting.set(id, line);
+      }
+    } else if (method === "notifications/cancelled") {
+      const requestId = params?.requestId;
+      if (!clearRequest(requestId)) {
+        // A notification POST can overtake its action POST.
+        if (cancelledBeforeCall.size >= 1024 && !cancelledBeforeCall.has(requestId)) {
+          // Never evict a cancellation and risk running the corresponding action.
+          process.stderr.write(
+            "Alcove closed browser MCP after too many unmatched cancellations.\n",
+          );
+          void transport.close();
+          return;
+        }
+        cancelledBeforeCall.add(requestId);
+      } else if (backend && !backend.waiting.delete(requestId) && backend.ready) {
+        backend.watchdog.fromClient(line);
+      }
+    } else if (backend?.ready && method !== "notifications/initialized") {
+      backend.watchdog.fromClient(line);
+    } else if (id !== undefined) {
+      send({ id, error: { code: -32601, message: "Method not found" } });
+    }
+  };
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes callback properties, not EventTarget.
+  transport.onclose = stop;
+  const server = createServer((request, response) => {
+    if (request.url !== "/mcp" || request.headers.authorization !== `Bearer ${key}`) {
+      response.writeHead(403).end();
+      return;
+    }
+    void transport.handleRequest(request, response).catch(() => {
+      if (response.headersSent) {
+        response.destroy();
+      } else {
+        response.writeHead(502).end();
+      }
+    });
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    config: {
+      type: "http",
+      url: `http://127.0.0.1:${server.address().port}/mcp`,
+      headers: { authorization: `Bearer ${key}` },
+      deferTools: "never",
     },
-  });
-  start();
-  createInterface({ input: process.stdin, crlfDelay: Infinity })
-    .on("line", (line) => watchdog.fromClient(line))
-    .on("close", () => server.stdin.end());
-  for (const signal of ["SIGTERM", "SIGINT"]) {
-    process.on(signal, () => server.kill(signal));
-  }
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  run(process.argv.slice(2));
+    async close() {
+      server.close();
+      await transport.close();
+      server.closeAllConnections();
+    },
+  };
 }

@@ -1860,6 +1860,7 @@ export async function runNativeProtectedTurn(options: {
         turn.noteSparkyRequestOutcome?.(outcome, openedAt, sentAt, headersAt);
       },
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
+      onBrowserPreparationFailure: turn.noteBrowserPreparationFailure,
       onFrame(type, tool) {
         if (type === "firstMessageSaved") {
           turn.markStep("nativeFirstMessageCommitStarted");

@@ -99,8 +99,16 @@ this gate. It measures first-visible output.
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only
 tools separately. GitHub repository tools remain excluded for every model.
-Native sessions include browser navigation in the first model request.
-Navigation starts Playwright on demand and exposes the remaining browser tools.
+Native sessions include Playwright actions in the first model request; the
+first browser action starts X11 and Playwright on demand. The SDK connects to
+the watchdog inside the worker over an authenticated loopback MCP endpoint.
+The watchdog answers discovery from the local catalog. It holds actions until
+Chromium is ready, drops cancelled actions from that queue, then forwards calls
+and cancellations to Playwright. The catalog comes from
+the pinned MCP package. After changing that package, run
+`node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
+If SDK discovery fails, the turn records the phase, duration, and a redacted
+reason in its diagnostics. The next turn retries browser discovery.
 The installed skill reader is also present in the first request when the host admits it.
 Copilot SDK tool search is disabled, so every model family gets the same host
 tools up front, including connectors. The SDK still picks each family's own
@@ -109,6 +117,7 @@ instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it. The native worker runs headed Chromium on a private virtual
 display. The display does not listen on the network. Browser state stays
 temporary and is not shared between jobs.
+Default Playwright artifacts go in private session scratch outside `/work`.
 The native wrapper starts a minimal, non-compositing X11 window manager before
 MCP startup so Chromium receives frames. It reaps both processes when either
 exits. Chromium's sandbox and Playwright actionability checks are unchanged.
@@ -124,8 +133,8 @@ counts as evidence when the page address and content match the request.
 The watchdog also checks the server itself. When a request has had no server
 output for 15 s, it sends an MCP `ping`. If the server does not answer within
 20 s, the watchdog kills the server and every process it started, including
-Chromium's process group, and starts a new server with the saved `initialize` handshake. Each stuck request then
-fails with "The browser stopped responding", and the next call works. A server
+Chromium's process group. Each stuck request then fails with "The browser stopped
+responding", and the next action starts a fresh server. A server
 that keeps answering pings is never restarted, however slow its pages are.
 
 Browser failure receipts keep a known cause when the SDK supplies one. Otherwise,

@@ -114,10 +114,9 @@ def launch(args):
 def pinned_server(argv):
     here = Path(__file__).resolve().parent
     cli = str(here / "node_modules/@playwright/mcp/cli.js")
-    watchdog = str(here / "browser-mcp-watchdog.mjs")
-    # The page watchdog proxies the pinned server: node watchdog node cli.
-    return (len(argv) >= 4 and argv[0] == argv[2] and Path(argv[0]).is_absolute()
-            and Path(argv[0]).name == "node" and argv[1] == watchdog and argv[3] == cli)
+    # The page watchdog now supervises X11 and this pinned Playwright server.
+    return (len(argv) >= 2 and Path(argv[0]).is_absolute()
+            and Path(argv[0]).name == "node" and argv[1] == cli)
 
 
 if __name__ == "__main__":

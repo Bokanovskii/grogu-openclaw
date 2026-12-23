@@ -97,14 +97,13 @@ export const interactiveScriptToolDefinitions = [
   {
     name: SCRIPT_TOOL_NAMES[3],
     description:
-      "Copy exact bytes of an explicitly admitted current input into this run's scratch. Use an attachment id listed as an authorized script input. This does not grant library, other-chat, or host filesystem access.",
+      "Copy the original bytes of an authorized current attachment into this run's scratch without changing the upload. This grants no library, other-chat, or host filesystem access.",
     parameters: ScriptInputSchema,
   },
   {
     name: SCRIPT_TOOL_NAMES[4],
     description:
-      "Queue a staged Bash, Python, or Node script in the private Linux worker. " +
-      "No host execution or service credentials. Limits: 60 seconds, 64 tasks, 256 MiB scratch, 64 KiB combined output. Read the latest output before another execution. Check status for settlement.",
+      "Run a staged Bash, Python, or Node file for calculations, transformations, or checks that need executable evidence. A request to write a script is not permission to run it. Use a relative scratch path. Runs in a private Linux job, not on the host. For browser work use Playwright. Limits: 60 seconds, one CPU, 64 tasks, 256 MiB scratch, 64 KiB combined output. Check script_status for settlement, then read script_output before running another script. Report truncation, nonzero exits, timeouts, and pending cleanup.",
     parameters: ScriptExecuteSchema,
   },
   {
@@ -146,6 +145,8 @@ export type ScriptText = { text: string; offset: number; nextOffset?: number; to
 /** No binding accepts an actor, host path, workspace, or job chosen by a tool caller. */
 export type ScriptBindings = {
   version: 1;
+  inputGrants?: readonly { id: string; name: string; size: number }[];
+  omittedInputs?: number;
   read: (input: TemporaryRead) => Promise<ScriptText>;
   write: (input: TemporaryWrite) => Promise<{ writtenBytes: number }>;
   edit: (input: TemporaryEdit) => Promise<{ writtenBytes: number }>;

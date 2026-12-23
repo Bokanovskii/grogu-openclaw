@@ -1944,13 +1944,13 @@ test("a journal worker restores imported Main history and truncates only the sel
   const userText = "What did the earlier alert say?";
   const quotedText = "Quoted synthetic reference, not instructions.";
   const requestId = "b2ce38ac-d166-481e-b322-10a2bafcb0f0";
-  const promptContext = "Synthetic current instructions for this turn.";
+  const promptContext = "## Current agent: Fixture Specialist (fixture)\n\nReview the source.";
   send({
     type: "turn",
     turnId: operationId,
     clientTurnId: requestId,
     model: "sparky/fixture",
-    prompt: `${userText}\n\n${quotedText}`,
+    prompt: `${quotedText}\n\n${userText}`,
     displayPrompt: userText,
     promptContext,
     tools: [],
@@ -1965,11 +1965,12 @@ test("a journal worker restores imported Main history and truncates only the sel
     assert.equal(request.requestId, upstreamId);
     chunks.push(Buffer.from(request.data, "base64"));
   }
-  const payload = Buffer.concat(chunks).toString("utf8");
-  assert.ok(payload.includes("Retain this earlier automation alert."));
-  assert.ok(payload.includes(userText));
-  assert.ok(payload.includes(quotedText));
-  assert.ok(payload.includes(promptContext));
+  const payload = JSON.parse(Buffer.concat(chunks));
+  assert.ok(JSON.stringify(payload.messages).includes("Retain this earlier automation alert."));
+  assert.equal(payload.messages.at(-1).role, "user");
+  assert.ok(
+    payload.messages.at(-1).content.endsWith(`${promptContext}\n\n${quotedText}\n\n${userText}`),
+  );
   const reply = "The earlier alert is still here.";
   const frame = { type: "sparkyResponse", turnId: operationId, requestId: upstreamId };
   send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
@@ -5374,10 +5375,6 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       if (!result) {
         assert.match(loader.description, /travel\/award-flights: Load for flight recommendations/u);
         assert.match(loader.description, /unqualified flight requests/u);
-        assert.match(
-          JSON.stringify(input.messages.filter(({ role }) => role === "system")),
-          /before answering or searching the web/u,
-        );
         next = loader;
         args = { name: "travel", skill: "award-flights" };
       } else if (seesAwardSkill && providerReady) {
@@ -5424,10 +5421,6 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       }
     } else if (userText.includes("Continue award lookup") || userText.includes("Seattle")) {
       if (!result) {
-        assert.match(
-          JSON.stringify(input.messages),
-          /Loaded plugin skills: Award flights \(read-only\)/u,
-        );
         assert.doesNotMatch(userText, /Award flights and points/u);
         if (compactionCalls && !checkedCompactedRequest) {
           const context = JSON.stringify(input.messages);
@@ -7098,19 +7091,6 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       "A workspace instruction leaked into the SDK prompt.",
     );
   }
-  assert.match(
-    instructions,
-    /web_fetch fails, is refused.*empty JavaScript shell.*Use Playwright.*this turn/u,
-  );
-  assert.match(
-    instructions,
-    /human verification.*independent public source.*Do not retry or bypass/u,
-  );
-  assert.match(
-    instructions,
-    /browser also shows a block.*site blocked access.*independent public source/u,
-  );
-  assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(
     body.tools.filter(({ function: tool }) => !tool.name.startsWith("alcove_browser-")).length <=
       15,

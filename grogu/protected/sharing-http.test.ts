@@ -2339,6 +2339,8 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   assert.deepEqual(notices(modelInputs[0]!), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.deepEqual(notices(modelInputs[1]!), [13, 1]);
   assert.ok(modelInputs[1]!.includes(JSON.stringify(quote)));
+  assert.ok(modelInputs[0]!.endsWith("Read the new notifications."));
+  assert.ok(modelInputs[1]!.endsWith("Explain the earlier notification."));
   const { chat } = await ok(await invoke(`/chats/${chatId}`));
   assert.deepEqual(
     chat.messages

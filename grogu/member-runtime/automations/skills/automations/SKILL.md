@@ -1,6 +1,6 @@
 ---
 name: automations
-description: Design, create, or update Alcove automations with clear checks, schedules, and results.
+description: Design, create, or update Alcove automations.
 access: act
 ---
 

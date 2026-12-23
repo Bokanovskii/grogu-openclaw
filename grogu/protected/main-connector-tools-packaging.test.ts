@@ -136,7 +136,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.ok(refusal?.type === "text");
   assert.deepEqual(JSON.parse(refusal.text), {
     status: "unavailable",
-    message: "Gmail did not answer.",
+    message: "Gmail did not answer. Report the unavailable connection, not zero or no matches.",
   });
   for (const [name, returnedCount] of [
     ["gmail_search_threads", 2],

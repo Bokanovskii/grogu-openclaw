@@ -4770,7 +4770,12 @@ test("a large chat photo does not block script setup or grant its bytes to scrip
   });
   assert.ok(scripts);
   t.after(() => scripts.session.close());
-  assert.deepEqual(scripts.inputs, [{ id: "note", name: "note.txt", size: note.length }]);
+  const registered = tools(scripts.bindings);
+  assert.ok(Array.isArray(registered));
+  const input = registered.find((tool) => tool.name === "script_input");
+  assert.ok(input);
+  assert.match(input.description, /"id":"note","name":"note\.txt"/u);
+  assert.doesNotMatch(input.description, /photo\.png/u);
   await assert.rejects(
     scripts.session.bindings.input({ attachmentId: "photo", path: "photo.png" }),
     { code: "script_input_unavailable" },

@@ -2823,10 +2823,7 @@ async function prepareNativeTurns(
     assert.equal(prompts[0], "First synthetic question.");
     assert.equal(prompts[1], "What was the first question?");
     assert.match(promptContexts[0] ?? "", /local time zone for this turn is Pacific\/Auckland/u);
-    const secondContext = promptContexts[1];
-    assert.ok(secondContext);
-    assert.doesNotMatch(secondContext, /Pacific\/Auckland|Private note/u);
-    assert.match(secondContext, /saved home area is "Porto, Portugal"/u);
+    assert.equal(promptContexts[1], undefined, "A normal turn does not preload saved memory.");
     assert.match(restoredHistories[0] ?? "", /First synthetic question\./u);
     assert.match(restoredHistories[0] ?? "", /Synthetic native reply\./u);
     const continued = await call("admin", `/chats/${chat.id}/turns`, {

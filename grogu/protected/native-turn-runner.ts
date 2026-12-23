@@ -9,7 +9,6 @@ import { withPreparedModelRuntimePluginGenerationScope } from "../../src/agents/
 import { withHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { withPluginRuntimeGenerationScope } from "../../src/plugins/runtime/generation-scope.js";
-import { protectedScriptGuidance } from "./agents.js";
 import { ATTACHMENT_PLUGIN_ID, ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import {
   protectedModelAttachments,
@@ -24,21 +23,14 @@ import {
 import { chatFilesDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
 import { ProtectedError } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID } from "./files/contract.js";
-import {
-  MAIN_CONNECTOR_PLUGIN_ID,
-  MAIN_CONNECTOR_RESULT_GUIDANCE,
-} from "./main-connector-tools/contract.js";
+import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import {
   buildProtectedTurnToolNames,
-  memberMemoryGuidance,
-  memberHistoryRecallGuidance,
-  automationsChatInstructions,
   type ProtectedMemberMemoryLease,
   turnAgentPrompt,
-  turnCapabilityGuidance,
   withProtectedGatewayAuthority,
   isProtectedTurnProvider,
   openScriptSession,
@@ -231,38 +223,12 @@ export function createNativeProtectedTurns(options: {
           memory: memberMemory !== undefined,
           scripts: scriptSession !== undefined,
         });
-        const homeLocation = memberMemory ? await memberMemory.readHomeLocation() : undefined;
-        const nativePlaceGuidance = [
-          homeLocation ? `The member's saved home area is ${JSON.stringify(homeLocation)}.` : "",
-          "For a local recommendation or ambiguous place name, use the location in the request or conversation first.",
-          homeLocation
-            ? "Otherwise start with the member's saved home area when it fits the request."
-            : memberMemory
-              ? "Otherwise use memory_search to look for the member's saved home area."
-              : "",
-          "A time zone is only a weak search hint. Do not treat it as evidence that the member or a place is in a particular city.",
-          "Confirm the place and the requested fact on its official site. If the place is still ambiguous, distinguish the matches or ask which one the member means.",
-          "If you still don't know the area for a local recommendation, ask where to start instead of choosing an unrelated region.",
+        const promptContext = [
+          turnAgentPrompt(turn, agentSurface),
+          attachmentBindings ? attachmentGuidance(turn.availableAttachments ?? []) : "",
         ]
           .filter(Boolean)
-          .join(" ");
-        const systemPrompt = [
-          turnAgentPrompt(turn, agentSurface),
-          ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
-          ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
-          ...(memberMemory ? [memberMemoryGuidance] : []),
-          ...(memberMemory && executionTools.includes("sessions_search")
-            ? [memberHistoryRecallGuidance]
-            : []),
-          ...(nativePlaceGuidance ? [nativePlaceGuidance] : []),
-          attachmentBindings ? attachmentGuidance(turn.availableAttachments ?? []) : "",
-          protectedScriptGuidance(
-            Boolean(scriptSession),
-            scripts?.inputs,
-            scriptSession?.bindings,
-            scripts?.omitted,
-          ),
-        ].join("\n\n");
+          .join("\n\n");
         const toolRuntimeBindings = {
           ...(mainConnectors ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors } : {}),
           ...(attachmentBindings ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings } : {}),
@@ -270,7 +236,7 @@ export function createNativeProtectedTurns(options: {
           ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
           ...(researchTopics ? { "research-topics": researchTopics } : {}),
           ...(fileActions ? { [ALCOVE_FILES_PLUGIN_ID]: fileActions } : {}),
-          ...(scriptSession ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings } : {}),
+          ...(scripts && { [SCRIPT_PLUGIN_ID]: scripts.bindings }),
         };
         const pluginGrant = automationTools && {
           pluginId: AUTOMATIONS_CHAT_PLUGIN_ID,
@@ -365,10 +331,7 @@ export function createNativeProtectedTurns(options: {
                         : { ...turn, prepareMainJournal: journal },
                     scriptBroker: warmBroker,
                     scriptSession,
-                    systemPrompt: `${systemPrompt}\n\n${turnCapabilityGuidance(
-                      tools.map(({ name }) => name),
-                      mainConnectors?.capabilities,
-                    )}`,
+                    promptContext,
                     tools,
                     sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,
                     resolveSparkyKey: options.resolveSparkyKey,

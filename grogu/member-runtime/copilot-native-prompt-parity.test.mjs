@@ -10,8 +10,11 @@ import { runNativeCopilotSocket } from "./copilot-native-session.mjs";
 
 // The pinned SDK selects prompt templates from the model ID, so each ID names a family.
 const families = ["qwen3.8-flash-next", "gpt-6-luna", "claude-haiku-5.5"];
-const sdkTemplateMarkers =
-  /<(?:tips_and_tricks|environment_limitations|git_commit_trailer|task_completion|session_context|system_notifications|tool_use_guidelines|autonomy_and_persistence|exploration_and_reading_files|user_progress_updates)>|coding agent|GitHub Copilot|Co-authored-by/iu;
+const expectedSystem = `Alcove is a private agent harness for Grogu, an always-on personal assistant. Answer directly in plain language. Always try to finish the request thoroughly before you respond.
+
+## Tool guidance
+
+Load plugins that match the goal of the current turn. Link to the exact source, not a guessed URL.`;
 
 async function captureRequests(t, model) {
   const directory = await mkdtemp(join(tmpdir(), "native-prompt-parity-"));
@@ -72,7 +75,7 @@ async function captureRequests(t, model) {
       clientTurnId: randomUUID(),
       model: `sparky/${model}`,
       prompt: `Synthetic parity question ${index + 1}.`,
-      promptContext: `Synthetic per-turn context ${index + 1}.`,
+      ...(index === 1 && { promptContext: "Synthetic per-turn context." }),
       tools: hostTools,
     });
     const chunks = [];
@@ -158,7 +161,6 @@ test("every model family receives one identical Alcove system prompt and host to
     process.chdir(checkout);
     await rm(workspace, { recursive: true, force: true });
   });
-  const prompts = [];
   const hostCatalogs = [];
   for (const model of families) {
     const requests = await captureRequests(t, model);
@@ -166,32 +168,26 @@ test("every model family receives one identical Alcove system prompt and host to
     const [{ body }] = requests;
     const system = body.messages.filter(({ role }) => role === "system");
     assert.equal(system.length, 1, `${model} received ${system.length} system messages.`);
-    const [{ content }] = system;
-    assert.equal(typeof content, "string");
-    assert.match(content, /^Alcove is a private chat app/u);
-    assert.match(content, /only when a tool result in this turn shows it happened/u);
-    assert.match(content, /If no available tool can do what the member asked, say so plainly/u);
-    assert.match(
-      content,
-      /stock from its own labels.*not from a buy button.*not in stock now.*page's own status or note/u,
-    );
-    assert.doesNotMatch(content, sdkTemplateMarkers, `${model} received SDK template text.`);
-    assert.doesNotMatch(content, /Synthetic per-turn context/u);
-    assert.equal(content.match(/\bYou are\b/gu), null, "Agent identity belongs to the agent role.");
-    const firstUser = body.messages.find(({ role }) => role === "user");
-    assert.match(
-      firstUser.content,
-      /Synthetic parity question 1\.\n\n<system_reminder>\nSynthetic per-turn context 1\.\n<\/system_reminder>$/u,
-    );
-    const laterUsers = requests.at(-1).body.messages.filter(({ role }) => role === "user");
-    assert.equal(laterUsers[0].content, firstUser.content, "The SDK replays prior reminder bytes.");
+    assert.equal(system[0].content, expectedSystem);
+    const firstUser = body.messages.at(-1);
+    assert.equal(firstUser.role, "user");
+    assert.ok(firstUser.content.endsWith("Synthetic parity question 1."));
+    const finalRequest = requests.at(-1).body;
+    const laterUsers = finalRequest.messages.filter(({ role }) => role === "user");
+    assert.equal(finalRequest.messages.at(-1), laterUsers.at(-1));
+    assert.equal(laterUsers[0].content, firstUser.content, "The SDK replays the prior message.");
     assert.match(
       laterUsers.at(-1).content,
-      /Synthetic parity question 2\.\n\n<system_reminder>\nSynthetic per-turn context 2\./u,
+      /Synthetic per-turn context\.\n\nSynthetic parity question 2\.$/u,
     );
+    assert.doesNotMatch(JSON.stringify(laterUsers), /<system_reminder>|Loaded plugin skills:/u);
     const names = new Set(body.tools.map(toolName));
     for (const request of requests.slice(1)) {
-      assert.equal(request.body.messages[0].content, content, `${model} prompt drifted.`);
+      assert.deepEqual(
+        request.body.messages.filter(({ role }) => role === "system"),
+        system,
+        `${model} prompt drifted.`,
+      );
       assert.deepEqual(request.body.tools, body.tools, `${model} tools drifted.`);
     }
     // The SDK may choose each family's builtins, but every family needs search and edit tools.
@@ -209,12 +205,10 @@ test("every model family receives one identical Alcove system prompt and host to
     for (const name of host) {
       assert.ok(names.has(name), `${model} lacks ${name}.`);
     }
-    prompts.push(content);
   }
-  for (const [index, content] of prompts.entries()) {
-    assert.equal(content, prompts[0], `${families[index]} prompt differs from ${families[0]}.`);
+  for (const [index, catalog] of hostCatalogs.entries()) {
     assert.deepEqual(
-      hostCatalogs[index],
+      catalog,
       hostCatalogs[0],
       `${families[index]} tools differ from ${families[0]}.`,
     );

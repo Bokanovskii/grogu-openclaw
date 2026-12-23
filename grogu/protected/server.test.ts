@@ -99,9 +99,22 @@ void test("API Health counts only final non-success responses without identifier
     error: "Expected union value \u2014 tool_reported_error",
     build: "f2bae188ea5a",
   };
+  const streamReport = {
+    method: "POST",
+    path: "/api/protected/v1/chats/private-chat-id/turns",
+    status: 200,
+    schemaPath: "/text",
+    error: "delta event: must be string",
+    build: "f2bae188ea5a",
+    count: 3,
+    requestId: "8f0c2d4e-turn-request",
+  };
   for (const [input, status] of [
     [report, 204],
+    [streamReport, 204],
     [{ ...report, build: "private build" }, 400],
+    [{ ...streamReport, count: 0 }, 400],
+    [{ ...streamReport, requestId: "has spaces in it" }, 400],
   ] as const) {
     const response = await fetch(`${entryUrl}/api/protected/v1/client-errors`, {
       method: "POST",
@@ -131,7 +144,7 @@ void test("API Health counts only final non-success responses without identifier
   assert.ok(
     groups.every(({ maxLatencyMs }) => Number.isSafeInteger(maxLatencyMs) && maxLatencyMs >= 0),
   );
-  assert.equal(groups.length, 6);
+  assert.equal(groups.length, 7);
   assert.partialDeepStrictEqual(groups, [
     {
       method: "DELETE",
@@ -164,10 +177,19 @@ void test("API Health counts only final non-success responses without identifier
     },
     {
       method: "POST",
+      route: "/api/protected/v1/chats/:chat/turns",
+      status: 200,
+      reason: "client_response_rejected",
+      schemaPath: "/text",
+      requestId: "8f0c2d4e-turn-request",
+      count: 3,
+    },
+    {
+      method: "POST",
       route: "/api/protected/v1/client-errors",
       status: 400,
       reason: "invalid_request",
-      count: 1,
+      count: 3,
     },
     {
       method: "DELETE",

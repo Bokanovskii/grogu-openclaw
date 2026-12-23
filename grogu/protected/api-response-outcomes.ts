@@ -390,9 +390,13 @@ type ClientRejection = {
   schemaPath: string;
   error: string;
   build: string;
+  // Repeats of one rejection the client batched into this report, and the turn request it came from, when known.
+  count?: number;
+  requestId?: string;
 };
 
 const buildPattern = /^(?:[0-9a-f]{7,40}|dev)$/u;
+const requestIdPattern = /^[A-Za-z0-9_-]{8,64}$/u;
 const schemaSegment = /^[a-z][A-Za-z]{0,39}$/u;
 
 // Instance paths may carry record keys or array positions; keep only schema field names.
@@ -407,7 +411,7 @@ function clientRejection(input: unknown): ClientRejection | undefined {
   if (!isRecord(input)) {
     return undefined;
   }
-  const { method, path: rejectedPath, status, schemaPath, error, build } = input;
+  const { method, path: rejectedPath, status, schemaPath, error, build, count, requestId } = input;
   if (
     typeof method !== "string" ||
     !methods.has(method) ||
@@ -419,7 +423,11 @@ function clientRejection(input: unknown): ClientRejection | undefined {
     schemaPath.length > 512 ||
     typeof error !== "string" ||
     typeof build !== "string" ||
-    !buildPattern.test(build)
+    !buildPattern.test(build) ||
+    (count !== undefined &&
+      (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 10_000)) ||
+    (requestId !== undefined &&
+      (typeof requestId !== "string" || !requestIdPattern.test(requestId)))
   ) {
     return undefined;
   }
@@ -434,10 +442,12 @@ function clientRejection(input: unknown): ClientRejection | undefined {
     schemaPath: schemaPathTemplate(schemaPath),
     error: error.replace(/[^\x20-\x7e]/gu, "?").slice(0, 200),
     build,
+    ...(count !== undefined && count > 1 && { count }),
+    ...(requestId !== undefined && { requestId }),
   };
 }
 
-/** Validates an Alcove report and returns the bounded, identifier-free header value, if valid. */
+/** Validates an Alcove report and returns the bounded header value, if valid. Its only identifier is the turn request ID. */
 export function encodeProtectedClientRejection(input: unknown) {
   const rejection = clientRejection(input);
   return rejection && Buffer.from(JSON.stringify(rejection)).toString("base64url");
@@ -513,6 +523,7 @@ export async function readProtectedApiResponses(stateDir: string, from: number, 
       status: number;
       reason: string;
       schemaPath?: string;
+      requestId?: string;
       count: number;
       maxLatencyMs: number;
     }
@@ -576,7 +587,10 @@ export async function readProtectedApiResponses(stateDir: string, from: number, 
           count: 0,
           maxLatencyMs: 0,
         };
-        group.count++;
+        group.count += client?.count ?? 1;
+        if (client?.requestId) {
+          group.requestId = client.requestId;
+        }
         group.maxLatencyMs = Math.max(group.maxLatencyMs, latencyMs);
         groups.set(key, group);
       }

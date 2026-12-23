@@ -4,9 +4,9 @@ import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import {
   protectedApiReasonHeader,
-  protectedClientRejectionHeader,
+  protectedClientFailureHeader,
   recordProtectedApiResponse,
-  recordProtectedClientRejection,
+  recordProtectedClientFailure,
 } from "./api-response-outcomes.js";
 import { isLoopbackPeer, protectedLoopbackPeerHeader } from "./loopback-owner.js";
 
@@ -148,13 +148,13 @@ export function createProtectedServer(
         const responseHeaders = Object.fromEntries(response.headers);
         const requestId = responseHeaders[protectedStreamProbeHeader];
         const reason = responseHeaders[protectedApiReasonHeader];
-        const clientRejection = responseHeaders[protectedClientRejectionHeader];
+        const clientFailure = responseHeaders[protectedClientFailureHeader];
         if (streamProbeHop !== "runtime-proxy") {
           delete responseHeaders[protectedStreamProbeHeader];
           delete responseHeaders[protectedApiReasonHeader];
-          delete responseHeaders[protectedClientRejectionHeader];
-          if (stateDir && clientRejection) {
-            recordProtectedClientRejection(stateDir, clientRejection);
+          delete responseHeaders[protectedClientFailureHeader];
+          if (stateDir && clientFailure) {
+            recordProtectedClientFailure(stateDir, clientFailure);
           }
         }
         if (

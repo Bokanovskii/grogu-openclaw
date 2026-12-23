@@ -201,10 +201,10 @@ import {
 } from "./admission-store.js";
 import { createProtectedAgentCatalog, type ProtectedAgentExtension } from "./agents.js";
 import {
-  encodeProtectedClientRejection,
+  encodeProtectedClientFailure,
   protectedApiReasonHeader,
   protectedApiResponseReason,
-  protectedClientRejectionHeader,
+  protectedClientFailureHeader,
   readProtectedApiResponses,
 } from "./api-response-outcomes.js";
 import {
@@ -11799,14 +11799,14 @@ export function createProtectedHttp(options: {
         });
       }
       if (pathname === "/client-errors" && method === "POST") {
-        // Alcove reports responses it could not read; the recording hop writes the outcome log.
-        const rejection = encodeProtectedClientRejection(await body(request, false, 4096));
+        // Alcove reports failures it could not show the server any other way; the recording hop writes the outcome log.
+        const rejection = encodeProtectedClientFailure(await body(request, false, 4096));
         if (!rejection) {
           return invalid();
         }
         return new Response(null, {
           status: 204,
-          headers: { ...commonHeaders, [protectedClientRejectionHeader]: rejection },
+          headers: { ...commonHeaders, [protectedClientFailureHeader]: rejection },
         });
       }
       if (pathname === "/account/name" && method === "PUT") {

@@ -746,7 +746,7 @@ export async function runNativeProtectedTurn(options: {
   turn: ProtectedTurn & { prepareMainJournal: NonNullable<ProtectedTurn["prepareMainJournal"]> };
   scriptBroker: ProtectedScriptBroker;
   scriptSession?: ProtectedScriptSession;
-  systemPrompt: string;
+  promptContext: string;
   tools: readonly AnyAgentTool[];
   sparkyBaseUrl?: string;
   resolveSparkyKey(): Promise<string>;
@@ -757,7 +757,6 @@ export async function runNativeProtectedTurn(options: {
     (turn.loadedPlugins ?? []).map((entry) => [`${entry.plugin}/${entry.skill}`, entry]),
   );
   let travelLoaderOffered: boolean | null = null;
-  const { systemPrompt } = options;
   const journalRequestId = turn.input.requestId ?? turn.runId;
   let journalFailure: ReturnType<typeof journalPublishFailure> | undefined;
   const images = collectImages(turn);
@@ -1706,7 +1705,8 @@ export async function runNativeProtectedTurn(options: {
       prompt: protectedUserModelText(turn.input.text, turn.replyContextText),
       ...(turn.replyContextText && { displayPrompt: turn.input.text }),
       clientTurnId: journalRequestId,
-      promptContext: protectedUserModelText(systemPrompt, proposalContext),
+      promptContext:
+        [options.promptContext, proposalContext].filter(Boolean).join("\n\n") || undefined,
       tools: definitions,
       // A claimed warm worker may hold another admitted credential; the turn installs its own.
       ...(!sparky && { github }),

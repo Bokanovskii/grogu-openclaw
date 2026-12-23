@@ -862,7 +862,8 @@ async function verifyNativeToolCatalog(t) {
             continue;
           }
           const body = JSON.parse(Buffer.concat(chunks.splice(0)));
-          const offered = new Set(body.tools.map((tool) => (tool.function ?? tool.custom).name));
+          const providerTools = body.tools.map((tool) => tool.function ?? tool.custom);
+          const offered = new Set(providerTools.map(({ name }) => name));
           assert.deepEqual(
             admitted.filter((name) => !offered.has(name)),
             [],
@@ -871,6 +872,19 @@ async function verifyNativeToolCatalog(t) {
           if (isolated) {
             assert.ok(!offered.has("research_topics"));
             assert.ok(connectors.names.every((name) => !offered.has(name)));
+          }
+          if (id === "chat") {
+            const description = (name) =>
+              providerTools.find((tool) => tool.name === name)?.description ?? "";
+            assert.ok(offered.has("sessions_search"));
+            assert.match(
+              description("memory_search"),
+              /If memory does not have the fact and `sessions_search` is available, use it without a `sessionKey`/u,
+            );
+            assert.match(
+              description("memory_store"),
+              /when the member states a durable fact or lasting preference that will help in future chats/u,
+            );
           }
           const args = calls[request++];
           const reply = args

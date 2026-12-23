@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createProtectedAgentCatalog } from "./agents.js";
-import { buildProtectedTurnToolNames, turnCapabilityGuidance } from "./turn-runner-context.js";
+import { buildProtectedTurnToolNames } from "./turn-runner-context.js";
 
 void test("chat, Main, side, and automation sessions keep the same native base tools", () => {
   const agent = createProtectedAgentCatalog().resolveStoredAgent().native;
@@ -39,26 +39,6 @@ void test("chat, Main, side, and automation sessions keep the same native base t
       assert.equal(names.includes(tool), automationContextAccess !== "isolated", `${id}: ${tool}`);
     }
   }
-});
-
-void test("capability guidance names only admitted personal reads and checks sign-in before claiming access", () => {
-  const declared = [
-    { name: "Fixture Archive", access: "read", tools: ["gmail_read_thread"] },
-    { name: "Fixture Actions", access: "act", tools: ["count_messages"] },
-    { name: "Fixture Hidden", access: "read", tools: ["calendar_list_events"] },
-  ] as const;
-  const prompt = turnCapabilityGuidance(["gmail_read_thread", "count_messages"], declared);
-  assert.match(
-    prompt,
-    /Available connections: Fixture Archive \(read-only\), Fixture Actions \(permitted actions\)/u,
-  );
-  assert.doesNotMatch(prompt, /Fixture Hidden/u);
-  assert.doesNotMatch(turnCapabilityGuidance([], declared), /Fixture/u);
-  const grogu = createProtectedAgentCatalog().get("grogu");
-  assert.doesNotMatch(
-    grogu?.native.systemPrompt ?? "",
-    /cannot book, buy|chats, permitted files, and the public web/u,
-  );
 });
 
 void test("the modern catalog advertises native web search without a host search key", () => {

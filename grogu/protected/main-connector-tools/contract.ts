@@ -2,8 +2,6 @@ import { Type, type TObject } from "typebox";
 import type { MessagesReadFailureCode } from "../../../src/state/protected-tool-telemetry.js";
 
 export const MAIN_CONNECTOR_PLUGIN_ID = "alcove-main-connectors";
-export const MAIN_CONNECTOR_RESULT_GUIDANCE =
-  'Use only connector results with status "ok" as evidence, and respect the scope and limits of each read. If a needed read returns "unavailable", errors, or has no result, tell the user which connection you could not check. Never infer zero, no matches, or no activity from that read. You can still report results from other successful reads.';
 
 export function isMainConnectorLoopback(baseUrl: string | undefined) {
   return baseUrl !== undefined && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(baseUrl);

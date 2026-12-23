@@ -1,6 +1,6 @@
 ---
 name: Award flights
-description: Load for flight recommendations or availability, including unqualified flight requests and follow-up origins or dates, plus award fares, miles, points, deals, and upgrades. The member need not name Seats.aero.
+description: Load for flight recommendations or availability, including unqualified flight requests and follow-up origins or dates, plus award fares, miles, points, deals, and upgrades.
 connectors: [seats-aero]
 access: read
 ---

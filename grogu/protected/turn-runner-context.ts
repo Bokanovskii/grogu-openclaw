@@ -22,12 +22,6 @@ import type { ProtectedTurn } from "./turns.js";
 
 const memberMemoryToolNames = ["memory_search", "memory_get", "memory_store"] as const;
 const researchToolNames = ["research_topics"] as const;
-export const memberMemoryGuidance =
-  "When an answer depends on a member fact you do not already know, use memory_search with short keywords and memory_get for relevant excerpts. When the member states a durable fact useful in future chats, such as their home area, partner, or lasting preference, search for it first and use memory_store if it is new. Save only the relevant fact in a short note; for a home area, keep the city or region, not the address. Do not treat a temporary location as home or save chat summaries, itineraries, automation instructions, or run details. This memory belongs only to the current member.";
-export const memberHistoryRecallGuidance =
-  "If memory does not resolve a needed member fact, use sessions_search without a sessionKey to look in the member's other chats. Use words the member might have written, such as 'I live in' or \"I'm in\" for location. Prefer the member's own recent statements over earlier assistant guesses. If the evidence is missing or conflicting, ask rather than guess.";
-export const automationsChatInstructions =
-  "Automation tools see only this member's private automations. Follow each tool's instructions and report its actual result. Proposals do not save or schedule anything.";
 
 export type ProtectedMemberMemoryLease = Awaited<
   ReturnType<ReturnType<typeof createProtectedMemberMemory>["open"]>
@@ -70,25 +64,7 @@ export function turnAgentPrompt(
       `The client's local time zone for this turn is ${turn.input.timeZone}. This does not establish the member's location.`,
     );
   }
-  return parts.join("\n\n");
-}
-
-export function turnCapabilityGuidance(
-  toolNames: readonly string[],
-  capabilities: MainConnectorBindings["capabilities"] = [],
-): string {
-  const tools = new Set(toolNames);
-  const admitted = capabilities.filter((connection) =>
-    connection.tools.some((name) => tools.has(name)),
-  );
-  return [
-    "When describing what you can help with, use the tools and connection access listed for this turn. Do not assume that a tool means an account is signed in. Do not invent restrictions that the granted tools or approvals do not impose.",
-    ...(admitted.length
-      ? [
-          `Available connections: ${admitted.map(({ name, access }) => `${name} (${access === "read" ? "read-only" : "permitted actions"})`).join(", ")}. If a connection is unavailable, say which one could not be checked.`,
-        ]
-      : []),
-  ].join("\n");
+  return parts.filter(Boolean).join("\n\n");
 }
 
 export async function withProtectedGatewayAuthority<T>(
@@ -218,7 +194,10 @@ export function openScriptSession(
   });
   return {
     session,
-    inputs: admitted.map(({ metadata: { id, name, size } }) => ({ id, name, size })),
-    omitted: attachments.length - admitted.length,
+    bindings: {
+      ...session.bindings,
+      inputGrants: admitted.map(({ metadata: { id, name, size } }) => ({ id, name, size })),
+      omittedInputs: attachments.length - admitted.length,
+    },
   };
 }

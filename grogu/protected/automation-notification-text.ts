@@ -53,7 +53,7 @@ export function renderMainAutomationPostContext(posts: readonly { text: string }
 }
 
 export function protectedUserModelText(text: string, context: string | undefined): string {
-  return context ? `${text}\n\n${context}` : text;
+  return context ? `${context}\n\n${text}` : text;
 }
 
 export function extractAutomationNotice(text: string): string | undefined {

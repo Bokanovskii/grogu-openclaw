@@ -4406,6 +4406,12 @@ every model family loads the same host tools eagerly; the SDK still picks each
 family's own builtin file tools. Plugins load through `load_plugin`. Playwright
 tools are available on the first request and start the browser on demand.
 
+The shared system message is the same on every route. Selected agent guidance
+and needed turn data such as attachments, reply context, or new Main posts go
+before the member's message. The model sees no trailing Alcove reminder. Tool
+guidance belongs to the tool that uses it; `load_plugin` lists available plugins,
+and `script_input` lists only attachments granted to that turn.
+
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.
 `tool_call` means a proposal tool was invoked, not that it issued a card or
@@ -4413,8 +4419,8 @@ saved anything. Otherwise `clarification` means the text ended in a question;
 this is a diagnostic hint. Other replies are `narration` or `empty`.
 
 The first-response snapshot also carries `promptProfile`, without a trace or
-sampling flag. It counts Alcove's UTF-8 prompt inputs (the plugin catalog is
-included in `toolInstructions`), SDK-attributed context tokens, and each
+sampling flag. It counts Alcove's UTF-8 prompt inputs (the plugin catalog lives
+in the `load_plugin` description), SDK-attributed context tokens, and each
 catalog tool's description and JSON schema bytes. These are not provider-wire
 bytes or billed tokens. The SDK does not expose byte counts for the assembled
 system message or SDK-rendered skills list. Null fields mean unavailable, not

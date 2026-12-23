@@ -2836,6 +2836,32 @@ A failure is not a general retry instruction:
   after maintenance clears, do not remove it by hand. The deployment owner must
   inspect that generation.
 
+If the promoted code itself fails `release-check` and its record is still
+`prepared`, `forward` replaces it with a separately reviewed successor. It runs
+from a standalone `release.mjs` built from the successor's source, as the
+service account, while the deployment lock is held. The successor archive comes
+on standard input:
+
+```sh
+"$HOME/runtime/node/bin/node" /absolute/path/release.mjs forward \
+  <failed commit> <failed archive SHA256> <successor commit> <successor archive SHA256> \
+  < successor.tar
+```
+
+`forward` refuses unless maintenance is active, the runtime is stopped and the
+failed generation verifies in the phase `prepared`. It never runs the failed
+code. It sets the failed archive aside in `releases/`, runs the normal backend
+preparation for the successor, including the installed entry pin check, and
+runs `release-check` on the successor's candidate. The successor's record
+replaces the failed one only when preparation passes. Any failure before the
+swap restores the failed archive and record, removes the candidate, and leaves
+`service/` and `releases/previous/` unchanged, so the command can run again.
+Then the failed code moves to `releases/previous/`, the successor becomes
+`service/`, and the set-aside archive is removed. The record is the successor in
+the phase `prepared` with the failed commit as predecessor. Finish with
+`protected-release resume <successor commit> <successor archive SHA256>`.
+`forward` does not start the runtime, clear maintenance, or move member state.
+
 The release entry action `probe` reports maintenance and runtime readiness. It
 does not clear maintenance. The release entry and the prepared release owner
 must come from the same reviewed source.

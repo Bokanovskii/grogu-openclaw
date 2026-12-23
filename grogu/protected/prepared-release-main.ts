@@ -37,6 +37,14 @@ async function main() {
     }
     return;
   }
+  if (action === "forward") {
+    const [, failedSource, failedSha256, nextSource, nextSha256, ...rest] = args;
+    if (!failedSource || !failedSha256 || !nextSource || !nextSha256 || rest.length) {
+      throw new Error("Unknown prepared release operation.");
+    }
+    await release.forward(failedSource, failedSha256, nextSource, nextSha256, process.stdin);
+    return;
+  }
   if (action === "resume-check" || action === "resume" || action === "resume-settle") {
     // The exact generation is only the full source commit and transport SHA256.
     const [, resumeSource, resumeSha256, ...resumeExtra] = args;

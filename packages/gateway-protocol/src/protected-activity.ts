@@ -1,7 +1,6 @@
 import { Type, type Static } from "typebox";
 import { id, node } from "./protected-fields.js";
 import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
-import { ProtectedToolFailureReasonSchema } from "./protected-turn-diagnostics.js";
 
 /** The `file` tool actions, in the same words as `ProtectedFileActionSchema`. */
 export const ProtectedActivityFileActionSchema = Type.Union([
@@ -29,8 +28,10 @@ export const ProtectedActivityDetailSchema = node({
   file: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })),
   // "unavailable" also requires activity-connector-failure-v1.
   failure: Type.Optional(Type.Union([Type.Literal("interrupted"), Type.Literal("unavailable")])),
-  // Failed steps only: the reason the tool's receipt recorded.
-  reason: Type.Optional(ProtectedToolFailureReasonSchema),
+  // Failed steps only: the reason the tool's receipt recorded, one of
+  // `ProtectedToolFailureReasonSchema`. An open code rather than that enum, so installed clients
+  // accept reasons added later instead of rejecting the whole chat.
+  reason: Type.Optional(Type.String({ pattern: "^[a-z][a-z0-9_]{0,47}$" })),
   // Failed web_fetch rows only: the classified cause, such as `connection` or `blocked_address`.
   // An open code rather than an enum, so installed clients accept causes added later.
   fetchFailure: Type.Optional(Type.String({ pattern: "^[a-z][a-z0-9_]{0,47}$" })),

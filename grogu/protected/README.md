@@ -3520,6 +3520,8 @@ with member context. Each managed run uses the host's current instructions and
 notification intent, not the copy saved when the record was admitted, so
 objective changes reach existing records without a migration. Personal
 Connections skips the member's own sent messages and routine account notices.
+Only Personal Connections gets the connector batch instruction. It matches
+each email or message before advancing the source's progress marker.
 It treats lookup results as leads and checks the actual source against the
 topic's subject, event, location, and dates before changing it or posting an
 alert. It closes a topic in the same run when mail shows its goal is done, even

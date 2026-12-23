@@ -201,7 +201,7 @@ class Relay:
                         if job.journal is None or job.cancel.is_set():
                             raise Refused("not-ready")
                         if op != "native.journal.restore":
-                            if job.first_journal_message is None and job.checkpoint_pending is None:
+                            if job.first_journal_message is None:
                                 if not job.settled or job.state != "exited" or job.exit_code != 0:
                                     raise Refused("not-ready")
                             else:
@@ -388,9 +388,7 @@ class Relay:
                 if (job.journal is None and outbound is not None and
                         (outbound["type"] in ("historyImport", "historyImportChunk",
                                               "historyCompact", "historyTruncate", "historyFork",
-                                              "firstMessageCommitted", "checkpointSettled",
-                                              "continueSettledTurn")
-                         or outbound.get("checkpoints") is True
+                                              "firstMessageCommitted", "continueSettledTurn")
                          or "historyOnly" in outbound or "clientTurnId" in outbound)):
                     raise Refused("not-ready")
                 if job.journal is not None and outbound is not None:
@@ -414,25 +412,10 @@ class Relay:
                         job.first_journal_message = None
                     elif job.first_journal_message is not None:
                         raise Refused("not-ready")
-                    if kind == "checkpointSettled":
-                        if (outbound["turnId"] != job.checkpoint_turn
-                                or outbound["checkpointId"] != job.checkpoint_pending):
-                            raise Refused("not-ready")
-                        if job.checkpoint_unsealed:
-                            if outbound["committed"] is not False:
-                                raise Refused("not-ready")
-                        else:
-                            job.journal.resume_after_admission()
-                        job.checkpoint_pending = None
-                        job.checkpoint_unsealed = False
-                    elif job.checkpoint_pending is not None:
-                        raise Refused("not-ready")
                     if kind == "turn" and outbound.get("commitFirstMessage") is True:
                         if job.first_journal_turn is not None or job.journal.restored:
                             raise Refused("not-ready")
                         job.first_journal_turn = outbound["turnId"]
-                    if kind == "turn" and outbound.get("checkpoints") is True:
-                        job.checkpoint_turn = outbound["turnId"]
                     if kind == "turn" and outbound.get("resumeFirstMessage") is True:
                         if not job.journal.restored or job.journal.phase != "running":
                             raise Refused("not-ready")
@@ -509,32 +492,12 @@ class Relay:
             if isinstance(frame, dict) and frame.get("type") == "firstMessageSaved":
                 if (job.journal is None or job.first_journal_turn is None
                         or job.first_journal_message is not None
-                        or job.checkpoint_pending is not None
                         or set(frame) != {"type", "turnId", "messageId"}
                         or frame["turnId"] != job.first_journal_turn):
                     raise Refused("invalid-request")
                 message_id = handle(frame["messageId"])
                 job.journal.seal()
                 job.first_journal_message = message_id
-            if isinstance(frame, dict) and frame.get("type") == "checkpointSaved":
-                if (job.journal is None or job.checkpoint_turn is None
-                        or job.checkpoint_pending is not None
-                        or job.first_journal_message is not None
-                        or set(frame) != {"type", "turnId", "checkpointId"}
-                        or frame["turnId"] != job.checkpoint_turn):
-                    raise Refused("invalid-request")
-                checkpoint_id = handle(frame["checkpointId"])
-                try:
-                    job.journal.seal()
-                except Refused as refused:
-                    # A journal write during the seal (a background shell notice or compaction),
-                    # an oversized journal or an unexpected file skips this checkpoint; the tool
-                    # still runs, and the final seal refuses the same journal on its own.
-                    if refused.code not in ("conflict", "invalid_range", "invalid_path"):
-                        raise
-                    job.checkpoint_unsealed = True
-                    frame = {**frame, "unsealed": refused.code}
-                job.checkpoint_pending = checkpoint_id
             if isinstance(frame, dict) and frame.get("type") == "historyForked":
                 if (job.journal is None or job.journal_fork_turn is None or job.journal_forked
                         or set(frame) != {"type", "turnId", "sdkSessionId"}

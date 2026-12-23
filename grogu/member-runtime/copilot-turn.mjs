@@ -8,7 +8,6 @@ import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
 import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json" };
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
-import { createCheckpointer } from "./copilot-checkpoint.mjs";
 import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
@@ -1010,10 +1009,6 @@ export async function createNativeCopilotSession({
   let finishOnly = false;
   const finishToolNames = new Set();
   let navigationCall;
-  let checkpointer;
-  let toolCheckpointSignal;
-  // Facts for the resumed model; see onSessionStart.
-  let resumeContext;
   function preToolDecision(toolName, toolCallId, toolArgs) {
     if (
       finishOnly &&
@@ -1164,17 +1159,8 @@ export async function createNativeCopilotSession({
             ...(allowCopilotInference && { imageGeneration: { enabled: true, saveToDisk: false } }),
           },
           hooks: {
-            // The SDK runs this at the resumed session's first send, after the turn frame set it.
-            onSessionStart({ source }) {
-              const additionalContext = source === "resume" ? resumeContext : undefined;
-              resumeContext = undefined;
-              return additionalContext && { additionalContext };
-            },
             onPreToolUse({ toolName, toolCallId, toolArgs }) {
-              return (
-                preToolDecision(toolName, toolCallId, toolArgs) ??
-                checkpointer?.beforeTool(toolName, toolArgs, toolCheckpointSignal)
-              );
+              return preToolDecision(toolName, toolCallId, toolArgs);
             },
             onPostToolUse({ toolName, toolResult }) {
               if (toolName === nativeImageTool && toolResult.resultType === "success") {
@@ -1507,8 +1493,6 @@ export async function createNativeCopilotSession({
       onGeneratedImages,
       onFirstMessage,
       onFirstMessageSave,
-      onCheckpoint,
-      onCheckpointFailure,
       github: turnGithub,
       tools = [],
       ...turn
@@ -1525,18 +1509,7 @@ export async function createNativeCopilotSession({
       if (active || finishOnly) {
         throw new Error("Copilot already has an active turn.");
       }
-      if (onCheckpoint && !retainedState?.journal) {
-        throw new Error("Native checkpoints require a journal.");
-      }
       active = true;
-      if (onCheckpoint) {
-        toolCheckpointSignal = signal;
-        checkpointer = createCheckpointer({
-          save: () => client.rpc.sessions.save({ sessionId }),
-          commit: onCheckpoint,
-          onFailure: onCheckpointFailure,
-        });
-      }
       const sparkyTurn = (model ?? initialModel).startsWith("sparky/");
       publishGeneratedImages =
         !sparkyTurn && onGeneratedImages
@@ -1638,9 +1611,6 @@ export async function createNativeCopilotSession({
           }
         }
         const promptContext = turn.promptContext ? [turn.promptContext] : [];
-        if (turn.resumeContext) {
-          resumeContext = turn.resumeContext;
-        }
         if (Boolean(compactAutomation) !== automationCompaction) {
           await Promise.race([
             setup.promise,
@@ -2123,8 +2093,6 @@ export async function createNativeCopilotSession({
       } finally {
         publishGeneratedImages = undefined;
         navigationCall = undefined;
-        checkpointer = undefined;
-        toolCheckpointSignal = undefined;
         currentTurn.abort();
         active = false;
       }

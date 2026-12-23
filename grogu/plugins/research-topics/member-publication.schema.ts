@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.ts";
-import { ResearchCheckRefusal, type Topic } from "./schema.ts";
+import { ResearchCheckRefusal } from "./schema.ts";
 
 const hostResultTopicSchema = object({
   id,
@@ -9,37 +9,6 @@ const hostResultTopicSchema = object({
   createdAtMs: timestamp,
   completionId: Type.Union([nonblank(128), Type.Null()]),
 });
-
-export function topicDeliveryContextId(
-  topic: Pick<Topic, "id" | "createdAtMs" | "revision" | "completionId">,
-) {
-  return JSON.stringify([topic.id, topic.createdAtMs, topic.revision, topic.completionId]);
-}
-
-export function parseTopicDeliveryContext(contextId: string) {
-  let value: unknown;
-  try {
-    value = JSON.parse(contextId);
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) {
-      throw error;
-    }
-    throw new ResearchCheckRefusal("deliveryContext");
-  }
-  if (!Array.isArray(value) || value.length !== 4) {
-    throw new ResearchCheckRefusal("deliveryContext");
-  }
-  const topic: unknown = {
-    id: value[0],
-    createdAtMs: value[1],
-    expectedRevision: value[2],
-    completionId: value[3],
-  };
-  if (!Check(hostResultTopicSchema, topic)) {
-    throw new ResearchCheckRefusal("deliveryContext");
-  }
-  return topic;
-}
 
 const hostResultSourceSchema = Type.Union([
   object({

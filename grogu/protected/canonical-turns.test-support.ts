@@ -130,6 +130,16 @@ export async function canonicalProtectedTurns(
           "The turn must receive a live decision grant.",
         );
         assert.ok(names.has("sessions_send"), "The turn must receive host-owned result posting.");
+        const send = body.tools.find(
+          (tool) =>
+            isRecord(tool) && isRecord(tool.function) && tool.function.name === "sessions_send",
+        );
+        assert.ok(isRecord(send) && isRecord(send.function) && isRecord(send.function.parameters));
+        const { properties } = send.function.parameters;
+        assert.ok(isRecord(properties) && isRecord(properties.topicIds));
+        assert.equal(properties.topicIds.minItems, 1);
+        assert.equal(properties.topicIds.maxItems, 1);
+        assert.equal("contextId" in properties, false);
         assert.ok(
           names.has("sessions_history") && names.has("sessions_list"),
           "Managed Research has the same session tools as a regular member automation.",
@@ -212,9 +222,10 @@ export async function canonicalProtectedTurns(
               : undefined;
           assert.ok(
             isRecord(completed) &&
-              typeof completed.deliveryContextId === "string" &&
+              typeof completed.id === "string" &&
               Array.isArray(completed.destinations),
           );
+          assert.equal("deliveryContextId" in completed, false);
           if (completeTopics) {
             assert.equal(completed.status, "completion_pending");
             assert.equal(typeof completed.completionId, "string");
@@ -240,7 +251,7 @@ export async function canonicalProtectedTurns(
                     arguments: JSON.stringify({
                       mode: "post",
                       sessionKey: "main",
-                      contextId: completed.deliveryContextId,
+                      topicIds: [completed.id],
                       operationId: "native-main-finding",
                       message:
                         "[[GROGU_NOTIFICATION]]\nSynthetic queued Research finding.\n[[/GROGU_NOTIFICATION]]",
@@ -257,7 +268,7 @@ export async function canonicalProtectedTurns(
                           name: "sessions_send",
                           arguments: JSON.stringify({
                             mode: "post",
-                            contextId: completed.deliveryContextId,
+                            topicIds: [completed.id],
                             operationId: "native-linked-finding",
                             sessionKey: destination.sessionId,
                             message: "Synthetic queued linked Research finding.",

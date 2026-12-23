@@ -114,6 +114,10 @@ describe("sessions_send dispatch admission", () => {
     expect(Value.Check(parameters, post)).toBe(false);
     expect(Value.Check(parameters, { ...post, sessionKey: "  " })).toBe(false);
     expect(Value.Check(parameters, { ...post, sessionKey: "main" })).toBe(true);
+    for (const topicIds of [[], ["one", "two"]]) {
+      expect(Value.Check(parameters, { ...post, sessionKey: "main", topicIds })).toBe(false);
+    }
+    expect(Value.Check(parameters, { ...post, sessionKey: "main", topicIds: ["one"] })).toBe(true);
     expect(Value.Check(parameters, { message: "A synthetic steer.", mode: "steer" })).toBe(true);
   });
 
@@ -177,7 +181,7 @@ describe("sessions_send dispatch admission", () => {
             mode: "post",
             message: "A synthetic finding.",
             ...(operationId === undefined ? {} : { operationId }),
-            contextId: "host-completion-context",
+            topicIds: ["host-topic"],
           }),
       );
       expect(result.details).toEqual({
@@ -189,12 +193,39 @@ describe("sessions_send dispatch admission", () => {
         reference: "main",
         message: "A synthetic finding.",
         operationId: operationId ?? "host-result",
-        contextId: "host-completion-context",
+        topicId: "host-topic",
         assertCurrent: expect.any(Function),
       });
       expect(callGateway).not.toHaveBeenCalled();
     },
   );
+
+  it("rejects malformed or legacy topic selectors before staging a Main post", async () => {
+    const postResult = vi.fn();
+    await withHostSessionAccess(
+      {
+        creatorProfileId: "alice",
+        assertCurrent: () => {},
+        revalidate: async () => {},
+        resolve: async () => undefined,
+        postResult,
+      },
+      async () => {
+        const tool = createSessionsSendTool({ agentSessionKey: requesterSessionKey, config });
+        for (const selector of [{ contextId: "old-handle" }, { topicIds: ["one", "two"] }]) {
+          await expect(
+            tool.execute("invalid-selector", {
+              mode: "post",
+              sessionKey: "main",
+              message: "Synthetic topic finding.",
+              ...selector,
+            }),
+          ).rejects.toThrow(/topicIds/u);
+        }
+      },
+    );
+    expect(postResult).not.toHaveBeenCalled();
+  });
 
   it("refuses result staging when awaited host admission retires", async () => {
     let current = true;

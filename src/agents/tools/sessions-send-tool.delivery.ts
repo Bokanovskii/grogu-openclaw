@@ -93,12 +93,25 @@ export async function postSessionsSendResult(
     params.operationId === undefined
       ? toolCallId
       : readToolStringParam(params, "operationId", { required: true });
-  const contextId = readToolStringParam(params, "contextId");
+  const { topicIds } = params;
+  let topicId: string | undefined;
+  if (topicIds !== undefined) {
+    if (
+      !Array.isArray(topicIds) ||
+      topicIds.length !== 1 ||
+      typeof topicIds[0] !== "string" ||
+      !topicIds[0].trim() ||
+      topicIds[0].length > 96
+    ) {
+      throw new ToolInputError("Set topicIds to an array with one current topic ID.");
+    }
+    topicId = topicIds[0];
+  }
   if (reference.length > 512) {
     throw new ToolInputError("Post references must contain at most 512 characters.");
   }
-  if (!operationId.trim() || operationId.length > 128 || (contextId?.length ?? 0) > 512) {
-    throw new ToolInputError("Post operationId is limited to 128 characters and contextId to 512.");
+  if (!operationId.trim() || operationId.length > 128) {
+    throw new ToolInputError("Use an operationId of at most 128 characters or omit it.");
   }
   const selection = resolveGatewayToolOperatorSelection();
   const assertSourceCurrent = captureAgentToolSourceExecutionGuard(signal);
@@ -109,7 +122,7 @@ export async function postSessionsSendResult(
   };
   await hostScope.revalidate();
   assertCurrent();
-  const staged = await postResult({ reference, message, operationId, contextId, assertCurrent });
+  const staged = await postResult({ reference, message, operationId, topicId, assertCurrent });
   await hostScope.revalidate();
   assertCurrent();
   return jsonResult(staged);

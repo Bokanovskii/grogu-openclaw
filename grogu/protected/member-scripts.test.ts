@@ -4398,8 +4398,7 @@ test("native reply recovery settles stale notification calls without repeating w
         arguments: {
           mode: "post",
           sessionKey: scenario === "other-chat" ? "side" : "main",
-          // Research instructs every post, including Main, to carry its topic context.
-          ...(resumeAutomation && { contextId: "topic-context" }),
+          ...(resumeAutomation && { topicIds: ["fixture-topic"] }),
         },
       };
       const calls = [
@@ -4420,12 +4419,12 @@ test("native reply recovery settles stale notification calls without repeating w
               {
                 callId: "padded-main-post",
                 name: "sessions_send",
-                arguments: { mode: "post", sessionKey: " main ", contextId: "topic-context" },
+                arguments: { mode: "post", sessionKey: " main ", topicIds: ["fixture-topic"] },
               },
               {
                 callId: "linked-post",
                 name: "sessions_send",
-                arguments: { mode: "post", sessionKey: "linked-chat", contextId: "topic-context" },
+                arguments: { mode: "post", sessionKey: "linked-chat", topicIds: ["fixture-topic"] },
               },
             ]
           : []),

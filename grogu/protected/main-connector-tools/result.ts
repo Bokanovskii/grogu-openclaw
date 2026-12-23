@@ -41,7 +41,11 @@ export function serializeMainConnectorResult(outcome: MainConnectorReadOutcome) 
       ? { status: "ok", result: wrapExternalContent(outcome.text, { source: "api" }) }
       : {
           status: "unavailable",
-          message: `${outcome.message} Report the unavailable connection, not zero or no matches.`,
+          message:
+            outcome.gmailReadFailure === "gmail-invalid-request" ||
+            outcome.messagesReadFailure === "invalid-arguments"
+              ? outcome.message
+              : `${outcome.message} Report the unavailable connection, not zero or no matches.`,
         },
   );
 }

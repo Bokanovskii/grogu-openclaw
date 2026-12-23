@@ -192,6 +192,7 @@ type AdmissionStep = (typeof protectedAdmissionSteps)[number];
 /** Counts and durations a turn may report about the load it ran under and the work it did. */
 export const protectedTurnNotes = [
   "activeTurns",
+  "automationUnboundMainPostsAfterTopicUpdate",
   "copilotAccountMs",
   "copilotCatalogMs",
   "storageQueueMs",

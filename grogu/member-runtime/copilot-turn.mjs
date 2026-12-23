@@ -1006,11 +1006,15 @@ export async function createNativeCopilotSession({
         (toolName === "sessions_send" &&
           (toolArgs?.mode !== "post" ||
             toolArgs?.sessionKey !== "main" ||
-            toolArgs?.contextId !== undefined)))
+            toolArgs?.contextId !== undefined ||
+            toolArgs?.topicIds !== undefined)))
     ) {
       return {
         permissionDecision: "deny",
-        permissionDecisionReason: "This action is not available during reply recovery.",
+        permissionDecisionReason:
+          toolName === "sessions_send" && toolArgs?.contextId !== undefined
+            ? "Use topicIds for topic posts outside reply recovery."
+            : "This action is not available during reply recovery.",
       };
     }
     if (toolName === nativeImageTool && !publishGeneratedImages) {
@@ -2007,7 +2011,7 @@ export async function createNativeCopilotSession({
                 const mainPost = finishTools.find(({ name }) => name === "sessions_send");
                 if (mainPost) {
                   mainPost.description =
-                    'Stage the marked automation report once using mode "post" and sessionKey "main". Do not use any other destination or contextId. Post only after a positive notification decision.';
+                    'After a positive notification decision, post the marked report once to "main" without topicIds.';
                 }
                 if (finishTools.length !== finishToolNames.size) {
                   throw new Error(

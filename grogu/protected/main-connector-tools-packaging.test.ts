@@ -14,12 +14,14 @@ import {
 import { bindPluginInstanceModuleLoader } from "../../src/plugins/plugin-instance-module-loader.js";
 import { PluginInstance } from "../../src/plugins/plugin-instance.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
+import { createDeferredCore } from "../../src/shared/deferred.js";
 import { captureEnv } from "../../src/test-utils/env.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   messagesWindowProblem,
   type MainConnectorBindings,
 } from "./main-connector-tools/contract.js";
+import { bindPersonalConnectionsSources } from "./personal-connections-source.js";
 
 void test("the captured connector package supplies Calendar, Messages, and Gmail tools", async (t) => {
   const dirs = createTempDirTracker();
@@ -160,11 +162,11 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   await messages.execute("fixture-handle", { handle: " +15550100 " });
   assert.deepEqual(lastReadArgs, { handle: "+15550100" });
 
-  const topicRead = { threadId: "fixture-thread", topicDeliveryContextId: "fixture-topic-context" };
-  await assert.rejects(
-    gmail.execute("ordinary-topic-read", topicRead),
-    /Invalid gmail_read_thread/u,
-  );
+  const topicRead = { threadId: "fixture-thread", topicIds: ["fixture-topic"] };
+  assert.deepEqual((await gmail.execute("ordinary-topic-read", topicRead)).details, {
+    status: "unavailable",
+    message: "Use topicIds only on an exact Personal Connections read.",
+  });
   const managedTools = factory.create({
     assertInvocationCurrent() {},
     toolRuntimeBindings: { "alcove-main-connectors": { ...binding, bindTopicReads: true } },
@@ -174,6 +176,29 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.ok(managedGmail);
   await managedGmail.execute("managed-topic-read", topicRead);
   assert.deepEqual(lastReadArgs, topicRead);
+  const legacyRead = { threadId: "other-thread", topicDeliveryContextId: "old-handle" };
+  const legacy = await managedGmail.execute("legacy-topic-read", legacyRead);
+  assert.deepEqual(legacy.details, {
+    status: "unavailable",
+    message: "Use topicIds with one current topic ID instead of topicDeliveryContextId.",
+  });
+  assert.deepEqual(lastReadArgs, topicRead);
+});
+
+void test("a late topic lookup cannot replace the citation from a newer exact read", async () => {
+  const topic = { id: "fixture-topic", createdAtMs: 42 };
+  const firstLookup = createDeferredCore<typeof topic>();
+  let lookupCount = 0;
+  const sources = bindPersonalConnectionsSources(Buffer.alloc(32), "fixture-run", async () =>
+    lookupCount++ === 0 ? firstLookup.promise : topic,
+  );
+  const first = sources.prepare(topic.id, "recent_messages");
+  const second = await sources.prepare(topic.id, "recent_messages");
+  second(JSON.stringify({ messages: [{ message_id: 2, ts: Date.UTC(2026, 8, 2) / 1000 }] }));
+  firstLookup.resolve(topic);
+  const bindFirst = await first;
+  bindFirst(JSON.stringify({ messages: [{ message_id: 1, ts: Date.UTC(2026, 8, 1) / 1000 }] }));
+  assert.equal(sources.get(topic), "Source: 2026-09-02");
 });
 
 void test("Messages windows the reader would reject explain the exact fix", () => {

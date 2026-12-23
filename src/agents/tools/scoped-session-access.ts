@@ -39,7 +39,7 @@ export type HostSessionAccess = {
     reference: string;
     message: string;
     operationId: string;
-    contextId?: string;
+    topicId?: string;
     /** Recheck the originating invocation immediately before each host mutation. */
     assertCurrent: () => void;
   }) => Promise<{

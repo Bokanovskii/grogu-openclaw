@@ -51,6 +51,7 @@ import {
 } from "./automations-chat/contract.js";
 import { projectAutomationValidationFields } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
+import { connectorTopicSelectionProblem } from "./main-connector-tools/contract.js";
 import { nativePublicationBuffers } from "./member-script-buffers.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
@@ -158,7 +159,10 @@ const safeSessionSendValidation = new Set([
   "mode must be notify, steer, followup, resume, or post",
   "post uses only a host-authorized sessionKey reference; omit label, agentId, watch, and timeoutSeconds.",
   "Post references must contain at most 512 characters.",
-  "Post operationId is limited to 128 characters and contextId to 512.",
+  "Use an operationId of at most 128 characters or omit it.",
+  "Replace contextId with topicIds containing one current topic ID.",
+  "Set topicIds to an array with one current topic ID.",
+  "Use topicIds only with mode post.",
   "mode=resume returns admission only; omit watch and timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
   "Task resume requires an admitted parent tool caller.",
 ]);
@@ -1152,6 +1156,30 @@ export async function runNativeProtectedTurn(options: {
               ? truncateUtf8Prefix(describeInvalidRequest(toolInput, "member-reply"), 1024)
               : "Research is not available in this run.",
           );
+        }
+        if (tool && isRecord(toolInput)) {
+          if (toolName === "sessions_send") {
+            if ("contextId" in toolInput) {
+              return {
+                type: "reply",
+                text: "Replace contextId with topicIds containing one current topic ID.",
+              };
+            }
+            if (validation?.field === "topicIds") {
+              return { type: "reply", text: "Set topicIds to an array with one current topic ID." };
+            }
+          }
+          const connectors = turn.nativeConnectors;
+          if (connectors?.names.some((name) => name === toolName)) {
+            const problem = connectorTopicSelectionProblem(
+              toolName,
+              toolInput,
+              connectors.bindTopicReads === true,
+            );
+            if (problem) {
+              return { type: "reply", text: problem };
+            }
+          }
         }
         const text =
           recordScriptFailure(

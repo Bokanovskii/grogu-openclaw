@@ -728,7 +728,7 @@ export function createProtectedResearchStorage(input: {
     },
     async discardUncommittedResult(
       authority: Authority,
-      result: { automationId: string; runId: string },
+      result: { automationId: string | null; runId: string },
     ) {
       authority.assertCurrent();
       const hold = protectedAutomationStorageLeases.reserve(
@@ -764,10 +764,11 @@ export function createProtectedResearchStorage(input: {
         }
         for (const lane of researchLanes) {
           for await (const publication of owner.publications(authority, lane, {
-            ...result,
+            runId: result.runId,
+            ...(result.automationId !== null && { automationId: result.automationId }),
             recoveryOnly: true,
           })) {
-            if (publication.resultId !== null) {
+            if (publication.automationId !== result.automationId || publication.resultId !== null) {
               continue;
             }
             const discarded = await owner[mutateWithLaneLease](

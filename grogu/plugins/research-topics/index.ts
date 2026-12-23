@@ -474,7 +474,7 @@ export function createResearchTopicsTool(
                   },
                 });
               }
-              throw new Error("Use sessions_send mode=post with the topic's deliveryContextId.");
+              throw new Error("Use sessions_send mode=post with one topic ID in topicIds.");
             }
             const execute = (input: Partial<LedgerOperations["request"]["input"]> = {}) =>
               scope.execute({
@@ -560,6 +560,14 @@ export function createResearchTopicsTool(
               },
             )
           : await executeWithAdmission(() => {});
+      if (
+        request.action === "add" ||
+        request.action === "update" ||
+        request.action === "record_check" ||
+        request.action === "complete"
+      ) {
+        member?.onTopicUpdated?.();
+      }
       if (
         typeof details === "object" &&
         details !== null &&

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
-import { parseTopicDeliveryContext } from "../plugins/research-topics/member-publication.schema.js";
 import {
   describeInvalidRequest,
   memberToolSchema,
@@ -239,18 +238,11 @@ test("native send diagnostics distinguish worker refusal from failed retirement"
   assert.match(diagnostic, /retirement=Script worker: not-found \(workspace\.close\)/u);
 });
 
-test("native session posting explains malformed Research context without recording its value", () => {
-  for (const contextId of ["synthetic-private-context", '["synthetic-private-topic"]']) {
-    assert.throws(
-      () => parseTopicDeliveryContext(contextId),
-      (error: unknown) => {
-        const diagnostic = nativeSendErrorDiagnostic(error, "tool", "sessions_send");
-        assert.match(diagnostic, /Use the topic's current host-provided deliveryContextId\./u);
-        assert.doesNotMatch(diagnostic, /synthetic-private-/u);
-        return true;
-      },
-    );
-  }
+test("native session posting explains how to replace a retained Research handle", () => {
+  const error = new ToolInputError(
+    "Replace contextId with topicIds containing one current topic ID.",
+  );
+  assert.match(nativeSendErrorDiagnostic(error, "tool", "sessions_send"), /topicIds/u);
 });
 
 test("native send diagnostics name a terminal journal mismatch without copying its cause", () => {

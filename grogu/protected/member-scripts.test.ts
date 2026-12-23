@@ -631,6 +631,8 @@ test("first Send joins a spare registered after it reserves the chat ID", async 
   const bootGeneration = randomUUID();
   const opening = Promise.withResolvers<void>();
   const { scope } = invocation();
+  let closed = false;
+  const released: string[] = [];
   const { broker, calls } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
@@ -639,6 +641,9 @@ test("first Send joins a spare registered after it reserves the chat ID", async 
         return { ready: true, bootGeneration, journalRouting: true };
       case "native.start":
         return { accepted: true };
+      case "workspace.close":
+        closed = true;
+        return { closing: true, settled: true };
       case "native.exchange":
         if (request.frame?.type === "open") {
           await opening.promise;
@@ -662,9 +667,30 @@ test("first Send joins a spare registered after it reserves the chat ID", async 
   const firstChatId = broker.takeFirstChatId(scope.memberId);
   assert.ok(firstChatId && firstChatId !== abandoned);
   assert.equal(broker.takeFirstChatId(scope.memberId), undefined);
-  broker.requestHot(scope, "binding", "fixture", null, undefined, undefined, { generation: null });
+  const workspace = { profileDirectory: "a".repeat(64), chatId: firstChatId };
+  broker.requestHot(
+    {
+      ...scope,
+      async prepareChatWorkspace(chatId) {
+        assert.equal(chatId, firstChatId);
+        return {
+          workspace,
+          async release() {
+            assert.ok(closed, "The folder stays mounted until the worker confirms cleanup.");
+            released.push(chatId);
+          },
+        };
+      },
+    },
+    "binding",
+    "fixture",
+    null,
+    undefined,
+    undefined,
+    { generation: null },
+  );
   const lookup = broker.takeReadyHot(
-    { ...scope, sessionId: firstChatId, firstChatId },
+    { ...scope, sessionId: firstChatId, firstChatId, chatWorkspace: workspace },
     "binding",
     "fixture",
     null,
@@ -672,8 +698,14 @@ test("first Send joins a spare registered after it reserves the chat ID", async 
   opening.resolve();
   const result = await lookup;
   assert.equal(result.outcome, "ready");
-  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
+  const starts = calls.filter(({ op }) => op === "native.start");
+  assert.equal(starts.length, 1);
+  const [start] = starts;
+  assert.ok(start?.op === "native.start");
+  assert.deepEqual(start.chatWorkspace, workspace);
+  assert.deepEqual(released, []);
   await result.session.close();
+  assert.deepEqual(released, [firstChatId]);
 });
 
 test("reopened Send joins a replacement queued behind a cancelled history open", async (t) => {

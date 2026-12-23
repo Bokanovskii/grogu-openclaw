@@ -37,6 +37,7 @@ import {
   readResearchCheckRefusal,
   researchCheckRefusalMessage,
 } from "../plugins/research-topics/schema.js";
+import { mountedUploadLine } from "./attachments.js";
 import {
   mainAutomationPostRefusals,
   protectedUserModelText,
@@ -1690,6 +1691,13 @@ export async function runNativeProtectedTurn(options: {
         ? ("concise" as const)
         : undefined;
     const sizeProbeId = randomUUID();
+    const uploadLines = turn.nativeChatWorkspace
+      ? (turn.input.attachments ?? [])
+          .map(({ metadata }) => mountedUploadLine(metadata, turn.id))
+          .filter(Boolean)
+          .join("\n")
+      : "";
+    const userPrompt = [turn.input.text, uploadLines].filter(Boolean).join("\n\n");
     const request: Send["turn"] = {
       model,
       reasoningEffort,
@@ -1702,8 +1710,8 @@ export async function runNativeProtectedTurn(options: {
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),
       ...(turn.preloadSkill && { preloadSkill: turn.preloadSkill }),
       ...(sparky && { contextSize: selected.contextSize }),
-      prompt: protectedUserModelText(turn.input.text, turn.replyContextText),
-      ...(turn.replyContextText && { displayPrompt: turn.input.text }),
+      prompt: protectedUserModelText(userPrompt, turn.replyContextText),
+      ...((turn.replyContextText || uploadLines) && { displayPrompt: turn.input.text }),
       clientTurnId: journalRequestId,
       promptContext:
         [options.promptContext, proposalContext].filter(Boolean).join("\n\n") || undefined,
@@ -1741,7 +1749,7 @@ export async function runNativeProtectedTurn(options: {
         .join("\n\n");
       const candidate = {
         ...request,
-        prompt: protectedUserModelText(turn.input.text, context),
+        prompt: protectedUserModelText(userPrompt, context),
         displayPrompt: turn.input.text,
       };
       if (requestBytes(candidate) <= NATIVE_TURN_REQUEST_BYTES) {
@@ -1905,10 +1913,20 @@ export async function runNativeProtectedTurn(options: {
       turn.checkDelegatedModel?.(selected.accountGrantId, estimateNativeInputTokens(input.turn));
     }
     turn.markStep("nativePromptReady");
+    const mountedWorkspace = turn.nativeChatWorkspace;
+    const holdMount = turn.holdNativeChatWorkspace;
     const invocation = {
       ...attemptAuthority,
       memberId: turn.profileId,
       sessionId: turn.target.nativeSessionId,
+      chatWorkspace: mountedWorkspace,
+      ...(mountedWorkspace &&
+        holdMount && {
+          prepareChatWorkspace: async () => ({
+            workspace: mountedWorkspace,
+            release: holdMount().release,
+          }),
+        }),
       ...(turn.sessionEntry?.protectedFirstTurnRequestId === turn.input.requestId &&
         turn.sessionEntry?.protectedFirstTurnRequestId !== undefined && { firstChatId: turn.id }),
       ...(turn.automationTrigger && { backgroundRun: true as const }),

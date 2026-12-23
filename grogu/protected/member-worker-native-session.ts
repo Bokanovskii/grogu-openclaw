@@ -27,6 +27,7 @@ import {
   parseNativeSessionExchange,
   statusFields,
   type MemberWorkerControl,
+  type NativeChatWorkspace,
   type NativeClaimRefusal,
   type NativeGithubSearchTimeout,
   type NativeHistoryImportMessage,
@@ -311,6 +312,7 @@ export async function openMemberWorkerNativeSession(options: {
   residentAdmission?: true;
   relayContextTiers?: boolean;
   journal?: NativeJournal;
+  chatWorkspace?: NativeChatWorkspace;
   authority: Authority;
   markSetup?: ProtectedTurnTimer["at"];
   onStartAccepted?: () => void;
@@ -553,6 +555,7 @@ export async function openMemberWorkerNativeSession(options: {
       const request = {
         ...envelope(),
         op: "native.start" as const,
+        ...(options.chatWorkspace && { chatWorkspace: options.chatWorkspace }),
         ...(traceSdk && { traceSdk }),
         ...(sdkCache && { sdkCache }),
         ...(journal && {

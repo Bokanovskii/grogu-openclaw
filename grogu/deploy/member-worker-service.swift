@@ -17,6 +17,8 @@ let workerSocketDirectory = "/private/var/db/ai.grogu.member-worker-socket"
 let workerSocket = workerSocketDirectory + "/control.sock"
 let workerVersion = "member-worker-private-v1"
 let workerUID: uid_t = 498
+let memberFilesGroup = "groguMemberFiles"
+let protectedMemberFilesPath = "/Users/groguProtected/state/member-files"
 let guestPort: UInt32 = 4051
 let frameLimit = 96 * 1024
 let chunkLimit = 48 * 1024
@@ -70,11 +72,8 @@ func noExtendedACL(_ fd: Int32) throws {
     try require(errno == ENOENT, "Cannot inspect native permissions.")
     return
   }
-  defer { acl_free(UnsafeMutableRawPointer(acl)) }
-  var entry: acl_entry_t?
-  try require(
-    acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == 0,
-    "Extended ACLs are not admitted.")
+  acl_free(UnsafeMutableRawPointer(acl))
+  throw WorkerError.refused("Extended ACLs are not admitted.")
 }
 
 func inspectResource(_ fd: Int32, owner: uid_t, group: gid_t?, mode: mode_t, directory: Bool) throws
@@ -340,11 +339,36 @@ func admitWorkerGroups(
     primary == workerUID && groups.contains(workerUID),
     "The worker requires its fixed primary group.")
   for group in groups where group != workerUID && !implicitAccountGroups.contains(group) {
+    if groupName(group) == memberFilesGroup {
+      try require(Set(directMembers(group)) == ["groguProtected", "groguMemberWorker"],
+        "The member files group must contain only the two installed services.")
+      continue
+    }
     try require(
       groupName(group)?.hasPrefix(implicitSharingGroupPrefix) == true
         && !directMembers(group).contains("groguMemberWorker"),
       "The worker cannot acquire supplemental groups.")
   }
+}
+
+func installedMemberFilesRoot(groups: [gid_t], peer: PeerIdentity) throws -> URL? {
+  guard let record = getgrnam(memberFilesGroup) else {
+    return nil
+  }
+  let group = record.pointee.gr_gid
+  try require(groups.contains(group), "The worker is missing the installed member files group.")
+  for path in ["/Users/groguProtected", "/Users/groguProtected/state", protectedMemberFilesPath] {
+    var info = stat()
+    let mode: mode_t = path == protectedMemberFilesPath ? 0o750 : 0o710
+    try require(lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+      && info.st_uid == peer.uid && info.st_gid == group && info.st_mode & 0o7777 == mode,
+      "The protected member files share has not been prepared.")
+  }
+  let fd = open(protectedMemberFilesPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+  try require(fd >= 0, "Cannot read the protected member files share.")
+  defer { close(fd) }
+  try inspectResource(fd, owner: peer.uid, group: group, mode: 0o750, directory: true)
+  return URL(fileURLWithPath: protectedMemberFilesPath, isDirectory: true)
 }
 
 func currentWorkerGroups() throws -> [gid_t] {
@@ -508,8 +532,11 @@ struct ControlRequest {
         guard let fields = workspace as? [String: Any] else {
           throw WorkerError.refused("Invalid native chat workspace.")
         }
-        try require(Set(fields.keys) == Set(["profileId", "chatId"])
-          && canonicalUUID(fields["profileId"]) && canonicalUUID(fields["chatId"]),
+        let directory = fields["profileDirectory"] as? String ?? ""
+        try require(Set(fields.keys) == Set(["profileDirectory", "chatId"])
+          && directory.utf8.count == 64
+          && directory.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+          && canonicalUUID(fields["chatId"]),
           "Invalid native chat workspace.")
       }
       if op == "native.start", let trace = object["traceSdk"] {
@@ -2354,13 +2381,15 @@ final class WorkerService: VMOwner {
             && getuid() == workerUID && geteuid() == workerUID && getgid() == workerUID
             && getegid() == workerUID && VZVirtualMachine.isSupported,
           "The worker requires its fixed unprivileged arm64 service identity.")
+        let groups = try currentWorkerGroups()
         try admitWorkerGroups(
-          currentWorkerGroups(), primary: getegid(), groupName: nativeGroupName,
+          groups, primary: getegid(), groupName: nativeGroupName,
           directMembers: nativeDirectMembers)
         let base = try openCustodyDirectory(workerBase)
         defer { close(base) }
         try inspectResource(base, owner: 0, group: workerUID, mode: 0o750, directory: true)
         let peer = try protectedPeer(base)
+        let memberFilesRoot = try installedMemberFilesRoot(groups: groups, peer: peer)
         let payload = try openCustodyDirectory(workerBase + "/payload")
         defer { close(payload) }
         try inspectResource(payload, owner: 0, group: workerUID, mode: 0o750, directory: true)
@@ -2393,7 +2422,7 @@ final class WorkerService: VMOwner {
         let configuration = try makeConfiguration(
           stage: URL(fileURLWithPath: workerBase + "/payload"),
           disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
-          production: true, nativeNetwork: true, memory: .elastic)
+          production: true, nativeNetwork: true, memory: .elastic, memberFilesRoot: memberFilesRoot)
         let service = WorkerService(
           configuration: configuration, listener: listener, disk: disk,
           peer: peer, console: console, recordedDiskBoot: true)

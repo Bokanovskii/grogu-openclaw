@@ -97,7 +97,12 @@ enum RetainedWorkerProof {
       let nativeNetwork = phase == "next"
       let memberFilesRoot = memberFiles
         ? stage.appendingPathComponent("member-files", isDirectory: true) : nil
-      if let memberFilesRoot { try inspectPrivate(memberFilesRoot, directory: true) }
+      if let memberFilesRoot {
+        let fd = open(memberFilesRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        try require(fd >= 0, "The diagnostic member-files share is unavailable.")
+        defer { close(fd) }
+        try inspectResource(fd, owner: getuid(), group: nil, mode: 0o750, directory: true)
+      }
       let configuration = try makeConfiguration(stage: media,
         disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
         production: true, nativeNetwork: nativeNetwork, memory: memory,

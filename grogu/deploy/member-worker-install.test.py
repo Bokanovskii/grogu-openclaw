@@ -47,6 +47,172 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
+    def test_member_files_preflight_precedes_group_and_parent_changes(self):
+        home = self.path / worker.PROTECTED_ACCOUNT
+        state = home / "state"
+        share = state / "member-files"
+        members = share / "members"
+        for directory in (home, state, share, members):
+            directory.mkdir(mode=0o700)
+        library = home / "Library"
+        library.mkdir(mode=0o755)
+        library.chmod(0o755)
+        for name in ("Contacts", "Preferences"):
+            (library / name).mkdir(mode=0o755)
+        entry = home / "entry"
+        entry.mkdir(mode=0o755)
+        entry.chmod(0o755)
+        for name in ("entry.mjs", "release.mjs"):
+            (entry / name).write_bytes(b"// synthetic bundled code")
+            (entry / name).chmod(0o644)
+        sibling = home / "unexpected"
+        sibling.mkdir(mode=0o755)
+        sibling.chmod(0o755)
+        private_file = state / "private.sqlite"
+        private_file.write_bytes(b"synthetic private state")
+        private_file.chmod(0o600)
+        upload = members / "upload.bin"
+        upload.write_bytes(b"synthetic upload")
+        upload.chmod(0o600)
+        group_changed = False
+        original_stat, original_fstat = os.stat, os.fstat
+        entry_inode = entry.stat().st_ino
+
+        def as_wheel(info):
+            if info.st_ino != entry_inode:
+                return info
+            fields = list(info)
+            fields[5] = 0
+            return os.stat_result(fields)
+
+        def group(*, create=False):
+            nonlocal group_changed
+            group_changed |= create
+            return os.getgid()
+
+        with patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "protected_identity", return_value={"uid": os.getuid()}), \
+                patch.object(worker, "require_paired_maintenance"), \
+                patch.object(worker, "loaded", return_value=True) as loaded, \
+                patch.object(worker, "production_pins"), \
+                patch.object(worker, "locked") as locked, \
+                patch.object(worker.sys, "platform", "darwin"), \
+                patch.object(worker.os, "uname", return_value=SimpleNamespace(machine="arm64")), \
+                patch.object(worker.os, "geteuid", return_value=0), \
+                patch.object(worker.os, "stat", side_effect=lambda *a, **k: as_wheel(original_stat(*a, **k))), \
+                patch.object(worker.os, "fstat", side_effect=lambda fd: as_wheel(original_fstat(fd))), \
+                patch.object(worker, "member_files_group", side_effect=group):
+            with self.assertRaisesRegex(worker.Refused, "protected sibling is not private"):
+                worker.main(["preflight-member-files"])
+            self.assertFalse(group_changed)
+            self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+            sibling.rmdir()
+            invalid = members / "not-an-upload"
+            invalid.symlink_to(private_file)
+            with self.assertRaisesRegex(worker.Refused, "links or special files"):
+                worker.main(["preflight-member-files"])
+            invalid.unlink()
+            if sys.platform == "darwin":
+                subprocess.run(["/bin/chmod", "+a", "everyone allow list", str(library)], check=True)
+                try:
+                    with self.assertRaisesRegex(worker.Refused, "Extended ACL"):
+                        worker.main(["preflight-member-files"])
+                finally:
+                    subprocess.run(["/bin/chmod", "-N", str(library)], check=True)
+            worker.main(["preflight-member-files"])
+            self.assertFalse(group_changed)
+            loaded.assert_not_called()
+            locked.assert_not_called()
+            self.assertEqual(library.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(upload.stat().st_mode & 0o777, 0o600)
+            loaded.return_value = False
+            sibling.mkdir(mode=0o755)
+            sibling.chmod(0o755)
+            with self.assertRaisesRegex(worker.Refused, "protected sibling is not private"):
+                worker.prepare_member_files()
+            self.assertFalse(group_changed)
+            sibling.rmdir()
+            worker.prepare_member_files()
+            self.assertTrue(group_changed)
+            self.assertEqual(library.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(entry.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(home.stat().st_mode & 0o777, 0o710)
+            self.assertEqual(state.stat().st_mode & 0o777, 0o710)
+            self.assertEqual(members.stat().st_mode & 0o777, 0o750)
+            self.assertEqual(upload.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(private_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(upload.read_bytes(), b"synthetic upload")
+            worker.prepare_member_files()
+
+    def test_interrupted_member_files_group_can_resume_without_adopting_conflicts(self):
+        prefix = "dsAttrTypeStandard:"
+        name = worker.MEMBER_FILES_GROUP
+        group = {prefix + "GeneratedUID": [str(uuid.uuid4())]}
+        other_groups = {"staff": 20}
+        receipt = {"groupUUID": str(uuid.uuid4()), "userUUID": str(uuid.uuid4())}
+        other_memberships = []
+        writes = []
+
+        def dscl(argv):
+            if "-read" in argv:
+                if argv[-1] == f"/Groups/{worker.ACCOUNT}":
+                    return plistlib.dumps({
+                        prefix + "GeneratedUID": [receipt["groupUUID"]],
+                        prefix + "PrimaryGroupID": [str(worker.GROUP_ID)],
+                    })
+                if argv[-1] == f"/Users/{worker.ACCOUNT}":
+                    return plistlib.dumps({
+                        prefix + "GeneratedUID": [receipt["userUUID"]],
+                        prefix + "UniqueID": [str(worker.IDENTITY)],
+                        prefix + "PrimaryGroupID": [str(worker.GROUP_ID)],
+                        prefix + "NFSHomeDirectory": ["/var/empty"],
+                        prefix + "UserShell": ["/usr/bin/false"],
+                        prefix + "AuthenticationAuthority": [";DisabledUser;"],
+                        "dsAttrTypeNative:IsHidden": ["1"],
+                    })
+                return plistlib.dumps(group)
+            if argv[2] == "-list":
+                if argv[3] == "/Users":
+                    identifier = worker.IDENTITY if argv[4] == "UniqueID" else worker.GROUP_ID
+                    return f"syntheticUser 20\n{worker.ACCOUNT} {identifier}\n".encode()
+                if len(argv) == 4:
+                    return f"staff\n{name}\n{worker.ACCOUNT}\n".encode()
+                lines = [f"{key} {value}" for key, value in other_groups.items()]
+                lines.append(f"{worker.ACCOUNT} {worker.GROUP_ID}")
+                lines.append(" ".join([name, *group.get(prefix + "PrimaryGroupID", [])]))
+                return "\n".join(lines).encode()
+            if argv[2] == "-search":
+                if argv[4] == "GroupMembers":
+                    return b""
+                return "\n".join(f"{key}\t\tGroupMembership = (\n    {worker.ACCOUNT}\n)"
+                                 for key in [name, *other_memberships]).encode()
+            field, *values = argv[4:]
+            writes.append(field)
+            group[prefix + field] = values
+            return b""
+
+        with patch.object(worker, "checked", side_effect=dscl), \
+                patch.object(worker, "IDENTITY", 498), patch.object(worker, "GROUP_ID", 498):
+            planned_gid = worker.member_files_group()
+            self.assertFalse(writes)
+            self.assertEqual(worker.member_files_group(create=True), planned_gid)
+            self.assertEqual(set(group[prefix + "GroupMembership"]), {worker.PROTECTED_ACCOUNT, worker.ACCOUNT})
+            self.assertEqual(writes, ["PrimaryGroupID", "GroupMembership"])
+            writes.clear()
+            worker.verify_identities(receipt)
+            other_memberships.append("unrelated")
+            with self.assertRaisesRegex(worker.Refused, "supplemental permissions"):
+                worker.verify_identities(receipt)
+            other_memberships.clear()
+            other_groups["conflict"] = planned_gid
+            with self.assertRaisesRegex(worker.Refused, "exclusive"):
+                worker.member_files_group(create=True)
+            other_groups.pop("conflict")
+            group[prefix + "GroupMembership"].append("syntheticStranger")
+            with self.assertRaisesRegex(worker.Refused, "only the two installed"):
+                worker.verify_identities(receipt)
+            self.assertFalse(writes)
+
     def test_pinned_cli_still_requires_native_approval_with_environment_overrides(self):
         if sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0:
             self.skipTest("Run CLI refusal coverage without native administrator privileges.")

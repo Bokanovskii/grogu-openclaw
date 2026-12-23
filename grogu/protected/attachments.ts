@@ -227,6 +227,15 @@ export function attachmentPath(attachment: ProtectedAttachment) {
   return `${chatArtifactsDirectory(chatId)}/${filename}`;
 }
 
+export function mountedUploadLine(attachment: ProtectedAttachment, chatId: string) {
+  if (!attachment.id.startsWith(`${chatId}~`)) {
+    return undefined;
+  }
+  const filename = attachmentPath(attachment).split("/").at(-1);
+  const name = attachment.name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
+  return `Upload ${JSON.stringify(name || "file")}: /work/uploads/${filename}`;
+}
+
 export async function storeTurnAttachments(
   files: AuthorizedUserFiles,
   attachments: readonly PreparedAttachment[],

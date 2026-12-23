@@ -32,6 +32,9 @@ SOCKET = SOCKET_DIR + "/control.sock"
 LEGACY_SOCKET = "/private/var/db/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
 PROTECTED_HOME = "/Users/groguProtected"
+MEMBER_FILES_GROUP = "groguMemberFiles"
+MEMBER_FILES_DIRECTORY_MODE = 0o750
+MEMBER_FILES_FILE_MODE = 0o640
 PROTECTED_RUNTIME = "ai.grogu.protected.runtime"
 OWNER_XATTR = b"com.grogu.member-worker.vm-owner"
 CLEAN_STOP_XATTR = b"com.grogu.member-worker.clean-stop"
@@ -140,19 +143,12 @@ def no_acl(fd):
     native = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     native.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
     native.acl_get_fd_np.restype = ctypes.c_void_p
-    native.acl_get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int,
-                                   ctypes.POINTER(ctypes.c_void_p)]
     native.acl_free.argtypes = [ctypes.c_void_p]
     acl = native.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED on Darwin.
-    if not acl and ctypes.get_errno() == errno.ENOENT:
-        return
-    require(acl, "Cannot inspect native file permissions.")
-    try:
-        entry = ctypes.c_void_p()
-        require(native.acl_get_entry(acl, 0, ctypes.byref(entry)) == 0,
-                "Extended ACL permissions require administrator inspection.")
-    finally:
+    if acl:
         native.acl_free(acl)
+        raise Refused("Extended ACL permissions require administrator inspection.")
+    require(ctypes.get_errno() == errno.ENOENT, "Cannot inspect native file permissions.")
 
 
 def inspect(fd, owner, mode, directory=False):
@@ -331,11 +327,13 @@ def native_id(text):
     return value & 0xffffffff
 
 
-def identity_inventory(kind, attribute):
+def identity_inventory(kind, attribute, *, allow_missing=None):
     rows = checked(["/usr/bin/dscl", ".", "-list", "/" + kind, attribute]).decode().splitlines()
     inventory = {}
     for row in rows:
         fields = row.split()
+        if allow_missing is not None and fields == [allow_missing]:
+            continue
         require(len(fields) == 2 and fields[0] not in inventory,
                 "Cannot admit the native identity inventory.")
         inventory[fields[0]] = native_id(fields[1])
@@ -391,9 +389,14 @@ def verify_identities(receipt):
         require([name for name, value in inventory.items()
                  if value == (IDENTITY if kind == "Users" else GROUP_ID)] == [ACCOUNT],
                 "Worker identity ID is not exclusive.")
-    for field, value in (("GroupMembership", ACCOUNT), ("GroupMembers", receipt["userUUID"])):
-        require(not checked(["/usr/bin/dscl", ".", "-search", "/Groups", field, value]).strip(),
+    named_groups = checked(["/usr/bin/dscl", ".", "-search", "/Groups", "GroupMembership", ACCOUNT])
+    uuid_groups = checked(["/usr/bin/dscl", ".", "-search", "/Groups", "GroupMembers", receipt["userUUID"]])
+    require(not uuid_groups.strip(), "The worker cannot reuse another account's supplemental permissions.")
+    if named_groups.strip():
+        groups = re.findall(r"^(\S+)[ \t]+GroupMembership[ \t]*=", named_groups.decode(), re.MULTILINE)
+        require(groups == [MEMBER_FILES_GROUP],
                 "The worker cannot reuse another account's supplemental permissions.")
+        member_files_group(require_complete=True)
 
 
 def protected_identity():
@@ -413,6 +416,171 @@ def protected_identity():
              if value == uid] == [PROTECTED_ACCOUNT],
             "The protected service UID must remain exclusive.")
     return {"uid": uid, "gid": gid, "uuid": values["GeneratedUID"]}
+
+
+def member_files_group(*, create=False, require_complete=False):
+    record = "/Groups/" + MEMBER_FILES_GROUP
+    names = checked(["/usr/bin/dscl", ".", "-list", "/Groups"]).decode().splitlines()
+    existing = identity_inventory("Groups", "PrimaryGroupID", allow_missing=MEMBER_FILES_GROUP)
+    users = set(identity_inventory("Users", "PrimaryGroupID").values())
+    group = (plistlib.loads(checked(["/usr/bin/dscl", "-plist", ".", "-read", record]))
+             if MEMBER_FILES_GROUP in names else {})
+    ids = group.get("dsAttrTypeStandard:PrimaryGroupID", [])
+    identifiers = group.get("dsAttrTypeStandard:GeneratedUID", [])
+    require(len(ids) <= 1 and len(identifiers) <= 1, "The member files group has ambiguous IDs.")
+    require(not identifiers or re.fullmatch(
+        r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", identifiers[0], re.IGNORECASE),
+        "The member files group has an invalid UUID.")
+    members = set(group.get("dsAttrTypeStandard:GroupMembership", []))
+    expected_members = {PROTECTED_ACCOUNT, ACCOUNT}
+    require(members <= expected_members
+            and not group.get("dsAttrTypeStandard:GroupMembers")
+            and not group.get("dsAttrTypeStandard:NestedGroups"),
+            "The member files group must contain only the two installed service identities.")
+    if require_complete:
+        require(ids and identifiers and members == expected_members, "The member files group is incomplete.")
+    if ids:
+        gid = native_id(ids[0])
+        require(400 <= gid <= 499 and gid not in users
+                and [name for name, value in existing.items() if value == gid] == [MEMBER_FILES_GROUP],
+                "The member files group must have an exclusive, non-primary service ID.")
+    else:
+        gid = next((candidate for candidate in range(499, 399, -1)
+                    if candidate not in existing.values() and candidate not in users), None)
+        require(gid is not None, "No free fixed-service group ID for member files.")
+    if create:
+        for field, values in (
+                ("GeneratedUID", [] if identifiers else [str(uuid.uuid4())]),
+                ("PrimaryGroupID", [] if ids else [str(gid)]),
+                ("GroupMembership", [] if members == expected_members else [PROTECTED_ACCOUNT, ACCOUNT])):
+            if values:
+                checked(["/usr/bin/dscl", ".", "-create", record, field, *values])
+    return gid
+
+
+def inspect_member_files(*, prepare):
+    owner = protected_identity()["uid"]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with directory("/Users") as users, contextlib.ExitStack() as stack:
+        parent = users
+        ancestors = []
+        gid = member_files_group()
+        for name in (PROTECTED_ACCOUNT, "state", "member-files"):
+            try:
+                fd = os.open(name, flags, dir_fd=parent)
+            except FileNotFoundError:
+                if name != "member-files":
+                    raise
+                parent = None
+                break
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            no_acl(fd)
+            require(info.st_uid == owner
+                    and (stat.S_IMODE(info.st_mode) == 0o700
+                         or (info.st_gid == gid and stat.S_IMODE(info.st_mode)
+                             == (MEMBER_FILES_DIRECTORY_MODE if name == "member-files" else 0o710))),
+                    "Member files require private, owner-held directory ancestors.")
+            if name != "member-files":
+                ancestors.append(fd)
+            parent = fd
+        prepared = (parent is not None
+                    and stat.S_IMODE(os.fstat(parent).st_mode) == MEMBER_FILES_DIRECTORY_MODE)
+        if prepared:
+            require(all(os.fstat(fd).st_gid == gid and stat.S_IMODE(os.fstat(fd).st_mode) == 0o710
+                        for fd in ancestors), "The prepared member files ancestors changed.")
+        library = None
+        for level, (fd, share_child) in enumerate(zip(ancestors, ("state", "member-files"))):
+            for name in os.listdir(fd):
+                if name == share_child:
+                    continue
+                entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                is_library = level == 0 and name == "Library"
+                is_entry = level == 0 and name == "entry"
+                is_dir = stat.S_ISDIR(entry.st_mode)
+                require(is_dir or stat.S_ISREG(entry.st_mode),
+                        "A protected sibling is not a regular file or directory.")
+                require((is_library and is_dir and entry.st_uid == owner
+                         and stat.S_IMODE(entry.st_mode) in (0o700, 0o755)
+                         and (not prepared or stat.S_IMODE(entry.st_mode) == 0o700))
+                        or (is_entry and is_dir and entry.st_uid == ROOT and entry.st_gid == 0
+                            and not entry.st_mode & 0o022)
+                        or (not is_library and not is_entry and not entry.st_mode & 0o077),
+                        "A protected sibling is not private; opening parent traversal would expose it.")
+                sibling = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                                  | (os.O_DIRECTORY if is_dir else 0), dir_fd=fd)
+                try:
+                    opened = os.fstat(sibling)
+                    require((entry.st_dev, entry.st_ino, entry.st_mode, entry.st_uid, entry.st_gid)
+                            == (opened.st_dev, opened.st_ino, opened.st_mode, opened.st_uid, opened.st_gid),
+                            "A protected sibling changed during share admission.")
+                    no_acl(sibling)
+                    if is_library and stat.S_IMODE(opened.st_mode) != 0o700:
+                        library = os.dup(sibling)
+                        stack.callback(os.close, library)
+                finally:
+                    os.close(sibling)
+
+        def walk_children(fd, device, depth, apply):
+            nonlocal remaining
+            require(depth < 12, "Unexpected depth in the member files tree.")
+            for name in os.listdir(fd):
+                remaining -= 1
+                require(remaining >= 0, "Member files exceed the one-time preparation budget.")
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                is_dir = stat.S_ISDIR(info.st_mode)
+                require(depth != 0 or name != "members" or is_dir,
+                        "Member files require a members directory.")
+                require(is_dir or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+                        "Member files may not contain links or special files.")
+                child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                                | (os.O_DIRECTORY if is_dir else 0), dir_fd=fd)
+                try:
+                    opened = os.fstat(child)
+                    require(opened.st_dev == device == info.st_dev and opened.st_ino == info.st_ino
+                            and opened.st_uid == owner and (is_dir or opened.st_nlink == 1),
+                            "Member files custody changed during preparation.")
+                    no_acl(child)
+                    if is_dir:
+                        walk_children(child, device, depth + 1, apply)
+                    if apply:
+                        os.fchown(child, owner, gid)
+                        os.fchmod(child, MEMBER_FILES_DIRECTORY_MODE if is_dir else MEMBER_FILES_FILE_MODE)
+                finally:
+                    os.close(child)
+
+        remaining = 250_000
+        if parent is not None:
+            walk_children(parent, os.fstat(parent).st_dev, 0, False)
+        if not prepare:
+            return
+        require(member_files_group(create=True) == gid, "The member files group changed after preflight.")
+        if prepared:
+            return
+        if library is not None:
+            os.fchmod(library, 0o700)
+        if parent is None:
+            os.mkdir("member-files", 0o700, dir_fd=ancestors[-1])
+            parent = os.open("member-files", flags, dir_fd=ancestors[-1])
+            stack.callback(os.close, parent)
+            os.fchown(parent, owner, gid)
+        if "members" not in os.listdir(parent):
+            os.mkdir("members", 0o700, dir_fd=parent)
+            os.chown("members", owner, gid, dir_fd=parent, follow_symlinks=False)
+        remaining = 250_000
+        walk_children(parent, os.fstat(parent).st_dev, 0, True)
+        for fd in ancestors:
+            os.fchown(fd, owner, gid)
+            os.fchmod(fd, 0o710)
+        os.fchown(parent, owner, gid)
+        os.fchmod(parent, MEMBER_FILES_DIRECTORY_MODE)
+
+
+def prepare_member_files():
+    require_paired_maintenance()
+    require(not loaded(), "Member files preparation requires both services to be stopped.")
+    inspect_member_files(prepare=True)
+    print("Member files prepared; only the share is readable by the worker.")
 
 
 def daemon(peer=None, socket=SOCKET, *, process_type="Standard"):
@@ -1541,15 +1709,16 @@ def main(arguments):
         "bootstrap", "verify", "start", "stop", "stop-for-release", "status", "replace-worker",
         "activate-paired-release", "prepare-cold-paired-release", "activate-cold-paired-release",
         "resume-paired-release-media", "replace-guest-media", "rollback-guest-media",
-        "retain-recovery-root"),
+        "retain-recovery-root", "preflight-member-files", "prepare-member-files"),
             "Usage: member-worker-install.py "
             "bootstrap|verify|start|stop|stop-for-release|status|replace-worker|"
             "activate-paired-release|prepare-cold-paired-release|activate-cold-paired-release|"
             "resume-paired-release-media|replace-guest-media|rollback-guest-media|"
-            "retain-recovery-root|recover-disk DEVICE:INODE")
+            "retain-recovery-root|preflight-member-files|prepare-member-files|recover-disk DEVICE:INODE")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
     if recovering_disk or arguments[0] in (
-            "bootstrap", "verify", "start", "replace-worker", "retain-recovery-root"):
+            "bootstrap", "verify", "start", "replace-worker", "retain-recovery-root",
+            "preflight-member-files", "prepare-member-files"):
         production_pins()
         if arguments[0] == "replace-worker":
             require(not MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST,
@@ -1566,6 +1735,10 @@ def main(arguments):
                     "This guest-media transition requires paired host activation.")
     require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
             "This fixed owner requires a native administrator grant on arm64 macOS.")
+    if arguments[0] == "preflight-member-files":
+        inspect_member_files(prepare=False)
+        print("Member files preflight passed. No custody changes made.")
+        return
     os.umask(0o077)
     with locked():
         if arguments[0] in ("verify", "start", "replace-worker"):
@@ -1585,6 +1758,8 @@ def main(arguments):
             print("Verified pristine recovery root retained under installed worker custody.")
         elif arguments[0] == "bootstrap":
             bootstrap()
+        elif arguments[0] == "prepare-member-files":
+            prepare_member_files()
         elif arguments[0] == "replace-worker":
             replace_worker()
         elif arguments[0] == "activate-paired-release":

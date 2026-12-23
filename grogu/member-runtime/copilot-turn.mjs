@@ -1,7 +1,7 @@
 import { addAbortListener } from "node:events";
 import { readFileSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
@@ -191,7 +191,6 @@ function invalidPluginSelection(guidance) {
 }
 
 function nativeBrowserServerConfig(directory, outputDirectory) {
-  const sharedWorkspace = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1";
   return {
     command: "/usr/bin/xvfb-run",
     args: [
@@ -216,8 +215,8 @@ function nativeBrowserServerConfig(directory, outputDirectory) {
       String(nativeBrowserTimeouts.navigation),
     ],
     env: {
-      HOME: sharedWorkspace ? homedir() : directory,
-      TMPDIR: sharedWorkspace ? tmpdir() : directory,
+      HOME: directory,
+      TMPDIR: directory,
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
     },
     workingDirectory: directory,
@@ -876,11 +875,9 @@ function nativeGithubCredentialToken(github) {
 }
 
 function nativeClient(directory, telemetry, mode, journalDirectory, token) {
-  const baseDirectory =
-    journalDirectory ?? (process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1" ? homedir() : directory);
   return new CopilotClient({
     mode: mode ?? "coding-agent",
-    runtime: RuntimeConnection.forInProcess({ baseDirectory }),
+    runtime: RuntimeConnection.forInProcess({ baseDirectory: journalDirectory ?? directory }),
     github: { useLoggedInUser: false, ...(token && { token }) },
     ...(telemetry && { observability: { telemetry } }),
   });

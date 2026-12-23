@@ -32,6 +32,7 @@ import {
   type MemberWorkerControl,
   type MemberWorkerWarmControl,
   type MemberWorkerRequest,
+  type NativeChatWorkspace,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
 import {
@@ -124,6 +125,7 @@ type Scope = {
   busy: boolean;
   lifetime: AbortController;
   operations: Set<Promise<unknown>>;
+  releaseChatWorkspace?: () => Promise<void>;
   job?: Job;
   removeAbort: () => void;
 };
@@ -142,6 +144,11 @@ type NativeInvocation = Pick<
   "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
 > & {
   firstChatId?: string;
+  chatWorkspace?: NativeChatWorkspace;
+  prepareChatWorkspace?: (signal: AbortSignal) => Promise<{
+    workspace: NativeChatWorkspace;
+    release?: () => Promise<void>;
+  }>;
   // Automation and Research turns yield worker control to user turns and warm-ups.
   backgroundRun?: true;
 };
@@ -205,6 +212,7 @@ type HotLease = {
   prime?: true | "idle" | "startup";
   journalGeneration?: string;
   firstChat?: { id: string; taken?: true };
+  chatWorkspaceId?: string;
   accountCurrent(): boolean;
   refill(): void;
   retire(cancelPreparation?: boolean): void;
@@ -1568,6 +1576,9 @@ export function createProtectedScriptBroker(options: {
             : { ...emptyStatus("cancelled", true), workspaceClosed: true };
       }
       scopes.delete(scope);
+      if (!scope.opened && scope.releaseChatWorkspace) {
+        await scope.releaseChatWorkspace().catch(options.onCleanupError);
+      }
       if (capacityReleased) {
         // A failed preparation can release capacity for others, but must not wake itself.
         const failedWarmSlot = !scope.warmPrepared ? scope.warm : undefined;
@@ -1874,7 +1885,14 @@ export function createProtectedScriptBroker(options: {
       }
     },
     requestHot(
-      invocation: Omit<NativeInvocation, "signal"> & { shutdownSignal?: AbortSignal },
+      invocation: Omit<NativeInvocation, "signal" | "prepareChatWorkspace"> & {
+        shutdownSignal?: AbortSignal;
+        prepareChatWorkspace?: (
+          chatId: string,
+          reserved: boolean,
+          signal: AbortSignal,
+        ) => ReturnType<NonNullable<NativeInvocation["prepareChatWorkspace"]>>;
+      },
       binding: string,
       model: string,
       github: NativeOpening["github"],
@@ -2029,6 +2047,11 @@ export function createProtectedScriptBroker(options: {
           }
         },
       };
+      const workspaceId =
+        journalGeneration === undefined ? lease.firstChat?.id : invocation.sessionId;
+      if (workspaceId && invocation.prepareChatWorkspace) {
+        lease.chatWorkspaceId = workspaceId;
+      }
       const expire = () => {
         if (hotLeases.get(target) !== lease) {
           return;
@@ -2049,12 +2072,18 @@ export function createProtectedScriptBroker(options: {
       noteMiss("replaced");
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
+      const { prepareChatWorkspace: prepareWarmChatWorkspace, ...warmInvocation } = invocation;
       const openSpare = (prepareJournal?: PrepareNativeJournal) =>
         broker.openNativeCopilot(
           {
-            ...invocation,
+            ...warmInvocation,
             sessionId: lease.firstChat?.id ?? invocation.sessionId,
             signal: lifetime.signal,
+            ...(workspaceId &&
+              prepareWarmChatWorkspace && {
+                prepareChatWorkspace: (signal: AbortSignal) =>
+                  prepareWarmChatWorkspace(workspaceId, journalGeneration === undefined, signal),
+              }),
           },
           {
             type: "open",
@@ -2277,8 +2306,9 @@ export function createProtectedScriptBroker(options: {
       }
       const reservedForAnotherChat = (candidate: HotLease) =>
         Boolean(
-          (invocation.firstChatId || candidate.firstChat?.taken) &&
-          candidate.firstChat?.id !== invocation.firstChatId,
+          candidate.chatWorkspaceId !== invocation.chatWorkspace?.chatId ||
+          ((invocation.firstChatId || candidate.firstChat?.taken) &&
+            candidate.firstChat?.id !== invocation.firstChatId),
         );
       if (reservedForAnotherChat(lease)) {
         return { outcome: "binding-mismatch", mismatch: "other-chat" };
@@ -2517,17 +2547,18 @@ export function createProtectedScriptBroker(options: {
           }
           throw error;
         }
+        let chatWorkspace = invocation.chatWorkspace;
         let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
         let restoredJournal: NativeSession["restoredJournal"];
         let freshJournal: NativeSession["freshJournal"];
-        if (prepareJournal && native.bootGeneration) {
-          const bootGeneration = native.bootGeneration;
-          const jobId = randomUUID();
-          const fence = () => {
-            owned(scope);
-            return { bootGeneration, workspaceId: scope.workspaceId, jobId };
-          };
-          try {
+        try {
+          if (prepareJournal && native.bootGeneration) {
+            const bootGeneration = native.bootGeneration;
+            const jobId = randomUUID();
+            const fence = () => {
+              owned(scope);
+              return { bootGeneration, workspaceId: scope.workspaceId, jobId };
+            };
             const worker = fence();
             const { lease, ...journalOptions } = await prepareJournal(worker, fence);
             journal = { ...journalOptions, jobId };
@@ -2540,16 +2571,28 @@ export function createProtectedScriptBroker(options: {
                 throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
               }
             }
-          } catch (error) {
-            try {
-              await close(scope);
-            } catch (cleanupError) {
-              throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
-                cause: cleanupError,
-              });
-            }
-            throw error;
           }
+          if (invocation.prepareChatWorkspace) {
+            const prepared = await track(
+              scope,
+              invocation.prepareChatWorkspace(scope.lifetime.signal).then((workspace) => {
+                scope.releaseChatWorkspace = workspace.release;
+                return workspace;
+              }),
+            );
+            scope.lifetime.signal.throwIfAborted();
+            assertCurrent();
+            chatWorkspace = prepared.workspace;
+          }
+        } catch (error) {
+          try {
+            await close(scope);
+          } catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
+              cause: cleanupError,
+            });
+          }
+          throw error;
         }
         let warmControlWaitMs: number | undefined;
         const session = await openMemberWorkerNativeSession({
@@ -2562,6 +2605,7 @@ export function createProtectedScriptBroker(options: {
           warm: warm ? true : undefined,
           residentAdmission: journal ? undefined : native.residentAdmission,
           journal,
+          chatWorkspace,
           sparky,
           markSetup,
           onStartAccepted:

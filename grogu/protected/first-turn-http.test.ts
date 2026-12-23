@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -62,6 +62,9 @@ void test("first turn admission at the member storage limit", async (t) => {
   const stateDir = path.resolve(".artifacts", `first-turn-${randomUUID()}`);
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const memberFiles = await openProtectedMemberFilesRoot(stateDir);
+  await chmod(path.dirname(memberFiles.rootReal), 0o750);
+  await chmod(memberFiles.rootReal, 0o750);
   const scope = await useTestStorageKey(t, stateDir);
   scope.defer(() => rm(stateDir, { recursive: true, force: true }));
   await prepareProtectedSharedState(stateDir, () => {});
@@ -76,6 +79,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const detachedSaved = createDeferred();
   const spendRemainder = createDeferred<number | undefined>();
   let quotaProbePassed = false;
+  let quotaWorker: { folder: string; release(): Promise<void> } | undefined;
   const draftFile = Buffer.from([0, 255, 128, 10, 13, 0]);
   const photos = [syntheticPhoto(1000), syntheticPhoto(2400)];
   const journalPhotos = [syntheticPhoto(120), syntheticPhoto(240)].map((bytes) => ({
@@ -135,6 +139,33 @@ void test("first turn admission at the member storage limit", async (t) => {
         },
       ],
       async run(turn) {
+        assert.deepEqual(turn.nativeChatWorkspace, {
+          profileDirectory: authorizedUserFilesDirectory(turn.profileId),
+          chatId: turn.id,
+        });
+        for (const { metadata, bytes } of turn.input.attachments ?? []) {
+          const file = path.join(
+            memberFiles.rootReal,
+            turn.nativeChatWorkspace.profileDirectory,
+            "chats",
+            turn.id,
+            path.basename(attachmentPath(metadata)),
+          );
+          assert.equal((await stat(file)).mode & 0o777, 0o640);
+          assert.deepEqual(await readFile(file), bytes);
+        }
+        if (turn.input.text === "x".repeat(12 * 1024)) {
+          assert.ok(turn.holdNativeChatWorkspace);
+          quotaWorker = {
+            folder: path.join(
+              memberFiles.rootReal,
+              turn.nativeChatWorkspace.profileDirectory,
+              "chats",
+              turn.id,
+            ),
+            release: turn.holdNativeChatWorkspace().release,
+          };
+        }
         if (turn.input.text === "Hold reservation") {
           const remaining = await spendRemainder.promise;
           if (remaining === undefined) {
@@ -254,7 +285,17 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(aliceMe.capabilities.firstTurn, true);
   const alice = aliceMe.user.id;
   const bob = (await (await call("bob", "/me")).json()).user.id;
-  assert.deepEqual((await (await call("alice", "/artifacts", alice)).json()).artifacts, []);
+  const sharePath = path.dirname(memberFiles.rootReal);
+  await chmod(sharePath, 0o751);
+  try {
+    const unavailable = await call("alice", "/artifacts", alice);
+    assert.equal(unavailable.status, 500);
+  } finally {
+    await chmod(sharePath, 0o750);
+  }
+  const recoveredFiles = await call("alice", "/artifacts", alice);
+  assert.equal(recoveredFiles.status, 200, await recoveredFiles.clone().text());
+  assert.deepEqual((await recoveredFiles.json()).artifacts, []);
   const bobsChatId = (await (await call("bob", "/chats", bob, { title: "Bob's chat" })).json()).chat
     .id;
   const readBobsChat = async () =>
@@ -334,9 +375,17 @@ void test("first turn admission at the member storage limit", async (t) => {
   // Revoke before the other failures use quota to store their admission diagnostics.
   const memberChats = path.join(workspaceRoot.rootReal, memberDirectory, "chats");
   const beforeUpload = existsSync(memberChats) ? await readdir(memberChats) : [];
-  expireAfterUpload = async () =>
-    existsSync(memberChats) &&
-    (await readdir(memberChats)).some((id) => !beforeUpload.includes(id));
+  expireAfterUpload = async () => {
+    if (!existsSync(memberChats)) {
+      return false;
+    }
+    for (const id of await readdir(memberChats)) {
+      if (!beforeUpload.includes(id) && (await readdir(path.join(memberChats, id))).length) {
+        return true;
+      }
+    }
+    return false;
+  };
   const revoked = await call("alice", "/first-turns", alice, draft);
   expireAfterUpload = undefined;
   assert.equal(revoked.status, 401, await revoked.clone().text());
@@ -358,6 +407,12 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(rollback.status, 200, await rollback.clone().text());
   assert.match(await rollback.text(), /"type":"error","code":"quota_exceeded"/u);
   assert.equal((await call("alice", recovery, alice)).status, 404);
+  assert.ok(quotaWorker);
+  const [unsettledUpload] = await readdir(quotaWorker.folder);
+  assert.ok(unsettledUpload, "An unsaved chat keeps its upload while the worker holds its mount.");
+  assert.deepEqual(await readFile(path.join(quotaWorker.folder, unsettledUpload)), draftFile);
+  await quotaWorker.release();
+  assert.equal(existsSync(quotaWorker.folder), false);
   assert.deepEqual(await readdir(path.dirname(dir)), directories);
   const invalidAttachment = await call(
     "alice",
@@ -769,16 +824,19 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(recoveredLegacy.chat.id, legacyId);
   assert.equal(recoveredLegacy.chat.messages.at(-1)?.runId, legacyStart.runId);
   const beforeLegacyReplay = dispatches;
+  const legacyWorkspace = path.join(
+    workspaceRoot.rootReal,
+    authorizedUserFilesDirectory(bob),
+    "chats",
+    legacyId,
+  );
+  assert.deepEqual(await readdir(legacyWorkspace), []);
   const noDuplicate = await call("bob", "/first-turns", bob, upload(legacy, file));
   assert.equal(noDuplicate.status, 409, await noDuplicate.clone().text());
   assert.equal(noDuplicate.headers.get(protectedApiReasonHeader), "turn_admitted_before_upgrade");
   assert.equal(dispatches, beforeLegacyReplay);
   assert.deepEqual(await (await call("bob", legacyReceipt, bob)).json(), recoveredLegacy);
-  assert.ok(
-    !existsSync(
-      path.join(workspaceRoot.rootReal, authorizedUserFilesDirectory(bob), "chats", legacyId),
-    ),
-  );
+  assert.deepEqual(await readdir(legacyWorkspace), []);
 
   const notSent = { ...legacy, requestId: randomUUID(), text: "Not sent before cutover" };
   const freshReceipt = `/first-turns/${notSent.requestId}`;

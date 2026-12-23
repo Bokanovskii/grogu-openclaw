@@ -1,10 +1,76 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
 import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
+
+test("the warm lane upload must be read by Bash on the first Send before cleanup", async () => {
+  const requestId = "10000000-0000-4000-8000-000000000001";
+  const chatId = "10000000-0000-4000-8000-000000000002";
+  const base = "http://127.0.0.1:19889/api/protected/v1";
+  for (const bashRan of [true, false]) {
+    let warmed = false;
+    let deleted = false;
+    const client = createCandidateLaneClient({
+      base,
+      origin: "https://candidate.example",
+      clock: { now: () => 0, sleep: async () => {} },
+      fetch: async (target, init) => {
+        switch (`${init?.method ?? "GET"} ${target.slice(base.length)}`) {
+          case "GET /me":
+            return Response.json({ user: { id: requestId } });
+          case "PUT /model-accounts/github-copilot/token":
+            return Response.json({});
+          case "POST /chat-warm":
+            assert.equal(JSON.parse(init.body).draftRequestId, requestId);
+            warmed = true;
+            return new Response(null, { status: 204 });
+          case "POST /first-turns": {
+            assert(warmed && init.body instanceof FormData);
+            assert.equal(init.headers.has("content-type"), false);
+            assert.equal(JSON.parse(init.body.get("turn")).requestId, requestId);
+            const file = init.body.get("file");
+            const digest = createHash("sha256")
+              .update(await file.text())
+              .digest("hex");
+            const frames = [
+              { type: "start", chatId },
+              "",
+              ...(bashRan ? [{ type: "activity", tool: "bash", status: "done" }] : []),
+              { type: "delta", text: digest },
+              { type: "done" },
+            ];
+            return new Response(
+              frames.map((frame) => frame && JSON.stringify(frame)).join("\n") + "\n",
+            );
+          }
+          case `GET /chats/${chatId}`:
+            return Response.json({ chat: { version: "chat-version" } });
+          case `GET /chats/${chatId}/delete-preview`:
+            return Response.json({ version: "preview", chats: [{ id: chatId }] });
+          case `DELETE /chats/${chatId}`:
+            assert.equal(init.headers.get("If-Match"), "chat-version");
+            assert.equal(JSON.parse(init.body).artifactRetention, "delete-exclusive");
+            deleted = true;
+            return new Response(null, { status: 204 });
+          default:
+            assert.fail(`Unexpected canary request: ${target}`);
+        }
+      },
+    });
+    await client.signIn();
+    const check = client.checkWarmUpload({ requestId, credential: "synthetic" });
+    if (bashRan) {
+      await check;
+    } else {
+      await assert.rejects(check, /did not hash its mounted upload with Bash/);
+    }
+    assert(deleted);
+  }
+});
 
 test("candidate evidence waits for the matching terminal trace and omits model IDs", async () => {
   const requestId = "10000000-0000-4000-8000-000000000001";

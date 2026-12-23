@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { appendFileSync, fstatSync, lstatSync, readdirSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
@@ -19,6 +19,7 @@ const { values } = parseArgs({
     host: { type: "string" },
     inputs: { type: "string" },
     pin: { type: "string" },
+    "member-files": { type: "boolean" },
   },
 });
 const stage = process.env.GROGU_STAGE;
@@ -45,7 +46,12 @@ assert(
 
 const gate = path.join(stage, "gate");
 const home = path.join(stage, "home");
-const vm = path.join(stage, "vm");
+const state = path.join(home, "state");
+// The retained launcher shares only <stage>/member-files, which the host opens under state.
+const memberFiles = values["member-files"];
+const vm = memberFiles ? state : path.join(stage, "vm");
+const uploadRequestId = memberFiles ? randomUUID() : undefined;
+const uploadTiming = Promise.withResolvers();
 const credential = path.join(home, "secrets/copilot-requests-pat");
 const config = path.join(home, "config/protected.json");
 const tokenFile = path.join(gate, "lane-token");
@@ -92,7 +98,7 @@ const client = createCandidateLaneClient({
   fetch: (input, init) =>
     fetch(input, {
       ...init,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]),
+      signal: AbortSignal.any([controller.signal, init?.signal ?? AbortSignal.timeout(3_000)]),
     }),
 });
 process.once("SIGINT", () => controller.abort(new Error("Qualification interrupted.")));
@@ -101,7 +107,7 @@ const env = {
   HOME: home,
   GROGU_STAGE: stage,
   PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
-  OPENCLAW_STATE_DIR: path.join(home, "state"),
+  OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: path.join(home, "config/openclaw.json"),
   OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets/storage-key"),
 };
@@ -139,10 +145,11 @@ async function maintain(...args) {
 const evidence = await openCandidateProofEvidence(path.join(gate, "lane-evidence.jsonl"));
 let workerReceipt;
 let tokenPublished = false;
+let warmUploadProven = false;
 const stopped = [];
 try {
   await Promise.all(
-    [vm, env.OPENCLAW_STATE_DIR, path.dirname(config)].map((dir) => mkdir(dir, { mode: 0o700 })),
+    [...new Set([vm, state, path.dirname(config)])].map((dir) => mkdir(dir, { mode: 0o700 })),
   );
   await writeFile(env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE, randomBytes(32), {
     flag: "wx",
@@ -175,7 +182,16 @@ try {
   const workerExit = launch(
     "worker",
     "/usr/bin/python3",
-    ["-B", "-I", proofDriver, vm, values.inputs, values.pin, "--serve"],
+    [
+      "-B",
+      "-I",
+      proofDriver,
+      vm,
+      values.inputs,
+      values.pin,
+      "--serve",
+      ...(memberFiles ? ["--member-files"] : []),
+    ],
     (line) => {
       if (line.startsWith('{"candidateWorker": "ready"')) {
         ready();
@@ -212,6 +228,12 @@ try {
         appendFileSync(path.join(gate, "host-timing.log"), `${observedEpochMs} ${line}\n`, {
           mode: 0o600,
         });
+        if (uploadRequestId) {
+          const timing = JSON.parse(line.slice("[protected-turn-timing] ".length));
+          if (timing.requestId === uploadRequestId) {
+            uploadTiming.resolve(timing);
+          }
+        }
       } else if (line.includes("nativeWarm")) {
         appendFileSync(path.join(gate, "host-timing.log"), `${line}\n`, { mode: 0o600 });
       }
@@ -233,6 +255,22 @@ try {
     controller.signal.throwIfAborted();
   };
   await Promise.race([waitForHost(), hostExit, workerExit, bounded(5 * 60_000)]);
+  if (uploadRequestId) {
+    await Promise.race([
+      client.checkWarmUpload({
+        requestId: uploadRequestId,
+        credential: (await readFile(credential, "utf8")).trim(),
+      }),
+      hostExit,
+      workerExit,
+    ]);
+    const timing = await Promise.race([uploadTiming.promise, hostExit, workerExit, bounded(5_000)]);
+    assert(
+      timing.outcome === "complete" && Number.isFinite(timing.marks?.nativeHotClaimed),
+      "The upload canary did not claim a warm native worker.",
+    );
+    warmUploadProven = true;
+  }
   await writeFile(tokenFile, token, { mode: 0o600, flag: "wx" });
   tokenPublished = true;
   process.stderr.write(`${JSON.stringify({ laneReady: true, port })}\n`);
@@ -272,6 +310,12 @@ try {
     diskRemoved: workerReceipt?.diskRemoved === true,
     sameDisk: workerReceipt?.sameDisk === true,
     mediaSeal: workerReceipt?.candidateServe?.workerMediaSeal,
+    ...(memberFiles && {
+      warmUpload: {
+        requestId: uploadRequestId,
+        passed: warmUploadProven && workerReceipt?.candidateServe?.memberFiles === true,
+      },
+    }),
     watchdogFailure,
   };
   await evidence.record(receipt);
@@ -281,4 +325,8 @@ try {
 assert(
   workerReceipt?.diskRemoved && stopped.every(({ code }) => code === 0),
   "The warm lane did not close every owned process and remove its disposable disk.",
+);
+assert(
+  !memberFiles || (warmUploadProven && workerReceipt?.candidateServe?.memberFiles === true),
+  "The warm upload proof did not complete with the native member-files share.",
 );

@@ -2,6 +2,8 @@
 // If-Match with the current version on every delete. candidate-proof-lane-client.test.ts runs it
 // against the real route handlers.
 
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const browserProfileName = "Candidate WebKit proof";
@@ -138,7 +140,7 @@ export function createCandidateLaneClient({
     if (profile) {
       headers.set("X-Grogu-Profile", profile);
     }
-    if (init.body) {
+    if (typeof init.body === "string") {
       headers.set("Content-Type", "application/json");
     }
     const response = await fetchImpl(`${base}${route}`, { ...init, headers, redirect: "error" });
@@ -157,6 +159,83 @@ export function createCandidateLaneClient({
     async signIn() {
       profile = (await json("/me")).user.id;
       return profile;
+    },
+    /** @param {{requestId: string; credential: string}} input */
+    async checkWarmUpload({ requestId, credential }) {
+      assert(
+        profile && base === "http://127.0.0.1:19889/api/protected/v1",
+        "Warm upload proof requires the signed-in disposable warm lane.",
+      );
+      const provider = "github-copilot";
+      const model = "gpt-6-luna";
+      await api("/model-accounts/github-copilot/token", {
+        method: "PUT",
+        body: JSON.stringify({ token: credential }),
+        signal: AbortSignal.timeout(120_000),
+      });
+      assert.equal(
+        await api("/chat-warm", {
+          ...post({ draftRequestId: requestId, provider, model }),
+          signal: AbortSignal.timeout(120_000),
+        }),
+        undefined,
+        "The draft warm did not return HTTP 204.",
+      );
+      await clock.sleep(3_000);
+      const payload = randomBytes(32).toString("hex");
+      const digest = createHash("sha256").update(payload).digest("hex");
+      const upload = new FormData();
+      upload.set(
+        "turn",
+        JSON.stringify({
+          requestId,
+          provider,
+          model,
+          account: "server",
+          title: "Disposable warm upload proof",
+          text: "Use the Bash tool to run sha256sum on the uploaded file at its /work/uploads path. Reply with only the SHA-256 digest from the command output.",
+        }),
+      );
+      upload.set("file", new Blob([payload], { type: "text/plain" }), "warm-proof.txt");
+      let chatId;
+      try {
+        const reply = await api("/first-turns", {
+          method: "POST",
+          body: upload,
+          signal: AbortSignal.timeout(120_000),
+        });
+        assert(reply?.body, "The warm first Send did not return a stream.");
+        const result = await readTurnStream(reply, (event) => {
+          if (event.type === "start") {
+            chatId = event.chatId;
+          }
+        });
+        const bashDone = result.tools.some(
+          ({ tool, status }) => tool === "bash" && status === "done",
+        );
+        assert(
+          chatId && result.outcome === "done" && bashDone && result.text.trim() === digest,
+          "The warm first Send did not hash its mounted upload with Bash.",
+        );
+      } finally {
+        if (chatId) {
+          const route = `/chats/${chatId}`;
+          const { version } = (await json(route)).chat;
+          const preview = await json(`${route}/delete-preview`);
+          assert(
+            preview.chats.length === 1 && preview.chats[0].id === chatId,
+            "The warm upload proof cleanup included an unexpected chat.",
+          );
+          await api(route, {
+            method: "DELETE",
+            headers: { "If-Match": version },
+            body: JSON.stringify({
+              artifactRetention: "delete-exclusive",
+              expectedPreviewVersion: preview.version,
+            }),
+          });
+        }
+      }
     },
     async prepareBrowserProfile() {
       if (!profile || !/^http:\/\/127\.0\.0\.1:[0-9]+\/api\/protected\/v1$/u.test(base)) {
@@ -394,32 +473,38 @@ export function createCandidateLaneClient({
           requestId,
         }),
       });
-      /** @type {{ firstDeltaMs?: number; tools: { kind: string; tool?: string; status: string }[]; text: string; outcome: string }} */
-      const result = { firstDeltaMs: undefined, tools: [], text: "", outcome: "incomplete" };
-      let buffered = "";
-      for await (const chunk of /** @type {ReadableStream<Uint8Array>} */ (
-        response.body
-      ).pipeThrough(new TextDecoderStream())) {
-        buffered += chunk;
-        let index;
-        while ((index = buffered.indexOf("\n")) >= 0) {
-          const line = buffered.slice(0, index).trim();
-          buffered = buffered.slice(index + 1);
-          if (!line) {
-            continue;
-          }
-          const event = JSON.parse(line);
-          if (event.type === "delta") {
-            result.firstDeltaMs ??= Math.round(performance.now() - started);
-            result.text += event.text;
-          } else if (event.type === "activity" && event.status !== "running") {
-            result.tools.push({ kind: event.kind, tool: event.tool, status: event.status });
-          } else if (event.type === "done" || event.type === "error") {
-            result.outcome = event.type === "done" ? "done" : `error:${event.code ?? "unknown"}`;
-          }
-        }
-      }
-      return result;
+      return readTurnStream(response, undefined, started);
     },
   };
+}
+
+/** @param {Response} response @param {(event: import("../../packages/gateway-protocol/src/protected.js").ProtectedTurnEvent) => void} [onEvent] */
+async function readTurnStream(response, onEvent, started = performance.now()) {
+  /** @type {{ firstDeltaMs?: number; tools: { kind: string; tool?: string; status: string }[]; text: string; outcome: string }} */
+  const result = { firstDeltaMs: undefined, tools: [], text: "", outcome: "incomplete" };
+  let buffered = "";
+  for await (const chunk of /** @type {ReadableStream<Uint8Array>} */ (response.body).pipeThrough(
+    new TextDecoderStream(),
+  )) {
+    buffered += chunk;
+    let index;
+    while ((index = buffered.indexOf("\n")) >= 0) {
+      const line = buffered.slice(0, index).trim();
+      buffered = buffered.slice(index + 1);
+      if (!line) {
+        continue;
+      }
+      const event = JSON.parse(line);
+      onEvent?.(event);
+      if (event.type === "delta") {
+        result.firstDeltaMs ??= Math.round(performance.now() - started);
+        result.text += event.text;
+      } else if (event.type === "activity" && event.status !== "running") {
+        result.tools.push({ kind: event.kind, tool: event.tool, status: event.status });
+      } else if (event.type === "done" || event.type === "error") {
+        result.outcome = event.type === "done" ? "done" : `error:${event.code ?? "unknown"}`;
+      }
+    }
+  }
+  return result;
 }

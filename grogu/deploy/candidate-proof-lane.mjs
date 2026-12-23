@@ -145,9 +145,9 @@ async function recordRun(surface, requestId, result, healthOptions) {
   return passed;
 }
 
-async function proofTurn(surface, chat, requestId) {
+async function proofTurn(surface, requestId, send) {
   try {
-    return await client.turn(chat, searchPrompt, "gpt-6-luna", requestId);
+    return await send();
   } catch (error) {
     const status =
       error instanceof Error ? / -> HTTP (\d{3})$/u.exec(error.message)?.[1] : undefined;
@@ -185,19 +185,39 @@ async function connectorProof() {
 }
 
 async function chatProof() {
-  const regular = await client.newChat("Release proof: disposable");
-  await evidence.record({ fixture: "chat", chatId: regular });
+  const firstRequestId = randomUUID();
+  const model = "gpt-6-luna";
+  let regular;
+  await evidence.record({ fixture: "first-turn", requestId: firstRequestId });
+  const firstResult = await proofTurn("regular", firstRequestId, () =>
+    client.firstTurn(
+      {
+        requestId: firstRequestId,
+        title: "Release proof: disposable",
+        provider: "github-copilot",
+        model,
+        account: "server",
+        text: searchPrompt,
+        timeZone: "America/Los_Angeles",
+      },
+      async (chatId) => {
+        regular = chatId;
+        await evidence.record({ fixture: "chat", chatId, requestId: firstRequestId });
+      },
+    ),
+  );
+  const regularPassed = await recordRun("regular", firstRequestId, firstResult);
+  assert(
+    regular && firstResult.outcome !== "incomplete",
+    "First Send did not settle; keep the disposable fixture.",
+  );
   const side = await client.newSideChat(regular);
-  let passed = true;
-  for (const [surface, chat] of [
-    ["regular", regular],
-    ["side", side],
-  ]) {
-    const requestId = randomUUID();
-    const result = await proofTurn(surface, chat, requestId);
-    passed = (await recordRun(surface, requestId, result)) && passed;
-    assert(result.outcome !== "incomplete", "Send did not settle; keep the disposable fixture.");
-  }
+  const sideRequestId = randomUUID();
+  const sideResult = await proofTurn("side", sideRequestId, () =>
+    client.turn(side, searchPrompt, model, sideRequestId),
+  );
+  let passed = (await recordRun("side", sideRequestId, sideResult)) && regularPassed;
+  assert(sideResult.outcome !== "incomplete", "Send did not settle; keep the disposable fixture.");
   await client.deleteChat(regular);
   await assert.rejects(client.chat(regular), /HTTP 404/u);
   await assert.rejects(client.chat(side), /HTTP 404/u);
@@ -206,7 +226,9 @@ async function chatProof() {
   assert(before.main, "Proof Main identity was not confirmed.");
   const requestId = randomUUID();
   await evidence.record({ fixture: "main-tail", chatId: main, requestId });
-  const result = await proofTurn("main", main, requestId);
+  const result = await proofTurn("main", requestId, () =>
+    client.turn(main, searchPrompt, model, requestId),
+  );
   passed = (await recordRun("main", requestId, result)) && passed;
   assert(
     result.outcome !== "incomplete",

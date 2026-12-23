@@ -154,6 +154,17 @@ export function createCandidateLaneClient({
   const json = async (route, init) => await (await api(route, init))?.json();
   /** @param {unknown} body */
   const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
+  /** @param {string} requestId @param {"github-copilot" | "sparky"} provider @param {string} model */
+  async function warmDraft(requestId, provider, model) {
+    assert.equal(
+      await api("/chat-warm", {
+        ...post({ draftRequestId: requestId, provider, model }),
+        signal: AbortSignal.timeout(120_000),
+      }),
+      undefined,
+      "The draft warm did not return HTTP 204.",
+    );
+  }
 
   return {
     async signIn() {
@@ -173,14 +184,7 @@ export function createCandidateLaneClient({
         body: JSON.stringify({ token: credential }),
         signal: AbortSignal.timeout(120_000),
       });
-      assert.equal(
-        await api("/chat-warm", {
-          ...post({ draftRequestId: requestId, provider, model }),
-          signal: AbortSignal.timeout(120_000),
-        }),
-        undefined,
-        "The draft warm did not return HTTP 204.",
-      );
+      await warmDraft(requestId, provider, model);
       await clock.sleep(3_000);
       const payload = randomBytes(32).toString("hex");
       const digest = createHash("sha256").update(payload).digest("hex");
@@ -260,9 +264,21 @@ export function createCandidateLaneClient({
         throw new Error("Browser proof setup did not save the candidate profile name.");
       }
     },
-    /** @param {string} title @returns {Promise<string>} */
-    async newChat(title) {
-      return (await json("/chats", post({ title }))).chat.id;
+    /** @param {import("../../packages/gateway-protocol/src/protected.js").ProtectedFirstTurnRequest & { provider: "github-copilot" | "sparky"; model: string }} input
+     * @param {(chatId: string) => void | Promise<void>} onAdmitted */
+    async firstTurn(input, onAdmitted) {
+      await warmDraft(input.requestId, input.provider, input.model);
+      const started = performance.now();
+      const response = await api("/first-turns", post(input));
+      return readTurnStream(
+        response,
+        (event) => {
+          if (event.type === "start" && event.chatId) {
+            return onAdmitted(event.chatId);
+          }
+        },
+        started,
+      );
     },
     /** @param {string} parentId @returns {Promise<string>} */
     async newSideChat(parentId) {
@@ -478,7 +494,7 @@ export function createCandidateLaneClient({
   };
 }
 
-/** @param {Response} response @param {(event: import("../../packages/gateway-protocol/src/protected.js").ProtectedTurnEvent) => void} [onEvent] */
+/** @param {Response} response @param {(event: import("../../packages/gateway-protocol/src/protected.js").ProtectedTurnEvent) => void | Promise<void>} [onEvent] */
 async function readTurnStream(response, onEvent, started = performance.now()) {
   /** @type {{ firstDeltaMs?: number; tools: { kind: string; tool?: string; status: string }[]; text: string; outcome: string }} */
   const result = { firstDeltaMs: undefined, tools: [], text: "", outcome: "incomplete" };
@@ -495,7 +511,9 @@ async function readTurnStream(response, onEvent, started = performance.now()) {
         continue;
       }
       const event = JSON.parse(line);
-      onEvent?.(event);
+      if (onEvent) {
+        await onEvent(event);
+      }
       if (event.type === "delta") {
         result.firstDeltaMs ??= Math.round(performance.now() - started);
         result.text += event.text;

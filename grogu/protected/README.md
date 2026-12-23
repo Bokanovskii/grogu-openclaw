@@ -7070,6 +7070,11 @@ keeps the fixture. It omits request content, raw errors, and
 model IDs. If evidence export fails, reconcile the reported disposable state
 before running another proof.
 
+The regular chat proof warms a draft and sends its first turn with the same
+request ID, as the app does. If admission is uncertain, use the saved request
+ID and `GET /first-turns/:requestId` to find the chat without sending again.
+The side chat is forked only after the parent Send settles.
+
 In Release's Research, WebKit, timing, and parity drivers, use the same
 `openCandidateProofEvidence` writer in `grogu/deploy/candidate-proof-evidence.mjs`.
 Collect existing bounded receipts under the candidate's own owner grant. Flush

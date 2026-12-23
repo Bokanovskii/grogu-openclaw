@@ -1609,20 +1609,6 @@ export async function runNativeCopilotSocket(
         resolve();
         continue;
       }
-      if (frame.type === "checkpointSettled") {
-        if (
-          !turn?.checkpoint ||
-          frame.turnId !== turn.id ||
-          frame.checkpointId !== turn.checkpoint.checkpointId ||
-          typeof frame.committed !== "boolean"
-        ) {
-          throw new Error("Unbound native checkpoint settlement.");
-        }
-        const { resolve } = turn.checkpoint;
-        turn.checkpoint = undefined;
-        resolve(frame.committed);
-        continue;
-      }
       if (frame.type === "continueSettledTurn") {
         if (
           !turn?.finishReply ||
@@ -1948,8 +1934,6 @@ export async function runNativeCopilotSocket(
           (!retainedState?.journal || !isId(frame.clientTurnId))) ||
         (frame.commitFirstMessage !== undefined &&
           (frame.commitFirstMessage !== true || !frame.clientTurnId || retainedState?.resume)) ||
-        (frame.checkpoints !== undefined &&
-          (frame.checkpoints !== true || !retainedState?.journal)) ||
         (frame.resumeFirstMessage !== undefined &&
           (frame.resumeFirstMessage !== true ||
             !frame.clientTurnId ||
@@ -1960,11 +1944,6 @@ export async function runNativeCopilotSocket(
           (!frame.clientTurnId ||
             typeof frame.displayPrompt !== "string" ||
             Buffer.byteLength(frame.displayPrompt) > 64 * 1024)) ||
-        (frame.resumeContext !== undefined &&
-          (frame.resumeFirstMessage !== true ||
-            typeof frame.resumeContext !== "string" ||
-            !frame.resumeContext.length ||
-            Buffer.byteLength(frame.resumeContext) > 64 * 1024)) ||
         (frame.promptContext !== undefined &&
           (!frame.clientTurnId ||
             typeof frame.promptContext !== "string" ||
@@ -2223,7 +2202,6 @@ export async function runNativeCopilotSocket(
             clientTurnId: frame.clientTurnId,
             resumeFirstMessage: frame.resumeFirstMessage,
             promptContext: frame.promptContext,
-            resumeContext: frame.resumeContext,
             preloadSkill: frame.preloadSkill,
             loadedPlugins: frame.loadedPlugins,
             attachments,
@@ -2251,42 +2229,6 @@ export async function runNativeCopilotSocket(
                   accepted.firstMessage = undefined;
                   canceled[Symbol.dispose]();
                 }
-              },
-            }),
-            ...(frame.checkpoints && {
-              // The host settles every checkpoint; the turn signal ends the wait.
-              async onCheckpoint(signal) {
-                if (accepted.checkpoint) {
-                  throw new Error("Overlapping native checkpoint.");
-                }
-                const checkpointId = randomUUID();
-                const { promise, resolve, reject } = Promise.withResolvers();
-                const canceled = addAbortListener(signal, () => reject(signal.reason));
-                accepted.checkpoint = { checkpointId, resolve };
-                try {
-                  writeFrame(socket, {
-                    type: "checkpointSaved",
-                    turnId: accepted.id,
-                    checkpointId,
-                  });
-                  return await promise;
-                } finally {
-                  accepted.checkpoint = undefined;
-                  canceled[Symbol.dispose]();
-                }
-              },
-              onCheckpointFailure(reason, error) {
-                const { message, code, name } = providerDiagnostic(
-                  error,
-                  [githubToken, reboundGithubToken, sparky?.key],
-                  240,
-                );
-                writeFrame(socket, {
-                  type: "checkpointFailed",
-                  turnId: accepted.id,
-                  reason,
-                  message: message || code || name,
-                });
               },
             }),
             ...(accepted.seatsAero && {

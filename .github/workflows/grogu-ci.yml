@@ -51,12 +51,8 @@ jobs:
             grogu/protected/trace-health.test.ts grogu/protected/telemetry-store.test.ts \
             grogu/protected/admin-telemetry.test.ts
           bash grogu/deploy/protected-backend-preflight.sh "$(git rev-parse HEAD)"
-      - name: Run checkpoint guards
+      - name: Run native Sparky and relay guards
         run: |
-          node --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=90000 \
-            grogu/member-runtime/copilot-checkpoint.test.mjs
-          node --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=90000 \
-            --test-name-pattern="native checkpoints" grogu/member-runtime/copilot-native-auth.test.mjs
           # Selected by name: the full member-scripts suite is not a PR gate.
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=90000 \

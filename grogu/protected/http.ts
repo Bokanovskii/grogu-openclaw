@@ -16514,6 +16514,45 @@ export function createProtectedHttp(options: {
   }
   return {
     seedDelegatedUsage,
+    recordWarmWorkspaceMissing(): void {
+      if (shutdown.signal.aborted) {
+        return;
+      }
+      const id = randomUUID();
+      const at = Date.now();
+      void track(
+        writeTraceTelemetry(() => ({
+          traces: [
+            {
+              trace_id: id,
+              request_id: null,
+              feature: "telemetry",
+              trigger: null,
+              started_at_ms: at,
+              ended_at_ms: at,
+              outcome: "complete",
+            },
+          ],
+          spans: [],
+          events: [
+            {
+              trace_id: id,
+              event_id: id,
+              span_id: null,
+              type: "worker.warm_retired",
+              schema_version: 1,
+              source: "worker",
+              at_ms: at,
+              recorded_at_ms: at,
+              phase: null,
+              reason: "workspace_missing",
+              http_status: null,
+              facts: {},
+            },
+          ],
+        })),
+      );
+    },
     async readInstalledOwnerConnectionsStatus(signal: AbortSignal) {
       const owner = (await listProtectedAdmissions(options.stateDir)).find(
         (entry) =>

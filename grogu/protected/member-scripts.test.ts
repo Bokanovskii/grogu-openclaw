@@ -791,6 +791,132 @@ test("reopened Send joins a replacement queued behind a cancelled history open",
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
 });
 
+for (const claimDuringProbe of [false, true]) {
+  test(`ready warm status ${claimDuringProbe ? "cannot retire a claimed worker" : "refills a missing worker before Send"}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { scope } = invocation();
+    const probe = Promise.withResolvers<object>();
+    let statusChecks = 0;
+    let retirements = 0;
+    let openings = 0;
+    let missingWorkspace: string | undefined;
+    const { broker, calls, errors } = fixture(
+      async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true, warmAdmission: true, memoryAdmission: true };
+          case "workspace.open":
+            if (++openings === 2 && !claimDuringProbe) {
+              return { error: "capacity", workspaceOpenDiagnostic: "admission:memory-pressure" };
+            }
+            return undefined;
+          case "native.start":
+            return { accepted: true };
+          case "native.claim":
+            return { claimed: true };
+          case "native.exchange":
+            return {
+              admitted: true,
+              frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+            };
+          case "workspace.status":
+            if (++statusChecks === 1) {
+              return { error: "not-ready" };
+            }
+            if (!claimDuringProbe) {
+              missingWorkspace = request.workspaceId;
+            }
+            return probe.promise;
+          case "workspace.close":
+            return request.workspaceId === missingWorkspace ? { error: "not-found" } : undefined;
+          default:
+            return undefined;
+        }
+      },
+      (options) =>
+        createProtectedScriptBroker({ ...options, onWarmWorkspaceMissing: () => retirements++ }),
+    );
+    t.after(() => {
+      probe.resolve({ error: "not-found" });
+      return broker.shutdown();
+    });
+    await broker.requestHot(scope, "binding", "fixture", null);
+    const workspaces = () =>
+      calls.flatMap((request) => (request.op === "workspace.open" ? [request.workspaceId] : []));
+    t.mock.timers.tick(5_000);
+    await setImmediate();
+    assert.equal(statusChecks, 1, "The ready worker is checked without another Send.");
+    assert.equal(workspaces().length, 1, "A temporary refusal is not evidence of removal.");
+    t.mock.timers.tick(5_000);
+    await setImmediate();
+    assert.equal(statusChecks, 2);
+
+    if (claimDuringProbe) {
+      const active = await broker.takeReadyHot(scope, "binding", "fixture", null);
+      assert.equal(active.outcome, "ready");
+      assert.equal(await active.session.claim(scope), true);
+      await setImmediate();
+      probe.resolve({ error: "not-found" });
+      await setImmediate();
+      assert.equal(retirements, 0);
+      assert.equal(
+        calls.some((request) => request.op === "workspace.close"),
+        false,
+      );
+      await active.session.close();
+    } else {
+      probe.resolve({ error: "not-found" });
+      await setImmediate();
+      assert.equal(retirements, 1);
+      assert.equal(workspaces().length, 2, "Refill does not wait for another hint or Send.");
+      assert.notEqual(workspaces()[0], workspaces()[1]);
+      t.mock.timers.tick(250);
+      await setImmediate();
+      assert.equal(workspaces().length, 3, "Refill retries after a brief capacity refusal.");
+      const replacement = await broker.takeReadyHot(scope, "binding", "fixture", null);
+      assert.equal(replacement.outcome, "ready");
+      await replacement.session.close();
+    }
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("shutdown during a ready warm status check ends the spare without a cleanup error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scope } = invocation();
+  const shutdown = new AbortController();
+  const { broker, errors } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, warmAdmission: true, memoryAdmission: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        return {
+          admitted: true,
+          frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+        };
+      case "workspace.status":
+        // The Gateway shut down while the check was in flight; its authority now throws.
+        shutdown.abort();
+        throw shutdown.signal.reason;
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  await broker.requestHot(
+    { ...scope, shutdownSignal: shutdown.signal },
+    "binding",
+    "fixture",
+    null,
+  );
+  t.mock.timers.tick(5_000);
+  await setImmediate();
+  assert.deepEqual(errors, []);
+  assert.equal((await broker.takeReadyHot(scope, "binding", "fixture", null)).outcome, "no-lease");
+});
+
 test("Main journal resume refusal names the SDK reopen failure and retires the workspace", async () => {
   const bootGeneration = randomUUID();
   const sdkSessionId = randomUUID();

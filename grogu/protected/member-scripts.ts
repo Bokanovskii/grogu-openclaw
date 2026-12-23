@@ -209,6 +209,7 @@ type WarmSetupNote = Parameters<ProtectedTurnTimer["note"]>;
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
 const HOT_LEASE_MS = 600_000;
+const HOT_STATUS_MS = 5_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
@@ -298,6 +299,7 @@ export function createProtectedScriptBroker(options: {
   enabled?: boolean;
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
+  onWarmWorkspaceMissing?: () => void;
   onFence?: (phase: FencePhase, error: unknown) => void;
 }) {
   const scopes = new Set<Scope>();
@@ -491,6 +493,7 @@ export function createProtectedScriptBroker(options: {
         warmLease &&
         "id" in warmLease &&
         operation.op !== "native.claim" &&
+        operation.op !== "workspace.status" &&
         error instanceof MemberWorkerConnectionLost
       ) {
         warmReadinessFailure = error;
@@ -1593,15 +1596,16 @@ export function createProtectedScriptBroker(options: {
                 break;
               }
             }
+            const readyWarmScope = scope.warmPrepared && scope.warm !== undefined;
             if (
-              (scope.warmOpenNotReady || scope.scratchKeepalive) &&
+              (scope.warmOpenNotReady || scope.scratchKeepalive || readyWarmScope) &&
               error instanceof MemberWorkerFailure &&
               error.operation === "workspace.close" &&
               error.reason === "not-found"
             ) {
-              // An acknowledged scratch open cannot still be racing this close.
+              // An acknowledged scratch or ready warm open cannot still be racing this close.
               settled = true;
-              capacityReleased = Boolean(scope.scratchKeepalive);
+              capacityReleased = Boolean(scope.scratchKeepalive || readyWarmScope);
               break;
             }
             // The guest acknowledges repeated closes for the same workspace.
@@ -2010,6 +2014,7 @@ export function createProtectedScriptBroker(options: {
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       journal?: WarmNativeJournal,
       prime?: HotLease["prime"],
+      refillMissing = false,
     ): Promise<void> | undefined {
       const journalGeneration = journal?.generation ?? undefined;
       const target = hotSlot(invocation.memberId, journalGeneration);
@@ -2057,7 +2062,7 @@ export function createProtectedScriptBroker(options: {
         noteMiss("host-busy");
         return;
       }
-      const refill = (queuedPrime?: HotLease["prime"]) =>
+      const refill = (queuedPrime?: HotLease["prime"], missing = refillMissing) =>
         broker.requestHot(
           invocation,
           binding,
@@ -2067,6 +2072,7 @@ export function createProtectedScriptBroker(options: {
           sparky,
           journal,
           queuedPrime,
+          missing,
         );
       const defer = () => {
         deferredHot.set(target, {
@@ -2114,7 +2120,9 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       const lifetime = new AbortController();
+      const statusLifetime = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let statusTimer: ReturnType<typeof setTimeout> | undefined;
       const pendingFirstChatId = pendingFirstChatIds.get(invocation.memberId);
       const lease: HotLease = {
         key,
@@ -2144,8 +2152,12 @@ export function createProtectedScriptBroker(options: {
             throw error;
           }
         },
-        refill: () => refill(lease.prime === "startup" ? true : lease.prime),
-        disarm: () => clearTimeout(timer),
+        refill: () => refill(lease.prime === "startup" ? true : lease.prime, false),
+        disarm() {
+          clearTimeout(timer);
+          clearTimeout(statusTimer);
+          statusLifetime.abort();
+        },
         retire(cancelPreparation) {
           lease.disarm();
           if (hotLeases.get(target) === lease) {
@@ -2162,20 +2174,78 @@ export function createProtectedScriptBroker(options: {
       if (workspaceId && invocation.prepareChatWorkspace) {
         lease.chatWorkspaceId = workspaceId;
       }
-      const expire = () => {
+      // Shutdown or a revoked account ends the spare; that is not a cleanup fault.
+      const ownerEnded = (error: unknown) => {
+        const shutdownSignal = invocation.shutdownSignal;
+        return (
+          (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
+          (lifetime.signal.aborted && error === lifetime.signal.reason) ||
+          isRevokedNativeWarmAuthority(error)
+        );
+      };
+      const endLease = () => {
+        if (hotLeases.get(target) === lease) {
+          noteMiss("revoked");
+        }
+        lease.retire();
+      };
+      const expire = (workspaceMissing = false) => {
         if (hotLeases.get(target) !== lease) {
           return;
         }
-        noteMiss("expired");
-        if (lease.renewAtExpiry && !deferredHot.has(target)) {
+        noteMiss(workspaceMissing ? "replaced" : "expired");
+        if (
+          (workspaceMissing ? lease.accountCurrent() : lease.renewAtExpiry) &&
+          !deferredHot.has(target)
+        ) {
           deferredHot.set(target, {
             key,
-            start: lease.refill,
+            start: workspaceMissing
+              ? () => refill(lease.prime === "startup" ? true : lease.prime, true)
+              : lease.refill,
             expires: performance.now() + HOT_MISS_MS,
           });
         }
         lease.retire();
+        if (workspaceMissing) {
+          options.onWarmWorkspaceMissing?.();
+        }
         drainDeferredHot();
+      };
+      const monitor = (probe: NonNullable<NativeSession["probeWarmWorkspace"]>) => {
+        statusTimer = setTimeout(() => {
+          const signal = statusLifetime.signal;
+          void probe(signal)
+            .catch((error: unknown) => {
+              if (error instanceof MemberWorkerFailure && error.reason === "not-found") {
+                return true;
+              }
+              if (!signal.aborted && ownerEnded(error)) {
+                endLease();
+                return false;
+              }
+              if (
+                !signal.aborted &&
+                !(error instanceof MemberWorkerFailure && error.reason === "not-ready") &&
+                !(error instanceof MemberWorkerConnectionLost)
+              ) {
+                options.onCleanupError(error);
+              }
+              return false;
+            })
+            .then((settled) => {
+              if (signal.aborted || hotLeases.get(target) !== lease) {
+                return;
+              }
+              if (settled) {
+                expire(true);
+              } else {
+                monitor(probe);
+              }
+            })
+            .catch(options.onCleanupError);
+        }, HOT_STATUS_MS);
+        statusTimer.unref();
       };
       hotLeases.set(target, lease);
       // Later lifecycle steps overwrite this; a lease that ends without one was replaced.
@@ -2228,10 +2298,10 @@ export function createProtectedScriptBroker(options: {
           : journal.generation === null
             ? openSpare(async () => ({ leaseId: randomUUID() }))
             : journal.withRestore(openSpare, lifetime.signal);
-      const prepareFreshSpare = async () => {
+      const prepareWithRetry = async () => {
         const budget = new AbortController();
         const deadline = setTimeout(
-          () => budget.abort(new DOMException("Fresh spare retry budget expired.", "TimeoutError")),
+          () => budget.abort(new DOMException("Warm worker retry budget expired.", "TimeoutError")),
           NATIVE_FRESH_WARM_BUDGET_MS,
         );
         deadline.unref();
@@ -2244,10 +2314,13 @@ export function createProtectedScriptBroker(options: {
         try {
           return await retryNativeWorkerCapacity(prepareSpare, signal, (error) => {
             if (
-              prime === "startup" &&
               error instanceof MemberWorkerFailure &&
-              ((error.operation === "workspace.open" && error.reason === "capacity") ||
-                (error.operation === "readiness.native" && error.reason === "not-ready"))
+              ((error.operation === "workspace.open" &&
+                error.reason === "capacity" &&
+                (refillMissing || prime === "startup")) ||
+                (prime === "startup" &&
+                  error.operation === "readiness.native" &&
+                  error.reason === "not-ready"))
             ) {
               noteRefusal(error);
               return true;
@@ -2271,7 +2344,9 @@ export function createProtectedScriptBroker(options: {
       const capacityBeforeAttempt = capacityEpochFor(target, "capacity");
       const usableBeforeAttempt = capacityEpochFor(target, "not-ready");
       const bootBeforeAttempt = capacityEpochFor(target, "boot-not-ready");
-      const preparation = (journalGeneration === undefined ? prepareFreshSpare() : prepareSpare())
+      const preparation = (
+        journalGeneration === undefined || refillMissing ? prepareWithRetry() : prepareSpare()
+      )
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
             const readyMs = performance.now() - started;
@@ -2279,24 +2354,18 @@ export function createProtectedScriptBroker(options: {
             setupNotes.push(["nativeWarmPreparationMs", readyMs]);
             lease.setupNotes = setupNotes;
             lease.session = session;
-            lease.disarm();
             timer = setTimeout(expire, HOT_LEASE_MS);
             timer.unref();
+            if (session.probeWarmWorkspace) {
+              monitor(session.probeWarmWorkspace);
+            }
           } else {
             await session.close();
           }
         })
         .catch((error) => {
-          const shutdownSignal = invocation.shutdownSignal;
-          if (
-            (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
-            (lifetime.signal.aborted && error === lifetime.signal.reason) ||
-            isRevokedNativeWarmAuthority(error)
-          ) {
-            if (hotLeases.get(target) === lease) {
-              noteMiss("revoked");
-            }
-            lease.retire();
+          if (ownerEnded(error)) {
+            endLease();
             return;
           }
           if (hotLeases.get(target) === lease) {

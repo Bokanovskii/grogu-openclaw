@@ -1533,6 +1533,66 @@ void test("a resumed run is told its interrupted writes' real results and posts 
     history.runs.map(({ status }) => status),
     ["succeeded"],
   );
+  const [run] = history.runs;
+  assert.ok(run);
+  // Both attempts count toward the run's usage and telemetry, and the run shows its final result.
+  assert.equal(run.diagnostics, undefined);
+  {
+    using db = new DatabaseSync(fixture.databasePath, { readOnly: true });
+    const usageKeys = db
+      .prepare("SELECT run_id FROM protected_usage_runs ORDER BY rowid")
+      .all()
+      .map(({ run_id }) => String(run_id));
+    assert.equal(usageKeys.length, 2);
+    assert.equal(usageKeys[0], run.id);
+    assert.match(usageKeys[1] ?? "", new RegExp(`^${run.id}:[0-9]+$`));
+    assert.deepEqual(
+      db
+        .prepare("SELECT messages FROM protected_usage_daily")
+        .all()
+        .map(({ messages }) => messages),
+      [2],
+    );
+    assert.deepEqual(
+      db
+        .prepare("SELECT status, error_code, diagnostics_json FROM protected_feedback_runs")
+        .all()
+        .map((row) => Object.assign({}, row)),
+      [{ status: "complete", error_code: null, diagnostics_json: null }],
+    );
+  }
+  {
+    using traces = new DatabaseSync(path.join(fixture.stateDir, "telemetry", "telemetry.sqlite"), {
+      readOnly: true,
+    });
+    assert.deepEqual(
+      traces
+        .prepare(
+          "SELECT facts_json FROM events WHERE trace_id = ? AND type = 'turn.timing' ORDER BY rowid",
+        )
+        .all(run.id)
+        .map(({ facts_json }) => {
+          const { ending, turn_ordinal } = JSON.parse(String(facts_json));
+          return [ending, turn_ordinal];
+        }),
+      [
+        ["stopped", 1],
+        ["complete", 2],
+      ],
+    );
+    assert.equal(
+      traces
+        .prepare(
+          "SELECT COUNT(*) AS count FROM events WHERE trace_id = ? AND type = 'turn.diagnostics'",
+        )
+        .get(run.id)?.count,
+      1,
+    );
+    assert.equal(
+      traces.prepare("SELECT outcome FROM traces WHERE trace_id = ?").get(run.id)?.outcome,
+      "complete",
+    );
+  }
   const inbox: unknown = await ok(await call("admin", "/automations/inbox"));
   assert.ok(isRecord(inbox) && Array.isArray(inbox.entries));
   assert.deepEqual(

@@ -141,6 +141,7 @@ import {
 } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
+import { protectedTurnTelemetryRunEntry } from "../../src/state/protected-feedback-telemetry-write.js";
 import { protectedRatingStorageEntry } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import {
@@ -3809,6 +3810,8 @@ export function createProtectedHttp(options: {
     runCheckpointState?: (final?: true) => ProtectedRunCheckpointState;
     /** Continues an interrupted run from its committed journal, without a new message. */
     automationResume?: { sources: readonly (readonly [string, string])[] };
+    /** The resume mark of a resumed run's attempt, which keys its usage and telemetry once. */
+    automationResumedFrom?: string;
     automationOwner?: true;
     personalMcpEligible?: boolean;
     closeScheduledPersonalRead?: () => void;
@@ -5022,6 +5025,16 @@ export function createProtectedHttp(options: {
     // The client shows "Writing" from the last reply text until done arrives.
     let lastDeltaAt: number | undefined;
     const timingEventId = randomUUID();
+    // A resumed run keeps one usage and telemetry record; each attempt is counted once.
+    const automationAttempt =
+      context.automationRunId === undefined
+        ? undefined
+        : {
+            startedAtMs: Date.now(),
+            ...(context.automationResumedFrom !== undefined && {
+              resumedFrom: context.automationResumedFrom,
+            }),
+          };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const encoder = new TextEncoder();
@@ -6479,6 +6492,7 @@ export function createProtectedHttp(options: {
                   sparkyGuestCloses: timingMetrics.sparkyGuestCloses,
                 }),
                 ...(contextTokens !== undefined && { contextTokens }),
+                ...(automationAttempt && { attempt: automationAttempt }),
                 ...(sdkIdentityFailures.length && { sdkIdentityFailures }),
                 ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
                 ...(outcome === "failed" &&
@@ -6544,10 +6558,42 @@ export function createProtectedHttp(options: {
             let telemetryReservation:
               | ReturnType<NonNullable<typeof storage>["reserveStoredData"]>
               | undefined;
+            // A resumed attempt replaces the run row an earlier attempt stored.
+            let runReplacement:
+              | {
+                  previous: StoredDataEntry;
+                  current: StoredDataEntry;
+                  reservation: ReturnType<
+                    NonNullable<typeof storage>["reserveStoredDataReplacement"]
+                  >;
+                }
+              | undefined;
             if (storage) {
               try {
+                const stored = automationAttempt?.resumedFrom
+                  ? (
+                      await readProtectedStoredTurnDiagnostics(options.stateDir, {
+                        profileId: profile.id,
+                        runId: run.id,
+                        overheadBytes: storageEntryOverheadBytes,
+                      })
+                    )?.entry
+                  : undefined;
+                if (stored) {
+                  const current = protectedTurnTelemetryRunEntry(telemetry);
+                  runReplacement = {
+                    previous: stored,
+                    current,
+                    reservation: storage.reserveStoredDataReplacement({
+                      previous: stored,
+                      current,
+                    }),
+                  };
+                }
                 telemetryReservation = storage.reserveStoredData(telemetryBytes);
               } catch {
+                runReplacement?.reservation.release(runReplacement.previous);
+                runReplacement = undefined;
                 recordTelemetry = false;
                 telemetryMayBeMissing = true;
                 process.stderr.write(
@@ -6564,16 +6610,37 @@ export function createProtectedHttp(options: {
                 tokens,
                 failed,
                 now: telemetry.createdAt,
+                ...(automationAttempt && { attempt: automationAttempt }),
                 ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
                 ...(recordTelemetry ? { telemetry } : {}),
               });
+              const replacedRun = runReplacement
+                ? storedEntries.find((entry) => entry.id === runReplacement?.current.id)
+                : undefined;
+              if (runReplacement) {
+                if (replacedRun) {
+                  runReplacement.reservation.settle(replacedRun);
+                } else {
+                  runReplacement.reservation.release(runReplacement.previous);
+                }
+              }
+              const createdEntries = storedEntries.filter((entry) => entry !== replacedRun);
               telemetryReservation?.settle({
-                created: storedEntries.length > 0,
-                entries: storedEntries,
+                created: createdEntries.length > 0,
+                entries: createdEntries,
               });
             } catch (error) {
               telemetryMayBeMissing = true;
-              if (telemetryReservation) {
+              if (runReplacement) {
+                if (hasSqliteWorkerOutcomeUnknown(error)) {
+                  process.stderr.write(
+                    "Protected telemetry write outcome is unknown; its storage reservation remains held.\n",
+                  );
+                } else {
+                  runReplacement.reservation.release(runReplacement.previous);
+                  telemetryReservation?.release();
+                }
+              } else if (telemetryReservation) {
                 try {
                   const expected = new Set([
                     `run:${run.id}`,
@@ -7501,6 +7568,7 @@ export function createProtectedHttp(options: {
         automationName: definition.name,
         automationState,
         ...(resumeGeneration !== undefined && { automationResume: { sources: resumedSources } }),
+        ...(resume && { automationResumedFrom: resume.generation ?? "none" }),
         runCheckpointState: (final) => ({
           ...(final && { finishedAtMs: (finishedAtMs = Date.now()) }),
           ...(notify !== undefined && { notify }),

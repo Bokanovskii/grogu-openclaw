@@ -98,6 +98,16 @@ export const protectedRunDetailsSchema = Type.Object(
     // Last model call's prompt; summed run input tokens count every call.
     contextTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
     workerCleanupFailure: Type.Optional(Type.Enum(workerCleanupFailureCodes)),
+    // The automation attempt that wrote this row; a resumed run's later attempt replaces it.
+    attempt: Type.Optional(
+      Type.Object(
+        {
+          startedAtMs: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+          resumedFrom: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" })),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     journalFailure: Type.Optional(
       Type.Object(
         {

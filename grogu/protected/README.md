@@ -2345,6 +2345,13 @@ spans and events. Reports do not extend that deadline. An exact report
 can return `telemetry.traceStatus: "expired"` when its linked run predates
 the trace window. The report, authorized chat evidence, and any remaining
 legacy diagnostics still follow their own rules.
+
+When a host tool throws, the saved Activity row shows a failure even if the
+SDK accepts the text reply and the model continues. The `tool.call` event
+records the operation, host stage, and a stable failure code. Unexpected
+errors include the allowlisted error class and, when available, a host source
+filename and line. These facts never include raw error messages or tool arguments.
+
 The listener records regular chat Sends, including side chats and known
 admission refusals. The server assigns one run ID per Send attempt and uses it
 as the trace ID. The client request ID is a separate alias for receipts and

@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   ProtectedBrowserFailureEvidenceSchema,
   ProtectedSdkIdentityFailureSchema,
+  ProtectedToolFailureEvidenceSchema,
   ProtectedTurnIssueSchema,
   ProtectedToolValidationRuleSchema,
   protectedWorkerStartFailureSchema,
@@ -335,6 +336,24 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       native_fetch_failure_code: id.nullable(),
       post_failure_code: id.nullable(),
       research_failure_code: id.nullable(),
+      operation: z
+        .string()
+        .regex(/^[A-Za-z0-9_.:-]{1,128}$/u)
+        .optional(),
+      host_error_class: z
+        .string()
+        .refine((value) =>
+          Value.Check(ProtectedToolFailureEvidenceSchema.properties.errorClass, value),
+        )
+        .optional(),
+      host_failure_code: z
+        .string()
+        .regex(/^[A-Za-z0-9_.:-]{1,128}$/u)
+        .optional(),
+      host_failure_frame: z
+        .string()
+        .regex(/^[a-z-]+\.[cm]?[jt]s:\d{1,6}$/u)
+        .optional(),
       argument_code: toolArgumentFacts.argument_code.optional(),
       argument_field: toolArgumentFacts.argument_field,
       argument_count: toolArgumentFacts.argument_count,

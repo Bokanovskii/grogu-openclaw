@@ -11,6 +11,7 @@ import { Value } from "typebox/value";
 import {
   ALCOVE_FILES_PLUGIN_ID,
   ALCOVE_FILE_TOOL_NAME,
+  AlcoveFileError,
   alcoveFileDefinition,
   type AlcoveFileBindings,
 } from "./contract.ts";
@@ -40,7 +41,8 @@ function invalidFileAction(input: unknown): Error {
     (schema) => schema.properties.action.const === action,
   );
   if (!branch) {
-    return new Error(
+    return new AlcoveFileError(
+      "invalid_file_action",
       "Invalid file action. Use list, read, create, update, rename, attach, detach, or delete. No changes were made.",
     );
   }
@@ -57,7 +59,8 @@ function invalidFileAction(input: unknown): Error {
       }
       return `${path}: ${error.message}`;
     });
-  return new Error(
+  return new AlcoveFileError(
+    "invalid_file_action",
     `Invalid file ${String(action)} action: ${issues.join("; ")}. No changes were made.`,
   );
 }
@@ -96,7 +99,7 @@ export default definePluginEntry({
               }
               const unreadable = unreadableHtmlFileMessage(input);
               if (unreadable) {
-                throw new Error(unreadable);
+                throw new AlcoveFileError("file_html_unreadable", unreadable);
               }
               const result = await bindings.execute(input);
               context.assertInvocationCurrent();

@@ -21,7 +21,9 @@ import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback-contract.js";
@@ -43,6 +45,7 @@ import {
   researchCheckRefusalMessage,
 } from "../plugins/research-topics/schema.js";
 import { adminTelemetryTool } from "./admin-telemetry.js";
+import { protectedApiResponseReason } from "./api-response-outcomes.js";
 import { mountedUploadLine } from "./attachments.js";
 import {
   mainAutomationPostRefusals,
@@ -57,6 +60,7 @@ import {
 } from "./automations-chat/contract.js";
 import { projectAutomationValidationFields } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
+import { alcoveFileFailureCode } from "./files/contract.js";
 import {
   connectorTopicSelectionProblem,
   isMessagesWindowFailureCode,
@@ -268,24 +272,122 @@ const postRefusalReasons: Partial<Record<string, ProtectedToolFailureEvidence["r
   storage_full: "unavailable",
   busy: "unavailable",
   not_found: "unavailable",
-  post_outcome_unconfirmed: "exception",
+  post_outcome_unconfirmed: "unknown",
 };
 
 export function nativeHostToolFailureReason(
   tool: string,
   error: unknown,
   postRefusalCode?: string,
+  failure = describeNativeHostToolError(tool, error),
 ): ProtectedToolFailureEvidence["reason"] {
   // Owner reports hide another member's postFailureCode, so the coarse reason must stay specific.
   if (postRefusalCode !== undefined) {
     return postRefusalReasons[postRefusalCode] ?? "invalid_arguments";
   }
-  const rejected =
-    tool === "sessions_history"
-      ? safeNativeToolFailureDetail(tool, error) !== undefined
-      : tool === "research_topics" &&
-        researchToolRefusal(error)?.code.startsWith("research-check:") === true;
-  return rejected ? "invalid_arguments" : "exception";
+  if (
+    tool === "research_topics" &&
+    researchToolRefusal(error)?.code.startsWith("research-check:")
+  ) {
+    return "invalid_arguments";
+  }
+  const { code, errorClass, httpStatus } = failure;
+  if (httpStatus === 401 || httpStatus === 403 || code === "EACCES" || code === "EPERM") {
+    return "permission_denied";
+  }
+  if ((code === "not_found" && tool === "file") || code === "ENOENT" || code === "fs_not-found") {
+    return "path_not_found";
+  }
+  if (code === "script_output_too_large" || httpStatus === 413) {
+    return "result_too_large";
+  }
+  if (
+    errorClass === "TimeoutError" ||
+    code === "ETIMEDOUT" ||
+    httpStatus === 408 ||
+    httpStatus === 504
+  ) {
+    return "timeout";
+  }
+  if (errorClass === "AbortError") {
+    return "interrupted";
+  }
+  if (httpStatus === 429) {
+    return "rate_limited";
+  }
+  if (
+    errorClass === "ToolInputError" ||
+    code === "invalid_file_action" ||
+    code === "file_html_unreadable" ||
+    httpStatus === 400 ||
+    httpStatus === 416 ||
+    httpStatus === 422
+  ) {
+    return "invalid_arguments";
+  }
+  return error instanceof ProtectedError ||
+    code.startsWith("artifact_") ||
+    code.startsWith("fs_") ||
+    code === "sqlite_outcome_unknown" ||
+    code === "ENOSPC" ||
+    code === "EDQUOT"
+    ? "unavailable"
+    : "unknown";
+}
+
+const hostSystemErrorCodes = new Set([
+  "EACCES",
+  "EBUSY",
+  "EDQUOT",
+  "EEXIST",
+  "EIO",
+  "EINVAL",
+  "EISDIR",
+  "EMFILE",
+  "ENFILE",
+  "ENOENT",
+  "ENOSPC",
+  "ENOTDIR",
+  "EPERM",
+  "EROFS",
+  "ETIMEDOUT",
+  "ERR_SQLITE_ERROR",
+]);
+
+function nativeHostToolFailureCode(
+  tool: string,
+  error: unknown,
+  errorClass: ProtectedToolFailureEvidence["errorClass"],
+) {
+  const code: unknown =
+    error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+  return (
+    (tool === "file" ? alcoveFileFailureCode(code) : undefined) ??
+    (error instanceof MemberWorkerFailure
+      ? memberWorkerAdmissionCode(error)
+      : error instanceof MemberWorkerControlTimeout
+        ? "worker_control_timeout"
+        : error instanceof ProtectedError
+          ? (protectedApiResponseReason(error.code) ?? "protected_error")
+          : error instanceof FsSafeError
+            ? `fs_${error.code}`
+            : hasSqliteWorkerOutcomeUnknown(error)
+              ? "sqlite_outcome_unknown"
+              : typeof code === "string" && hostSystemErrorCodes.has(code)
+                ? code
+                : errorClass === "ToolInputError"
+                  ? "tool_input_rejected"
+                  : errorClass === "TimeoutError"
+                    ? "tool_timeout"
+                    : errorClass === "AbortError"
+                      ? "tool_interrupted"
+                      : "unexpected_error")
+  );
+}
+
+function describeNativeHostToolError(tool: string, error: unknown) {
+  const diagnostic = describeNativeSendError(error, true);
+  return { ...diagnostic, code: nativeHostToolFailureCode(tool, error, diagnostic.errorClass) };
 }
 
 export function recoveredPostRefusalFailure(postFailureCode: string): ProtectedToolFailureEvidence {
@@ -355,22 +457,28 @@ function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
     : undefined;
 }
 
-function describeNativeSendError(error: unknown) {
+function describeNativeSendError(error: unknown, hostTool = false) {
   const inputError = error instanceof Error && isTrustedToolInputError(error) ? error : undefined;
   const errorClass: ProtectedToolFailureEvidence["errorClass"] =
     error instanceof MemberWorkerFailure
       ? "MemberWorkerFailure"
       : error instanceof ProtectedError
         ? "ProtectedError"
-        : error instanceof TypeError
-          ? "TypeError"
-          : inputError
-            ? "ToolInputError"
-            : error instanceof RangeError
-              ? "RangeError"
-              : error instanceof Error
-                ? "Error"
-                : "non-Error";
+        : hostTool &&
+            (error instanceof MemberWorkerControlTimeout ||
+              (error instanceof DOMException && error.name === "TimeoutError"))
+          ? "TimeoutError"
+          : hostTool && error instanceof DOMException && error.name === "AbortError"
+            ? "AbortError"
+            : error instanceof TypeError
+              ? "TypeError"
+              : inputError
+                ? "ToolInputError"
+                : error instanceof RangeError
+                  ? "RangeError"
+                  : error instanceof Error
+                    ? "Error"
+                    : "non-Error";
   const status: unknown =
     error instanceof ProtectedError
       ? error.status
@@ -390,10 +498,21 @@ function describeNativeSendError(error: unknown) {
           .split("\n", 12)
           .flatMap((line) => {
             const location =
-              /^\s*at .*[/\\](native-protected-turn|member-worker-native-session|member-worker-native-sparky|member-worker-contract|turns|http)(?:-[\w-]{6,16})?(\.[cm]?[jt]s:\d{1,6}:\d{1,4})\)?$/u.exec(
+              /^\s*at .*[/\\](native-protected-turn|member-worker-native-session|member-worker-native-sparky|member-worker-contract|member-artifacts|member-script-buffers|chats|turns|http)(?:-[\w-]{6,16})?(\.[cm]?[jt]s:\d{1,6}:\d{1,4})\)?$/u.exec(
                 line,
               );
-            return location ? [`${location[1]}${location[2]}`] : [];
+            if (!location) {
+              return [];
+            }
+            const [, file, suffix] = location;
+            // Retained SDK receipts have their own narrower frame schema.
+            if (
+              !hostTool &&
+              (file === "member-artifacts" || file === "member-script-buffers" || file === "chats")
+            ) {
+              return [];
+            }
+            return [`${file}${suffix}`];
           })
           .slice(0, 4);
       }
@@ -1207,6 +1326,7 @@ export async function runNativeProtectedTurn(options: {
     const toolName = readWorkspaceFile ? "file" : event.name;
     const tool = tools.get(toolName);
     const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
+    let operation = readWorkspaceFile ? "publish" : resultPost ? "post" : event.name;
     let researchReadAction: "due" | "list" | "lookup" | undefined;
     let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     // The worker transport fences tool dispatch and result delivery; individual
@@ -1229,6 +1349,9 @@ export async function runNativeProtectedTurn(options: {
         /^[a-z_]{1,40}$/u.test(toolInput.action)
       ) {
         const { action, limit } = toolInput;
+        if (admittedArguments) {
+          operation = action;
+        }
         if (research && (action === "due" || action === "list" || action === "lookup")) {
           researchReadAction = action;
         }
@@ -1358,24 +1481,46 @@ export async function runNativeProtectedTurn(options: {
       const refusal =
         postRefusal?.message ??
         (research ? researchRefusal?.message : safeNativeToolFailureDetail(event.name, error));
+      const diagnostic = describeNativeHostToolError(toolName, error);
+      const { errorClass, frames } = diagnostic;
+      const failureReason = nativeHostToolFailureReason(
+        toolName,
+        error,
+        postRefusal?.code,
+        diagnostic,
+      );
+      const fileDetail =
+        toolName === "file" ? projectToolInput(toolName, event.arguments) : undefined;
+      const code = postRefusal?.code ?? researchRefusal?.code ?? diagnostic.code;
+      const sourceFrame = frames[0]?.replace(/:\d+$/u, "");
+      toolEvidence?.start(evidenceId, event.name);
       noteFailure(
-        nativeHostToolFailureReason(event.name, error, postRefusal?.code),
-        describeNativeSendError(error).errorClass,
+        failureReason,
+        errorClass,
         undefined,
         refusal,
         postRefusal?.code,
         researchRefusal?.code,
       );
-      turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
+      toolEvidence?.noteHostFailure(evidenceId, {
+        operation,
+        errorClass,
+        ...(postRefusal || researchRefusal ? {} : { code }),
+        ...(failureReason === "unknown" && sourceFrame && { sourceFrame }),
+      });
+      turn.nativeErrorDiagnostic?.(
+        `Native send: ${errorClass}: event=tool: tool=${event.name}: code=${code}${sourceFrame ? `: source=${sourceFrame}` : ""}`,
+      );
+      const activity = visibleTool(toolName, event.callId, "failed");
+      if (activity) {
+        activity.detail = fileDetail;
+        hostActivity.set(event.callId, activity);
+      }
       if (
         readWorkspaceFile &&
         error instanceof ProtectedError &&
         error.code === "workspace_file_unreadable"
       ) {
-        const activity = visibleTool("file", event.callId, "failed");
-        if (activity) {
-          hostActivity.set(event.callId, activity);
-        }
         return { type: "reply", text: error.message };
       }
       if (automation) {
@@ -1713,17 +1858,17 @@ export async function runNativeProtectedTurn(options: {
           ...(browser.errorClass && { errorClass: browser.errorClass }),
           ...(event.durationMs !== undefined && { durationMs: event.durationMs }),
         };
+        const hostFailureReason = hostFailureReasons.get(event.callId);
+        hostFailureReasons.delete(event.callId);
         const failure =
           httpStatus !== undefined && (httpStatus < 200 || httpStatus >= 300)
             ? ("http_error" as const)
-            : enriched?.status === "failed"
+            : enriched?.status === "failed" || hostFailureReason !== undefined
               ? ("tool_error" as const)
               : event.status === "failed" || browserFailure
                 ? ("sdk_error" as const)
                 : undefined;
         const diagnostic = event.toolFailure;
-        const hostFailureReason = hostFailureReasons.get(event.callId);
-        hostFailureReasons.delete(event.callId);
         const field =
           diagnostic?.reason === "invalid_arguments" && diagnostic.field
             ? declaredToolField(
@@ -1763,12 +1908,9 @@ export async function runNativeProtectedTurn(options: {
         });
         if (failure) {
           failureReason =
+            hostFailureReason ??
             diagnostic?.reason ??
-            (failure === "tool_error"
-              ? (hostFailureReason ?? "unknown")
-              : failure === "http_error"
-                ? "http_error"
-                : "unknown");
+            (failure === "http_error" ? "http_error" : "unknown");
           turn.toolFailure?.(
             toolName,
             httpStatus,

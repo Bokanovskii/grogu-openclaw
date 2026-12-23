@@ -73,9 +73,39 @@ const failureEvent = {
     duration_ms: time.nullable(),
   }),
 } as const;
+const measuredMs = z.number().nonnegative().nullable();
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({ ...failureEvent, type: z.literal("model.failed"), phase: issuePhase }),
   z.strictObject({ ...failureEvent, type: z.literal("send.failed"), phase: issuePhase }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("model.request"),
+    schema_version: z.literal(1),
+    phase: issuePhase.nullable(),
+    reason: issueReason.nullable(),
+    http_status: z.int().min(100).max(599).nullable(),
+    facts: z.strictObject({
+      request_id: id,
+      provider: id.nullable(),
+      model: id.nullable(),
+      outcome: id.nullable(),
+      work_class: id.nullable(),
+      usage_source: id.nullable(),
+      duration_ms: measuredMs,
+      queue_ms: measuredMs,
+      headers_ms: measuredMs,
+      first_byte_ms: measuredMs,
+      first_output_ms: measuredMs,
+      first_text_ms: measuredMs,
+      first_reasoning_ms: measuredMs,
+      input_tokens: time.nullable(),
+      output_tokens: time.nullable(),
+      cache_read_tokens: time.nullable(),
+      cache_write_tokens: time.nullable(),
+      reasoning_tokens: time.nullable(),
+      output_limit_stops: time.nullable(),
+    }),
+  }),
 ]);
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);

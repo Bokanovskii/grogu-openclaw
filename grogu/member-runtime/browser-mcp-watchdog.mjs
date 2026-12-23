@@ -12,6 +12,9 @@ import { pathToFileURL } from "node:url";
 export const pageProbeAfterMs = 15_000;
 const pageAnswerMs = 3_000;
 export const serverAnswerMs = 20_000;
+// Playwright closes the browser without a deadline, and a wedged Chromium blocks it while
+// the server still answers pings. Stopping the server tree closes the browser too.
+export const closeAnswerMs = 10_000;
 const probePrefix = "alcove-page-probe-";
 const pingPrefix = "alcove-server-ping-";
 const reinitPrefix = "alcove-server-reinit-";
@@ -39,6 +42,11 @@ export function unresponsivePageText(detectedAfterMs) {
 export function restartedServerText(detectedAfterMs) {
   const seconds = Math.round(detectedAfterMs / 1000);
   return `### Error\nError: The browser stopped responding for ${seconds} s while this step ran, so Alcove restarted it. Navigate to the page again to continue.`;
+}
+
+export function forcedCloseText(detectedAfterMs) {
+  const seconds = Math.round(detectedAfterMs / 1000);
+  return `### Result\nThe browser did not close within ${seconds} s, so Alcove stopped it. Navigate to a page to open a new browser.`;
 }
 
 function unresponsiveReply(message, detectedAfterMs) {
@@ -106,6 +114,13 @@ export function createPageWatchdog({
   let lastHeard = -Infinity;
   let initialize;
   let initialized;
+  const closing = new Map();
+  const clearClosing = () => {
+    for (const deadline of closing.values()) {
+      clearTimeout(deadline);
+    }
+    closing.clear();
+  };
   const armPing = () => {
     clearTimeout(pingTimer);
     pingTimer = undefined;
@@ -123,8 +138,10 @@ export function createPageWatchdog({
     ping.deadline.unref?.();
     toServer(JSON.stringify({ jsonrpc: "2.0", id: ping.id, method: "ping" }));
   };
-  const restartServer = () => {
+  const restartServer = (closedId) => {
+    clearTimeout(ping?.deadline);
     ping = undefined;
+    clearClosing();
     clearTimeout(timer);
     timer = undefined;
     probe = undefined;
@@ -140,6 +157,11 @@ export function createPageWatchdog({
       toServer(initialized);
     }
     for (const [id, { started, method }] of stuck) {
+      if (id === closedId) {
+        const content = [{ type: "text", text: forcedCloseText(now() - started) }];
+        toClient(JSON.stringify({ jsonrpc: "2.0", id, result: { content } }));
+        continue;
+      }
       const text = restartedServerText(now() - started);
       toClient(
         JSON.stringify(
@@ -225,6 +247,12 @@ export function createPageWatchdog({
       if (typeof message?.method === "string" && message.id !== undefined) {
         pending.set(message.id, { started: now(), method: message.method, name });
         armPing();
+        if (restart && message.method === "tools/call" && name === "browser_close") {
+          const id = message.id;
+          const deadline = setTimeout(() => restartServer(id), closeAnswerMs);
+          deadline.unref?.();
+          closing.set(id, deadline);
+        }
       }
       if (
         message?.method === "tools/call" &&
@@ -253,6 +281,8 @@ export function createPageWatchdog({
         message?.id !== undefined && message.method === undefined && pending.get(message.id);
       if (request) {
         pending.delete(message.id);
+        clearTimeout(closing.get(message.id));
+        closing.delete(message.id);
         armPing();
         if (request.method === "tools/call" && request.name === "browser_navigate") {
           const recovery = navigationRecoveryReply(message);
@@ -285,6 +315,7 @@ export function createPageWatchdog({
       toClient(line);
     },
     close() {
+      clearClosing();
       clearTimeout(timer);
       clearTimeout(pingTimer);
       clearTimeout(ping?.deadline);

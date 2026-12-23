@@ -4,7 +4,9 @@ import { once } from "node:events";
 import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  closeAnswerMs,
   createPageWatchdog,
+  forcedCloseText,
   pageProbeAfterMs,
   pageProbeCode,
   restartedServerText,
@@ -185,6 +187,44 @@ test("a server that stops answering is restarted and its stuck calls fail", (t) 
   reply(5, done);
   assert.deepEqual(toClient.at(-1), { jsonrpc: "2.0", id: 5, result: done });
   assert.equal(toClient.length, 2);
+  watchdog.close();
+});
+
+test("a close that hangs on a responsive server stops the browser and succeeds", (t) => {
+  t.after(() => mock.timers.reset());
+  let restarts = 0;
+  const { watchdog, toServer, toClient, advance, call, reply } = harness(() => (restarts += 1));
+  call(1, "browser_close");
+  advance(closeAnswerMs - 1);
+  assert.equal(restarts, 0, "Closing still has time to finish.");
+  advance(1);
+  assert.equal(restarts, 1);
+  assert.deepEqual(toClient, [
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { content: [{ type: "text", text: forcedCloseText(closeAnswerMs) }] },
+    },
+  ]);
+  // The new server serves the next call, and the old close deadline never fires again.
+  call(2, "browser_navigate");
+  reply(2, { content: [{ type: "text", text: "### Page" }] });
+  advance(pageProbeAfterMs + serverAnswerMs);
+  assert.equal(restarts, 1);
+  assert.equal(toServer.filter(({ method }) => method === "ping").length, 0);
+  watchdog.close();
+});
+
+test("a close that answers in time keeps the server", (t) => {
+  t.after(() => mock.timers.reset());
+  let restarts = 0;
+  const { watchdog, toClient, advance, call, reply } = harness(() => (restarts += 1));
+  call(1, "browser_close");
+  const closed = { content: [{ type: "text", text: "### Result\nNo open tabs." }] };
+  reply(1, closed);
+  advance(closeAnswerMs * 2);
+  assert.equal(restarts, 0);
+  assert.deepEqual(toClient, [{ jsonrpc: "2.0", id: 1, result: closed }]);
   watchdog.close();
 });
 

@@ -868,7 +868,7 @@ function mcpToolReportedReason(text) {
   const rules = [
     [
       "permission_denied",
-      /\b(?:unauthori[sz]ed|unauthenticated|forbidden|not authorized|permission denied|api key|token|credentials?|log(?:ged)? in|sign(?:ed)? in|authenticat\w*|subscription|requires? (?:an? )?(?:pro|paid)\b)/iu,
+      /\b(?:unauthori[sz]ed|unauthenticated|forbidden|not authorized|permission denied|api key|(?:access|auth|bearer|api) token|(?:invalid|expired|missing|revoked) (?:\w+ )?token|credentials?|log(?:ged)? in|sign(?:ed)? in|authenticat\w*|subscription|requires? (?:an? )?(?:pro|paid)\b)/iu,
     ],
     ["rate_limited", /\b(?:rate limit|too many requests|quota)\b/iu],
     ["timeout", /\b(?:timed out|timeout)\b/iu],

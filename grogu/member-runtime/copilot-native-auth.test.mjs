@@ -3412,6 +3412,18 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         ["mcp-tool-unknown", { error: { message: "MCP server 'fixture-mcp': Unknown error" } }],
         ["mcp-tool-key", { error: { message: "MCP server 'fixture-mcp': Invalid API key" } }],
         [
+          "mcp-tool-json",
+          {
+            error: {
+              message: "MCP server 'fixture-mcp': Unexpected token < in JSON at position 0",
+            },
+          },
+        ],
+        [
+          "mcp-tool-expired",
+          { error: { message: "MCP server 'fixture-mcp': Expired access token" } },
+        ],
+        [
           "mcp-invalid-params",
           {
             error: {
@@ -3579,6 +3591,8 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ],
     ["mcp-tool-unknown", { errorClass: "other", reason: "tool_reported_error" }, undefined],
     ["mcp-tool-key", { errorClass: "other", reason: "permission_denied" }, undefined],
+    ["mcp-tool-json", { errorClass: "other", reason: "tool_reported_error" }, undefined],
+    ["mcp-tool-expired", { errorClass: "other", reason: "permission_denied" }, undefined],
     [
       "mcp-invalid-params",
       { errorClass: "other", reason: "invalid_arguments", argumentIssue: { kind: "empty_object" } },

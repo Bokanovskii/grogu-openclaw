@@ -235,13 +235,35 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
+    type: z.literal("model.attempt"),
+    schema_version: z.literal(1),
+    phase: issuePhase.nullable(),
+    reason: issueReason.or(z.enum(["cached_outage", "fallback_not_started"])).nullable(),
+    http_status: z.int().min(100).max(599).nullable(),
+    facts: z.strictObject({
+      timing_event_id: id,
+      decision_order: z.int().positive(),
+      attempt_number: z.int().positive().nullable(),
+      kind: z.enum(["primary", "fallback", "continuation"]),
+      provider: id,
+      model: id,
+      report_status: z.enum(["reported", "unreported", "skipped"]),
+      outcome: z.enum(["completed", "failed", "cancelled"]).nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
     type: z.literal("model.request"),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),
     reason: issueReason.nullable(),
     http_status: z.int().min(100).max(599).nullable(),
     facts: z.strictObject({
-      request_id: id,
+      request_id: id.nullable(),
+      attempt_id: id.optional(),
+      observation: z.enum(["attempt_summary", "guest_model_call"]).optional(),
+      wire_link: z.literal("unavailable").optional(),
+      failure_kind: z.enum(["api", "transport", "unreported"]).optional(),
       provider: id.nullable(),
       model: id.nullable(),
       outcome: id.nullable(),
@@ -295,6 +317,9 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     facts: z.strictObject({}),
   }),
 ]);
+
+export type ModelAttemptEvent = Extract<z.infer<typeof telemetryEvent>, { type: "model.attempt" }>;
+export type ModelRequestEvent = Extract<z.infer<typeof telemetryEvent>, { type: "model.request" }>;
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const fieldName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,47}$/u);

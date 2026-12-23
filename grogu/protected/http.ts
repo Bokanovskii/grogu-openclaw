@@ -544,6 +544,7 @@ import {
   automationLifecycleReason,
   protectedTelemetryRetentionMs,
   telemetryTurnErrorCode,
+  type ModelAttemptEvent,
   type TelemetryWrite,
   type TurnDiagnosticFacts,
   type TurnTimingFacts,
@@ -579,6 +580,8 @@ import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timin
 import type {
   ProtectedModelRequestRecord,
   ProtectedTurn,
+  ModelRequestTraceLink,
+  ModelRequestObservation,
   ProtectedTurns,
   TurnInput,
 } from "./turns.js";
@@ -5157,6 +5160,14 @@ export function createProtectedHttp(options: {
               report("prepared");
               return prepared;
             } catch (error) {
+              modelAttempt({
+                id: randomUUID(),
+                number: null,
+                kind: continueFromJournal ? "continuation" : "fallback",
+                provider: replacement.provider,
+                model: replacement.id,
+                skipReason: "fallback_not_started",
+              });
               assertRun();
               fallbackSignal.throwIfAborted();
               report("unavailable", publicError(error).code);
@@ -5219,6 +5230,80 @@ export function createProtectedHttp(options: {
           const modelRequests: ProtectedModelRequestRecord[] = [];
           const modelEvents: TelemetryWrite["events"] = [];
           const traceId = run.id;
+          const attempts = new Map<string, ModelAttemptEvent>();
+          const modelAttempt: NonNullable<ProtectedTurn["modelAttempt"]> = (attempt) => {
+            const existing = attempts.get(attempt.id);
+            const now = Date.now();
+            attempts.set(attempt.id, {
+              event_id: attempt.id,
+              trace_id: traceId,
+              span_id: null,
+              at_ms: existing?.at_ms ?? now,
+              recorded_at_ms: now,
+              source: "protected-model",
+              type: "model.attempt",
+              schema_version: 1,
+              phase: attempt.issue?.phase ?? null,
+              reason: attempt.skipReason ?? attempt.issue?.reason ?? null,
+              http_status: attempt.issue?.httpStatus ?? null,
+              facts: {
+                timing_event_id: timingEventId,
+                decision_order: existing?.facts.decision_order ?? attempts.size + 1,
+                attempt_number: attempt.number,
+                kind: attempt.kind,
+                provider: attempt.provider,
+                model: attempt.model,
+                report_status: attempt.skipReason
+                  ? "skipped"
+                  : attempt.outcome
+                    ? "reported"
+                    : "unreported",
+                outcome: attempt.outcome ?? null,
+              },
+            });
+          };
+          const recordModelRequest = (
+            record: ModelRequestObservation,
+            trace?: ModelRequestTraceLink,
+            issue?: ProtectedTurnIssue,
+          ) => {
+            const receivedAtMs = Date.now();
+            modelEvents.push({
+              event_id: randomUUID(),
+              trace_id: traceId,
+              span_id: null,
+              at_ms: receivedAtMs,
+              recorded_at_ms: receivedAtMs,
+              source: "protected-model",
+              type: "model.request",
+              schema_version: 1,
+              phase: issue?.phase ?? null,
+              reason: issue?.reason ?? null,
+              http_status: issue?.httpStatus ?? record.httpStatus ?? null,
+              facts: {
+                request_id: record.requestId,
+                ...trace,
+                provider: record.provider,
+                model: record.model,
+                outcome: record.outcome,
+                work_class: record.workClass,
+                usage_source: record.usageSource,
+                duration_ms: record.wallDurationMs,
+                queue_ms: record.queueWaitMs,
+                headers_ms: record.timeToHeadersMs,
+                first_byte_ms: record.timeToFirstByteMs,
+                first_output_ms: record.timeToFirstOutputMs,
+                first_text_ms: record.timeToFirstTextMs,
+                first_reasoning_ms: record.timeToFirstReasoningMs,
+                input_tokens: record.inputTokens,
+                output_tokens: record.outputTokens,
+                cache_read_tokens: record.cacheReadTokens,
+                cache_write_tokens: record.cacheWriteTokens,
+                reasoning_tokens: record.reasoningTokens,
+                output_limit_stops: record.outputLimitStops ?? null,
+              },
+            });
+          };
           const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           let firstAdmissionSettled = false;
@@ -5680,45 +5765,11 @@ export function createProtectedHttp(options: {
                     usage: (value) => {
                       tokens = value;
                     },
-                    modelRequest: (record, grantId, issue) => {
+                    modelAttempt,
+                    modelRequestObservation: recordModelRequest,
+                    modelRequest: (record, grantId, issue, trace) => {
                       modelRequests.push(record);
-                      if (traceId) {
-                        const receivedAtMs = Date.now();
-                        modelEvents.push({
-                          event_id: randomUUID(),
-                          trace_id: traceId,
-                          span_id: null,
-                          at_ms: receivedAtMs,
-                          recorded_at_ms: receivedAtMs,
-                          source: "protected-model",
-                          type: "model.request",
-                          schema_version: 1,
-                          phase: issue?.phase ?? null,
-                          reason: issue?.reason ?? null,
-                          http_status: issue?.httpStatus ?? record.httpStatus ?? null,
-                          facts: {
-                            request_id: record.requestId,
-                            provider: record.provider,
-                            model: record.model,
-                            outcome: record.outcome,
-                            work_class: record.workClass,
-                            usage_source: record.usageSource,
-                            duration_ms: record.wallDurationMs,
-                            queue_ms: record.queueWaitMs,
-                            headers_ms: record.timeToHeadersMs,
-                            first_byte_ms: record.timeToFirstByteMs,
-                            first_output_ms: record.timeToFirstOutputMs,
-                            first_text_ms: record.timeToFirstTextMs,
-                            first_reasoning_ms: record.timeToFirstReasoningMs,
-                            input_tokens: record.inputTokens,
-                            output_tokens: record.outputTokens,
-                            cache_read_tokens: record.cacheReadTokens,
-                            cache_write_tokens: record.cacheWriteTokens,
-                            reasoning_tokens: record.reasoningTokens,
-                            output_limit_stops: record.outputLimitStops ?? null,
-                          },
-                        });
-                      }
+                      recordModelRequest(record, trace, issue);
                       if (issue) {
                         attemptIssues.set(record.requestId, issue);
                       }
@@ -6323,7 +6374,7 @@ export function createProtectedHttp(options: {
                     ),
                   }),
                 },
-                modelEvents,
+                modelEvents: [...attempts.values(), ...modelEvents],
                 readTiming: () =>
                   timing.qualificationSpans(
                     traceId,

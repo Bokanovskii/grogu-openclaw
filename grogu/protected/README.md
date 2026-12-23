@@ -2357,14 +2357,21 @@ Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores
 are unchanged.
 
-The shared model callback records one `model.request` event for each reported
-model request. A fallback request gets its own event on the same Send trace.
-The event records the time when the host received the report. It keeps measured
-durations, token counts, and known failure codes, but not request or reply text.
-These events commit when the turn settles, not while it is in progress.
-The Sparky relay can report several wire requests for one model attempt.
-Wire records lack an ID that links them to a `model.request` event. Their header
-timings, transport error codes, and cancellation reasons stay in the wire records.
+For Sends and automation turns, `model.attempt` links to `turn.timing` and records
+the order of model choices. A skipped choice has a reason but no attempt number.
+An attempt without a terminal report is marked unreported. A reported attempt
+says whether it completed, failed, or was cancelled.
+
+Several `model.request` events can link to one attempt. `attempt_summary` is
+the existing host receipt used by legacy diagnostics. `guest_model_call` is a
+separate observation from the SDK, with no host `request_id`. It does not count
+as a separate usage charge. A failed guest call can still be present when the
+attempt completes.
+The host records when it received the report, along with known durations, token
+counts, and failure codes, but no request or reply text. Events commit when the
+turn settles. `wire_link: unavailable` means there is no trustworthy ID to join
+the observation to a Sparky relay request. Relay header timings, transport
+error codes, and cancellation reasons stay with the relay evidence.
 
 The Send trace keeps tool receipts that reach the host even when the older
 timing view reaches its display limit. These events include the tool name,

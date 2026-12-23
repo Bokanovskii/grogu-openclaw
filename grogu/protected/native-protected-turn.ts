@@ -15,6 +15,7 @@ import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/pro
 import {
   ProtectedToolValidationRuleSchema,
   type ProtectedToolFailureEvidence,
+  type ProtectedTurnIssue,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
@@ -827,6 +828,8 @@ export async function runNativeProtectedTurn(options: {
   let automationProposalCalled = false;
   let firstModelOutputMs: number | null = null;
   let attemptNumber = 1;
+  let attemptId = randomUUID();
+  let attemptKind: Parameters<NonNullable<ProtectedTurn["modelAttempt"]>>[0]["kind"] = "primary";
   let emittedAnswer = false;
   let lastNativeEvent: NativeSendEvent | undefined;
   let lastNativeTool: string | undefined;
@@ -862,11 +865,47 @@ export async function runNativeProtectedTurn(options: {
       turn.assertNativePrimaryAccount?.();
     },
   };
+  const noteAttempt = (
+    outcome?: "completed" | "failed" | "cancelled",
+    issue?: ProtectedTurnIssue,
+  ) =>
+    turn.modelAttempt?.({
+      id: attemptId,
+      number: attemptNumber,
+      kind: attemptKind,
+      provider: selection.provider,
+      model: selection.model,
+      outcome,
+      issue,
+    });
+  const noteSkipped = (
+    target: Pick<Selection, "provider" | "model">,
+    kind: Parameters<NonNullable<ProtectedTurn["modelAttempt"]>>[0]["kind"],
+    skipReason: NonNullable<
+      Parameters<NonNullable<ProtectedTurn["modelAttempt"]>>[0]["skipReason"]
+    >,
+  ) =>
+    turn.modelAttempt?.({
+      id: randomUUID(),
+      number: null,
+      kind,
+      provider: target.provider,
+      model: target.model,
+      skipReason,
+    });
   const record = (outcome: string, issue?: ReturnType<typeof providerTurnIssue>) => {
     if (recorded) {
       return;
     }
     recorded = true;
+    noteAttempt(
+      turn.signal.aborted || outcome === "interrupted"
+        ? "cancelled"
+        : outcome === "complete"
+          ? "completed"
+          : "failed",
+      issue,
+    );
     turn.modelRequest(
       {
         requestId: randomUUID(),
@@ -891,6 +930,11 @@ export async function runNativeProtectedTurn(options: {
       },
       selection.accountGrantId,
       issue,
+      {
+        attempt_id: attemptId,
+        observation: "attempt_summary",
+        ...(selection.provider === "sparky" && { wire_link: "unavailable" }),
+      },
     );
   };
   const recordFailure = (failure: NativeWorkerRequestFailure["failure"]) => {
@@ -940,6 +984,9 @@ export async function runNativeProtectedTurn(options: {
     });
   const beginNextAttempt = (continuing: boolean) => {
     attemptNumber++;
+    attemptId = randomUUID();
+    attemptKind = continuing ? "continuation" : "fallback";
+    noteAttempt();
     recoveringFinalAnswer = continuing;
     recorded = false;
     metered = false;
@@ -1467,6 +1514,39 @@ export async function runNativeProtectedTurn(options: {
       turn.noteNativeSdkTiming?.(event.report, selected.provider, selected.model);
     } else if (event.type === "modelCall") {
       turn.modelCallTiming?.(event.call);
+      const call = event.call;
+      turn.modelRequestObservation?.(
+        {
+          requestId: null,
+          provider: selection.provider,
+          model: call.model ?? selection.model,
+          workClass: "protected-native",
+          outcome: call.outcome,
+          usageSource: "sdk",
+          httpStatus: call.httpStatus,
+          wallDurationMs: call.startAtMs === undefined ? null : call.endAtMs - call.startAtMs,
+          queueWaitMs: null,
+          timeToHeadersMs: null,
+          timeToFirstByteMs: null,
+          timeToFirstOutputMs:
+            call.startAtMs === undefined || call.firstOutputAtMs === undefined
+              ? null
+              : call.firstOutputAtMs - call.startAtMs,
+          timeToFirstTextMs: null,
+          timeToFirstReasoningMs: null,
+          inputTokens: call.inputTokens ?? null,
+          outputTokens: call.outputTokens ?? null,
+          cacheReadTokens: call.cacheReadTokens ?? null,
+          cacheWriteTokens: call.cacheWriteTokens ?? null,
+          reasoningTokens: null,
+        },
+        {
+          attempt_id: attemptId,
+          observation: "guest_model_call",
+          ...(selection.provider === "sparky" && { wire_link: "unavailable" }),
+          failure_kind: call.failureKind,
+        },
+      );
     } else if (event.type === "sources") {
       for (const { url } of projectNativeWebSources(event.missingPages ?? [])) {
         missingPages.add(url);
@@ -1734,7 +1814,7 @@ export async function runNativeProtectedTurn(options: {
       reasoningEffort,
       reasoningSummary,
       ...(streamReasoning && { streamReasoning: true }),
-      ...(turn.modelCallTiming && { recordModelCalls: true }),
+      ...((turn.modelCallTiming || turn.modelRequestObservation) && { recordModelCalls: true }),
       ...(sparky && turn.automationTrigger === "scheduled" && { compactAutomation: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
@@ -2299,9 +2379,12 @@ export async function runNativeProtectedTurn(options: {
     ? await turn.prepareNativeFallback?.(turn.signal)
     : undefined;
   if (cachedFallback) {
+    noteSkipped(selection, "primary", "cached_outage");
     selectChatFallback(cachedFallback);
     selection = cachedFallback;
+    attemptKind = "fallback";
   }
+  noteAttempt();
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
   const primary = await open(selection, cachedFallback?.assertCurrent).catch((error: unknown) => {
@@ -2402,24 +2485,34 @@ export async function runNativeProtectedTurn(options: {
               if (!target) {
                 return;
               }
-              target.assertCurrent?.();
-              await turn.revalidate();
-              acceptFallback(target);
-              openingFallback = target;
-              const next = await open(target, target.assertCurrent, firstMessageGeneration);
-              openingFallback = undefined;
-              return next;
+              try {
+                target.assertCurrent?.();
+                await turn.revalidate();
+                acceptFallback(target);
+                openingFallback = target;
+                const next = await open(target, target.assertCurrent, firstMessageGeneration);
+                openingFallback = undefined;
+                return next;
+              } catch (error) {
+                noteSkipped(target, "fallback", "fallback_not_started");
+                throw error;
+              }
             },
             async prepareContinuation(failure) {
               if (selection.provider !== "sparky" || hasUnsettledScript()) {
                 return;
               }
               const target = await resolveFallback(failure, true);
-              if (target?.provider !== "github-copilot" || target.model !== "gpt-6-luna") {
+              if (!target) {
+                return;
+              }
+              if (target.provider !== "github-copilot" || target.model !== "gpt-6-luna") {
+                noteSkipped(target, "continuation", "fallback_not_started");
                 return;
               }
               const github = nativeSessionCredential(target.credential?.accessToken);
               if (!github) {
+                noteSkipped(target, "continuation", "fallback_not_started");
                 return;
               }
               if (target.accountGrantId) {

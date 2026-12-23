@@ -354,6 +354,7 @@ async function prepareNativeTurns(
   const scriptCompletions = new Map<string, string>();
   const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
+  const pendingFallbackRequests = new Map<string, string>();
   const automationOutagePrompt = "Synthetic scheduled Sparky outage.";
   let simulateAutomationOutage: "first-request" | "after-output" | "after-tool" | undefined;
   let automationSparkyRequests = 0;
@@ -733,6 +734,26 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              const fallbackTurnId = pendingFallbackRequests.get(request.jobId);
+              if (!frame && fallbackTurnId) {
+                pendingFallbackRequests.delete(request.jobId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "sparkyRequest",
+                    turnId: fallbackTurnId,
+                    requestId: randomUUID(),
+                    data: Buffer.from(
+                      JSON.stringify({
+                        model: model.id,
+                        messages: [{ role: "user", content: fallbackPrompt }],
+                      }),
+                    ).toString("base64"),
+                    last: true,
+                  },
+                };
+              }
               if (releaseDuringResearch && frame?.type === "turn" && activeResearchPass) {
                 releaseStreamJob = request.jobId;
                 return {
@@ -1343,9 +1364,25 @@ async function prepareNativeTurns(
                     frame: { type: "complete", turnId: frame.turnId, text: "Compared tools." },
                   };
                 }
+                if (frame.prompt === fallbackPrompt) {
+                  assert.ok(frame.recordModelCalls);
+                  pendingFallbackRequests.set(request.jobId, frame.turnId);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "modelCall",
+                      turnId: frame.turnId,
+                      call: {
+                        outcome: "failed",
+                        endAtMs: Date.now(),
+                        failureKind: "transport",
+                      },
+                    },
+                  };
+                }
                 if (
                   frame.prompt === partialFailurePrompt ||
-                  frame.prompt === fallbackPrompt ||
                   frame.prompt === emptySparkyPrompt ||
                   frame.prompt === failedFallbackOpenPrompt
                 ) {
@@ -2400,7 +2437,14 @@ async function prepareNativeTurns(
   });
   return async function exercise(workspaceFailureOnly = false) {
     if (workspaceFailureOnly) {
-      const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+      const headers = {
+        "x-test-login": "owner-test",
+        "x-grogu-owner-storage": "owner",
+        "x-alcove-native-sdk-timing": "1",
+      };
+      const { chat } = await ok(
+        await call("admin", "/chats", { method: "POST", body: {}, headers }),
+      );
       const requestId = randomUUID();
       workspaceOpenDeadline = new AbortController();
       const originalTimeout = AbortSignal.timeout;
@@ -2412,6 +2456,7 @@ async function prepareNativeTurns(
       try {
         const response = await call("admin", `/chats/${chat.id}/turns`, {
           method: "POST",
+          headers,
           body: {
             provider: "github-copilot",
             model: copilotModel,
@@ -2432,6 +2477,27 @@ async function prepareNativeTurns(
           workspaceOpenDiagnostic: "image-open:errno-5",
         });
         assert.deepEqual(health.attempts, []);
+        using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+          readOnly: true,
+        });
+        const evidence = telemetry
+          .prepare(`
+            SELECT type, json_extract(facts_json, '$.attempt_number') AS attempt_number,
+                   json_extract(facts_json, '$.report_status') AS report_status,
+                   json_extract(facts_json, '$.outcome') AS outcome
+            FROM traces JOIN events USING (trace_id)
+            WHERE traces.request_id = ? AND type IN ('model.attempt', 'model.request')
+          `)
+          .all(requestId);
+        assert.deepEqual(
+          evidence.map(({ type, attempt_number, report_status, outcome }) => [
+            type,
+            attempt_number,
+            report_status,
+            outcome,
+          ]),
+          [["model.attempt", 1, "unreported", null]],
+        );
       } finally {
         failure = undefined;
         workspaceOpenDeadline = undefined;
@@ -3403,13 +3469,14 @@ async function prepareNativeTurns(
       1,
     );
     await setPlatformFallback(true, otherCopilotModel);
+    const unavailableContinuationRequestId = randomUUID();
     const unavailableContinuation = await call("recipient", "/first-turns", {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
         text: emptySparkyPrompt,
-        requestId: randomUUID(),
+        requestId: unavailableContinuationRequestId,
       },
     });
     const unavailableDetails = (await unavailableContinuation.text())
@@ -3595,13 +3662,14 @@ async function prepareNativeTurns(
         ["github-copilot", copilotModel, undefined],
       ],
     );
+    const cachedFallbackRequestId = randomUUID();
     const timedOut = await call("recipient", `${fallbackPath}/turns`, {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
         text: sdkTimeoutPrompt,
-        requestId: randomUUID(),
+        requestId: cachedFallbackRequestId,
       },
     });
     assert.equal(timedOut.status, 200, await timedOut.clone().text());
@@ -4339,19 +4407,76 @@ async function prepareNativeTurns(
       .prepare(`
         SELECT json_extract(facts_json, '$.provider') AS provider,
                json_extract(facts_json, '$.model') AS model,
+               json_extract(facts_json, '$.observation') AS observation,
+               json_extract(facts_json, '$.wire_link') AS wire_link,
+               json_extract(facts_json, '$.failure_kind') AS failure_kind,
+               json_extract(facts_json, '$.attempt_id') AS attempt_id,
+               json_extract(facts_json, '$.request_id') AS request_id,
                http_status
         FROM traces JOIN events USING (trace_id)
         WHERE traces.request_id = ? AND events.type = 'model.request'
-        ORDER BY provider
+        ORDER BY provider, observation
       `)
       .all(fallbackRequestId);
     assert.deepEqual(
-      fallbackModelEvents.map((event) => [event.provider, event.model, event.http_status]),
+      fallbackModelEvents.map((event) => [
+        event.provider,
+        event.model,
+        event.http_status,
+        event.observation,
+        event.wire_link,
+        event.failure_kind,
+      ]),
       [
-        ["github-copilot", copilotModel, null],
-        ["sparky", model.id, 530],
+        ["github-copilot", copilotModel, null, "attempt_summary", null, null],
+        ["sparky", model.id, 530, "attempt_summary", "unavailable", null],
+        ["sparky", model.id, null, "guest_model_call", "unavailable", "transport"],
       ],
     );
+    const readAttempts = telemetry.prepare(`
+      SELECT event_id, facts_json, events.reason
+      FROM traces JOIN events USING (trace_id)
+      WHERE traces.request_id = ? AND events.type = 'model.attempt'
+      ORDER BY json_extract(facts_json, '$.decision_order')
+    `);
+    const attempts = readAttempts.all(fallbackRequestId);
+    assert.deepEqual(
+      attempts.map(({ facts_json }) => {
+        const facts = JSON.parse(String(facts_json));
+        return [facts.kind, facts.attempt_number, facts.report_status, facts.outcome];
+      }),
+      [
+        ["primary", 1, "reported", "failed"],
+        ["fallback", 2, "reported", "completed"],
+      ],
+    );
+    const [primaryAttempt, replacementAttempt] = attempts;
+    assert.ok(primaryAttempt && replacementAttempt);
+    assert.deepEqual(
+      fallbackModelEvents.map(({ attempt_id }) => attempt_id),
+      [replacementAttempt.event_id, primaryAttempt.event_id, primaryAttempt.event_id],
+    );
+    assert.equal(
+      fallbackModelEvents.find(({ observation }) => observation === "guest_model_call")?.request_id,
+      null,
+    );
+    const attemptSummary = (requestId: string) =>
+      readAttempts.all(requestId).map(({ facts_json, reason }) => {
+        const facts = JSON.parse(String(facts_json));
+        return [facts.kind, facts.attempt_number, facts.report_status, facts.outcome, reason];
+      });
+    assert.deepEqual(attemptSummary(settledSparkyRequestId), [
+      ["primary", 1, "reported", "failed", "timeout"],
+      ["continuation", 2, "reported", "completed", null],
+    ]);
+    assert.deepEqual(attemptSummary(cachedFallbackRequestId), [
+      ["primary", null, "skipped", null, "cached_outage"],
+      ["fallback", 1, "reported", "failed", "timeout"],
+    ]);
+    assert.deepEqual(attemptSummary(unavailableContinuationRequestId), [
+      ["primary", 1, "reported", "failed", "no_response"],
+      ["continuation", null, "skipped", null, "fallback_not_started"],
+    ]);
     const grantRefusal = telemetry
       .prepare(`
         SELECT traces.outcome, events.phase, events.reason, events.http_status

@@ -13,6 +13,7 @@ import { useTestStorageKey } from "./storage-key.test-support.js";
 void test("candidate proof evidence is identity-bound and omits private fields", async () => {
   const requestId = randomUUID();
   const runId = randomUUID();
+  let recordedRequestId = requestId;
   const client = createCandidateLaneClient({
     base: "https://alcove.example/api/protected/v1",
     origin: "https://alcove.example",
@@ -20,42 +21,87 @@ void test("candidate proof evidence is identity-bound and omits private fields",
     fetch: async (input) => {
       assert.equal(new URL(String(input)).searchParams.get("requestId"), requestId);
       return Response.json({
-        requestId,
-        runId,
-        at: 10,
-        feature: "research",
-        status: "failed",
-        phase: "provider_request",
-        reason: "server_error",
-        errorCode: "provider_failed",
-        diagnostics: { issue: { summary: "private summary", httpStatus: 503 } },
-        landmarks: { completionMs: 15 },
-        modelChain: [
-          { provider: "sparky", model: "private model", outcome: "failed", wallDurationMs: 9 },
-        ],
-        tools: [
+        historyStartsAtMs: 10,
+        run: {
+          requestId: recordedRequestId,
+          runId,
+          area: "research",
+          outcome: "failed",
+          startedAtMs: 10,
+          endedAtMs: 25,
+          durationMs: 15,
+          model: { key: "sparky/private-model", provider: "sparky", model: "private-model" },
+        },
+        spans: [
           {
-            tool: "web_fetch",
-            status: "failed",
-            durationMs: 6,
+            id: "attempt",
+            parentId: null,
+            kind: "model",
+            outcome: "failed",
+            startedAtMs: 11,
+            endedAtMs: 20,
+            provider: "sparky",
+            model: "private model",
+          },
+        ],
+        events: [
+          {
+            id: "failure",
+            spanId: "attempt",
+            atMs: 20,
+            type: "model.failed",
+            phase: "provider_request",
+            reason: "server_error",
+            httpStatus: 503,
+            facts: { duration_ms: 9, summary: "private summary" },
+          },
+          {
+            id: "tool",
+            spanId: null,
+            atMs: 25,
+            type: "tool.call",
+            phase: null,
+            reason: null,
             httpStatus: 503,
             arguments: { url: "private url" },
+            facts: { tool: "web_fetch", status: "failed", duration_ms: 6 },
           },
         ],
       });
     },
   });
   const evidence = await client.runEvidence(requestId);
-  assert.equal(evidence.runId, runId);
-  assert.equal(evidence.httpStatus, 503);
-  assert.deepEqual(evidence.landmarks, { completionMs: 15 });
-  assert.deepEqual(evidence.modelChain, [
-    { provider: "sparky", outcome: "failed", wallDurationMs: 9 },
-  ]);
-  assert.deepEqual(evidence.tools, [
-    { tool: "web_fetch", status: "failed", durationMs: 6, httpStatus: 503, reason: undefined },
-  ]);
+  assert.ok("run" in evidence);
+  assert.equal(evidence.run.runId, runId);
+  assert.equal(evidence.run.requestId, requestId);
+  assert.equal(evidence.run.durationMs, 15);
+  assert.equal(evidence.run.provider, "sparky");
+  assert.deepEqual(evidence.spans[0], {
+    id: "attempt",
+    parentId: null,
+    kind: "model",
+    outcome: "failed",
+    startedAtMs: 11,
+    endedAtMs: 20,
+    provider: "sparky",
+  });
+  assert.equal(evidence.events.find(({ type }) => type === "model.failed")?.httpStatus, 503);
+  assert.deepEqual(
+    evidence.events.find(({ type }) => type === "tool.call"),
+    {
+      id: "tool",
+      spanId: null,
+      atMs: 25,
+      type: "tool.call",
+      phase: null,
+      reason: null,
+      httpStatus: 503,
+      facts: { tool: "web_fetch", status: "failed", duration_ms: 6 },
+    },
+  );
   assert.doesNotMatch(JSON.stringify(evidence), /private|arguments/u);
+  recordedRequestId = randomUUID();
+  await assert.rejects(client.runEvidence(requestId), /does not match its request/u);
 });
 
 void test("the candidate lane client follows the real protected HTTP contract", async (t) => {
@@ -109,6 +155,8 @@ void test("the candidate lane client follows the real protected HTTP contract", 
   const origin = "https://alcove.example";
   let now = Date.now();
   let invoked = false;
+  const firstRequestId = randomUUID();
+  let warmedDraft: string | undefined;
   const client = createCandidateLaneClient({
     base: `${origin}/api/protected/v1`,
     origin,
@@ -126,6 +174,25 @@ void test("the candidate lane client follows the real protected HTTP contract", 
     fetch: async (input, init) => {
       const request = new Request(input, init);
       request.headers.set("x-test-subject", subjects.owner);
+      const route = new URL(request.url).pathname;
+      if (route.endsWith("/chat-warm")) {
+        assert.equal(request.method, "POST");
+        const { draftRequestId, provider, model } = await request.json();
+        assert.deepEqual(
+          { draftRequestId, provider, model },
+          {
+            draftRequestId: firstRequestId,
+            provider: "sparky",
+            model: "synthetic",
+          },
+        );
+        warmedDraft = draftRequestId;
+        // The synthetic provider does not run a native warm worker.
+        return new Response(null, { status: 204 });
+      }
+      if (route.endsWith("/first-turns")) {
+        assert.equal((await request.clone().json()).requestId, warmedDraft);
+      }
       return await app.fetch(request);
     },
   });
@@ -151,13 +218,24 @@ void test("the candidate lane client follows the real protected HTTP contract", 
   assert.equal(user.id, id("recipient"));
   assert.equal(user.displayName, "Candidate WebKit proof");
   assert.equal(user.setupRequired, false);
-  const regular = await client.newChat("Candidate lane: regular");
-  // The fixture's synthetic model gives the parent the reply a side chat forks from.
-  const turn = await call("owner", `/chats/${regular}/turns`, {
-    method: "POST",
-    body: { text: "Seed scheduled candidate Research.", provider: "sparky", model: "synthetic" },
-  });
-  assert.match(await turn.text(), /"type":"done"/u);
+  let regular: string | undefined;
+  const first = await client.firstTurn(
+    {
+      requestId: firstRequestId,
+      title: "Candidate lane: regular",
+      text: "Seed scheduled candidate Research.",
+      provider: "sparky",
+      model: "synthetic",
+    },
+    (chatId) => {
+      regular = chatId;
+    },
+  );
+  assert.equal(first.outcome, "done");
+  assert.ok(regular);
+  const firstTurnReceipt = await call("owner", `/first-turns/${firstRequestId}`);
+  assert.equal(firstTurnReceipt.status, 200);
+  assert.equal((await firstTurnReceipt.json()).chat.id, regular);
   const side = await client.newSideChat(regular);
   const main = await client.mainChat();
   assert.equal((await client.chat(main)).id, main);

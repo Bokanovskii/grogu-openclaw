@@ -3021,13 +3021,14 @@ async function prepareNativeTurns(
     const { chat: scriptChat } = await ok(
       await call("admin", "/chats", { method: "POST", body: {} }),
     );
+    const scriptRequestId = randomUUID();
     const scriptRun = await call("admin", `/chats/${scriptChat.id}/turns`, {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
         text: "Synthetic script question.",
-        requestId: randomUUID(),
+        requestId: scriptRequestId,
       },
     });
     assert.equal(scriptRun.status, 200);
@@ -4308,6 +4309,30 @@ async function prepareNativeTurns(
     using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
       readOnly: true,
     });
+    const readToolEvents = telemetry.prepare(`
+      SELECT events.*, json_extract(facts_json, '$.tool') AS tool,
+             json_extract(facts_json, '$.status') AS status
+      FROM traces JOIN events USING (trace_id)
+      WHERE traces.request_id = ? AND events.type = 'tool.call'
+    `);
+    const settledToolEvents = readToolEvents.all(settledSparkyRequestId);
+    assert.deepEqual(
+      settledToolEvents.map((event) => [event.tool, event.status]),
+      [["recent_messages", "done"]],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(settledToolEvents),
+      /Synthetic message body|synthetic@example\.invalid|today/u,
+    );
+    const scriptToolEvents = readToolEvents.all(scriptRequestId);
+    assert.ok(
+      scriptToolEvents.some(({ tool, status }) => tool === "script_execute" && status === "done"),
+    );
+    assert.ok(scriptToolEvents.some(({ tool }) => tool === "script_output"));
+    assert.doesNotMatch(
+      JSON.stringify(scriptToolEvents),
+      /calc\.py|print\(6 \* 7\)|42\\+n|Temporary file text exceeds/u,
+    );
     const fallbackModelEvents = telemetry
       .prepare(`
         SELECT json_extract(facts_json, '$.provider') AS provider,

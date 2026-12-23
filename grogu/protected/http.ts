@@ -3507,8 +3507,25 @@ export function createProtectedHttp(options: {
   }) => {
     try {
       assertStorageHostCurrent?.();
-      const { startedAtMs, endedAtMs, spans } = readTiming();
+      const { startedAtMs, endedAtMs, spans, toolEvents } = readTiming();
       sendTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+      const events = [...toolEvents, ...modelEvents];
+      if (issue) {
+        events.push({
+          event_id: randomUUID(),
+          trace_id: traceId,
+          span_id: null,
+          at_ms: endedAtMs,
+          recorded_at_ms: Date.now(),
+          source: "protected-send",
+          type: "send.failed",
+          schema_version: 1,
+          phase: issue.phase,
+          reason: issue.reason,
+          http_status: issue.httpStatus ?? null,
+          facts: { duration_ms: endedAtMs - startedAtMs },
+        });
+      }
       await sendTelemetry.write({
         traces: [
           {
@@ -3522,25 +3539,7 @@ export function createProtectedHttp(options: {
           },
         ],
         spans,
-        events: issue
-          ? [
-              ...modelEvents,
-              {
-                event_id: randomUUID(),
-                trace_id: traceId,
-                span_id: null,
-                at_ms: endedAtMs,
-                recorded_at_ms: Date.now(),
-                source: "protected-send",
-                type: "send.failed",
-                schema_version: 1,
-                phase: issue.phase,
-                reason: issue.reason,
-                http_status: issue.httpStatus ?? null,
-                facts: { duration_ms: endedAtMs - startedAtMs },
-              },
-            ]
-          : modelEvents,
+        events,
       });
     } catch (error) {
       console.warn("[protected-send-telemetry]", publicError(error).code);
@@ -6318,6 +6317,9 @@ export function createProtectedHttp(options: {
   ) => {
     const replySource: Parameters<typeof prepareProtectedTurn>[0]["replySource"] = {};
     const telemetryTraceId = context.automationId ? undefined : randomUUID();
+    if (telemetryTraceId) {
+      context.timing.toolCalls.retainForTrace();
+    }
     try {
       return await prepareProtectedTurn({ ...context, replySource, telemetryTraceId });
     } catch (error) {

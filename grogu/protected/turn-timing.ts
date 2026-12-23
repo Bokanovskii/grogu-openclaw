@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { Value } from "typebox/value";
@@ -305,8 +305,18 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
-  const calls = new Map<string, { started: number; evidence: ProtectedToolCall }>();
+  type TimedToolCall = { started: number; evidence: ProtectedToolCall };
+  const calls = new Map<string, TimedToolCall>();
+  let retainToolTrace = false;
   let truncated = false;
+  const toolEvidence = ({ started, evidence }: TimedToolCall, ended: number): ProtectedToolCall =>
+    evidence.status === "interrupted"
+      ? {
+          ...evidence,
+          status: evidence.failure ? "failed" : "interrupted",
+          durationMs: Math.round(ended - started),
+        }
+      : evidence;
   return {
     noteGithubSearchStartupTimeout(timing: NativeGithubSearchTimeout) {
       nativeGithubSearchStartupTimeouts.push(timing);
@@ -358,13 +368,16 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       }
     },
     toolCalls: {
+      retainForTrace() {
+        retainToolTrace = true;
+      },
       start(id: string, tool: string, inputBytes?: number) {
         const prior = calls.get(id);
         if (prior) {
           prior.evidence.inputBytes ??= inputBytes;
           return;
         }
-        if (calls.size >= protectedToolCallLimit) {
+        if (!retainToolTrace && calls.size >= protectedToolCallLimit) {
           truncated = true;
           return;
         }
@@ -426,17 +439,16 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           return undefined;
         }
         const ended = performance.now();
+        const legacy: ProtectedToolCall[] = [];
+        for (const call of calls.values()) {
+          if (legacy.length === protectedToolCallLimit) {
+            break;
+          }
+          legacy.push(toolEvidence(call, ended));
+        }
         return {
-          calls: Array.from(calls.values(), ({ started, evidence }) =>
-            evidence.status === "interrupted"
-              ? {
-                  ...evidence,
-                  status: evidence.failure ? "failed" : "interrupted",
-                  durationMs: Math.round(ended - started),
-                }
-              : evidence,
-          ),
-          truncated,
+          calls: legacy,
+          truncated: truncated || calls.size > protectedToolCallLimit,
         };
       },
     },
@@ -621,10 +633,61 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           }
         }
       }
+      const ended = performance.now();
+      const endedAtMs = Math.round(performance.timeOrigin + ended);
+      const toolEvents: TelemetryWrite["events"] = [];
+      if (retainToolTrace) {
+        const eventIdentity = {
+          trace_id: traceId,
+          span_id: null,
+          recorded_at_ms: endedAtMs,
+          source: "protected-tool",
+          schema_version: 1,
+          phase: null,
+        } as const;
+        for (const call of calls.values()) {
+          const evidence = toolEvidence(call, ended);
+          toolEvents.push({
+            ...eventIdentity,
+            event_id: randomUUID(),
+            at_ms: Math.round(performance.timeOrigin + call.started),
+            type: "tool.call",
+            reason: evidence.toolFailure?.reason ?? evidence.failure ?? null,
+            http_status: evidence.httpStatus ?? null,
+            facts: {
+              tool: evidence.tool,
+              status: evidence.status,
+              duration_ms: evidence.durationMs,
+              input_bytes: evidence.inputBytes ?? null,
+              output_bytes: evidence.outputBytes ?? null,
+              full_output_bytes: evidence.fullOutputBytes ?? null,
+              requested_limit: evidence.requestedLimit ?? null,
+              returned_count: evidence.returnedCount ?? null,
+              failure_stage: evidence.toolFailure?.stage ?? null,
+              fetch_outcome: evidence.fetchOutcome ?? null,
+              native_fetch_failure_code: evidence.nativeFetchFailureCode ?? null,
+              post_failure_code: evidence.postFailureCode ?? null,
+              research_failure_code: evidence.researchFailureCode ?? null,
+            },
+          });
+        }
+        if (truncated) {
+          toolEvents.push({
+            ...eventIdentity,
+            event_id: randomUUID(),
+            at_ms: endedAtMs,
+            type: "tool.capture_incomplete",
+            reason: "upstream_truncation",
+            http_status: null,
+            facts: {},
+          });
+        }
+      }
       return {
         startedAtMs: start,
-        endedAtMs: Math.round(performance.timeOrigin + performance.now()),
+        endedAtMs,
         spans,
+        toolEvents,
       };
     },
     finish(

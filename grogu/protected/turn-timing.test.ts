@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { test, type TestContext } from "node:test";
 import { waitForDiagnosticEventsDrained } from "../../src/infra/diagnostic-events.js";
 import { trackWorkerRequest } from "../../src/infra/worker-request-diagnostics.js";
+import { protectedToolCallLimit } from "../../src/state/protected-tool-telemetry.js";
 import { processLoadNotes } from "./process-load.js";
 import { createProtectedTurnTiming, type ModelRequestFacts } from "./turn-timing.js";
 
@@ -29,6 +30,42 @@ const request = (facts: Partial<ModelRequestFacts>): ModelRequestFacts => ({
   cacheReadTokens: null,
   reasoningTokens: null,
   ...facts,
+});
+
+test("the Send trace keeps tool receipts beyond the legacy limit and records an upstream gap", () => {
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.toolCalls.retainForTrace();
+  for (let index = 0; index < protectedToolCallLimit; index++) {
+    timing.toolCalls.start(`fetch-${index}`, "web_fetch");
+    timing.toolCalls.finish(`fetch-${index}`, { status: "done" });
+  }
+  timing.toolCalls.start("last", "web_fetch");
+  timing.toolCalls.note("last", { operation: "private_input" });
+  timing.toolCalls.finish("last", {
+    status: "failed",
+    failure: "http_error",
+    httpStatus: 503,
+    durationMs: 42,
+    hostFailureDetail: "synthetic internal details",
+  });
+  const legacy = timing.toolCalls.snapshot();
+  assert.equal(legacy?.calls.length, protectedToolCallLimit);
+  assert.equal(legacy.truncated, true);
+
+  const complete = timing.qualificationSpans("send").toolEvents;
+  assert.equal(complete.length, protectedToolCallLimit + 1);
+  const last = complete.at(-1);
+  assert.ok(last?.type === "tool.call");
+  assert.equal(last.trace_id, "send");
+  assert.equal(last.facts.status, "failed");
+  assert.equal(last.facts.duration_ms, 42);
+  assert.equal(last.http_status, 503);
+  assert.doesNotMatch(JSON.stringify(last), /private_input|synthetic internal details/u);
+
+  timing.toolCalls.truncate();
+  const gap = timing.qualificationSpans("send").toolEvents.at(-1);
+  assert.equal(gap?.type, "tool.capture_incomplete");
+  assert.equal(gap.reason, "upstream_truncation");
 });
 
 test("script timing distinguishes offered tools from calls refused before execution", (t) => {

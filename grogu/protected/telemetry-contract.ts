@@ -106,6 +106,38 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       output_limit_stops: time.nullable(),
     }),
   }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("tool.call"),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: id.nullable(),
+    http_status: z.int().min(100).max(599).nullable(),
+    facts: z.strictObject({
+      tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u),
+      status: z.enum(["done", "failed", "interrupted"]),
+      duration_ms: time,
+      input_bytes: time.nullable(),
+      output_bytes: time.nullable(),
+      full_output_bytes: time.nullable(),
+      requested_limit: time.nullable(),
+      returned_count: time.nullable(),
+      failure_stage: z.enum(["host", "sdk"]).nullable(),
+      fetch_outcome: id.nullable(),
+      native_fetch_failure_code: id.nullable(),
+      post_failure_code: id.nullable(),
+      research_failure_code: id.nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("tool.capture_incomplete"),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.literal("upstream_truncation"),
+    http_status: z.null(),
+    facts: z.strictObject({}),
+  }),
 ]);
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);

@@ -2338,6 +2338,12 @@ The Sparky relay can report several wire requests for one model attempt.
 Wire records lack an ID that links them to a `model.request` event. Their header
 timings, transport error codes, and cancellation reasons stay in the wire records.
 
+The Send trace keeps tool receipts that reach the host even when the older
+timing view reaches its display limit. These events include the tool name,
+result, size, and failure code, but not tool arguments or returned text.
+If the worker reports that it cut short its tool evidence, the trace records
+`tool.capture_incomplete`. It does not claim that it saw those missing calls.
+
 The `send_to_sdk_rpc` span stores the proxy score, not a provider timestamp.
 It adds time on the host before dispatch to time in the guest before SDK
 entry. It excludes host-to-guest transit. `sdk_rpc_to_provider_dispatch`

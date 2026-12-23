@@ -4197,8 +4197,9 @@ If a journaled Sparky reply reaches its response limit during a tool call,
 Alcove drops the unfinished batch before the SDK can save or run it. When a
 reply stops this way or contains only reasoning, authorized Luna fallback can
 finish the turn in the same session without repeating completed tools.
-Private run diagnostics keep the provider's error message with credentials
-redacted. The user-facing response does not include that message.
+Private run diagnostics keep the provider error code and HTTP status when
+available. They omit messages that could echo tool arguments. The user-facing
+response does not include provider error text.
 If the SDK stops making progress without an answer, Alcove stops its work first.
 It can then use the same fallback if the journal has no unfinished tool calls.
 Private request timings retain the open and close offsets, finish reason, and
@@ -4325,9 +4326,9 @@ Exact run lookups do not include these counts.
 An operator can run `turn-timings REQUEST_ID` to read the restricted
 `sdkErrorDiagnostic` for that run while the chat evidence exists. A terminal
 SDK receipt names the provider and model of the attempt that failed, even after
-a fallback. After a tool call, other providers' SDK exception text is withheld
-across journal continuation. Sparky retains its bounded provider message with
-credentials scrubbed. Host exceptions use allowlisted details; a journal
+a fallback. SDK exception text is withheld after a tool call, including
+across journal continuation. Sparky invalid-request messages are also withheld
+because they can quote rejected arguments. Host exceptions use allowlisted details; a journal
 publish failure includes its bounded reason without the compared content.
 The command does not print this receipt in its bulk output. Treat it as private.
 Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start

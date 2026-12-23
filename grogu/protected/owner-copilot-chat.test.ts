@@ -369,7 +369,7 @@ async function prepareNativeTurns(
   const settledOverloadJobs = new Set<string>();
   const settledToolJobs = new Set<string>();
   let settledSparkyFailure: 400 | 502 | 503 | undefined;
-  const providerInvalidArguments = "Provider rejected tool arguments.";
+  const providerInvalidArguments = 'Invalid request: {"address":"synthetic private address"}';
   let settledToolResults = 0;
   const privateContinuationDetail = "Synthetic private continuation detail.";
   let failSettledContinuation: "sdk" | "journal" | undefined;
@@ -4146,8 +4146,14 @@ async function prepareNativeTurns(
       const saved = database
         .prepare("SELECT error_diagnostic FROM protected_feedback_runs WHERE id = ?")
         .get(invalidResult.diagnostics.runId);
-      assert.match(String(saved?.error_diagnostic), /^native-sdk:/u);
-      assert.ok(String(saved?.error_diagnostic).includes(providerInvalidArguments));
+      const diagnostic = String(saved?.error_diagnostic);
+      assert.match(diagnostic, /^native-sdk:/u);
+      assert.partialDeepStrictEqual(JSON.parse(diagnostic.slice("native-sdk:".length)), {
+        code: "invalid_request_error",
+        httpStatus: 400,
+        message: "Tool-related SDK message withheld.",
+      });
+      assert.ok(!diagnostic.includes("synthetic private address"));
     }
     assert.equal(settledToolResults, toolsBeforeInvalidRequest + 1);
 

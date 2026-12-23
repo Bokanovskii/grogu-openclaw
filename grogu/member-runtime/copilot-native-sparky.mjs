@@ -15,17 +15,25 @@ function settleSparkyResponse(onToolCutoff) {
   let pending = "";
   let reasoningOnly = true;
   let toolDeltas = [];
+  function flushTools() {
+    const lines = toolDeltas.join("");
+    toolDeltas = [];
+    return lines;
+  }
   return function rewrite(chunk) {
     pending += chunk ? decoder.write(chunk) : decoder.end();
     const end = chunk ? pending.lastIndexOf("\n") + 1 : pending.length;
     const lines = pending.slice(0, end);
     pending = pending.slice(end);
-    return lines
+    const rewritten = lines
       .split(/(?<=\n)/u)
       .map((line) => {
         const event = /^data:([^\r\n]*)(\r?\n)?$/u.exec(line);
-        if (!event || event[1].trim() === "[DONE]") {
+        if (!event) {
           return line;
+        }
+        if (event[1].trim() === "[DONE]") {
+          return flushTools() + line;
         }
         const [, payload, newline = ""] = event;
         let value;
@@ -41,23 +49,20 @@ function settleSparkyResponse(onToolCutoff) {
         const [choice, other] = Array.isArray(value?.choices) ? value.choices : [];
         const hasTools = choice?.delta?.tool_calls?.length && !other && choice.index === 0;
         if (hasTools && !choice.finish_reason) {
-          // The SDK must not see any calls until the provider commits the batch.
-          // On length it can retry from earlier history, even after tools ran.
+          // Hold arguments until we know whether the provider cut them off.
           toolDeltas.push(`${line}${newline}`);
           reasoningOnly = false;
           return "";
         }
         const toolCutoff = choice?.finish_reason === "length" && (hasTools || toolDeltas.length);
-        const completedTools = choice?.finish_reason === "tool_calls" ? toolDeltas.join("") : "";
-        if (choice?.finish_reason) {
-          toolDeltas = [];
-        }
         if (toolCutoff) {
+          toolDeltas = [];
           onToolCutoff();
           choice.delta = {};
           choice.finish_reason = "stop";
           return `data: ${JSON.stringify(value)}${newline}`;
         }
+        const completedTools = choice?.finish_reason ? flushTools() : "";
         if (
           !choice ||
           other ||
@@ -88,6 +93,7 @@ function settleSparkyResponse(onToolCutoff) {
         return completedTools + line;
       })
       .join("");
+    return chunk ? rewritten : rewritten + flushTools();
   };
 }
 

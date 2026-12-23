@@ -3039,7 +3039,7 @@ async function checkSparkyLunaContinuation(
           const error = {
             code: "invalid_request_error",
             type: "invalid_request_error",
-            message: "Synthetic tool arguments rejected.",
+            message: `Synthetic tool arguments rejected. ${"界".repeat(300)}`,
           };
           send({
             ...frame,
@@ -3109,6 +3109,8 @@ async function checkSparkyLunaContinuation(
           },
         });
         assert.match(event.failure.diagnostic.message, /Synthetic tool arguments rejected\./u);
+        assert.ok(Buffer.byteLength(event.failure.diagnostic.message) <= 800);
+        assert.doesNotMatch(event.failure.diagnostic.message, /\uFFFD/u);
       } else if (overload) {
         assert.deepEqual(event.failure, {
           reason: overload === 503 ? "overloaded" : "server_error",

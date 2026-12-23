@@ -4043,14 +4043,14 @@ the host's normal destination and duplicate checks.
 Full-objective recovery requires the paired host worker helper and guest relay
 to accept Luna's continuation request. The host rejects a response that does
 not match its request and records `invalid-native-reply`.
-When an automation notifies, the final answer encloses one report between
-`[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`. Each marker is on its own
-line. The same rule applies to the message in an automation's staged Main post.
-If background work finishes after a draft, a manual run that notifies must
-include the full marked report in its final answer, not a reference to the draft.
-Main and push previews use only the marked report. Missing, empty, or duplicate
-markers prevent a new Main post. The markers do not appear in the visible report
-or run history. Text outside the markers stays in run history.
+An automation stages one Main post per story or topic with `sessions_send`
+in `post` mode. Each post has a headline that names its story and wraps its
+message in `[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`, one marker
+per line. An ordinary automation with one alert and no staged Main post can
+mark that alert in its final answer instead. Once a Main post is staged, the
+final answer stays in run history and does not create another Main post.
+Missing, empty, or duplicate markers prevent a new Main post. The markers
+do not appear in visible posts or run history.
 Automation push titles use `Grogu · <automation name>`. The body uses the
 one-line headline. The host logs when each push provider accepts a request.
 The service worker can POST `receiptToken`, `receivedAtMs`, and `shownAtMs` to

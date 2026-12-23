@@ -42,7 +42,7 @@ export function createNotificationDecisionTool(
         writeApplied: false,
         ...(next === "post" && {
           nextAction:
-            'Call sessions_send with mode="post" and sessionKey="main" to stage the marked report before writing the final answer. The decision alone does not stage it.',
+            'Call sessions_send with mode="post" and sessionKey="main" once per topic before writing the final report.',
         }),
       });
     },

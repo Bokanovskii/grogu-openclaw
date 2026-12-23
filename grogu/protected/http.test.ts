@@ -899,19 +899,7 @@ void describe("script-backed SDK journal HTTP", () => {
     assert.match(JSON.stringify(runRequests[0]?.messages), /\[\[GROGU_NOTIFICATION\]\]/u);
     assert.match(
       JSON.stringify(runRequests[0]?.messages),
-      /headline stating the top story, finding, or needed action/u,
-    );
-    assert.match(
-      JSON.stringify(runRequests[0]?.messages),
       /Link to exact pages read with \[source title\]\(https:\/\/full-page-url\)/u,
-    );
-    assert.match(
-      JSON.stringify(runRequests[0]?.messages),
-      /A news report is only that headline and story items\. Each item says what happened and carries its own source link/u,
-    );
-    assert.match(
-      JSON.stringify(runRequests[0]?.messages),
-      /Keep notes about scope, selected interests, baseline, first run, comparison, and source collection outside the markers\. Do not put those notes in parentheses, subtitles, story items, a preamble, or a footer/u,
     );
     const receipts = new Map(
       (runRequests.at(-1)?.messages ?? []).flatMap((message) => {

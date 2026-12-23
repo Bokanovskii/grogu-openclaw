@@ -3794,6 +3794,246 @@ test("native Sparky keeps grant reads flat only for ordinary data", async (suite
   assert.equal(counts[0], counts[1], "More ordinary deltas must not require more grant reads.");
 });
 
+test("native Sparky preserves a completed answer when a late summary is still waiting for headers", (t) =>
+  checkNativeSparkyLateSummary(t, false));
+
+test("a stale Sparky frame fails without replacing the prior journal", (t) =>
+  checkNativeSparkyLateSummary(t, true));
+
+async function checkNativeSparkyLateSummary(t: TestContext, staleFrame: boolean) {
+  const { scope } = invocation();
+  const bootGeneration = randomUUID();
+  const sdkSessionId = randomUUID();
+  const leaseId = randomUUID();
+  const originalHistory = Buffer.from(
+    '{"type":"user.message","data":{"content":"Keep the full fixture history."}}\n' +
+      '{"type":"assistant.message","data":{"content":"Finished answer."}}\n',
+  );
+  const journalFiles = {
+    "events.jsonl": originalHistory,
+    "workspace.yaml": Buffer.from("version: 1\n"),
+  };
+  const priorHistory = Buffer.from(
+    '{"type":"assistant.message","data":{"content":"Prior answer."}}\n',
+  );
+  let retainedHistory = priorHistory;
+  const files = (["events.jsonl", "workspace.yaml"] as const).map((name) => {
+    const data = staleFrame && name === "events.jsonl" ? priorHistory : journalFiles[name];
+    return { name, bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") };
+  });
+  const summaryStarted = Promise.withResolvers<void>();
+  const terminations: unknown[] = [];
+  let summarySignal: AbortSignal | undefined;
+  let turnId: string | undefined;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    if (request.max_tokens !== 3072) {
+      return new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"Finished answer."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        {
+          headers: { "content-type": "text/event-stream" },
+        },
+      );
+    }
+    summarySignal = init.signal ?? undefined;
+    assert.ok(summarySignal);
+    if (staleFrame) {
+      summaryStarted.resolve();
+      return new Response('data: {"choices":[]}\n\n', {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    const pending = Promise.withResolvers<Response>();
+    const signal = summarySignal;
+    signal.addEventListener("abort", () => pending.reject(signal.reason), { once: true });
+    summaryStarted.resolve();
+    return await pending.promise;
+  });
+  const request = (id: string, maxTokens: number) => ({
+    admitted: true,
+    frame: {
+      type: "sparkyRequest",
+      turnId: id,
+      requestId: randomUUID(),
+      data: Buffer.from(
+        JSON.stringify({
+          model: "fixture",
+          stream: true,
+          messages: [
+            {
+              role: "user",
+              content: maxTokens === 3072 ? "Summarize fixture history." : "Finish the run.",
+            },
+          ],
+          max_tokens: maxTokens,
+        }),
+      ).toString("base64"),
+      last: true,
+    },
+  });
+  let reported = false;
+  let staleRefusal = false;
+  let closed = false;
+  let committed = false;
+  let restoreReceived = false;
+  const { broker } = fixture(async (operation) => {
+    if (operation.op === "readiness.native") {
+      return { ready: true, bootGeneration };
+    }
+    if (operation.op === "readiness.nativeJournal") {
+      return { ready: true, bootGeneration, journalRouting: true };
+    }
+    if (operation.op === "native.start") {
+      return { accepted: true };
+    }
+    if (operation.op === "native.journal.restore") {
+      const restored = Buffer.from(operation.chunk.data, "base64");
+      if (operation.name === "events.jsonl") {
+        assert.deepEqual(restored, priorHistory);
+        restoreReceived = true;
+      }
+      return { nextOffset: restored.length, complete: true };
+    }
+    if (operation.op === "workspace.close") {
+      return { closing: true, settled: true };
+    }
+    if (operation.op === "workspace.status") {
+      assert.equal(closed, true);
+      return {
+        state: "exited",
+        settled: true,
+        executionSettled: true,
+        workspaceClosed: false,
+        exitCode: 0,
+        textBytes: 0,
+        textTruncated: false,
+      };
+    }
+    if (operation.op === "native.journal.manifest") {
+      assert.equal(staleFrame, false, "A failed turn must not seal a replacement journal.");
+      assert.equal(closed, true);
+      return { leaseId, sdkSessionId, files };
+    }
+    if (operation.op === "native.journal.read") {
+      assert.ok(operation.name === "events.jsonl" || operation.name === "workspace.yaml");
+      const data = journalFiles[operation.name];
+      return { data: data.toString("base64"), totalBytes: data.length, eof: true };
+    }
+    if (operation.op === "native.exchange") {
+      const { frame } = operation;
+      if (frame?.type === "open") {
+        if (staleRefusal) {
+          assert.equal(restoreReceived, true);
+        }
+        return { admitted: true, frame: { type: "ready", retainedState: true } };
+      }
+      if (frame?.type === "close") {
+        assert.equal(summarySignal?.aborted, true, "Close must not race an upstream read.");
+        closed = true;
+        return { admitted: true, frame: null };
+      }
+      if (frame?.type === "turn") {
+        turnId = frame.turnId;
+        return request(turnId, 8192);
+      }
+      if (frame?.type === "sparkyResponse" && frame.phase === "end" && !reported) {
+        assert.ok(turnId);
+        reported = true;
+        return request(turnId, 3072);
+      }
+      if (staleFrame && reported && frame?.type === "sparkyResponse") {
+        // The old guest cleared its turn before the relay tried to deliver these headers.
+        assert.equal(frame.phase, "status");
+        staleRefusal = true;
+        return { error: "execution-failed" };
+      }
+      if (frame === null && reported && turnId) {
+        await summaryStarted.promise;
+        if (staleFrame) {
+          return { admitted: true, frame: null };
+        }
+        return { admitted: true, frame: { type: "complete", turnId, text: "Finished answer." } };
+      }
+      return { admitted: true, frame: null };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const open = (restore: boolean) =>
+    broker.openNativeCopilot(
+      scope,
+      {
+        type: "open",
+        sessionId: sdkSessionId,
+        model: "sparky/fixture",
+        github: null,
+        sparky: { model: "fixture" },
+      },
+      {
+        baseUrl: "https://provider.test/v1",
+        model: "fixture",
+        resolveCredential: async () => "synthetic",
+      },
+      undefined,
+      undefined,
+      undefined,
+      async () => ({
+        sdkSessionId,
+        leaseId,
+        ...(restore && {
+          restore: {
+            files,
+            async read(name) {
+              assert.ok(name === "events.jsonl" || name === "workspace.yaml");
+              const data = name === "events.jsonl" ? retainedHistory : journalFiles[name];
+              return { data, totalBytes: data.length, eof: true };
+            },
+          },
+        }),
+      }),
+    );
+  const session = await open(false);
+  try {
+    const reply = session.send({
+      authority: scope,
+      turn: {
+        model: "sparky/fixture",
+        prompt: "Finish the run.",
+        tools: [],
+        compactAutomation: true,
+      },
+      onEvent() {},
+      onTool: async () => assert.fail("Unexpected tool call."),
+      onSparkyRequestOutcome: (outcome) => terminations.push(outcome.termination),
+      async commitJournal({ manifest, source }, answer) {
+        assert.equal(staleFrame, false, "The failed turn must not commit.");
+        assert.equal(manifest.sdkSessionId, sdkSessionId);
+        assert.equal(answer, "Finished answer.");
+        retainedHistory = (await source.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES)).data;
+        assert.deepEqual(retainedHistory, originalHistory);
+        committed = true;
+      },
+    });
+    if (staleFrame) {
+      await assert.rejects(reply, { code: "script_worker_failed", reason: "execution-failed" });
+      assert.equal(staleRefusal, true);
+      assert.equal(committed, false);
+    } else {
+      assert.deepEqual(await reply, { type: "complete", text: "Finished answer." });
+      assert.equal(summarySignal?.aborted, true);
+      assert.equal(committed, true);
+      assert.deepEqual(terminations, [undefined, "host_cancelled"]);
+    }
+  } finally {
+    await session.close();
+  }
+  if (staleFrame) {
+    const reopened = await open(true);
+    await reopened.close();
+    assert.equal(restoreReceived, true);
+  }
+}
+
 test("native Sparky detects worker loss while its provider is quiet", async (t) => {
   const { scope } = invocation();
   const providerWaiting = Promise.withResolvers<void>();

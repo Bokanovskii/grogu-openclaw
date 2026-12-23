@@ -1423,8 +1423,6 @@ export async function openMemberWorkerNativeSession(options: {
             case "complete":
               if (
                 firstMessagePending ||
-                sparkyInput ||
-                sparkyOutput ||
                 seatsOutput ||
                 seatsPending.length ||
                 Boolean(event.continuationReplyEventId) !== Boolean(continuing)
@@ -1432,6 +1430,14 @@ export async function openMemberWorkerNativeSession(options: {
                 throw unexpected();
               }
               continuing?.assertComplete?.();
+              if (sparkyInput || sparkyOutput) {
+                // The guest has finished the turn. Do not send it any more provider frames.
+                sparkyExchange?.abort.abort();
+                await sparkyOutput?.return(undefined);
+                sparkyInput = undefined;
+                sparkyOutput = undefined;
+                sparkyExchange = undefined;
+              }
               if (input.commitJournal && sealJournal) {
                 active = false;
                 const sealed = await sealJournal();

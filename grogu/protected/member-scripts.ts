@@ -2051,7 +2051,11 @@ export function createProtectedScriptBroker(options: {
       const setupNotes: WarmSetupNote[] = [];
       const openSpare = (prepareJournal?: PrepareNativeJournal) =>
         broker.openNativeCopilot(
-          { ...invocation, signal: lifetime.signal },
+          {
+            ...invocation,
+            sessionId: lease.firstChat?.id ?? invocation.sessionId,
+            signal: lifetime.signal,
+          },
           {
             type: "open",
             sessionId: randomUUID(),

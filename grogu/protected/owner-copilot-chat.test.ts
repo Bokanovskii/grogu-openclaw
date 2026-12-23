@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -448,7 +449,10 @@ async function prepareNativeTurns(
   const sentWarmSettings = new Map<string, WorkerTurn>();
   const claimedJobs = new Set<string>();
   let refuseNextWarmClaim = false;
-  const turnsOnClaimedJobs = new Set<string>();
+  const turnsOnClaimedJobs = new Map<string, string>();
+  const warmOpening = new AsyncLocalStorage<{ slot: string; chatId: string }>();
+  const warmOpenings: NonNullable<ReturnType<typeof warmOpening.getStore>>[] = [];
+  const warmJobs = new Map<string, NonNullable<ReturnType<typeof warmOpening.getStore>>>();
   const warmSparkyJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
@@ -507,6 +511,10 @@ async function prepareNativeTurns(
             assert.ok(request.journal);
             const journal = request.journal;
             assert.ok("sessionId" in journal);
+            const opening = warmOpening.getStore();
+            if (opening) {
+              warmJobs.set(request.jobId, opening);
+            }
             journalJobs.set(request.jobId, {
               journal,
               files: {
@@ -671,7 +679,7 @@ async function prepareNativeTurns(
             if (received?.type === "turn") {
               assert.ok(received.clientTurnId);
               if (claimedJobs.has(request.jobId)) {
-                turnsOnClaimedJobs.add(received.clientTurnId);
+                turnsOnClaimedJobs.set(received.clientTurnId, request.jobId);
               }
               if (received.prompt.startsWith("Check warm settings:")) {
                 sentWarmSettings.set(received.clientTurnId, received);
@@ -2262,9 +2270,39 @@ async function prepareNativeTurns(
     },
   } satisfies Parameters<typeof createNativeProtectedTurns>[0];
   const turns = createNativeProtectedTurns(turnOptions);
+  const openNative = scripts.openNativeCopilot;
+  t.mock.method(scripts, "openNativeCopilot", (...args: Parameters<typeof openNative>) => {
+    const slot = args[4];
+    if (!slot) {
+      return openNative(...args);
+    }
+    const opening = { slot, chatId: args[0].sessionId };
+    warmOpenings.push(opening);
+    return warmOpening.run(opening, () => openNative(...args));
+  });
   const warm = turns.requestNativeChatWarm;
   assert.ok(warm);
-  const warmedTargets: string[] = [];
+  let warmRequests = 0;
+  const assertFirstSendWorkspace = (stream: string, requestId: string) => {
+    const events = stream
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const chatId = events.find(({ type }) => type === "start")?.chatId;
+    assert.ok(chatId);
+    const jobId = turnsOnClaimedJobs.get(requestId);
+    assert.ok(jobId, "The first Send used a claimed worker.");
+    const opening = warmJobs.get(jobId);
+    assert.ok(opening, "The claimed job came from an observed warm opening.");
+    assert.equal(opening.chatId, chatId, "The claimed worker was reserved for the saved chat.");
+    const refill = warmOpenings
+      .slice(warmOpenings.indexOf(opening) + 1)
+      .find((candidate) => candidate.slot === opening.slot);
+    assert.ok(refill, "Claiming the worker refilled its spare slot.");
+    assert.notEqual(refill.chatId, chatId, "The refill was reserved for a different chat.");
+    return { chatId, events };
+  };
   const claimedRequests = new Set<string>();
   const joinedRequests = new Set<string>();
   const outboundTraceRequests = new Set<string>();
@@ -2273,7 +2311,7 @@ async function prepareNativeTurns(
   fixture.useCanonicalTurns({
     ...turns,
     requestNativeChatWarm(...args) {
-      warmedTargets.push(args[0].sessionId);
+      warmRequests++;
       return warm(...args);
     },
     async run(turn) {
@@ -2386,11 +2424,7 @@ async function prepareNativeTurns(
       return;
     }
     if (warmOnly) {
-      assert.equal(
-        warmedTargets.length,
-        0,
-        "The disabled startup warm path must not prime this fixture.",
-      );
+      assert.equal(warmRequests, 0, "The disabled startup warm path must not prime this fixture.");
       await ok(await call("admin", "/me", {}));
       await firstPreparedOpen.promise;
       const missingChatId = randomUUID();
@@ -2446,8 +2480,7 @@ async function prepareNativeTurns(
         timingRecords.find(({ requestId }) => requestId === freshId)?.warmWorkerFailure,
         undefined,
       );
-      const chatId = warmedTargets.at(-1);
-      assert.ok(chatId);
+      const { chatId } = assertFirstSendWorkspace(freshStream, freshId);
       await ok(
         await call("admin", "/account/model-defaults", {
           method: "PUT",
@@ -2577,8 +2610,7 @@ async function prepareNativeTurns(
           ms: 3,
         },
       );
-      const tracedChatId = warmedTargets.at(-1);
-      assert.ok(tracedChatId);
+      const { chatId: tracedChatId } = assertFirstSendWorkspace(traceStream, traceId);
       assert.equal((await call("admin", `/chats/${tracedChatId}`)).status, 404);
       assert.equal(
         (await call("admin", `/chats/${tracedChatId}`, { headers: traceHeaders })).status,
@@ -3037,14 +3069,7 @@ async function prepareNativeTurns(
       assert.ifError(failure);
       assert.equal(response.status, 200, stream);
       assert.match(stream, /"type":"done"/u);
-      const events = stream
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      const chatId = events.find(({ type }) => type === "start")?.chatId;
-      assert.ok(chatId);
-      assert.equal(warmedTargets.at(-1), chatId);
+      const { chatId, events } = assertFirstSendWorkspace(stream, requestId);
       assert.ok(claimedRequests.has(requestId), "First Send must claim its prepared worker.");
       assert.ok(turnsOnClaimedJobs.has(requestId), "First Send must use the claimed job.");
       assert.deepEqual(

@@ -35,7 +35,7 @@ import {
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
-import type { TelemetryWrite, TurnTimingFacts } from "./telemetry-contract.js";
+import type { TelemetryWrite, ToolArgumentFacts, TurnTimingFacts } from "./telemetry-contract.js";
 import { retainedSdkModelSchema, type RetainedSdkFailure } from "./turn-diagnostics.js";
 type Phase =
   | "admissionMs"
@@ -277,7 +277,11 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
-  type TimedToolCall = { started: number; evidence: ProtectedToolCall };
+  type TimedToolCall = {
+    started: number;
+    evidence: ProtectedToolCall;
+    argumentFailure?: ToolArgumentFacts;
+  };
   const calls = new Map<string, TimedToolCall>();
   let retainToolTrace = false;
   let truncated = false;
@@ -413,6 +417,12 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           Object.assign(call.evidence, fact);
+        }
+      },
+      noteArgumentFailure(id: string, facts: ToolArgumentFacts) {
+        const call = calls.get(id);
+        if (call) {
+          call.argumentFailure ??= facts;
         }
       },
       truncate() {
@@ -663,6 +673,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         } as const;
         for (const call of calls.values()) {
           const evidence = toolEvidence(call, ended);
+          const browser = evidence.browserFailure;
           toolEvents.push({
             ...eventIdentity,
             event_id: randomUUID(),
@@ -684,6 +695,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
               native_fetch_failure_code: evidence.nativeFetchFailureCode ?? null,
               post_failure_code: evidence.postFailureCode ?? null,
               research_failure_code: evidence.researchFailureCode ?? null,
+              ...call.argumentFailure,
+              ...(browser && {
+                browser_stage: browser.stage,
+                browser_cause: browser.cause,
+                browser_rpc_phase: browser.rpcPhase,
+                browser_error_class: browser.errorClass,
+              }),
             },
           });
         }

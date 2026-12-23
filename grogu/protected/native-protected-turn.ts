@@ -52,7 +52,11 @@ import {
 } from "./automations-chat/contract.js";
 import { projectAutomationValidationFields } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
-import { connectorTopicSelectionProblem } from "./main-connector-tools/contract.js";
+import {
+  connectorTopicSelectionProblem,
+  isMessagesWindowFailureCode,
+  messagesWindowFailureFields,
+} from "./main-connector-tools/contract.js";
 import { nativePublicationBuffers } from "./member-script-buffers.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
@@ -81,6 +85,7 @@ import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
+import type { ToolArgumentFacts } from "./telemetry-contract.js";
 import {
   mergeActivityDetail,
   projectConnectorFailure,
@@ -426,11 +431,37 @@ export async function retireNativeSession(
 export function describeHostToolValidation(
   parameters: TSchema,
   input: unknown,
+  noteArguments?: (facts: ToolArgumentFacts) => void,
 ): Pick<ProtectedToolFailureEvidence, "field" | "validationIssue"> {
   const branch = actionBranch(parameters, input);
   const issues = Value.Errors(branch, input).filter((error) =>
     Value.Check(ProtectedToolValidationRuleSchema, error.keyword),
   );
+  if (noteArguments) {
+    const observed = new Map<string, string>();
+    for (const error of issues) {
+      const [property] = Value.Pointer.Indices(error.instancePath);
+      const fields =
+        error.keyword === "additionalProperties"
+          ? error.params.additionalProperties
+          : error.keyword === "required" && !property
+            ? error.params.requiredProperties
+            : property
+              ? [property]
+              : [];
+      for (const candidate of fields) {
+        if (!observed.has(candidate)) {
+          observed.set(candidate, error.keyword);
+        }
+      }
+    }
+    const [first] = observed;
+    noteArguments({
+      argument_code: first?.[1] ?? issues[0]?.keyword ?? "other",
+      ...(first && { argument_field: declaredToolField(branch, first[0]) ?? "unknown_field" }),
+      ...(observed.size > 1 && { argument_count: observed.size }),
+    });
+  }
   const fields = issues.map((error) => {
     const [property] = Value.Pointer.Indices(error.instancePath);
     const candidates = property
@@ -1180,7 +1211,12 @@ export async function runNativeProtectedTurn(options: {
         });
       }
       if (!tool || !admittedArguments) {
-        const validation = tool && parameters && describeHostToolValidation(parameters, toolInput);
+        const validation =
+          tool &&
+          parameters &&
+          describeHostToolValidation(parameters, toolInput, (facts) =>
+            toolEvidence?.noteArgumentFailure(evidenceId, facts),
+          );
         const researchValidation =
           research && tool ? describeInvalidRequest(toolInput, "telemetry") : undefined;
         noteFailure(
@@ -1434,6 +1470,25 @@ export async function runNativeProtectedTurn(options: {
         isGmailReadFailureCode(result.details.gmailReadFailure)
           ? result.details.gmailReadFailure
           : undefined;
+      if (messagesReason === "invalid-arguments" && isRecord(result.details)) {
+        const code = result.details.messagesWindowFailureCode;
+        const count = result.details.messagesWindowFailureCount;
+        if (isMessagesWindowFailureCode(code)) {
+          const field = declaredToolField(
+            definitions.find(({ name }) => name === event.name)?.parameters,
+            messagesWindowFailureFields[code],
+          );
+          toolEvidence?.noteArgumentFailure(evidenceId, {
+            argument_code: code,
+            argument_field: field ?? "unknown_field",
+            ...(typeof count === "number" &&
+              Number.isSafeInteger(count) &&
+              count > 1 && { argument_count: count }),
+          });
+        } else {
+          toolEvidence?.noteArgumentFailure(evidenceId, { argument_code: "invalid_arguments" });
+        }
+      }
       noteFailure(
         "error_result",
         undefined,
@@ -1646,6 +1701,12 @@ export async function runNativeProtectedTurn(options: {
                 diagnostic.field,
               )
             : undefined;
+        if (diagnostic?.reason === "invalid_arguments") {
+          turn.toolCalls?.noteArgumentFailure(evidenceId, {
+            argument_code: diagnostic.argumentIssue?.kind ?? "other",
+            ...(diagnostic.field && { argument_field: field ?? "unknown_field" }),
+          });
+        }
         turn.toolCalls?.finish(evidenceId, {
           status: failure ? "failed" : "done",
           ...(failure && { failure }),

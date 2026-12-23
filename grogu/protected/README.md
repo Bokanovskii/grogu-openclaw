@@ -2376,6 +2376,12 @@ error codes, and cancellation reasons stay with the relay evidence.
 The Send trace keeps tool receipts that reach the host even when the older
 timing view reaches its display limit. These events include the tool name,
 result, size, and failure code, but not tool arguments or returned text.
+Browser failures keep a fixed stage and cause, plus the browser error class
+and RPC phase when known. Argument failures keep a fixed code and the first
+field name from the tool's schema. An undeclared field is stored as
+`unknown_field`; a failure without a field omits it. If several fields failed,
+the event keeps the field count. It never keeps the submitted values or browser
+target.
 If the worker reports that it cut short its tool evidence, the trace records
 `tool.capture_incomplete`. It does not claim that it saw those missing calls.
 

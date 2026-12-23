@@ -133,11 +133,12 @@ jobs:
         run: |
           pnpm build:plugin-sdk:strict-smoke
           pnpm --dir packages/gateway-protocol build
-      - name: Owner Copilot chat fixture
+      - name: Owner Copilot chat and packaged connector fixtures
         run: |
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=300000 \
-            grogu/protected/owner-copilot-chat.test.ts grogu/protected/research-lookup-reply.test.ts
+            grogu/protected/owner-copilot-chat.test.ts grogu/protected/research-lookup-reply.test.ts \
+            grogu/protected/main-connector-tools-packaging.test.ts
   # The Research ledger contract runs on every pull request.
   research-topics:
     if: github.event_name == 'pull_request'

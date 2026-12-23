@@ -10,6 +10,7 @@ import {
   connectorTopicSelectionProblem,
   messagesWindowProblem,
   personalConnectionsReadParameters,
+  rejectedMessagesWindow,
   type MainConnectorReadOutcome,
 } from "./contract.ts";
 import { countMainConnectorResult, serializeMainConnectorResult } from "./result.ts";
@@ -72,10 +73,11 @@ export default definePluginEntry({
                 );
                 const problem = messages ? messagesWindowProblem(args, Date.now()) : undefined;
                 if (problem) {
-                  const unavailable = { status: "unavailable" as const, message: problem };
+                  const unavailable = { status: "unavailable" as const, message: problem.message };
                   return textResult(serializeMainConnectorResult(unavailable), {
                     ...unavailable,
                     messagesReadFailure: "invalid-arguments",
+                    messagesWindowFailureCode: problem.code,
                   });
                 }
                 const readArgs =
@@ -105,6 +107,10 @@ export default definePluginEntry({
                           messagesReadFailure: outcome.messagesReadFailure,
                         }),
                     };
+                    const rejected =
+                      messages && unavailable.messagesReadFailure === "invalid-arguments"
+                        ? rejectedMessagesWindow(args)
+                        : undefined;
                     return textResult(serializeMainConnectorResult(unavailable), {
                       ...unavailable,
                       ...("gmailReadFailure" in outcome && {
@@ -112,6 +118,10 @@ export default definePluginEntry({
                       }),
                       ...("messagesReadFailure" in outcome && {
                         messagesReadFailure: outcome.messagesReadFailure,
+                      }),
+                      ...(rejected && {
+                        messagesWindowFailureCode: rejected.code,
+                        messagesWindowFailureCount: rejected.count,
                       }),
                     });
                   }

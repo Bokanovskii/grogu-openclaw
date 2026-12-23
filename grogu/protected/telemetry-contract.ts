@@ -2,8 +2,10 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { z } from "zod";
 import {
+  ProtectedBrowserFailureEvidenceSchema,
   ProtectedSdkIdentityFailureSchema,
   ProtectedTurnIssueSchema,
+  ProtectedToolValidationRuleSchema,
   protectedWorkerStartFailureSchema,
   type ProtectedSdkIdentityFailure,
   type ProtectedWorkerStartFailure,
@@ -13,6 +15,7 @@ import {
   workerCleanupFailureCodes,
 } from "../../src/state/protected-run-details.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
+import { messagesWindowFailureFields } from "./main-connector-tools/contract.js";
 import {
   journalPublishReasons,
   sdkFailureClasses,
@@ -193,6 +196,23 @@ const turnDiagnosticFacts = z.strictObject({
 });
 export type TurnDiagnosticFacts = Omit<z.infer<typeof turnDiagnosticFacts>, "timing_event_id">;
 
+const toolArgumentFacts = {
+  argument_code: z.enum([
+    ...ProtectedToolValidationRuleSchema.enum,
+    ...Object.keys(messagesWindowFailureFields),
+    "invalid_arguments",
+    "empty_object",
+    "malformed_json",
+  ]),
+  argument_field: z
+    .string()
+    .regex(/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u)
+    .optional(),
+  argument_count: z.int().min(2).optional(),
+};
+export type ToolArgumentFacts = z.infer<z.ZodObject<typeof toolArgumentFacts>>;
+const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
+
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
@@ -305,6 +325,17 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       native_fetch_failure_code: id.nullable(),
       post_failure_code: id.nullable(),
       research_failure_code: id.nullable(),
+      argument_code: toolArgumentFacts.argument_code.optional(),
+      argument_field: toolArgumentFacts.argument_field,
+      argument_count: toolArgumentFacts.argument_count,
+      browser_stage: z.enum(browserFailure.stage.anyOf.map(({ const: code }) => code)).optional(),
+      browser_cause: z.enum(browserFailure.cause.anyOf.map(({ const: code }) => code)).optional(),
+      browser_rpc_phase: z
+        .enum(browserFailure.rpcPhase.anyOf.map(({ const: code }) => code))
+        .optional(),
+      browser_error_class: z
+        .enum(browserFailure.errorClass.anyOf.map(({ const: code }) => code))
+        .optional(),
     }),
   }),
   z.strictObject({

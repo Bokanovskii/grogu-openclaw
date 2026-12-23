@@ -162,6 +162,39 @@ class BootstrapTransportTest(unittest.TestCase):
                 adapter.relay.dispatch.assert_not_called()
                 self.assert_closed(client)
 
+    def test_opt_in_turn_reports_frame_receipt_before_json_parsing(self):
+        request = boot_request("ready", guestBootId=GUEST_ID, control=True)
+        member = {**member_request(), "op": "native.exchange", "requestId": GUEST_ID,
+                  "workspaceId": BOOT_ID, "jobId": BOOT_ID, "frame": {
+                      "type": "turn", "turnId": BOOT_ID, "clientTurnId": GUEST_ID,
+                      "model": "gpt-6-luna", "prompt": "synthetic", "tools": [],
+                  }}
+        parse = protocol.json.loads
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                adapter = self.adapter()
+                adapter.relay.dispatch.return_value = {**member_request(), "admitted": True}
+                if enabled:
+                    member["frame"]["traceWarmSdk"] = True
+                marks = [10_000_000, 30_000_000]
+
+                def parse_at(value, **kwargs):
+                    if '"native.exchange"' in value:
+                        marks.append(99_000_000)
+                    return parse(value, **kwargs)
+
+                with patch.object(service_module, "monotonic_ns", side_effect=lambda: marks.pop(0)), \
+                        patch.object(protocol.json, "loads", side_effect=parse_at), \
+                        patch.object(guest_module, "write_console_line") as console:
+                    client = self.exchange(adapter, request, member)
+                    self.assertTrue(self.read(client)["ready"])
+                    self.assertTrue(self.read(client)["admitted"])
+                    if enabled:
+                        console.assert_called_once_with(
+                            f"GROGU_SEND_TRANSIT_GUEST:{BOOT_ID}:{GUEST_ID}:20000000")
+                    else:
+                        console.assert_not_called()
+
     def test_invalid_boot_input_and_non_host_peer_never_reach_adapter(self):
         invalid = (
             member_request(),

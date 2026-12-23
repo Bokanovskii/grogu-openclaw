@@ -399,6 +399,13 @@ struct ControlRequest {
   var requiresOrchestrationAdmission: Bool {
     op == "orchestration.start" || op == "orchestration.exchange"
   }
+  var sendTransitRequestId: String? {
+    guard op == "native.exchange", let frame = object["frame"] as? [String: Any],
+      frame["type"] as? String == "turn", (try? boolean(frame["traceWarmSdk"])) == true,
+      canonicalUUID(frame["clientTurnId"])
+    else { return nil }
+    return frame["clientTurnId"] as? String
+  }
 
   init(_ bytes: Data) throws {
     var object = try privateJSONObject(bytes)
@@ -2117,7 +2124,9 @@ final class WorkerService: VMOwner {
           return
         }
         DispatchQueue.global().async {
-          guard let (guest, proof, prefixWritten) = prepareGuestDispatch({ stage, failure in
+          let sendTransitRequestId = request.sendTransitRequestId
+          guard let (guest, proof, prefixWritten, frameFromReadyNs, readyRoundTripNs) =
+            prepareGuestDispatch({ stage, failure in
             let guest = try FramedSocket(connection.fileDescriptor, seconds: 5)
             stage = .clockSend
             let sent = try HostClockSample.capture()
@@ -2136,7 +2145,7 @@ final class WorkerService: VMOwner {
               throw WorkerError.refused("Guest lost admitted boot readiness.")
             }
             stage = .custody
-            let prefixWritten = try DispatchQueue.main.sync {
+            let (prefixWritten, frameStarted) = try DispatchQueue.main.sync {
               if self.finishing {
                 failure = BootProofFailure(field: "workerState", reason: "finishing")
               } else if self.starting {
@@ -2148,9 +2157,11 @@ final class WorkerService: VMOwner {
               }
               try require(failure == nil, "Worker boot custody was revoked.")
               stage = .dispatchPrefix
-              return try guest.startFrame(byteCount: request.bytes.count)
+              let frameStarted = sendTransitRequestId.map { _ in DispatchTime.now().uptimeNanoseconds }
+              return (try guest.startFrame(byteCount: request.bytes.count), frameStarted)
             }
-            return (guest, proof, prefixWritten)
+            return (guest, proof, prefixWritten, frameStarted.map { $0 - sent.monotonicNs },
+                    received.monotonicNs - sent.monotonicNs)
           }, reconnect: { refusal in
             DispatchQueue.main.async {
               self.reconnect(request, client: client, refusal: refusal,
@@ -2179,6 +2190,9 @@ final class WorkerService: VMOwner {
               if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
               if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
             }
+          }
+          if let sendTransitRequestId, let frameFromReadyNs {
+            workerLog.notice("GROGU_SEND_TRANSIT_HOST:\(boot.bootId, privacy: .public):\(request.requestId, privacy: .public):\(sendTransitRequestId, privacy: .public):\(frameFromReadyNs, privacy: .public):\(readyRoundTripNs, privacy: .public)")
           }
           switch exchange {
           case .settled(let delivered):

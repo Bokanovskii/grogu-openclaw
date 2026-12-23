@@ -662,6 +662,25 @@ chat. A failed SDK start is logged after the container settles; readiness
 still requires the boot owner to confirm cleanup. Composer warming remains
 limited to focus or typing.
 
+### Send transit observations
+
+Owner Send timing probes emit `GROGU_SEND_TRANSIT_HOST` and
+`GROGU_SEND_TRANSIT_GUEST` in the native worker log. On the Mac that runs the
+worker, export just those observations for the qualification window:
+
+```bash
+/usr/bin/log show --style ndjson --last 15m \
+  --predicate 'subsystem == "ai.grogu.member-worker" AND (eventMessage BEGINSWITH "GROGU_SEND_TRANSIT_HOST:" OR eventMessage BEGINSWITH "Guest diagnostic: GROGU_SEND_TRANSIT_GUEST:")'
+```
+
+Match the boot ID and the private exchange ID in both observations. The host
+observation also includes the Send request ID. The guest marks receipt after it
+reads the last byte, before decoding the frame. The host marks the start of
+the frame write. Both observations use elapsed time, not wall-clock time.
+The Ready exchange bounds the difference between the two clocks. Its round
+trip is not the Send transit time. A missing or ambiguous pair gives no
+measurement.
+
 ### Disposable native resource baseline
 
 Run this proof outside the installed service. Use a stopped disposable disk and

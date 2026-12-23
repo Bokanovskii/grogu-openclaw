@@ -132,6 +132,9 @@ final class GuestDeathConsole: @unchecked Sendable {
   ].joined(separator: "|") + ")"
   private static let relayError = "(refused|timeout|io|errno-[1-9][0-9]{0,2}|value-error|overflow)"
   private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:\(relayFailure)$"
+  private static let transitUUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+  private static let sendTransitDiagnostic =
+    "^GROGU_SEND_TRANSIT_GUEST:\(transitUUID):\(transitUUID):[0-9]{1,10}$"
   private static let workspaceOpenStage =
     #"(cgroup|image-open|fallocate|mountpoint|mkfs|loop|mount|ownership|file-worker)"#
   static let workspaceOpenFault =
@@ -215,6 +218,10 @@ final class GuestDeathConsole: @unchecked Sendable {
         {
           lastCleanupPhase = String(text.dropFirst("GROGU_WORKER_SHUTDOWN:".count))
           if shutdownDiagnostics.insert(text).inserted { reports.append(text) }
+        } else if !overflow && text.hasPrefix("GROGU_SEND_TRANSIT_GUEST:"),
+          text.range(of: Self.sendTransitDiagnostic, options: .regularExpression) != nil
+        {
+          reports.append(text)
         } else if !overflow &&
           (text.hasPrefix("GROGU_WORKER_STOP:") || text.contains("systemd")),
           let witness = StopWitness(text)

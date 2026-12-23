@@ -501,8 +501,26 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     { ...journal, generation: randomUUID() },
     "idle",
   );
+  const earlierClaim = broker.takeReadyHot(scope, "binding", "another-model", github);
+  const otherMember = randomUUID();
+  const otherChatId = broker.takeFirstChatId(otherMember);
+  assert.ok(otherChatId);
+  const firstChatId = broker.takeFirstChatId(scope.memberId);
+  assert.ok(firstChatId);
+  assert.notEqual(firstChatId, otherChatId, "A reservation is never shared between members.");
+  broker.discardUnclaimedFirstChatId(otherMember, otherChatId);
+  assert.equal(broker.takeFirstChatId(scope.memberId), undefined, "The spare ID is single-use.");
+  assert.deepEqual(
+    await broker.takeReadyHot(
+      { ...scope, firstChatId: randomUUID() },
+      "binding",
+      "another-model",
+      github,
+    ),
+    { outcome: "binding-mismatch", mismatch: "other-chat" },
+  );
   const freshClaim = broker.takeReadyHot(
-    { ...scope, sessionId: randomUUID() },
+    { ...scope, sessionId: firstChatId, firstChatId },
     "binding",
     "another-model",
     github,
@@ -525,6 +543,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   );
   assert.equal(emptyJobs.size, 1);
   finishEmptyOpen.resolve();
+  assert.deepEqual(await earlierClaim, { outcome: "binding-mismatch", mismatch: "other-chat" });
   const fresh = await freshClaim;
   assert.equal(fresh.outcome, "ready");
   assert.ok(fresh.session.freshJournal);
@@ -606,6 +625,55 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   } finally {
     await next.session.close();
   }
+});
+
+test("first Send joins a spare registered after it reserves the chat ID", async (t) => {
+  const bootGeneration = randomUUID();
+  const opening = Promise.withResolvers<void>();
+  const { scope } = invocation();
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, bootGeneration, warmAdmission: true, memoryAdmission: true };
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration, journalRouting: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          await opening.promise;
+          return {
+            admitted: true,
+            frame: { type: "ready", prepareSdk: true, retainedState: true },
+          };
+        }
+        return { admitted: true, frame: null };
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    opening.resolve();
+    await broker.shutdown();
+  });
+
+  const abandoned = broker.takeFirstChatId(scope.memberId);
+  assert.ok(abandoned);
+  broker.discardUnclaimedFirstChatId(scope.memberId, abandoned);
+  const firstChatId = broker.takeFirstChatId(scope.memberId);
+  assert.ok(firstChatId && firstChatId !== abandoned);
+  assert.equal(broker.takeFirstChatId(scope.memberId), undefined);
+  broker.requestHot(scope, "binding", "fixture", null, undefined, undefined, { generation: null });
+  const lookup = broker.takeReadyHot(
+    { ...scope, sessionId: firstChatId, firstChatId },
+    "binding",
+    "fixture",
+    null,
+  );
+  opening.resolve();
+  const result = await lookup;
+  assert.equal(result.outcome, "ready");
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
+  await result.session.close();
 });
 
 test("reopened Send joins a replacement queued behind a cancelled history open", async (t) => {

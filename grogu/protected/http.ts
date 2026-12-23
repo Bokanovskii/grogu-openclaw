@@ -117,10 +117,7 @@ import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/convers
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
-import {
-  authorizedUserFilesDirectory,
-  createAuthorizedUserFiles,
-} from "../../src/infra/authorized-user-files.js";
+import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { resolveTimezone } from "../../src/infra/format-time/format-datetime.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
@@ -335,7 +332,6 @@ import { pageChatMessages, parseChatPageQuery, type ChatPageRequest } from "./ch
 import {
   chatTitleFromFirstInput,
   createProtectedChats,
-  firstTurnChatId,
   hasMemberFacingMainAlert,
   mainAlertRefusal,
   isExactProtectedMainChat,
@@ -3859,7 +3855,6 @@ export function createProtectedHttp(options: {
             profileAuthority.assertCurrent();
           };
           const attachments = input.attachments;
-          const firstRequestId = context.first.input.requestId;
           // The storage owner must finish a started write even after the HTTP session expires.
           const assertSettlement = () => {
             assertStorageHostCurrent?.();
@@ -3872,18 +3867,15 @@ export function createProtectedHttp(options: {
           };
           const settleFiles = (saved: boolean) =>
             files(
-              (owned) => settleFirstTurnFiles(owned, id, firstRequestId, saved),
+              (owned) => settleFirstTurnFiles(owned, id, saved),
               assertSettlement,
               new AbortController().signal,
             );
           try {
-            // The chat was absent under the creation fence. Settle a previous interrupted upload
-            // before a retry, even when the member has removed every attachment from the draft.
-            await timing.admissionStep("stagedFileSettlement", () => settleFiles(false));
             if (attachments) {
               firstAbsent = false;
               await files(async (owned) => {
-                await beginFirstTurnFiles(owned, id, firstRequestId);
+                await beginFirstTurnFiles(owned, id);
                 await storeTurnAttachments(
                   storage?.files(owned, "attachment-input") ?? owned,
                   attachments,
@@ -13362,13 +13354,14 @@ export function createProtectedHttp(options: {
         if (entry && (entry.archivedAt !== undefined || entry.protectedAutomationRunId)) {
           return notFound();
         }
-        const id =
-          "chatId" in input
-            ? input.chatId
-            : firstTurnChatId(authorizedUserFilesDirectory(profile.id), input.draftRequestId);
+        const id = "chatId" in input ? input.chatId : undefined;
         const journalGeneration = entry?.protectedSdkJournal?.generation;
         await Promise.all([
-          warmChatStorage(profile.id, id, assertGrant),
+          warmChatStorage(
+            profile.id,
+            id ?? protectedConversationId(profile.id, "main"),
+            assertGrant,
+          ),
           warmAutomationModels(),
           prepareChatWarm(
             { provider: input.provider, accountGrantId: input.accountGrantId },
@@ -13439,7 +13432,7 @@ export function createProtectedHttp(options: {
       }
       async function prepareChatWarm(
         input: { provider: "github-copilot" | "sparky"; accountGrantId?: string },
-        id: string,
+        id: string | undefined,
         model: string,
         journalGeneration?: string,
         prime?: true | "idle",
@@ -13508,17 +13501,17 @@ export function createProtectedHttp(options: {
         if (account && !prime) {
           turnCatalogRefresh.track(warmCopilotAccount(account, revalidateWarm));
         }
-        const active = runs.get(id);
+        const active = id ? runs.get(id) : undefined;
         if (
           !releaseMaintenance.active &&
-          !mutations.has(id) &&
+          (!id || !mutations.has(id)) &&
           (!active || (prime === "idle" && active.terminal))
         ) {
           assertWarmCurrent();
           warm(
             {
               memberId: profile.id,
-              sessionId: id,
+              sessionId: id ?? protectedConversationId(profile.id, "main"),
               assertCurrent: assertWarmCurrent,
               revalidate: revalidateWarm,
               shutdownSignal: shutdown.signal,
@@ -13528,7 +13521,7 @@ export function createProtectedHttp(options: {
             github,
             undefined,
             input.provider,
-            journalGeneration
+            id && journalGeneration
               ? {
                   generation: journalGeneration,
                   withRestore: (open, signal) =>
@@ -13730,6 +13723,7 @@ export function createProtectedHttp(options: {
         }
         const finishCreation = beginChatCreation(profile.id);
         let storage;
+        let reservedChatId: string | undefined;
         try {
           const selectedAgentId = selection.selectedAgentId ?? agentCatalog.defaultAgentId;
           if (!agentCatalog.getSelectable(selectedAgentId)) {
@@ -13738,10 +13732,6 @@ export function createProtectedHttp(options: {
           await revalidate();
           const title = selection.title === undefined ? undefined : text(selection.title, 160);
           if (firstInput) {
-            const id = firstTurnChatId(
-              authorizedUserFilesDirectory(profile.id),
-              firstInput.requestId,
-            );
             const starter = (firstInput.text.trim() || attachments[0]?.name || "New chat")
               .slice(0, CONVERSATION_TITLE_MAX_CHARS)
               .trimEnd();
@@ -13750,11 +13740,17 @@ export function createProtectedHttp(options: {
                 ? chatTitleFromFirstInput(firstInput.text)
                 : title;
             const entry = await timing.admissionStep("newSessionEntry", () =>
-              chats.prepareNewEntry(authority, id, firstTitle, selectedAgentId, {
-                firstTurn: true,
-              }),
+              chats.prepareFirstTurnEntry(
+                authority,
+                firstInput.requestId,
+                firstTitle,
+                selectedAgentId,
+                () =>
+                  (reservedChatId = options.turns.takeNativeFirstChatId?.(profile.id)) ??
+                  randomUUID(),
+              ),
             );
-            return await postTurn(id, { input: firstInput, entry, attachments });
+            return await postTurn(entry.sessionId, { input: firstInput, entry, attachments });
           }
           storage = await admitStorage?.(
             profile.id,
@@ -13774,6 +13770,9 @@ export function createProtectedHttp(options: {
         } finally {
           storage?.release();
           finishCreation();
+          if (reservedChatId) {
+            options.turns.discardUnclaimedNativeFirstChatId?.(profile.id, reservedChatId);
+          }
         }
       }
       if (pathname === "/export" && method === "GET") {
@@ -14223,7 +14222,7 @@ export function createProtectedHttp(options: {
             "Admission is in progress. Read the first turn again.",
           );
         }
-        chatPath = `/chats/${firstTurnChatId(authorizedUserFilesDirectory(profile.id), recoveryRequest)}`;
+        chatPath = `/chats/${await chats.findFirstTurnChat(authority, recoveryRequest)}`;
       }
       const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(chatPath);
       if (!match?.[1]) {

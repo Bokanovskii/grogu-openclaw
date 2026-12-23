@@ -5,20 +5,17 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { chatFilesDirectory, removeChatFilesDirectory } from "./chat-files.js";
-import { firstTurnChatId, type ProtectedChats } from "./chats.js";
+import { legacyFirstTurnChatId, type ProtectedChats } from "./chats.js";
 
 const stagingRoot = "first-turn-files";
+const chatMarker = (id: string) => `chat-${id}`;
 
 function isMissing(error: unknown) {
   return error instanceof FsSafeError && error.code === "not-found";
 }
 
 // An empty directory records only the lifetime of the upload. Attachment bytes are never copied.
-export async function beginFirstTurnFiles(
-  files: AuthorizedUserFiles,
-  id: string,
-  requestId: string,
-) {
+export async function beginFirstTurnFiles(files: AuthorizedUserFiles, id: string) {
   try {
     await files.stat(chatFilesDirectory(id));
     throw new Error("Cannot adopt an existing file directory for a new chat.");
@@ -27,16 +24,16 @@ export async function beginFirstTurnFiles(
       throw error;
     }
   }
-  await files.mkdir(`${stagingRoot}/${requestId}`);
+  await files.mkdir(`${stagingRoot}/${chatMarker(id)}`);
 }
 
 export async function settleFirstTurnFiles(
   files: AuthorizedUserFiles,
   id: string,
-  requestId: string,
   saved: boolean,
+  markerName = chatMarker(id),
 ) {
-  const marker = `${stagingRoot}/${requestId}`;
+  const marker = `${stagingRoot}/${markerName}`;
   try {
     if ((await files.list(marker)).length !== 0) {
       throw new Error("Unexpected data in a first-turn upload marker.");
@@ -69,16 +66,18 @@ export async function recoverFirstTurnFiles(
       }
       throw error;
     }
-    for (const requestId of requests) {
-      // The directory name is a request nonce, never authority to remove a client-selected chat ID.
-      const id = firstTurnChatId(directory, requestId);
+    for (const marker of requests) {
+      const id =
+        /^chat-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.exec(marker)?.[1] ??
+        // Remove after the first reserved-ID release.
+        legacyFirstTurnChatId(directory, marker);
       saved ??= new Set(
         (await chats.capacityEntries()).map(
           (entry) => `${authorizedUserFilesDirectory(entry.profileId)}/${entry.id}`,
         ),
       );
       options.assertCurrent();
-      await settleFirstTurnFiles(files, id, requestId, saved.has(`${directory}/${id}`));
+      await settleFirstTurnFiles(files, id, saved.has(`${directory}/${id}`), marker);
     }
   });
 }

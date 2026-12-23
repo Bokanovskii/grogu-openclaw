@@ -113,9 +113,13 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       authority,
       chatId: id,
       expectedGeneration: null,
-      firstEntry: await chats.prepareNewEntry(authority, id, "New chat", "grogu", {
-        firstTurn: true,
-      }),
+      firstEntry: await chats.prepareFirstTurnEntry(
+        authority,
+        requestId,
+        "New chat",
+        "grogu",
+        () => id,
+      ),
       worker,
       readWorkerFence: () => worker,
       files,
@@ -296,7 +300,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     /image failed integrity/u,
   );
   await assert.rejects(
-    chats.prepareNewEntry(authority, chatId, "Duplicate", "grogu", { firstTurn: true }),
+    chats.prepareFirstTurnEntry(authority, requestId, "Duplicate", "grogu", () => chatId),
     { code: "turn_already_admitted" },
   );
   const answer = "Synthetic answer.";

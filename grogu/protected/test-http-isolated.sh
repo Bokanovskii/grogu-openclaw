@@ -11,7 +11,7 @@ test_files=(
   grogu/protected/sharing-http.test.ts
   grogu/protected/owner-copilot-chat.test.ts
 )
-selectable_test_files=("${test_files[@]}" grogu/protected/local-connection-rpc.test.ts grogu/protected/owner-gmail.test.ts)
+selectable_test_files=("${test_files[@]}" grogu/protected/first-turn-http.test.ts grogu/protected/local-connection-rpc.test.ts grogu/protected/owner-gmail.test.ts)
 
 selects() {
   [[ "$1" == "$2" || "$1" == "${2##*/}" ]]

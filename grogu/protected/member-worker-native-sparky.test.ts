@@ -186,6 +186,7 @@ void test("the Sparky guest and host admit a 14 MiB request, but not another byt
   const endpoint = await openNativeSparkyEndpoint({
     continueFromJournal: undefined,
     getTurn: () => turn,
+    model: "fixture",
     signal: lifetime.signal,
     async publish({
       data,

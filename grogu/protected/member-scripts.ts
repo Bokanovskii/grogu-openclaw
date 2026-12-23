@@ -2949,12 +2949,6 @@ export function createProtectedScriptBroker(options: {
     if (revokedTurns.has(turnKey(invocation))) {
       unavailable();
     }
-    if (
-      !warm &&
-      [...scopes].filter((scope) => !scope.warm && !scope.nativeResidentIdle).length >= 16
-    ) {
-      conflict("The script queue is full. Try again after a turn finishes.");
-    }
     let totalBytes = 0;
     const inputIds = new Set<string>();
     if (!invocation.memberId || !invocation.sessionId || !invocation.runId) {

@@ -25,6 +25,7 @@ import {
   isNativeSdkTiming,
   isNativeSdkTurnOrder,
   isNativeSparkyRequestTools,
+  nativeGithubSearchTimeoutSchema,
   nativeSdkTurnOrderLimit,
 } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
@@ -621,6 +622,15 @@ async function main() {
         for (const extra of protectedTurnExtras) {
           if (isElapsed(record[extra])) {
             printed[extra] = record[extra];
+          }
+          const searchTimeouts = record.nativeGithubSearchStartupTimeouts;
+          if (
+            Array.isArray(searchTimeouts) &&
+            searchTimeouts.length > 0 &&
+            searchTimeouts.length <= 4 &&
+            searchTimeouts.every((timing) => Value.Check(nativeGithubSearchTimeoutSchema, timing))
+          ) {
+            printed.nativeGithubSearchStartupTimeouts = searchTimeouts;
           }
         }
         const admissionSteps = record.admissionSteps;

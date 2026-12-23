@@ -67,6 +67,7 @@ import {
   type NativeBrowserFailure,
 } from "./member-worker-contract.js";
 import {
+  NativeGithubSearchStartupTimeout,
   NativeGithubToolsUnavailable,
   NativeJournalOpenFailure,
   NativeWorkerRequestFailure,
@@ -1919,7 +1920,7 @@ export async function runNativeProtectedTurn(options: {
         : undefined;
     const { prepare: prepareJournal, generation, onFirstMessage } = turn.prepareMainJournal;
     let journal: Awaited<ReturnType<typeof prepareJournal>> | undefined;
-    const openSession = () => {
+    const openSession = (githubSearchStartup: "bounded" | "disabled" = "bounded") => {
       const markSetup = firstOpenMark;
       firstOpenMark = undefined;
       return scriptBroker.openNativeCopilot(
@@ -1930,6 +1931,7 @@ export async function runNativeProtectedTurn(options: {
           model,
           github,
           sparky: sparky ? { model: selected.model } : null,
+          ...(github && { githubSearchStartup }),
         },
         sparkyRoute,
         markSetup,
@@ -2014,11 +2016,26 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     const openWithIdentityRecovery = async () => {
-      for (let attempt = 0; ; attempt++) {
+      let githubSearchStartup: "bounded" | "disabled" = "bounded";
+      let retriedIdentity = false;
+      for (;;) {
         try {
-          return await openSession();
+          const opened = await openSession(githubSearchStartup);
+          if (githubSearchStartup === "disabled") {
+            turn.noteWebSearchUnavailable?.();
+          }
+          return opened;
         } catch (error) {
           const primary = error instanceof MemberWorkerRetirementError ? error.primary : error;
+          if (primary instanceof NativeGithubSearchStartupTimeout) {
+            turn.noteGithubSearchStartupTimeout?.(primary.timing);
+            if (primary !== error || githubSearchStartup !== "bounded") {
+              throw error;
+            }
+            await attemptAuthority.revalidate();
+            githubSearchStartup = "disabled";
+            continue;
+          }
           if (
             !(primary instanceof NativeJournalOpenFailure) ||
             !primary.sdkFailure.identityFailure
@@ -2028,7 +2045,7 @@ export async function runNativeProtectedTurn(options: {
           const { identityFailure, phase } = primary.sdkFailure;
           turn.noteSdkIdentityFailure?.(identityFailure);
           if (
-            attempt > 0 ||
+            retriedIdentity ||
             turn.automationTrigger !== "scheduled" ||
             primary !== error ||
             phase !== "create" ||
@@ -2036,6 +2053,7 @@ export async function runNativeProtectedTurn(options: {
           ) {
             throw error;
           }
+          retriedIdentity = true;
           // A direct open refusal means the broker has settled the failed workspace.
           await sleepWithAbort(500, turn.signal);
           await attemptAuthority.revalidate();

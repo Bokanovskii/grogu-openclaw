@@ -80,13 +80,12 @@ function mapDiagnosticIssues(
   diagnostics: ProtectedTurnDiagnostics,
   map: (issue: ProtectedTurnIssue) => ProtectedTurnIssue,
 ): ProtectedTurnDiagnostics {
-  return {
-    ...diagnostics,
-    issue: map(diagnostics.issue),
-    attempts: diagnostics.attempts.map((attempt) =>
-      attempt.issue ? { ...attempt, issue: map(attempt.issue) } : attempt,
-    ),
-  };
+  const attempts = diagnostics.attempts.map((attempt) =>
+    attempt.issue ? { ...attempt, issue: map(attempt.issue) } : attempt,
+  );
+  return diagnostics.outcome === "complete"
+    ? { ...diagnostics, attempts }
+    : { ...diagnostics, attempts, issue: map(diagnostics.issue) };
 }
 
 export function describeDeletedChatDiagnostics(

@@ -865,8 +865,8 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
   assert.equal(serialized.includes("Secret.txt"), false);
   assert.equal(serialized.includes(chatId), false);
   const [run] = telemetry.runs;
-  assert.equal(run?.diagnostics?.issue.summary, deletedChatIssueSummary);
-  assert.equal(run?.diagnostics?.issue.browserFailure?.cause, "timeout");
+  assert.equal(run?.diagnostics?.issue?.summary, deletedChatIssueSummary);
+  assert.equal(run?.diagnostics?.issue?.browserFailure?.cause, "timeout");
   assert.deepEqual(
     run?.toolCalls?.calls.map(({ tool, hostFailureDetail }) => [tool, hostFailureDetail]),
     [
@@ -881,7 +881,7 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
   const fetchHealth = buildHealthDetail(fetch.telemetry, fetch.requestId);
   assert.equal(fetchHealth?.runId, fetch.runId);
   assert.equal(fetchHealth?.status, "complete");
-  assert.equal(fetchHealth?.diagnostics?.issue.summary, deletedChatIssueSummary);
+  assert.equal(fetchHealth?.diagnostics?.issue?.summary, deletedChatIssueSummary);
   assert.equal(JSON.stringify(fetch.telemetry).includes(fetchChatId), false);
   assert.deepEqual(
     fetchHealth?.toolReceipts?.calls.map(({ status, httpStatus, nativeFetchFailureCode }) => [

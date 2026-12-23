@@ -182,6 +182,7 @@ export type NativeSessionFrame =
       sparky: { model: string } | null;
       prepareSdk?: true;
       historyOnly?: true;
+      githubSearchStartup?: "bounded" | "disabled";
     }
   | {
       type: "turn";
@@ -263,6 +264,14 @@ const nativeWorkspaceFileChunk = {
   offset: Type.Integer({ minimum: 0, maximum: MEMBER_WORKER_PUBLICATION_BYTES - 1 }),
 };
 const nativeSdkTimingMs = Type.Integer({ minimum: 0, maximum: maxSdkTimingMs });
+export const nativeGithubSearchTimeoutSchema = Type.Object(
+  {
+    phase: Type.Union([Type.Literal("github-catalog"), Type.Literal("github-tools")]),
+    elapsedMs: nativeSdkTimingMs,
+  },
+  { additionalProperties: false },
+);
+export type NativeGithubSearchTimeout = Static<typeof nativeGithubSearchTimeoutSchema>;
 const nativeSdkBoundaries = {
   sdkSendMs: Type.Optional(nativeSdkTimingMs),
   sdkSendStartMs: Type.Optional(nativeSdkTimingMs),
@@ -807,6 +816,13 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object({ type: Type.Literal("githubToolsUnavailable") }, { additionalProperties: false }),
+  Type.Object(
+    {
+      type: Type.Literal("githubSearchStartupTimeout"),
+      ...nativeGithubSearchTimeoutSchema.properties,
+    },
+    { additionalProperties: false },
+  ),
   Type.Object(
     {
       type: Type.Literal("prepareFailed"),

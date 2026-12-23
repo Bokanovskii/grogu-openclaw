@@ -209,6 +209,16 @@ spares do not load a transcript. Before reporting ready, a warm worker checks th
 model catalog, authenticates the SDK's GitHub MCP connection, and prepares the
 eager `web_search` catalog. Send binds the tools authorized for the current turn.
 
+If GitHub web search preparation exceeds eight seconds during a turn's SDK open,
+the host retires that worker before sending the message. It opens the same
+committed journal with GitHub web search off for that open only. The reply
+diagnostics record that web search was not available. The next open tries
+web search again.
+The deadline applies to search preparation, not to the turn or tool calls.
+`turn-timings` lists the elapsed milliseconds for each deadline that fired.
+The host and guest worker releases must match. Deploy a client that accepts
+the new reply notice before releasing the host and guest changes.
+
 After member admission, `/me` or opening an eligible chat can fully prepare
 an empty SDK session for the member's own Copilot account, even without a
 saved chat model. A saved Sparky default uses the same account-bound warm path.

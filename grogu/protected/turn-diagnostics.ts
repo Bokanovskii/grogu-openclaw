@@ -473,6 +473,7 @@ export function turnDiagnostics(
   attemptIssues: ReadonlyMap<string, Issue>,
   issue?: Issue,
   degradedIssue?: Issue,
+  webSearchUnavailable?: true,
 ): ProtectedTurnDiagnostics | undefined {
   const attempts = requests.flatMap((request) => {
     if (!request.provider || !request.model) {
@@ -495,15 +496,19 @@ export function turnDiagnostics(
     issue ??
     attempts.find((attempt) => attempt.issue)?.issue ??
     degradedIssue;
-  return (
-    primaryIssue && {
+  if (primaryIssue) {
+    return {
       runId,
       durationMs,
       outcome: issue ? "failed" : "degraded",
       issue: primaryIssue,
       attempts,
-    }
-  );
+      ...(webSearchUnavailable && { webSearchUnavailable }),
+    };
+  }
+  return webSearchUnavailable
+    ? { runId, durationMs, outcome: "complete", attempts: [], webSearchUnavailable }
+    : undefined;
 }
 
 const toolHttpExplanations = new Map([

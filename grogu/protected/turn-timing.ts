@@ -19,6 +19,7 @@ import {
   maxNativeSparkyRequestToolLists,
   nativeSdkTurnOrderLimit,
   type NativeClaimRefusal,
+  type NativeGithubSearchTimeout,
   type NativeSdkTiming,
   type NativeSdkTurnOrder,
   type NativeToolExposure,
@@ -268,6 +269,7 @@ const processLoad = () => (sharedLoad ??= createProcessLoad());
 /** Only timings, counts, and bounded diagnostics leave the protected turn's timing owner. */
 export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad = processLoad()) {
   const modelCalls: NativeSdkModelCallTiming[] = [];
+  const nativeGithubSearchStartupTimeouts: NativeGithubSearchTimeout[] = [];
   let modelCallsTruncated = false;
   // Emit only the fixed timing record in the admission context, not private runner diagnostics.
   const emit = AsyncLocalStorage.bind((record: string) =>
@@ -306,6 +308,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const calls = new Map<string, { started: number; evidence: ProtectedToolCall }>();
   let truncated = false;
   return {
+    noteGithubSearchStartupTimeout(timing: NativeGithubSearchTimeout) {
+      nativeGithubSearchStartupTimeouts.push(timing);
+    },
     nativeSdkTurnOrder(order: NativeSdkTurnOrder) {
       if (remainingTurnOrderEvents === 0) {
         const last = sdkTurnOrder.at(-1);
@@ -686,6 +691,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           accessChecks,
           accessValidationMs: Math.round(accessValidationMs),
           outcome,
+          ...(nativeGithubSearchStartupTimeouts.length && {
+            nativeGithubSearchStartupTimeouts,
+          }),
           ...(requestId && { requestId }),
           ...(evidenceRunId && requestId !== evidenceRunId && { evidenceRunId }),
           ...(issue && { failurePhase: issue.phase, failureReason: issue.reason }),

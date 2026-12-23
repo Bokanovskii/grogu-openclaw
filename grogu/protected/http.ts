@@ -3313,7 +3313,13 @@ export function createProtectedHttp(options: {
     runId: string,
     diagnostics: ProtectedTurnDiagnostics | undefined,
   ): Parameters<typeof chats.saveLatestTurn>[3] =>
-    diagnostics ? { runId, outcome: diagnostics.outcome } : { runId, outcome: "complete" };
+    diagnostics
+      ? {
+          runId,
+          outcome: diagnostics.outcome,
+          ...(diagnostics.webSearchUnavailable && { webSearchUnavailable: true }),
+        }
+      : { runId, outcome: "complete" };
   const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
@@ -4688,6 +4694,7 @@ export function createProtectedHttp(options: {
           let cleanupFailure: ReturnType<typeof workerCleanupFailure>;
           const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
+          let webSearchUnavailable: true | undefined;
           let diagnostics: ProtectedTurnDiagnostics | undefined;
           let phase: ProtectedTurnIssue["phase"] = "admission";
           const attemptIssues = new Map<string, ProtectedTurnIssue>();
@@ -5113,6 +5120,10 @@ export function createProtectedHttp(options: {
                     markTiming: timing.mark,
                     markStep: timing.at,
                     noteTiming: timing.note,
+                    noteGithubSearchStartupTimeout: timing.noteGithubSearchStartupTimeout,
+                    noteWebSearchUnavailable: () => {
+                      webSearchUnavailable = true;
+                    },
                     noteNativeSdkTiming: timing.nativeSdk,
                     ...(context.automationRunId && { modelCallTiming: timing.modelCall }),
                     noteNativeToolExposure: timing.nativeToolExposure,
@@ -5387,6 +5398,7 @@ export function createProtectedHttp(options: {
               fallbackReason
                 ? providerTurnIssue({ reason: fallbackReason, status: null })
                 : degradedIssue,
+              webSearchUnavailable,
             );
             run.terminal = true;
             // The reply is committed. Close Stop before saving the outcome that done exposes.
@@ -5657,7 +5669,7 @@ export function createProtectedHttp(options: {
                 );
               }
             }
-            if (outcome === "failed" && diagnostics?.issue.phase === "worker") {
+            if (outcome === "failed" && diagnostics?.issue?.phase === "worker") {
               workerHealth?.recordTurn("worker-failed");
             } else if (outcome === "complete" && nativeModelSelected) {
               workerHealth?.recordTurn("complete");
@@ -5665,7 +5677,7 @@ export function createProtectedHttp(options: {
             timing.modelRequests(modelRequests);
             const timingMetrics = timing.finish(
               outcome,
-              outcome === "complete" || !diagnostics
+              outcome === "complete" || !diagnostics?.issue
                 ? undefined
                 : errorCode === releaseInterruption.code
                   ? { phase: diagnostics.issue.phase, reason: "release" }
@@ -6064,7 +6076,7 @@ export function createProtectedHttp(options: {
     try {
       authority.assertCurrent();
       const { runId, durationMs, outcome, issue } = diagnostics;
-      const { phase, reason, httpStatus, timeoutMs } = issue;
+      const { phase, reason, httpStatus, timeoutMs } = issue ?? {};
       process.stderr.write(
         `${JSON.stringify({
           event: "protected-turn-diagnostic-unstored",
@@ -6075,6 +6087,7 @@ export function createProtectedHttp(options: {
           reason,
           httpStatus,
           timeoutMs,
+          ...(diagnostics.webSearchUnavailable && { webSearchUnavailable: true }),
         })}\n`,
       );
     } catch {
@@ -6149,7 +6162,7 @@ export function createProtectedHttp(options: {
       authority: ProtectedChatAuthority;
       revalidate(): Promise<void>;
     },
-    diagnostics: ProtectedTurnDiagnostics,
+    diagnostics: Exclude<ProtectedTurnDiagnostics, { outcome: "complete" }>,
     errorCode: string,
   ) => {
     const { profile, id: chatId, assertCurrent } = context;
@@ -6171,13 +6184,17 @@ export function createProtectedHttp(options: {
       const recordDeliveryCode =
         context.automationId !== undefined && diagnostics.issue.reason === "delivery_failed";
       if (
-        (previous?.issue.reason === diagnostics.issue.reason &&
+        (previous?.issue?.reason === diagnostics.issue.reason &&
           (!recordDeliveryCode || existing.errorCode === errorCode)) ||
         (diagnostics.issue.reason === "interrupted" && previous?.outcome === "failed")
       ) {
         return;
       }
-      const updated = { ...diagnostics, attempts: previous?.attempts ?? existing.attempts };
+      const updated = {
+        ...diagnostics,
+        ...(previous?.webSearchUnavailable && { webSearchUnavailable: true as const }),
+        attempts: previous?.attempts ?? existing.attempts,
+      };
       const current = {
         ...existing.entry,
         bytes:
@@ -14268,8 +14285,14 @@ export function createProtectedHttp(options: {
         return json({
           chat,
           latestTurnIssue:
-            latest && latest.outcome !== "complete" && (!active || latest.runId === active.id)
-              ? { runId: latest.runId, outcome: latest.outcome }
+            latest &&
+            (latest.outcome !== "complete" || latest.webSearchUnavailable) &&
+            (!active || latest.runId === active.id)
+              ? {
+                  runId: latest.runId,
+                  outcome: latest.outcome,
+                  ...(latest.webSearchUnavailable && { webSearchUnavailable: true }),
+                }
               : null,
           ...(page ? { page } : {}),
           ...(usage ? { usage } : {}),

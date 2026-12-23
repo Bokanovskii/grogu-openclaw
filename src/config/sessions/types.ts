@@ -569,9 +569,11 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedSideRequestId?: string;
     /** Required disclosure epoch for a protected share. This is independent of transcript rewrites. */
     protectedShareDisclosureEpoch?: string;
-    protectedLatestTurn?:
-      | { runId: string; outcome: "complete" }
-      | { runId: string; outcome: "failed" | "degraded" };
+    protectedLatestTurn?: {
+      runId: string;
+      outcome: "complete" | "failed" | "degraded";
+      webSearchUnavailable?: true;
+    };
     /**
      * Tracks whether the persisted model selection came from an explicit user
      * action (`/model`, `sessions.patch`), a temporary runtime fallback, or an

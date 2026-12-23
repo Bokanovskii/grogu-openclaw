@@ -360,6 +360,8 @@ async function prepareNativeTurns(
   });
   const failedFallbackOpenPrompt = "Synthetic fallback session open failure.";
   let failFallbackOpen = false;
+  let stallSearchStartup = false;
+  let stalledSearchOpen: { workspaceId: string; sessionId: string; retired: boolean } | undefined;
   const emptySparkyPrompt = "Synthetic native empty Sparky question.";
   const emptySparkyJobs = new Set<string>();
   const settledSparkyPrompt = "Synthetic recovery after reading the thread.";
@@ -609,6 +611,9 @@ async function prepareNativeTurns(
               messages: [],
             };
           case "workspace.close":
+            if (stalledSearchOpen?.workspaceId === request.workspaceId) {
+              stalledSearchOpen.retired = true;
+            }
             if (unsettledPartialWorkspaces.delete(request.workspaceId)) {
               throw new ProtectedError(
                 503,
@@ -983,6 +988,28 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "open") {
                 assert.equal(frame.sessionId, job.journal.sessionId);
+                if (frame.githubSearchStartup === "bounded" && stallSearchStartup) {
+                  stallSearchStartup = false;
+                  stalledSearchOpen = {
+                    workspaceId: request.workspaceId,
+                    sessionId: frame.sessionId,
+                    retired: false,
+                  };
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "githubSearchStartupTimeout",
+                      phase: "github-catalog",
+                      elapsedMs: 8_002,
+                    },
+                  };
+                }
+                if (frame.githubSearchStartup === "disabled") {
+                  assert.ok(stalledSearchOpen?.retired, "Retire the stalled worker before retry.");
+                  assert.notEqual(request.workspaceId, stalledSearchOpen.workspaceId);
+                  assert.equal(frame.sessionId, stalledSearchOpen.sessionId);
+                }
                 if (frame.model === copilotModel && !frame.prepareSdk && failFallbackOpen) {
                   failFallbackOpen = false;
                   throw Object.assign(new TypeError("Synthetic private session detail."), {
@@ -3537,6 +3564,53 @@ async function prepareNativeTurns(
       (await ok(await call("recipient", `${fallbackPath}/turn-diagnostics`))).diagnostics,
       [timeoutError.diagnostics, fallbackDetails, failedOpenEvents.at(-1).diagnostics],
     );
+    const searchTurnCount = copilotTurns;
+    failure = undefined;
+    stallSearchStartup = true;
+    const searchRequestId = randomUUID();
+    const searchReply = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: "github-copilot",
+        model: copilotModel,
+        text: "Synthetic web search timeout question.",
+        requestId: searchRequestId,
+        account: "server",
+      },
+    });
+    const searchDone = (await searchReply.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .at(-1);
+    assert.ifError(failure);
+    assert.equal(searchDone.type, "done");
+    assert.equal(searchDone.diagnostics.outcome, "complete");
+    assert.equal(searchDone.diagnostics.issue, undefined);
+    assert.equal(searchDone.diagnostics.webSearchUnavailable, true);
+    const reloadedChat = await ok(await call("admin", `/chats/${chat.id}`));
+    assert.deepEqual(reloadedChat.latestTurnIssue, {
+      runId: searchDone.diagnostics.runId,
+      outcome: "complete",
+      webSearchUnavailable: true,
+    });
+    assert.equal(copilotTurns, searchTurnCount + 1);
+    const savedSearch = await ok(await call("admin", `/chats/${chat.id}/turn-diagnostics`));
+    assert.deepEqual(savedSearch.diagnostics[0], searchDone.diagnostics);
+    assert.deepEqual(
+      timingRecords.find(({ requestId }) => requestId === searchRequestId)
+        ?.nativeGithubSearchStartupTimeouts,
+      [{ phase: "github-catalog", elapsedMs: 8_002 }],
+    );
+    const healthySearchReply = await copilotTurn("admin", chat.id);
+    const healthySearchDone = (await healthySearchReply.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .at(-1);
+    assert.equal(healthySearchDone.type, "done");
+    assert.equal(healthySearchDone.diagnostics?.webSearchUnavailable, undefined);
+    assert.equal((await ok(await call("admin", `/chats/${chat.id}`))).latestTurnIssue, null);
     const timeoutRunId = timeoutEvents.find(({ type }) => type === "start")?.runId;
     assert.ok(timeoutRunId);
     const timeoutEvidence = await readProtectedTurnToolEvidence(stateDir, timeoutRunId);
@@ -4142,7 +4216,7 @@ async function prepareNativeTurns(
     );
     const released = releasedRuns.find(
       ({ diagnostics }: { diagnostics?: ProtectedTurnDiagnostics }) =>
-        diagnostics?.issue.summary ===
+        diagnostics?.issue?.summary ===
         "Stopped by an Alcove update before the automation could finish.",
     );
     assert.ok(released);

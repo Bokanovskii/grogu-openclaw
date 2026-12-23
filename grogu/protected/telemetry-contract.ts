@@ -226,6 +226,15 @@ const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
+    type: z.literal("worker.warm_retired"),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.literal("workspace_missing"),
+    http_status: z.null(),
+    facts: z.strictObject({}),
+  }),
+  z.strictObject({
+    ...eventIdentity,
     type: z.literal("turn.timing"),
     schema_version: z.literal(1),
     phase: z.null(),

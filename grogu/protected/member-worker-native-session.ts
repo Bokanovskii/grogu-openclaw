@@ -255,6 +255,7 @@ export type NativeSession = {
     noteRefusal?: (refusal: NativeClaimRefusal) => void,
   ): Promise<boolean>;
   close(): Promise<void>;
+  probeWarmWorkspace?(signal: AbortSignal): Promise<boolean>;
   park?(): Promise<string | undefined>;
   holdResident?(): Promise<boolean>;
   sealJournal?(): Promise<SealedSdkJournal>;
@@ -849,6 +850,18 @@ export async function openMemberWorkerNativeSession(options: {
       }
     }
   }
+  function readStatus(current: Authority, signal: AbortSignal) {
+    const request = { ...envelope(), op: "workspace.status" as const };
+    return control
+      .exchange(request, current.assertCurrent, signal)
+      .then((response) =>
+        parseMemberWorkerResponse(
+          request,
+          { ...statusFields, sdkCacheReceipt: Type.Optional(Type.String({ format: "uuid" })) },
+          response,
+        ),
+      );
+  }
   async function closeAndWait(current: Authority, signal: AbortSignal) {
     const acknowledged = await exchange({ type: "close" }, current, signal, null);
     if (!acknowledged.admitted || acknowledged.frame) {
@@ -857,12 +870,7 @@ export async function openMemberWorkerNativeSession(options: {
     for (;;) {
       await current.revalidate();
       signal.throwIfAborted();
-      const request = { ...envelope(), op: "workspace.status" as const };
-      const status = parseMemberWorkerResponse(
-        request,
-        { ...statusFields, sdkCacheReceipt: Type.Optional(Type.String({ format: "uuid" })) },
-        await control.exchange(request, current.assertCurrent, signal),
-      );
+      const status = await readStatus(current, signal);
       current.assertCurrent();
       if (status.settled) {
         if (status.state !== "exited" || status.exitCode !== 0 || !status.executionSettled) {
@@ -908,6 +916,11 @@ export async function openMemberWorkerNativeSession(options: {
       };
   return {
     sessionId: opening.sessionId,
+    ...(warm && {
+      async probeWarmWorkspace(signal: AbortSignal) {
+        return (await readStatus(options.authority, signal)).settled;
+      },
+    }),
     ...(sealJournal && { sealJournal }),
     ...(journal &&
       opening.historyOnly && {

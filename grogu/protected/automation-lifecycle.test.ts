@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import {
   protectedAutomationIntradayLimits,
   type ProtectedAutomationDraft,
+  type ProtectedTurnDiagnostics,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { computeNextRunAtMs } from "../../src/cron/schedule.js";
 import { root } from "../../src/infra/fs-safe.js";
@@ -76,9 +77,12 @@ import { createProtectedChats } from "./chats.js";
 import {
   readProtectedFeedbackStorageUsage,
   listProtectedTelemetry,
+  readProtectedOwnerReportTelemetry,
+  recordProtectedTurnTelemetry,
   setProtectedFeedback,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
+import { buildHealthDetail } from "./health.js";
 import { personalAutomationMirrors } from "./personal-automation-mirrors.fixture.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
@@ -2863,6 +2867,128 @@ void test("restores scheduled failure backoff and ignores manual or replaced run
   assert.equal(paused.status, "updated");
   await fail(stale, expected.atMs + 2);
   assert.deepEqual(await cursor(), expected);
+});
+
+void test("automation history omits notice-only diagnostics while owner Health retains them", async (t) => {
+  const f = await fixture(t);
+  const owner = authority(f.ownerId);
+  const now = Date.now();
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner.admission,
+    );
+  assert.equal((await write({ kind: "provision" })).status, "committed");
+  const notice: ProtectedTurnDiagnostics = {
+    runId: randomUUID(),
+    outcome: "complete",
+    durationMs: 1,
+    attempts: [],
+    webSearchUnavailable: true,
+  };
+  const degraded: ProtectedTurnDiagnostics = {
+    runId: randomUUID(),
+    outcome: "degraded",
+    durationMs: 1,
+    attempts: [],
+    issue: { phase: "tool", reason: "tool_error", summary: "Synthetic request refused." },
+  };
+  for (const [index, diagnostics] of [notice, degraded].entries()) {
+    const runId = diagnostics.runId;
+    const started = now + index * 10;
+    const chatId = randomUUID();
+    assert.equal(
+      (
+        await write({
+          kind: "queue",
+          runId,
+          trigger: "manual",
+          contextAccess: "member",
+          definitionRevision: f.revision,
+          scheduledAtMs: started,
+          now: started,
+        })
+      ).status,
+      "committed",
+    );
+    assert.equal((await write({ kind: "start", runId, chatId, now: started })).status, "committed");
+    const result = await commitProtectedAutomationFinishedResult(
+      f.stateDir,
+      {
+        automationId: f.automationId,
+        centralOwnerProfileId: f.ownerId,
+        definitionRevision: f.revision,
+        jobId: f.automationId,
+        runId,
+        runAtMs: started,
+        completedAtMs: started + 1,
+        automationName: f.definition.name,
+        privateFinalText: "Synthetic reply.",
+        notify: false,
+        transcript: { sessionKey: "synthetic-diagnostics", sessionId: chatId },
+      },
+      owner.resultAdmission,
+    );
+    assert.equal(result.status, "created");
+    assert.equal(
+      (
+        await write({
+          kind: "finish",
+          runId,
+          now: started + 1,
+          outcome: { status: "succeeded", resultId: result.id },
+        })
+      ).status,
+      "committed",
+    );
+    await recordProtectedTurnTelemetry(
+      f.stateDir,
+      {
+        id: runId,
+        profileId: f.ownerId,
+        memberLabel: "Synthetic member",
+        agentId: f.definition.agentId,
+        createdAt: started,
+        origin: "automation",
+        status: "complete",
+        chatId: null,
+        responseId: null,
+        errorCode: null,
+        diagnostics,
+        reasoningSummaryChars: null,
+        admissionMs: null,
+        providerStartMs: null,
+        firstOutputMs: null,
+        firstVisibleMs: null,
+        completionMs: 1,
+        files: [],
+        requests: [],
+        storageOverheadBytes: storageEntryOverheadBytes,
+      },
+      owner.admission.assertCurrent,
+    );
+  }
+  const runs = await listProtectedAutomationLifecycleRuns(
+    f.stateDir,
+    f.automationId,
+    owner.admission,
+  );
+  assert.deepEqual(
+    runs?.map((run) => [run.id, run.status, run.diagnostics]),
+    [
+      [degraded.runId, "succeeded", degraded],
+      [notice.runId, "succeeded", undefined],
+    ],
+  );
+  const health = await readProtectedOwnerReportTelemetry(f.stateDir, {
+    ownerProfileId: f.ownerId,
+    runId: notice.runId,
+    health: true,
+  });
+  const detail = buildHealthDetail(health, notice.runId);
+  assert.ok(detail && "diagnostics" in detail);
+  assert.deepEqual(detail.diagnostics, notice);
 });
 
 void test("paused automations allow manual lifecycle runs but refuse scheduled runs", async (t) => {

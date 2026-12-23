@@ -501,8 +501,26 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     { ...journal, generation: randomUUID() },
     "idle",
   );
+  assert.equal(
+    broker.takeFirstChatId(randomUUID()),
+    undefined,
+    "Another member has no spare here.",
+  );
+  const earlierClaim = broker.takeReadyHot(scope, "binding", "another-model", github);
+  const firstChatId = broker.takeFirstChatId(scope.memberId);
+  assert.ok(firstChatId);
+  assert.equal(broker.takeFirstChatId(scope.memberId), undefined, "The spare ID is single-use.");
+  assert.deepEqual(
+    await broker.takeReadyHot(
+      { ...scope, firstChatId: randomUUID() },
+      "binding",
+      "another-model",
+      github,
+    ),
+    { outcome: "binding-mismatch", mismatch: "other-chat" },
+  );
   const freshClaim = broker.takeReadyHot(
-    { ...scope, sessionId: randomUUID() },
+    { ...scope, sessionId: firstChatId, firstChatId },
     "binding",
     "another-model",
     github,
@@ -525,6 +543,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   );
   assert.equal(emptyJobs.size, 1);
   finishEmptyOpen.resolve();
+  assert.deepEqual(await earlierClaim, { outcome: "binding-mismatch", mismatch: "other-chat" });
   const fresh = await freshClaim;
   assert.equal(fresh.outcome, "ready");
   assert.ok(fresh.session.freshJournal);

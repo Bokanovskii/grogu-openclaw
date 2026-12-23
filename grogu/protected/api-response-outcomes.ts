@@ -194,6 +194,7 @@ const reasons = new Set([
   "travel_oauth_failed",
   "travel_oauth_unavailable",
   "turn_already_admitted",
+  "turn_admitted_before_upgrade",
   "turn_failed",
   "unauthorized",
   "unavailable",

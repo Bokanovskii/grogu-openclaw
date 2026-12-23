@@ -186,6 +186,9 @@ and `model` fields as Send. Send this on composer focus or typing. Use the same
 draft ID as the later first-turn `requestId`. Include `accountGrantId` for a
 delegated server Copilot account. Server Copilot and
 Sparky can warm. Sparky defaults to the configured model if the client omits it.
+The draft ID is a request nonce, not a chat ID. The server assigns the chat ID,
+using the member's spare if one is available, and saves the nonce with the first
+message. After a lost response, use `GET /first-turns/:requestId` to recover it.
 Native Sparky chats and automations use the member's own permitted server
 GitHub account or the default owner delegation. Extra Copilot models require
 an explicit grant. Sparky still handles inference. Public web search uses

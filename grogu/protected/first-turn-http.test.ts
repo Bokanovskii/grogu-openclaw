@@ -9,6 +9,7 @@ import { setImmediate } from "node:timers/promises";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { crc32, deflateSync } from "node:zlib";
+import { patchSessionEntryCore } from "../../src/config/sessions/session-accessor.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { isRecord } from "../../src/utils.js";
@@ -18,7 +19,8 @@ import { protectedApiReasonHeader } from "./api-response-outcomes.js";
 import { attachmentPath } from "./attachments.js";
 import { measureStorageLimits } from "./capacity.js";
 import { chatFilesDirectory } from "./chat-files.js";
-import { firstTurnChatId } from "./chats.js";
+import { protectedChatSessionStore } from "./chat-session-store.js";
+import { legacyFirstTurnChatId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { openProtectedMemberFilesRoot, retainedMemberAttachmentPath } from "./member-files.js";
@@ -82,9 +84,10 @@ void test("first turn admission at the member storage limit", async (t) => {
   }));
   let photoFailure: unknown;
   const requestedFile = "Requested first-turn result.";
-  let expireAfterUpload: string | undefined;
+  let expireAfterUpload: (() => Promise<boolean>) | undefined;
+  let nextFirstChatId: string | undefined;
   const availableAfterHold = 68 * 1024;
-  const app = createProtectedHttp({
+  const appOptions: Parameters<typeof createProtectedHttp>[0] = {
     origin,
     accessIssuer: origin,
     directory: { issuer: origin, allowedSubjects: ["alice", "bob"] },
@@ -110,7 +113,7 @@ void test("first turn admission at the member storage limit", async (t) => {
         expiresAt,
         assertCurrent,
         async revalidate() {
-          if (upload && existsSync(upload) && (await readdir(upload)).length) {
+          if (upload && (await upload())) {
             expired = true;
           }
           assertCurrent();
@@ -118,6 +121,11 @@ void test("first turn admission at the member storage limit", async (t) => {
       };
     },
     turns: {
+      takeNativeFirstChatId() {
+        const id = nextFirstChatId;
+        nextFirstChatId = undefined;
+        return id;
+      },
       models: [
         {
           provider: "sparky",
@@ -164,6 +172,10 @@ void test("first turn admission at the member storage limit", async (t) => {
         }
         const publish = await admitSyntheticReply(turn);
         dispatches++;
+        if (turn.input.text === "Before cutover" || turn.input.text === "Not sent before cutover") {
+          await publish("Saved once");
+          return;
+        }
         if (turn.input.text === "Filesystem outage") {
           throw new MemberWorkerFailure("filesystem-unavailable", "native.start");
         }
@@ -217,7 +229,8 @@ void test("first turn admission at the member storage limit", async (t) => {
         assert.fail("No steering in this fixture.");
       },
     },
-  });
+  };
+  let app = createProtectedHttp(appOptions);
   scope.defer(() => app.shutdown());
   scope.defer(() => resume.resolve());
   scope.defer(() => detachedReply.resolve());
@@ -317,15 +330,13 @@ void test("first turn admission at the member storage limit", async (t) => {
   };
   const beforeFailures = await usedWhileHeld();
   const memberDirectory = authorizedUserFilesDirectory(alice);
-  const target = firstTurnChatId(memberDirectory, draftData.requestId);
   const workspaceRoot = await openProtectedMemberFilesRoot(stateDir);
-  const actualFiles = path.join(
-    workspaceRoot.rootReal,
-    memberDirectory,
-    chatFilesDirectory(target),
-  );
   // Revoke before the other failures use quota to store their admission diagnostics.
-  expireAfterUpload = actualFiles;
+  const memberChats = path.join(workspaceRoot.rootReal, memberDirectory, "chats");
+  const beforeUpload = existsSync(memberChats) ? await readdir(memberChats) : [];
+  expireAfterUpload = async () =>
+    existsSync(memberChats) &&
+    (await readdir(memberChats)).some((id) => !beforeUpload.includes(id));
   const revoked = await call("alice", "/first-turns", alice, draft);
   expireAfterUpload = undefined;
   assert.equal(revoked.status, 401, await revoked.clone().text());
@@ -372,6 +383,11 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(competing.filter((r) => r.status === 409).length, 1);
   const reader = accepted.body!.getReader();
   const start = JSON.parse(new TextDecoder().decode((await reader.read()).value));
+  const actualFiles = path.join(
+    workspaceRoot.rootReal,
+    memberDirectory,
+    chatFilesDirectory(start.chatId),
+  );
   assert.equal(start.type, "start");
   assert.equal(start.requestId, request.requestId);
   const finished = reader.read();
@@ -447,10 +463,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(filesystemError?.diagnostics?.issue?.phase, "worker");
   assert.equal(filesystemError?.diagnostics?.issue?.reason, "worker_unavailable");
   const lost = { ...request, requestId: randomUUID(), text: "Detached" };
-  const lostTarget = {
-    ownerProfileId: alice,
-    chatId: firstTurnChatId(memberDirectory, lost.requestId),
-  };
+  let lostChatId: string | undefined;
   const heldReply = Promise.withResolvers<() => void>();
   const posted = t.mock.method(Worker.prototype, "postMessage");
   let intercepted = false;
@@ -475,13 +488,22 @@ void test("first turn admission at the member storage limit", async (t) => {
             command.type === "session.entries.replace" &&
             isRecord(command.input) &&
             Array.isArray(command.input.replacements) &&
-            command.input.replacements.some(
-              (replacement: unknown) =>
-                isRecord(replacement) &&
-                isRecord(replacement.entry) &&
-                replacement.entry.sessionId === lostTarget.chatId &&
-                isRecord(replacement.entry.protectedSdkJournal),
-            )
+            command.input.replacements.some((replacement: unknown) => {
+              if (!isRecord(replacement) || !isRecord(replacement.entry)) {
+                return false;
+              }
+              const { sessionId, protectedFirstTurnRequestId, protectedSdkJournal } =
+                replacement.entry;
+              if (
+                protectedFirstTurnRequestId !== lost.requestId ||
+                typeof sessionId !== "string" ||
+                !isRecord(protectedSdkJournal)
+              ) {
+                return false;
+              }
+              lostChatId = sessionId;
+              return true;
+            })
           ) {
             intercepted = true;
             heldReply.resolve(() => EventEmitter.prototype.emit.call(this, workerEvent, ...args));
@@ -497,6 +519,8 @@ void test("first turn admission at the member storage limit", async (t) => {
     heldReply.promise,
     posting.then(() => assert.fail("Expected the native first-input commit reply")),
   ]);
+  assert.ok(lostChatId);
+  const lostTarget = { ownerProfileId: alice, chatId: lostChatId };
   const closeSignal = new AbortController().signal;
   let drained = false;
   const draining = app.chatDisclosures
@@ -636,7 +660,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const interrupted = path.join(
     member,
     "chats",
-    firstTurnChatId(memberDirectory, interruptedNonce),
+    legacyFirstTurnChatId(memberDirectory, interruptedNonce),
   );
   const untouched = path.join(member, "chats", randomUUID());
   await mkdir(interrupted, { mode: 0o700 });
@@ -644,7 +668,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   await mkdir(untouched, { mode: 0o700 });
   const markers = path.join(member, "first-turn-files");
   await mkdir(path.join(markers, interruptedNonce), { mode: 0o700 });
-  await mkdir(path.join(markers, draftData.requestId), { mode: 0o700 });
+  await mkdir(path.join(markers, `chat-${start.chatId}`), { mode: 0o700 });
   const [filename] = await readdir(actualFiles);
   assert.deepEqual(await readFile(path.join(actualFiles, filename!)), draftFile);
   await app.recoverFirstTurnFiles(() => {});
@@ -718,4 +742,55 @@ void test("first turn admission at the member storage limit", async (t) => {
     );
   }
   assert.equal(reopened.messages.at(-1)?.text, "Both photos received");
+
+  const legacy = { ...request, requestId: randomUUID(), text: "Before cutover" };
+  const legacyId = legacyFirstTurnChatId(authorizedUserFilesDirectory(bob), legacy.requestId);
+  nextFirstChatId = legacyId;
+  const legacyResponse = await call("bob", "/first-turns", bob, legacy);
+  assert.equal(legacyResponse.status, 200);
+  const legacyEvents = (await legacyResponse.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const legacyStart = legacyEvents.find(({ type }) => type === "start");
+  assert.equal(legacyStart.chatId, legacyId);
+  assert.ok(legacyEvents.some(({ type }) => type === "done"));
+  const { store, prefix } = protectedChatSessionStore(stateDir);
+  await patchSessionEntryCore(
+    { ...store, sessionKey: `${prefix(bob)}${legacyId}` },
+    () => ({ protectedFirstTurnRequestId: undefined }),
+    { requireWriteSuccess: true },
+  );
+  await app.shutdown();
+  app = createProtectedHttp(appOptions);
+
+  const legacyReceipt = `/first-turns/${legacy.requestId}`;
+  const recoveredLegacy = await (await call("bob", legacyReceipt, bob)).json();
+  assert.equal(recoveredLegacy.chat.id, legacyId);
+  assert.equal(recoveredLegacy.chat.messages.at(-1)?.runId, legacyStart.runId);
+  const beforeLegacyReplay = dispatches;
+  const noDuplicate = await call("bob", "/first-turns", bob, upload(legacy, file));
+  assert.equal(noDuplicate.status, 409, await noDuplicate.clone().text());
+  assert.equal(noDuplicate.headers.get(protectedApiReasonHeader), "turn_admitted_before_upgrade");
+  assert.equal(dispatches, beforeLegacyReplay);
+  assert.deepEqual(await (await call("bob", legacyReceipt, bob)).json(), recoveredLegacy);
+  assert.ok(
+    !existsSync(
+      path.join(workspaceRoot.rootReal, authorizedUserFilesDirectory(bob), "chats", legacyId),
+    ),
+  );
+
+  const notSent = { ...legacy, requestId: randomUUID(), text: "Not sent before cutover" };
+  const freshReceipt = `/first-turns/${notSent.requestId}`;
+  assert.equal((await call("bob", freshReceipt, bob)).status, 404);
+  const sent = await call("bob", "/first-turns", bob, notSent);
+  assert.equal(sent.status, 200);
+  assert.match(await sent.text(), /"type":"done"/u);
+  assert.equal((await call("bob", "/first-turns", bob, notSent)).status, 409);
+  const { chat: freshChat } = await (await call("bob", freshReceipt, bob)).json();
+  assert.notEqual(
+    freshChat.id,
+    legacyFirstTurnChatId(authorizedUserFilesDirectory(bob), notSent.requestId),
+  );
+  assert.equal(dispatches, beforeLegacyReplay + 1);
 });

@@ -141,6 +141,7 @@ type NativeInvocation = Pick<
   ScriptInvocation,
   "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
 > & {
+  firstChatId?: string;
   // Automation and Research turns yield worker control to user turns and warm-ups.
   backgroundRun?: true;
 };
@@ -203,6 +204,7 @@ type HotLease = {
   renewAtExpiry?: true;
   prime?: true | "idle" | "startup";
   journalGeneration?: string;
+  firstChat?: { id: string; taken?: true };
   accountCurrent(): boolean;
   refill(): void;
   retire(cancelPreparation?: boolean): void;
@@ -1841,6 +1843,22 @@ export function createProtectedScriptBroker(options: {
         lease.renewAtExpiry = true;
       }
     },
+    takeFirstChatId(memberId: string): string | undefined {
+      const lease = hotLeases.get(hotSlot(memberId));
+      const reservation = lease?.firstChat;
+      if (!reservation || reservation.taken || !lease?.accountCurrent()) {
+        return;
+      }
+      reservation.taken = true;
+      return reservation.id;
+    },
+    discardUnclaimedFirstChatId(memberId: string, chatId: string): void {
+      const lease = hotLeases.get(hotSlot(memberId));
+      if (lease?.firstChat?.taken && lease.firstChat.id === chatId) {
+        lease.retire(true);
+        lease.refill();
+      }
+    },
     requestHot(
       invocation: Omit<NativeInvocation, "signal"> & { shutdownSignal?: AbortSignal },
       binding: string,
@@ -1964,6 +1982,7 @@ export function createProtectedScriptBroker(options: {
         startedAt: performance.now(),
         prime,
         ...(journalGeneration !== undefined && { journalGeneration }),
+        ...(journal?.generation === null && { firstChat: { id: randomUUID() } }),
         accountCurrent() {
           if (invocation.shutdownSignal?.aborted) {
             return false;
@@ -2233,6 +2252,14 @@ export function createProtectedScriptBroker(options: {
       if (!lease) {
         return noLease();
       }
+      const reservedForAnotherChat = (candidate: HotLease) =>
+        Boolean(
+          (invocation.firstChatId || candidate.firstChat?.taken) &&
+          candidate.firstChat?.id !== invocation.firstChatId,
+        );
+      if (reservedForAnotherChat(lease)) {
+        return { outcome: "binding-mismatch", mismatch: "other-chat" };
+      }
       const claimParts = hotClaimParts(lease.keyParts, keyParts);
       if (
         lease.key !== hotLeaseKey(claimParts) ||
@@ -2283,6 +2310,9 @@ export function createProtectedScriptBroker(options: {
         invocation.assertCurrent();
         if (hotLeases.get(target) !== lease) {
           return noLease();
+        }
+        if (reservedForAnotherChat(lease)) {
+          return { outcome: "binding-mismatch", mismatch: "other-chat" };
         }
         if (!lease.accountCurrent()) {
           lease.retire();

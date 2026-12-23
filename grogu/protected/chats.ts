@@ -44,6 +44,7 @@ import { recoverTransientSessionEntries } from "../../src/config/sessions/sessio
 import { createSessionTranscriptHeader } from "../../src/config/sessions/transcript-header.js";
 import type { InternalSessionEntry, SessionEntry } from "../../src/config/sessions/types.js";
 import {
+  authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
@@ -110,8 +111,8 @@ function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
 }
 
-// Native transcript IDs share a database across profiles. A client nonce is never a native ID.
-export function firstTurnChatId(profileDirectory: string, requestId: string) {
+// Remove after the first reserved-ID release with the old POST, receipt and upload recovery paths.
+export function legacyFirstTurnChatId(profileDirectory: string, requestId: string) {
   if (!validId(requestId)) {
     return missing();
   }
@@ -957,25 +958,19 @@ export function createProtectedChats(options: {
   };
   const prepareNewEntry = async (
     authority: ProtectedChatAuthority,
-    id: string,
+    id: string | (() => string),
     title: string | undefined,
     selectedAgentId: string,
-    { firstTurn = false, budgetExempt = false, needsFirstTitle = false } = {},
+    { budgetExempt = false, needsFirstTitle = false } = {},
+    ownedEntriesSnapshot?: SessionEntry[],
   ): Promise<SessionEntry> => {
-    const owned = await ownedEntries(authority);
-    if (firstTurn && owned.some((entry) => entry.sessionId === id)) {
-      throw new ProtectedError(
-        409,
-        "turn_already_admitted",
-        "This message was already admitted. Read its first turn.",
-      );
-    }
+    const owned = ownedEntriesSnapshot ?? (await ownedEntries(authority));
     if (!budgetExempt) {
       assertChatCountAvailable(authority, owned);
     }
     const now = Date.now();
     return {
-      sessionId: id,
+      sessionId: typeof id === "string" ? id : id(),
       lifecycleRevision: randomUUID(),
       updatedAt: now,
       createdAt: now,
@@ -1303,6 +1298,56 @@ export function createProtectedChats(options: {
         authority.assertCurrent,
       );
     },
+    async prepareFirstTurnEntry(
+      authority: ProtectedChatAuthority,
+      requestId: string,
+      title: string | undefined,
+      selectedAgentId: string,
+      takeChatId: () => string,
+    ): Promise<SessionEntry> {
+      const owned = await ownedEntries(authority);
+      if (owned.some((entry) => entry.protectedFirstTurnRequestId === requestId)) {
+        throw new ProtectedError(
+          409,
+          "turn_already_admitted",
+          "This message was already admitted. Read its first turn.",
+        );
+      }
+      const legacyId = legacyFirstTurnChatId(
+        authorizedUserFilesDirectory(authority.profileId),
+        requestId,
+      );
+      if (owned.some((entry) => entry.sessionId === legacyId)) {
+        throw new ProtectedError(
+          409,
+          "turn_admitted_before_upgrade",
+          "This message was already sent before the upgrade. Open the chat from your chat list.",
+        );
+      }
+      authority.assertCurrent();
+      const entry = await prepareNewEntry(authority, takeChatId, title, selectedAgentId, {}, owned);
+      return { ...entry, protectedFirstTurnRequestId: requestId };
+    },
+    async findFirstTurnChat(authority: ProtectedChatAuthority, requestId: string) {
+      if (!validId(requestId)) {
+        return missing();
+      }
+      const owned = await ownedEntries(authority);
+      const entry = owned.find((candidate) => candidate.protectedFirstTurnRequestId === requestId);
+      if (entry) {
+        return entry.sessionId;
+      }
+      const legacyId = legacyFirstTurnChatId(
+        authorizedUserFilesDirectory(authority.profileId),
+        requestId,
+      );
+      return owned.some(
+        (candidate) =>
+          candidate.sessionId === legacyId && candidate.protectedFirstTurnRequestId === undefined,
+      )
+        ? legacyId
+        : missing();
+    },
     readEntry,
     withFeedbackWrite<T>(
       authority: ProtectedChatAuthority,
@@ -1352,7 +1397,6 @@ export function createProtectedChats(options: {
           ),
       });
     },
-    prepareNewEntry,
     list,
     async automationRunChats(authority: ProtectedChatAuthority, automationId: string) {
       return (await ownedEntries(authority))

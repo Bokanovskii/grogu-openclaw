@@ -1908,6 +1908,8 @@ export async function runNativeProtectedTurn(options: {
       ...attemptAuthority,
       memberId: turn.profileId,
       sessionId: turn.target.nativeSessionId,
+      ...(turn.sessionEntry?.protectedFirstTurnRequestId === turn.input.requestId &&
+        turn.sessionEntry?.protectedFirstTurnRequestId !== undefined && { firstChatId: turn.id }),
       ...(turn.automationTrigger && { backgroundRun: true as const }),
     };
     const sparkyRoute =

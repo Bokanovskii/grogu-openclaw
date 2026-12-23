@@ -547,6 +547,8 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedAutomationRunId?: string;
     /** New native chat with no committed message or SDK journal yet. */
     protectedSdkJournalPending?: true;
+    /** Request nonce committed with the first saved message of a new protected chat. */
+    protectedFirstTurnRequestId?: string;
     /** Exact old generation awaiting physical retirement after offline Main reset. */
     protectedMainAlertJournalRetirement?: string;
     /** Committed SDK journal generation for this exact protected chat lifecycle. */

@@ -617,7 +617,20 @@ async function prepareNativeTurns(
             return { ...base, accepted: true };
           case "workspace.status": {
             const journal = journalJobs.get(request.jobId);
-            assert.ok(!journal || journal.closed);
+            if (journal && !journal.closed) {
+              // Only the unclaimed warm spare's liveness check reads an open job.
+              assert.ok(!claimedJobs.has(request.jobId));
+              return {
+                ...base,
+                state: "running",
+                settled: false,
+                executionSettled: false,
+                workspaceClosed: false,
+                exitCode: null,
+                textBytes: 0,
+                textTruncated: false,
+              };
+            }
             return {
               ...base,
               state: "exited",

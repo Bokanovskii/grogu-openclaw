@@ -2174,6 +2174,21 @@ export function createProtectedScriptBroker(options: {
       if (workspaceId && invocation.prepareChatWorkspace) {
         lease.chatWorkspaceId = workspaceId;
       }
+      // Shutdown or a revoked account ends the spare; that is not a cleanup fault.
+      const ownerEnded = (error: unknown) => {
+        const shutdownSignal = invocation.shutdownSignal;
+        return (
+          (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
+          (lifetime.signal.aborted && error === lifetime.signal.reason) ||
+          isRevokedNativeWarmAuthority(error)
+        );
+      };
+      const endLease = () => {
+        if (hotLeases.get(target) === lease) {
+          noteMiss("revoked");
+        }
+        lease.retire();
+      };
       const expire = (workspaceMissing = false) => {
         if (hotLeases.get(target) !== lease) {
           return;
@@ -2204,6 +2219,10 @@ export function createProtectedScriptBroker(options: {
             .catch((error: unknown) => {
               if (error instanceof MemberWorkerFailure && error.reason === "not-found") {
                 return true;
+              }
+              if (!signal.aborted && ownerEnded(error)) {
+                endLease();
+                return false;
               }
               if (
                 !signal.aborted &&
@@ -2345,16 +2364,8 @@ export function createProtectedScriptBroker(options: {
           }
         })
         .catch((error) => {
-          const shutdownSignal = invocation.shutdownSignal;
-          if (
-            (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
-            (lifetime.signal.aborted && error === lifetime.signal.reason) ||
-            isRevokedNativeWarmAuthority(error)
-          ) {
-            if (hotLeases.get(target) === lease) {
-              noteMiss("revoked");
-            }
-            lease.retire();
+          if (ownerEnded(error)) {
+            endLease();
             return;
           }
           if (hotLeases.get(target) === lease) {

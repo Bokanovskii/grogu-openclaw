@@ -881,6 +881,42 @@ for (const claimDuringProbe of [false, true]) {
   });
 }
 
+test("shutdown during a ready warm status check ends the spare without a cleanup error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scope } = invocation();
+  const shutdown = new AbortController();
+  const { broker, errors } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, warmAdmission: true, memoryAdmission: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        return {
+          admitted: true,
+          frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+        };
+      case "workspace.status":
+        // The Gateway shut down while the check was in flight; its authority now throws.
+        shutdown.abort();
+        throw shutdown.signal.reason;
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  await broker.requestHot(
+    { ...scope, shutdownSignal: shutdown.signal },
+    "binding",
+    "fixture",
+    null,
+  );
+  t.mock.timers.tick(5_000);
+  await setImmediate();
+  assert.deepEqual(errors, []);
+  assert.equal((await broker.takeReadyHot(scope, "binding", "fixture", null)).outcome, "no-lease");
+});
+
 test("Main journal resume refusal names the SDK reopen failure and retires the workspace", async () => {
   const bootGeneration = randomUUID();
   const sdkSessionId = randomUUID();

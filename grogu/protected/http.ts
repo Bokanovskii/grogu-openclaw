@@ -535,7 +535,11 @@ import {
   storageLimitView,
 } from "./storage-limit-route.js";
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
-import type { TelemetryWrite } from "./telemetry-contract.js";
+import {
+  automationDeliveryReason,
+  automationLifecycleReason,
+  type TelemetryWrite,
+} from "./telemetry-contract.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 import {
   activityForOwner,
@@ -1005,7 +1009,7 @@ export function createProtectedHttp(options: {
     );
   }
   const encryption = options.encryption ?? ownedEncryption;
-  let sendTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
+  let protectedTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
   let ownerPushTestPending = false;
   let nextOwnerPushTestAt = 0;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
@@ -3540,8 +3544,103 @@ export function createProtectedHttp(options: {
           ...(diagnostics.webSearchUnavailable && { webSearchUnavailable: true }),
         }
       : { runId, outcome: "complete" };
-  const recordSendTrace = async ({
+  const writeTraceTelemetry = async (records: () => TelemetryWrite) => {
+    try {
+      assertStorageHostCurrent?.();
+      const batch = records();
+      protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+      await protectedTelemetry.write(batch);
+    } catch (error) {
+      console.warn("[protected-telemetry]", publicError(error).code);
+    }
+  };
+  type AutomationTransition = Extract<
+    TelemetryWrite["events"][number],
+    { type: "automation.lifecycle" }
+  >;
+  type AutomationRunTrace = {
+    runId: string;
+    feature: "automation" | "research";
+    trigger: "manual" | "scheduled";
+    queuedAtMs: number;
+  };
+  const recordAutomationTransition = (
+    trace: AutomationRunTrace,
+    outcome: AutomationTransition["facts"]["outcome"],
+    atMs: number,
+    reason: AutomationTransition["reason"] = null,
+    eventId: string = randomUUID(),
+  ) => {
+    void writeTraceTelemetry(() => ({
+      traces: [
+        {
+          trace_id: trace.runId,
+          request_id: null,
+          feature: trace.feature,
+          trigger: trace.trigger,
+          started_at_ms: trace.queuedAtMs,
+          ended_at_ms:
+            outcome === "pending" || outcome === "running" || outcome === "interrupted"
+              ? null
+              : atMs,
+          outcome,
+        },
+      ],
+      spans: [],
+      events: [
+        {
+          event_id: eventId,
+          trace_id: trace.runId,
+          span_id: null,
+          at_ms: atMs,
+          recorded_at_ms: Date.now(),
+          source: "protected-automation",
+          type: "automation.lifecycle",
+          schema_version: 1,
+          phase: null,
+          reason,
+          http_status: null,
+          facts: { outcome },
+        },
+      ],
+    }));
+  };
+  type AutomationDeliveryEvent = Extract<
+    TelemetryWrite["events"][number],
+    { type: "automation.delivery" }
+  >;
+  const recordAutomationDelivery = (
+    traceId: string,
+    stage: AutomationDeliveryEvent["facts"]["stage"],
+    reason: AutomationDeliveryEvent["reason"],
+  ) => {
+    void writeTraceTelemetry(() => {
+      const atMs = Date.now();
+      return {
+        traces: [],
+        spans: [],
+        events: [
+          {
+            event_id: randomUUID(),
+            trace_id: traceId,
+            span_id: null,
+            at_ms: atMs,
+            recorded_at_ms: atMs,
+            source: "protected-automation",
+            type: "automation.delivery",
+            schema_version: 1,
+            phase: null,
+            reason,
+            http_status: null,
+            facts: { stage },
+          },
+        ],
+      };
+    });
+  };
+  const recordTurnTrace = ({
     traceId,
+    automationRun,
     requestId,
     isSideChat,
     outcome,
@@ -3550,17 +3649,16 @@ export function createProtectedHttp(options: {
     modelEvents = [],
   }: {
     traceId: string;
+    automationRun?: boolean;
     requestId: string | undefined;
     isSideChat: boolean;
     outcome: TelemetryWrite["traces"][number]["outcome"];
     readTiming: () => ReturnType<ProtectedTurnTimer["qualificationSpans"]>;
     issue?: ProtectedTurnIssue;
     modelEvents?: TelemetryWrite["events"];
-  }) => {
-    try {
-      assertStorageHostCurrent?.();
+  }) =>
+    writeTraceTelemetry(() => {
       const { startedAtMs, endedAtMs, spans, toolEvents } = readTiming();
-      sendTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
       const events = [...toolEvents, ...modelEvents];
       if (issue) {
         events.push({
@@ -3569,8 +3667,10 @@ export function createProtectedHttp(options: {
           span_id: null,
           at_ms: endedAtMs,
           recorded_at_ms: Date.now(),
-          source: "protected-send",
-          type: "send.failed",
+          source: automationRun ? "protected-automation" : "protected-send",
+          ...(automationRun
+            ? { type: "automation.turn_failed" as const }
+            : { type: "send.failed" as const }),
           schema_version: 1,
           phase: issue.phase,
           reason: issue.reason,
@@ -3578,7 +3678,11 @@ export function createProtectedHttp(options: {
           facts: { duration_ms: endedAtMs - startedAtMs },
         });
       }
-      await sendTelemetry.write({
+      if (automationRun) {
+        // The lifecycle owns the run's outcome. Send spans use per-turn IDs.
+        return { traces: [], spans: [], events };
+      }
+      return {
         traces: [
           {
             trace_id: traceId,
@@ -3592,11 +3696,8 @@ export function createProtectedHttp(options: {
         ],
         spans,
         events,
-      });
-    } catch (error) {
-      console.warn("[protected-send-telemetry]", publicError(error).code);
-    }
-  };
+      };
+    });
   const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
@@ -6058,8 +6159,9 @@ export function createProtectedHttp(options: {
               nativeSdkFailure,
             );
             if (traceId) {
-              const recorded = recordSendTrace({
+              const recorded = recordTurnTrace({
                 traceId,
+                automationRun: context.automationRunId !== undefined,
                 requestId: run.requestId,
                 isSideChat: Boolean(sessionEntry.protectedSideParentId),
                 outcome: outcome === "interrupted" ? "stopped" : outcome,
@@ -6397,7 +6499,7 @@ export function createProtectedHttp(options: {
     context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource" | "telemetryTraceId">,
   ) => {
     const replySource: Parameters<typeof prepareProtectedTurn>[0]["replySource"] = {};
-    const telemetryTraceId = context.automationId ? undefined : randomUUID();
+    const telemetryTraceId = context.automationId ? context.automationRunId : randomUUID();
     if (telemetryTraceId) {
       context.timing.toolCalls.retainForTrace();
     }
@@ -6442,8 +6544,9 @@ export function createProtectedHttp(options: {
         }
         context.assertCurrent();
         if (telemetryTraceId) {
-          void recordSendTrace({
+          void recordTurnTrace({
             traceId: telemetryTraceId,
+            automationRun: context.automationRunId !== undefined,
             requestId: replySource.requestId,
             isSideChat: Boolean(entry.protectedSideParentId),
             outcome: "refused",
@@ -6653,21 +6756,8 @@ export function createProtectedHttp(options: {
     stage: "result_publication" | "inbox_write" | "inbox_retry" | "post_result",
     reason: string,
   ) => {
-    const safeReason = [
-      "busy",
-      "delivery_pending",
-      "forbidden",
-      "lifecycle_busy",
-      "lifecycle_conflict",
-      "lifecycle_result_missing",
-      "member_inactive",
-      "not_found",
-      "quota_exceeded",
-      "storage_full",
-      "unavailable",
-    ].includes(reason)
-      ? reason
-      : "operation_failed";
+    const knownReason = automationDeliveryReason.safeParse(reason).data;
+    recordAutomationDelivery(runId, stage, knownReason ?? "reason_unavailable");
     return recordLateTurnDiagnostics(
       context,
       {
@@ -6677,7 +6767,7 @@ export function createProtectedHttp(options: {
         issue: resultDeliveryIssue,
         attempts: [],
       },
-      `${stage}:${safeReason}`,
+      `${stage}:${knownReason ?? "operation_failed"}`,
     );
   };
   /**
@@ -7296,6 +7386,9 @@ export function createProtectedHttp(options: {
         if (result.status !== "committed" && result.status !== "unchanged") {
           throw new Error("Protected automation interruption could not be recorded.");
         }
+        if (result.status === "committed") {
+          recordRecoveredAutomationInterruption(automationId, candidate.profileId, interrupted);
+        }
       }
       if (orphanedAutomationRuns.get(automationId) === candidate) {
         orphanedAutomationRuns.delete(automationId);
@@ -7371,6 +7464,23 @@ export function createProtectedHttp(options: {
       "interrupted",
     );
   };
+  const recordRecoveredAutomationInterruption = (
+    automationId: string,
+    profileId: string,
+    run: NonNullable<Awaited<ReturnType<typeof readProtectedAutomationInterruptedRunForOwner>>>,
+  ) => {
+    recordAutomationTransition(
+      {
+        runId: run.runId,
+        feature: isManagedResearchAutomation(profileId, automationId) ? "research" : "automation",
+        trigger: run.trigger,
+        queuedAtMs: run.queuedAtMs,
+      },
+      "interrupted",
+      Date.now(),
+      "interrupted",
+    );
+  };
   const automationSourcePrecheck =
     options.readAutomationSourceCursor &&
     createProtectedAutomationSourcePrecheck({
@@ -7398,26 +7508,49 @@ export function createProtectedHttp(options: {
       if (publicError(error).code !== "member_inactive") {
         throw error;
       }
-      const authority = automationOwnerAuthority(member.profileId, false);
-      const refused = await writeProtectedAutomationLifecycleForOwner(
-        options.stateDir,
-        {
-          kind: "refuse",
-          profileId: member.profileId,
-          automationId: scheduled.id,
-          runId: randomUUID(),
-          definitionRevision: Number(scheduled.version),
-          trigger: "scheduled",
-          scheduledAtMs: due,
-          now: Date.now(),
-          errorCode: "member_inactive",
-        },
-        authority,
+      // Replaying the same due occurrence must reuse its refusal row and event.
+      const runId = protectedConversationId(
+        member.profileId,
+        JSON.stringify(["scheduled-refusal", scheduled.id, scheduled.version, due]),
       );
-      if (refused.status !== "committed" && refused.status !== "unchanged") {
-        throw new Error("Protected automation inactive-member refusal could not be recorded.", {
-          cause: error,
-        });
+      const now = Date.now();
+      try {
+        const authority = automationOwnerAuthority(member.profileId, false);
+        const refused = await writeProtectedAutomationLifecycleForOwner(
+          options.stateDir,
+          {
+            kind: "refuse",
+            profileId: member.profileId,
+            automationId: scheduled.id,
+            runId,
+            definitionRevision: Number(scheduled.version),
+            trigger: "scheduled",
+            scheduledAtMs: due,
+            now,
+            errorCode: "member_inactive",
+          },
+          authority,
+        );
+        if (refused.status !== "committed" && refused.status !== "unchanged") {
+          throw new Error("Protected automation inactive-member refusal could not be recorded.", {
+            cause: error,
+          });
+        }
+      } finally {
+        recordAutomationTransition(
+          {
+            runId,
+            feature: isManagedResearchAutomation(member.profileId, scheduled.id)
+              ? "research"
+              : "automation",
+            trigger: "scheduled",
+            queuedAtMs: now,
+          },
+          "refused",
+          now,
+          "member_inactive",
+          runId,
+        );
       }
       return undefined;
     }
@@ -7730,6 +7863,7 @@ export function createProtectedHttp(options: {
           throw new Error("Protected automation inbox retry could not be recorded.");
         }
         if (delivered.status === "committed") {
+          recordAutomationDelivery(run.id, "inbox_retry", null);
           queueAutomationAlertPush(member, automationId, run.id);
         }
       } catch (error) {
@@ -8002,167 +8136,232 @@ export function createProtectedHttp(options: {
         );
       }
     };
-    assertAdmission();
-    const memberAuthority = automationAuthority(member);
-    await memberAuthority.revalidate();
-    // Managed Research needs its siblings for coverage, so one list replaces the single read.
     const managed = isManagedResearchAutomation(member.profileId, scheduled.id);
-    const owned = managed
-      ? await listOwnedProtectedAutomationStorageRecords(
-          options.stateDir,
-          memberAuthority.authority,
-        )
-      : undefined;
-    const automation = owned
-      ? owned.find((record) => record.id === scheduled.id)
-      : await readOwnedProtectedAutomationStorageRecord(
-          options.stateDir,
-          scheduled.id,
-          memberAuthority.authority,
-        );
-    const coverage = owned ? managedResearchCoverage(scheduled.id, owned) : [];
-    if (!automation || (trigger === "scheduled" && !automation.enabled)) {
-      throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
-    }
-    if (String(automation.definitionRevision) !== scheduled.version) {
-      throw new ProtectedError(412, "definition_changed", "Reload the automation before running.");
-    }
-    await recoverOrphanedAutomationRun(scheduled.id);
-    if (managed && automation.definition.contextAccess === "isolated") {
-      // Don't queue an old revision. A busy definition is retried at the next wake.
-      await managedResearch?.reconcile(member.profileId);
-      if (trigger === "manual") {
-        throw new ProtectedError(412, "definition_changed", "Reload Research before running.");
-      }
-      return { runId: null, completion: Promise.resolve(undefined) };
-    }
-    const deliveryPending = await retryProtectedAutomationInbox(member, scheduled.id);
-    if (deliveryPending && managed) {
-      throw new ProtectedError(
-        409,
-        "delivery_pending",
-        "Research must reconcile its previous native result before starting another pass.",
-      );
-    }
-    if (managed && trigger === "scheduled") {
-      if (!researchStorage) {
-        throw new ProtectedError(503, "research_unavailable", "Research storage is unavailable.");
-      }
-      const hasDueTopics = await researchStorage.hasDueMemberTopics({
-        ...memberAuthority.authority,
-        revalidate: memberAuthority.revalidate,
-      });
-      if (!hasDueTopics) {
-        const definition = automation.definition;
-        let nextCheck: ProtectedAutomationCheckDecision | undefined;
-        if (definition.pacing && definition.schedule.kind === "every") {
-          const { lifecycle } = createAutomationPublicationAuthority(memberAuthority);
-          const skipped = await writeProtectedAutomationLifecycle(
-            options.stateDir,
-            {
-              kind: "skip-empty-check",
-              profileId: member.profileId,
-              automationId: automation.id,
-              definitionRevision: automation.definitionRevision,
-              scheduledAtMs,
-              now: Math.max(scheduledAtMs, Date.now()),
-            },
-            {
-              ...lifecycle,
-              assertCurrent: () => {
-                assertAdmission();
-                lifecycle.assertCurrent();
-              },
-            },
-          ).finally(reconcileUncertainAutomationStorage);
-          if (skipped.status !== "committed" || !skipped.check) {
-            throw new Error(
-              `Protected Research empty check could not advance (${skipped.status}).`,
-            );
-          }
-          nextCheck = skipped.check;
-        }
-        process.stderr.write("Protected Research skipped an empty eligible queue.\n");
-        return { runId: null, completion: Promise.resolve(nextCheck) };
-      }
-    }
-    // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
-    const precheck =
-      sourcePrecheck && trigger === "scheduled" && !deliveryPending
-        ? await sourcePrecheck.check({ profileId: member.profileId, automation: scheduled })
-        : undefined;
-    if (precheck?.skip) {
-      return { runId: null, completion: Promise.resolve(undefined) };
-    }
-    const publication = createAutomationPublicationAuthority(memberAuthority);
-    const lifecycle = publication.lifecycle;
-    const resultAdmission = publication.result;
     const runId = randomUUID();
-    const queuedAtMs = Date.now();
-    let queued;
+    const trace: AutomationRunTrace = {
+      runId,
+      feature: managed ? "research" : "automation",
+      trigger,
+      queuedAtMs: Date.now(),
+    };
+    const record = (
+      outcome: AutomationTransition["facts"]["outcome"],
+      reason?: AutomationTransition["reason"],
+      atMs = Date.now(),
+    ) => recordAutomationTransition(trace, outcome, atMs, reason);
+    let queueMayHaveCommitted = false;
+    let queueCommitted = false;
+    let memberAuthority: ReturnType<typeof automationAuthority>;
+    let automation: NonNullable<
+      Awaited<ReturnType<typeof readOwnedProtectedAutomationStorageRecord>>
+    >;
+    let coverage: ReturnType<typeof managedResearchCoverage>;
+    let precheck:
+      | Extract<Awaited<ReturnType<ProtectedAutomationSourcePrecheck["check"]>>, { skip: false }>
+      | undefined;
+    let publication: ReturnType<typeof createAutomationPublicationAuthority>;
+    let queuedAtMs: number;
+    let admission: { definitionRevision: number; contextAccess: "member" | "isolated" };
     try {
-      if (trigger === "manual") {
-        const provisioned = await writeProtectedAutomationLifecycle(
-          options.stateDir,
-          { kind: "provision", profileId: member.profileId, automationId: automation.id },
-          lifecycle,
-        );
-        if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
-          throw new ProtectedError(503, "storage_unavailable", "Automation storage is not ready.");
-        }
-      }
-      queued = await writeProtectedAutomationLifecycle(
-        options.stateDir,
-        {
-          kind: "queue",
-          profileId: member.profileId,
-          automationId: automation.id,
-          definitionRevision: automation.definitionRevision,
-          contextAccess: automation.definition.contextAccess ?? "member",
-          trigger,
-          scheduledAtMs,
-          runId,
-          now: queuedAtMs,
-        },
-        {
-          ...lifecycle,
-          assertCurrent: () => {
-            assertAdmission();
-            lifecycle.assertCurrent();
-          },
-        },
-      );
-    } catch (error) {
-      recoverOrphanedAutomationRunInBackground(automation.id, member.profileId, runId);
-      throw error;
-    } finally {
-      reconcileUncertainAutomationStorage();
-    }
-    if (queued.status !== "committed") {
-      if (queued.status === "disabled") {
+      assertAdmission();
+      memberAuthority = automationAuthority(member);
+      await memberAuthority.revalidate();
+      // Managed Research needs its siblings for coverage, so one list replaces the single read.
+      const owned = managed
+        ? await listOwnedProtectedAutomationStorageRecords(
+            options.stateDir,
+            memberAuthority.authority,
+          )
+        : undefined;
+      const selected = owned
+        ? owned.find((entry) => entry.id === scheduled.id)
+        : await readOwnedProtectedAutomationStorageRecord(
+            options.stateDir,
+            scheduled.id,
+            memberAuthority.authority,
+          );
+      coverage = owned ? managedResearchCoverage(scheduled.id, owned) : [];
+      if (!selected || (trigger === "scheduled" && !selected.enabled)) {
         throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
       }
-      if (queued.status === "definition-changed") {
+      automation = selected;
+      if (String(automation.definitionRevision) !== scheduled.version) {
         throw new ProtectedError(
           412,
           "definition_changed",
           "Reload the automation before running.",
         );
       }
-      if (queued.status === "not-provisioned") {
-        throw new ProtectedError(503, "storage_unavailable", "Automation storage is not ready.");
+      await recoverOrphanedAutomationRun(scheduled.id);
+      if (managed && automation.definition.contextAccess === "isolated") {
+        // Don't queue an old revision. A busy definition is retried at the next wake.
+        await managedResearch?.reconcile(member.profileId);
+        if (trigger === "manual") {
+          throw new ProtectedError(412, "definition_changed", "Reload Research before running.");
+        }
+        record("skipped", "definition_changed");
+        return { runId: null, completion: Promise.resolve(undefined) };
       }
-      throw new ProtectedError(409, "automation_busy", "This automation cannot start another run.");
+      const deliveryPending = await retryProtectedAutomationInbox(member, scheduled.id);
+      if (deliveryPending && managed) {
+        throw new ProtectedError(
+          409,
+          "delivery_pending",
+          "Research must reconcile its previous native result before starting another pass.",
+        );
+      }
+      if (managed && trigger === "scheduled") {
+        if (!researchStorage) {
+          throw new ProtectedError(503, "research_unavailable", "Research storage is unavailable.");
+        }
+        const hasDueTopics = await researchStorage.hasDueMemberTopics({
+          ...memberAuthority.authority,
+          revalidate: memberAuthority.revalidate,
+        });
+        if (!hasDueTopics) {
+          const definition = automation.definition;
+          let nextCheck: ProtectedAutomationCheckDecision | undefined;
+          if (definition.pacing && definition.schedule.kind === "every") {
+            const { lifecycle } = createAutomationPublicationAuthority(memberAuthority);
+            const skipped = await writeProtectedAutomationLifecycle(
+              options.stateDir,
+              {
+                kind: "skip-empty-check",
+                profileId: member.profileId,
+                automationId: automation.id,
+                definitionRevision: automation.definitionRevision,
+                scheduledAtMs,
+                now: Math.max(scheduledAtMs, Date.now()),
+              },
+              {
+                ...lifecycle,
+                assertCurrent: () => {
+                  assertAdmission();
+                  lifecycle.assertCurrent();
+                },
+              },
+            ).finally(reconcileUncertainAutomationStorage);
+            if (skipped.status !== "committed" || !skipped.check) {
+              throw new Error(
+                `Protected Research empty check could not advance (${skipped.status}).`,
+              );
+            }
+            nextCheck = skipped.check;
+          }
+          process.stderr.write("Protected Research skipped an empty eligible queue.\n");
+          record("skipped", "no_due_topics");
+          return { runId: null, completion: Promise.resolve(nextCheck) };
+        }
+      }
+      // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
+      const checkedSource =
+        sourcePrecheck && trigger === "scheduled" && !deliveryPending
+          ? await sourcePrecheck.check({ profileId: member.profileId, automation: scheduled })
+          : undefined;
+      if (checkedSource?.skip) {
+        record("skipped", "source_unchanged");
+        return { runId: null, completion: Promise.resolve(undefined) };
+      }
+      precheck = checkedSource;
+      publication = createAutomationPublicationAuthority(memberAuthority);
+      const { lifecycle } = publication;
+      queuedAtMs = Date.now();
+      trace.queuedAtMs = queuedAtMs;
+      let queued;
+      try {
+        if (trigger === "manual") {
+          const provisioned = await writeProtectedAutomationLifecycle(
+            options.stateDir,
+            { kind: "provision", profileId: member.profileId, automationId: automation.id },
+            lifecycle,
+          );
+          if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
+            throw new ProtectedError(
+              503,
+              "storage_unavailable",
+              "Automation storage is not ready.",
+            );
+          }
+        }
+        queueMayHaveCommitted = true;
+        queued = await writeProtectedAutomationLifecycle(
+          options.stateDir,
+          {
+            kind: "queue",
+            profileId: member.profileId,
+            automationId: automation.id,
+            definitionRevision: automation.definitionRevision,
+            contextAccess: automation.definition.contextAccess ?? "member",
+            trigger,
+            scheduledAtMs,
+            runId,
+            now: queuedAtMs,
+          },
+          {
+            ...lifecycle,
+            assertCurrent: () => {
+              assertAdmission();
+              lifecycle.assertCurrent();
+            },
+          },
+          {
+            observeCommit: () => {
+              queueCommitted = true;
+            },
+          },
+        );
+        queueMayHaveCommitted = queued.status === "committed";
+      } finally {
+        reconcileUncertainAutomationStorage();
+      }
+      if (queued.status !== "committed") {
+        if (queued.status === "disabled") {
+          throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
+        }
+        if (queued.status === "definition-changed") {
+          throw new ProtectedError(
+            412,
+            "definition_changed",
+            "Reload the automation before running.",
+          );
+        }
+        if (queued.status === "not-provisioned") {
+          throw new ProtectedError(503, "storage_unavailable", "Automation storage is not ready.");
+        }
+        throw new ProtectedError(
+          409,
+          "automation_busy",
+          "This automation cannot start another run.",
+        );
+      }
+      if (!queued.admission) {
+        throw new Error("Protected automation queue did not return its admitted definition.");
+      }
+      record("pending", null, queuedAtMs);
+      admission = queued.admission;
+      if (retiringProfiles.has(member.profileId)) {
+        throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+      }
+    } catch (error) {
+      const { code, status } = publicError(error);
+      const reason = automationLifecycleReason.safeParse(code).data ?? "reason_unavailable";
+      // Unknown native outcomes use their own error code. A bare member refusal
+      // can only follow a successful write if the native commit was observed.
+      if (queueMayHaveCommitted && (queueCommitted || code !== "member_inactive")) {
+        record("interrupted", reason);
+        recoverOrphanedAutomationRunInBackground(scheduled.id, member.profileId, runId);
+      } else if (trigger !== "scheduled" || code !== "member_inactive") {
+        // The scheduler already records a lifecycle refusal for an inactive member.
+        const refused =
+          status < 500 ||
+          code === "service_maintenance" ||
+          code === "storage_unavailable" ||
+          code === "research_unavailable";
+        record(refused ? "refused" : "failed", reason);
+      }
+      throw error;
     }
-    if (!queued.admission) {
-      recoverOrphanedAutomationRunInBackground(automation.id, member.profileId, runId);
-      throw new Error("Protected automation queue did not return its admitted definition.");
-    }
-    const admission = queued.admission;
-    if (retiringProfiles.has(member.profileId)) {
-      recoverOrphanedAutomationRunInBackground(automation.id, member.profileId, runId);
-      throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
-    }
+    const { lifecycle, result: resultAdmission } = publication;
     activeAutomations.set(automation.id, {
       profileId: member.profileId,
       runId,
@@ -8326,6 +8525,7 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(409, "automation_unavailable", "This automation changed.");
           }
           started = true;
+          record("running", null, startedAtMs);
           finishCreation();
           finishCreation = undefined;
           const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
@@ -8422,6 +8622,7 @@ export function createProtectedHttp(options: {
               },
             );
           }
+          const completedAtMs = Date.now();
           const completed = await writeProtectedAutomationLifecycle(
             options.stateDir,
             {
@@ -8429,7 +8630,7 @@ export function createProtectedHttp(options: {
               profileId: member.profileId,
               automationId: automation.id,
               runId,
-              now: Date.now(),
+              now: completedAtMs,
               outcome: {
                 status: "succeeded",
                 resultId: finished.id,
@@ -8446,6 +8647,7 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(500, "result_failed", "The run result could not be recorded.");
           }
           succeeded = true;
+          record("complete", null, completedAtMs);
           committedCheck = completed.check;
           if (researchStorage) {
             const delivery = await reconcileResearchResult(
@@ -8494,6 +8696,7 @@ export function createProtectedHttp(options: {
           }
           deliveryStage = "post_result";
           if (delivered.status === "committed") {
+            recordAutomationDelivery(runId, "inbox_write", null);
             queueAutomationAlertPush(member, automation.id, runId);
           }
           if (turn.researchTopicIds && pacingCatalog) {
@@ -8715,6 +8918,13 @@ export function createProtectedHttp(options: {
             throw new Error("Protected automation failure could not be recorded.", {
               cause: error,
             });
+          }
+          if (finished.status === "committed") {
+            record(
+              stoppedForRelease ? "interrupted" : skipped ? "skipped" : "failed",
+              errorCode,
+              command.now,
+            );
           }
           return finished.status === "committed" ? finished.check : undefined;
         } finally {
@@ -16365,6 +16575,9 @@ export function createProtectedHttp(options: {
               if (result.status !== "committed" && result.status !== "unchanged") {
                 throw new Error("Protected automation interruption could not be recorded.");
               }
+              if (result.status === "committed") {
+                recordRecoveredAutomationInterruption(automation.id, profileId, interrupted);
+              }
             }
           }
         }
@@ -16783,7 +16996,7 @@ export function createProtectedHttp(options: {
         await researchStorage?.close();
       } finally {
         try {
-          await sendTelemetry?.close();
+          await protectedTelemetry?.close();
         } finally {
           ownerRouteCounts.flush();
           ownerGmail?.close();

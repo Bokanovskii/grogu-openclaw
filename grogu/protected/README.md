@@ -2327,13 +2327,13 @@ admission refusals. Each attempt has its own trace ID, even when a client
 reuses a request ID. Errors record a phase and reason, not the message text.
 Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores
-are unchanged. Background runs are not part of this first recording path.
+are unchanged.
 
 The shared model callback records one `model.request` event for each reported
 model request. A fallback request gets its own event on the same Send trace.
 The event records the time when the host received the report. It keeps measured
 durations, token counts, and known failure codes, but not request or reply text.
-These events commit with the Send when it settles, not while it is in progress.
+These events commit when the turn settles, not while it is in progress.
 The Sparky relay can report several wire requests for one model attempt.
 Wire records lack an ID that links them to a `model.request` event. Their header
 timings, transport error codes, and cancellation reasons stay in the wire records.
@@ -2343,6 +2343,23 @@ timing view reaches its display limit. These events include the tool name,
 result, size, and failure code, but not tool arguments or returned text.
 If the worker reports that it cut short its tool evidence, the trace records
 `tool.capture_incomplete`. It does not claim that it saw those missing calls.
+
+An automation or Research run uses its lifecycle run ID as its trace ID.
+The listener records queue, start, interruption, and final outcome as they
+happen. Startup recovery records an interruption when it settles a run left
+behind by the previous listener. An interruption leaves the trace open. A
+restart under the same run ID adds another start event to the same trace.
+Checks that skip or refuse work before admission get their own trace.
+
+The same model and tool recorders attach events to the run trace. A failed
+turn records its phase, reason, and any HTTP status. This slice does not record
+per-turn timing spans for these runs. Inbox writes and known delivery failures
+add separate events. These events do not prove
+delivery of a push notification. If the owner supplies no reason code, the
+event records `reason_unavailable`. Runs do not wait for these writes. The
+writer does not store post text, results, commands, or tool arguments. The
+existing lifecycle and result stores still own scheduling, delivery, and
+history.
 
 The `send_to_sdk_rpc` span stores the proxy score, not a provider timestamp.
 It adds time on the host before dispatch to time in the guest before SDK

@@ -317,6 +317,109 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
   }
 });
 
+test("keeps both starts and one final outcome when an interrupted Research run resumes", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-resume-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const commit = async (
+    steps: readonly (readonly [
+      TelemetryWrite["traces"][number]["outcome"],
+      number,
+      "interrupted" | null,
+    ])[],
+  ) => {
+    const writer = createProtectedTelemetryWriter(stateDir);
+    try {
+      for (const [outcome, atMs, reason] of steps) {
+        await writer.write({
+          traces: [
+            {
+              trace_id: "one-run",
+              request_id: null,
+              feature: "research",
+              trigger: "scheduled",
+              started_at_ms: 10,
+              ended_at_ms: outcome === "complete" ? atMs : null,
+              outcome,
+            },
+          ],
+          spans: [],
+          events: [
+            {
+              event_id: `transition-${atMs}`,
+              trace_id: "one-run",
+              span_id: null,
+              at_ms: atMs,
+              recorded_at_ms: atMs,
+              source: "protected-automation",
+              type: "automation.lifecycle",
+              schema_version: 1,
+              phase: null,
+              reason,
+              http_status: null,
+              facts: { outcome },
+            },
+          ],
+        });
+      }
+    } finally {
+      await writer.close();
+    }
+  };
+  await commit([
+    ["pending", 10, null],
+    ["running", 20, null],
+    ["interrupted", 30, "interrupted"],
+  ]);
+  const reader = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const trace = reader.prepare(
+      "SELECT outcome, started_at_ms, ended_at_ms FROM traces WHERE trace_id = ?",
+    );
+    assert.deepEqual(
+      { ...trace.get("one-run") },
+      {
+        outcome: "interrupted",
+        started_at_ms: 10,
+        ended_at_ms: null,
+      },
+    );
+    await commit([
+      ["pending", 40, null],
+      ["running", 50, null],
+      ["complete", 60, null],
+    ]);
+    assert.deepEqual(
+      { ...trace.get("one-run") },
+      {
+        outcome: "complete",
+        started_at_ms: 10,
+        ended_at_ms: 60,
+      },
+    );
+    assert.deepEqual(
+      reader
+        .prepare(
+          `SELECT json_extract(facts_json, '$.outcome') AS outcome, reason
+         FROM events WHERE trace_id = ? AND type = 'automation.lifecycle' ORDER BY at_ms`,
+        )
+        .all("one-run")
+        .map(({ outcome, reason }) => [outcome, reason]),
+      [
+        ["pending", null],
+        ["running", null],
+        ["interrupted", "interrupted"],
+        ["pending", null],
+        ["running", null],
+        ["complete", null],
+      ],
+    );
+  } finally {
+    reader.close();
+  }
+});
+
 test("replays writes that could not reach SQLite and does not duplicate them after a missed cleanup", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-replay-"));
   const directory = path.join(stateDir, "telemetry");

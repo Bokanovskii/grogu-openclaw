@@ -1300,6 +1300,12 @@ void test("a failed scheduled turn records its normal failure with a source writ
       assert.ok(turn.sessionAccess.transcriptWriteSettlement);
       turn.sessionAccess.transcriptWriteSettlement.observe(ordinaryWrite.promise);
       observedOrdinaryWrite = true;
+      turn.nativeTurnFailure?.({
+        phase: "provider_request",
+        reason: "overloaded",
+        httpStatus: 503,
+        summary: "Synthetic private provider failure.",
+      });
       throw new Error("Synthetic ordinary turn failed with a native write still pending.");
     }
   });
@@ -1345,6 +1351,7 @@ void test("a failed scheduled turn records its normal failure with a source writ
   assert.ok(scheduled && "atMs" in scheduled);
   const db = new DatabaseSync(databasePath);
   try {
+    let failedTurnId: string;
     try {
       await scheduled.run();
       assert.equal(observedOrdinaryWrite, true);
@@ -1367,12 +1374,19 @@ void test("a failed scheduled turn records its normal failure with a source writ
       assert.ok(failed?.diagnostics);
       assert.equal(failed.diagnostics.runId, failed.id);
       assert.equal(failed.diagnostics.outcome, "failed");
-      assert.equal(failed.diagnostics.issue.reason, "sdk_error");
+      assert.equal(failed.diagnostics.issue.reason, "overloaded");
+      failedTurnId = failed.id;
     } finally {
       ordinaryWrite.resolve();
     }
     failOrdinaryTurn = false;
     const postMessage = Worker.prototype.postMessage;
+    let failRead = true;
+    const queueFailures = [
+      new ProtectedError(503, "queue_unavailable", "Synthetic queue write failed."),
+      new ProtectedError(403, "member_inactive", "Synthetic membership refusal before commit."),
+      new ProtectedError(403, "member_inactive", "Synthetic membership refusal on repeated wake."),
+    ];
     let failAdmission = true;
     let admissionEvidenceBeforeSettlement: unknown;
     let blockedDelivery = false;
@@ -1390,6 +1404,16 @@ void test("a failed scheduled turn records its normal failure with a source writ
         ) {
           const operation: unknown = deserialize(message.input);
           if (
+            failRead &&
+            isRecord(operation) &&
+            operation.type === "protectedAutomations.read" &&
+            isRecord(operation.input) &&
+            operation.input.automationId === automation.id
+          ) {
+            failRead = false;
+            throw new ProtectedError(503, "read_unavailable", "Synthetic automation read failed.");
+          }
+          if (
             failAdmission &&
             isRecord(operation) &&
             operation.type === "protectedAutomationLifecycle.runState" &&
@@ -1406,6 +1430,10 @@ void test("a failed scheduled turn records its normal failure with a source writ
             operation.input.command.automationId === automation.id
           ) {
             const command = operation.input.command;
+            const queueFailure = command.kind === "queue" ? queueFailures.shift() : undefined;
+            if (queueFailure) {
+              throw queueFailure;
+            }
             if (failAdmission && command.kind === "finish" && typeof command.runId === "string") {
               admissionEvidenceBeforeSettlement = db
                 .prepare("SELECT diagnostics_json FROM protected_feedback_runs WHERE id = ?")
@@ -1427,8 +1455,23 @@ void test("a failed scheduled turn records its normal failure with a source writ
         return postMessage.apply(this, args);
       },
     );
+    const runNext = async () => {
+      assert.ok(scheduled && "atMs" in scheduled);
+      return scheduled.run();
+    };
+    await assert.rejects(runNext, /Synthetic automation read failed/u);
+    await assert.rejects(runNext, /Synthetic queue write failed/u);
     assert.ok(scheduled && "atMs" in scheduled);
-    await scheduled.run();
+    const refusedOccurrence = scheduled;
+    await assert.rejects(
+      async () => refusedOccurrence.run(),
+      /inactive-member refusal could not be recorded/u,
+    );
+    await assert.rejects(
+      async () => refusedOccurrence.run(),
+      /inactive-member refusal could not be recorded/u,
+    );
+    await runNext();
     failAdmission = false;
     assert.ok(typeof admissionEvidenceBeforeSettlement === "string");
     assert.match(admissionEvidenceBeforeSettlement, /"reason":"worker_unavailable"/u);
@@ -1472,6 +1515,87 @@ void test("a failed scheduled turn records its normal failure with a source writ
     assert.equal(orphan?.diagnostics?.runId, orphanId);
     assert.equal(orphan?.diagnostics?.issue?.phase, "worker");
     assert.equal(orphan?.diagnostics?.issue?.reason, "interrupted");
+    await fixture.stop();
+    const telemetry = new DatabaseSync(
+      path.join(fixture.stateDir, "telemetry", "telemetry.sqlite"),
+      {
+        readOnly: true,
+      },
+    );
+    try {
+      const trace = telemetry.prepare("SELECT outcome, ended_at_ms FROM traces WHERE trace_id = ?");
+      assert.deepEqual({ ...trace.get(orphanId) }, { outcome: "interrupted", ended_at_ms: null });
+      assert.equal(trace.get(saved.id)?.outcome, "complete");
+      const lifecycle = telemetry.prepare(
+        `SELECT json_extract(facts_json, '$.outcome') AS outcome, reason
+         FROM events WHERE trace_id = ? AND type = 'automation.lifecycle' ORDER BY rowid`,
+      );
+      assert.deepEqual(
+        lifecycle.all(orphanId).map(({ outcome, reason }) => [outcome, reason]),
+        [["interrupted", "interrupted"]],
+      );
+      assert.deepEqual(
+        lifecycle.all(saved.id).map(({ outcome }) => outcome),
+        ["pending", "running", "complete"],
+      );
+      const delivery = telemetry
+        .prepare(
+          `SELECT reason, json_extract(facts_json, '$.stage') AS stage, facts_json
+           FROM events WHERE trace_id = ? AND type = 'automation.delivery' ORDER BY rowid`,
+        )
+        .all(saved.id);
+      assert.deepEqual(
+        delivery.map(({ stage, reason }) => [stage, reason]),
+        [
+          ["inbox_write", "storage_full"],
+          ["inbox_retry", null],
+        ],
+      );
+      assert.doesNotMatch(JSON.stringify(delivery), /Synthetic inbox write rejected/u);
+      const readFailures = telemetry
+        .prepare(
+          `SELECT t.outcome FROM events e JOIN traces t USING (trace_id)
+         WHERE e.type = 'automation.lifecycle' AND e.reason = 'read_unavailable'`,
+        )
+        .all();
+      assert.deepEqual(
+        readFailures.map(({ outcome }) => outcome),
+        ["failed"],
+      );
+      const uncertainQueueWrites = telemetry
+        .prepare(
+          `SELECT t.outcome, t.ended_at_ms FROM events e JOIN traces t USING (trace_id)
+         WHERE e.type = 'automation.lifecycle' AND e.reason = 'queue_unavailable'`,
+        )
+        .all();
+      assert.deepEqual(
+        uncertainQueueWrites.map(({ outcome, ended_at_ms }) => [outcome, ended_at_ms]),
+        [["interrupted", null]],
+      );
+      const membershipRefusals = telemetry
+        .prepare(
+          `SELECT t.outcome FROM events e JOIN traces t USING (trace_id)
+           WHERE e.type = 'automation.lifecycle' AND e.reason = 'member_inactive'`,
+        )
+        .all();
+      assert.deepEqual(
+        membershipRefusals.map(({ outcome }) => outcome),
+        ["refused"],
+      );
+      const turnFailures = telemetry
+        .prepare(
+          `SELECT phase, reason, http_status, facts_json
+         FROM events WHERE trace_id = ? AND type = 'automation.turn_failed'`,
+        )
+        .all(failedTurnId);
+      assert.deepEqual(
+        turnFailures.map(({ phase, reason, http_status }) => [phase, reason, http_status]),
+        [["provider_request", "overloaded", 503]],
+      );
+      assert.doesNotMatch(JSON.stringify(turnFailures), /Synthetic private provider failure/u);
+    } finally {
+      telemetry.close();
+    }
   } finally {
     db.close();
   }
@@ -3044,6 +3168,7 @@ void test("member automation checks its followed Research topic on Run now", asy
   t.mock.method(Date, "now", () => wallNow() + offset);
   const found = new Map<string, unknown>();
   const manualCheck = createDeferredCore<void>();
+  const isolatedModelRequestId = randomUUID();
   const fixture = await createSharingFixture(
     t,
     async (turn) => {
@@ -3060,9 +3185,34 @@ void test("member automation checks its followed Research topic on Run now", asy
       if (turn.automationContextAccess === "isolated") {
         assert.equal(turn.researchTopics, undefined);
         assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
+        turn.toolCalls?.start("isolated-get", "automation_state");
         assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
           status: "ok",
           markers: {},
+        });
+        turn.toolCalls?.finish("isolated-get", {
+          status: "done",
+          operation: "synthetic private operation",
+        });
+        turn.modelRequest({
+          requestId: isolatedModelRequestId,
+          provider: "sparky",
+          model: "synthetic",
+          workClass: null,
+          outcome: "completed",
+          usageSource: "provider",
+          wallDurationMs: 42,
+          queueWaitMs: null,
+          timeToHeadersMs: null,
+          timeToFirstByteMs: null,
+          timeToFirstOutputMs: null,
+          timeToFirstTextMs: null,
+          timeToFirstReasoningMs: null,
+          inputTokens: 125,
+          outputTokens: 24,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
+          reasoningTokens: null,
         });
         return;
       }
@@ -3229,6 +3379,7 @@ void test("member automation checks its followed Research topic on Run now", asy
   assert.equal(afterChoice.thinking, "low");
   assert.equal(afterChoice.name, beforeChoice.name);
   const catalog = await ok(await invoke("owner", "/automations/catalog"));
+  let isolatedRunId: string | undefined;
   for (const lane of ["isolated", "member"] as const) {
     const { automation } = await ok(
       await invoke("owner", "/automations", {
@@ -3260,6 +3411,9 @@ void test("member automation checks its followed Research topic on Run now", asy
     const history = await ok(await invoke("owner", `/automations/${automation.id}/run-history`));
     assert.equal(history.runs.length, 1);
     assert.equal(history.runs[0].status, "succeeded");
+    if (lane === "isolated") {
+      isolatedRunId = history.runs[0].id;
+    }
     const saved = await ok(await invoke("owner", `/automations/${automation.id}`));
     await ok(
       await invoke("owner", `/automations/${automation.id}`, {
@@ -3309,6 +3463,32 @@ void test("member automation checks its followed Research topic on Run now", asy
   );
   assert.deepEqual(await ok(await invoke("recipient", "/research/topics")), { topics: [] });
   assert.notEqual(id("owner"), id("recipient"));
+  assert.ok(isolatedRunId);
+  const telemetry = new DatabaseSync(path.join(fixture.stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const records = telemetry
+      .prepare(
+        `SELECT *, COALESCE(json_extract(facts_json, '$.request_id'),
+                            json_extract(facts_json, '$.tool')) AS evidence
+         FROM events WHERE trace_id = ? AND type IN ('model.request', 'tool.call') ORDER BY type`,
+      )
+      .all(isolatedRunId);
+    assert.deepEqual(
+      records.map(({ type, evidence }) => [type, evidence]),
+      [
+        ["model.request", isolatedModelRequestId],
+        ["tool.call", "automation_state"],
+      ],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(records),
+      /synthetic private operation|Synthetic reply for the automation/u,
+    );
+  } finally {
+    telemetry.close();
+  }
 });
 
 function measureNativeTurnBroker(
@@ -3752,7 +3932,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
 });
 
 void test("Research restores the next check after a scheduled check finds no due topics", async (t) => {
-  const { app, call, id, ok, restart } = await createSharingFixture(t, async () => {
+  const { app, call, id, ok, restart, stateDir } = await createSharingFixture(t, async () => {
     assert.fail("An empty Research check must not call a model.");
   });
   const automationId = managedResearchId(id("owner"));
@@ -3782,6 +3962,23 @@ void test("Research restores the next check after a scheduled check finds no due
   await restart();
   assert.equal((await ok(await call("owner", route))).automation.nextCheckAt, next);
   assert.deepEqual((await ok(await call("owner", `${route}/run-history`))).runs, []);
+  const telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const skips = telemetry
+      .prepare(
+        `SELECT e.reason FROM events e JOIN traces t USING (trace_id)
+       WHERE e.type = 'automation.lifecycle' AND t.feature = 'research' AND t.outcome = 'skipped'`,
+      )
+      .all();
+    assert.deepEqual(
+      skips.map(({ reason }) => reason),
+      ["no_due_topics"],
+    );
+  } finally {
+    telemetry.close();
+  }
 });
 
 // Cold fixture/provider preparation needs a separate 90-second allowance.

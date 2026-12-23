@@ -550,6 +550,8 @@ export function readProtectedAutomationInterruptedRun(
     return {
       kind: target.phase === "pending" ? ("private-pending" as const) : ("private" as const),
       runId: row.id,
+      queuedAtMs: row.queued_at_ms,
+      trigger: row.trigger,
       definitionRevision: row.definition_revision,
       scheduledAtMs: row.scheduled_at_ms,
     };
@@ -559,6 +561,7 @@ export function readProtectedAutomationInterruptedRun(
         runId: row.id,
         queuedAtMs: row.queued_at_ms,
         startedAtMs: row.started_at_ms,
+        trigger: row.trigger,
         chatId: row.run_chat_id,
       }
     : null;

@@ -21,6 +21,7 @@
 !copilot-sdk-timing.mjs
 !copilot-turn.mjs
 !copilot-assistant-text.mjs
+!copilot-checkpoint.mjs
 !copilot-turn-proof.mjs
 !travel/
 !travel/**

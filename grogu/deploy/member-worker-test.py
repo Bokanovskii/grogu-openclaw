@@ -1459,6 +1459,7 @@ else:
     def test_build_admits_canonical_recipe_but_refuses_unknown_files_before_inputs(self):
         recipe = Path(__file__).resolve().parents[1] / "member-runtime"
         host_only_tests = {
+            "copilot-checkpoint.test.mjs",
             "copilot-native-prompt-parity.test.mjs",
             "copilot-native-sparky.test.mjs",
             "send-path-invariants.test.mjs",

@@ -226,6 +226,115 @@ class FramingTest(unittest.TestCase):
             self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
             self.assertEqual(send(ack)["error"], "not-ready")
 
+    def test_turn_checkpoints_seal_until_each_bound_settlement(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()), \
+                patch.object(threading.Thread, "start"):
+            mount = Path(temp)
+            (mount / "stage").mkdir()
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
+            relay.dispatch({**request("readiness.nativeJournal"), "journalRouting": True})
+            workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
+                                        settled=False, used_jobs=set(), file_busy=False)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
+            self.assertTrue(relay.dispatch(request("native.start", **scope, journal={
+                "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": False,
+            }))["accepted"])
+            job = workspace.job
+            job.state = "running"
+            job.journal.begin()
+            directory = job.journal.root / "session-state" / WORKSPACE_ID
+            events = directory / "events.jsonl"
+            events.write_bytes(b"first step\n")
+            (directory / "workspace.yaml").write_bytes(b"fixture: true\n")
+            first = {"type": "checkpointSaved", "turnId": TRANSFER_ID, "checkpointId": WORKSPACE_ID}
+            second = {**first, "checkpointId": REQUEST_ID}
+            job.native_channel = SimpleNamespace(
+                admitted=True, exchange=MagicMock(side_effect=[first, None, second, None]))
+            def send(frame):
+                return relay.dispatch(request("native.exchange", **scope, frame=frame))
+            manifest = request("native.journal.manifest", **scope, leaseId=TRANSFER_ID)
+            turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "sparky/fixture",
+                    "prompt": "fixture", "tools": []}
+            for invalid in ({**turn, "checkpoints": "yes"},
+                            {"type": "checkpointSettled", "turnId": TRANSFER_ID,
+                             "checkpointId": WORKSPACE_ID, "committed": 1}):
+                with self.assertRaises(protocol.Refused):
+                    send(invalid)
+            self.assertEqual(send({**turn, "checkpoints": True})["frame"], first)
+            self.assertEqual(relay.dispatch(manifest)["files"][0]["bytes"], 11)
+            tool = {"type": "toolResult", "turnId": TRANSFER_ID, "callId": "call", "text": "ok"}
+            settled = {**first, "type": "checkpointSettled", "committed": False}
+            self.assertEqual(send(tool)["error"], "not-ready")
+            self.assertEqual(send({**settled, "checkpointId": REQUEST_ID})["error"], "not-ready")
+            self.assertIsNone(send(settled)["frame"])
+            self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
+            self.assertEqual(send(settled)["error"], "not-ready")
+            events.write_bytes(b"first step\nsecond step\n")
+            self.assertEqual(send(None)["frame"], second)
+            self.assertEqual(relay.dispatch(manifest)["files"][0]["bytes"], 23)
+            self.assertIsNone(send({**second, "type": "checkpointSettled", "committed": True})["frame"])
+
+    def test_journal_write_during_checkpoint_seal_or_read_skips_only_that_checkpoint(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()), \
+                patch.object(threading.Thread, "start"):
+            mount = Path(temp)
+            (mount / "stage").mkdir()
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
+            relay.dispatch({**request("readiness.nativeJournal"), "journalRouting": True})
+            workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
+                                        settled=False, used_jobs=set(), file_busy=False)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
+            self.assertTrue(relay.dispatch(request("native.start", **scope, journal={
+                "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": False,
+            }))["accepted"])
+            job = workspace.job
+            job.state = "running"
+            job.journal.begin()
+            directory = job.journal.root / "session-state" / WORKSPACE_ID
+            events = directory / "events.jsonl"
+            events.write_bytes(b"first step\n")
+            (directory / "workspace.yaml").write_bytes(b"fixture: true\n")
+            first = {"type": "checkpointSaved", "turnId": TRANSFER_ID, "checkpointId": WORKSPACE_ID}
+            second = {**first, "checkpointId": REQUEST_ID}
+            job.native_channel = SimpleNamespace(
+                admitted=True, exchange=MagicMock(side_effect=[first, None, second, None]))
+            def send(frame):
+                return relay.dispatch(request("native.exchange", **scope, frame=frame))
+            turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "sparky/fixture",
+                    "prompt": "fixture", "tools": [], "checkpoints": True}
+            real_read = os.read
+            def notice_lands(fd, count):
+                with events.open("ab") as journal:
+                    journal.write(b"system.notification shell_completed\n")
+                return real_read(fd, count)
+            with patch.object(files_module.os, "read", side_effect=notice_lands):
+                self.assertEqual(send(turn)["frame"], {**first, "unsealed": "conflict"})
+            manifest = request("native.journal.manifest", **scope, leaseId=TRANSFER_ID)
+            self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
+            settled = {**first, "type": "checkpointSettled"}
+            self.assertEqual(send({**settled, "committed": True})["error"], "not-ready")
+            self.assertIsNone(send({**settled, "committed": False})["frame"])
+            self.assertEqual(job.journal.phase, "running")
+            self.assertEqual(send(None)["frame"], second)
+            events.write_bytes(events.read_bytes() + b"compaction\n")
+            read = request("native.journal.read", **scope, leaseId=TRANSFER_ID,
+                           name="events.jsonl", offset=0, limit=protocol.CHUNK_BYTES)
+            self.assertEqual(relay.dispatch(read)["error"], "conflict")
+            self.assertIsNone(send({**second, "type": "checkpointSettled", "committed": False})["frame"])
+            self.assertEqual(job.journal.phase, "running")
+            # A protocol refusal is not a skipped checkpoint.
+            third = {**first, "checkpointId": TRANSFER_ID}
+            job.native_channel.exchange = MagicMock(return_value=third)
+            with patch.object(job.journal, "seal", side_effect=protocol.Refused("not-ready")):
+                self.assertEqual(send(None)["error"], "not-ready")
+            self.assertIsNone(job.checkpoint_pending)
+
     def test_journal_requests_bind_exact_names_and_aligned_ranges(self):
         context = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID, "leaseId": TRANSFER_ID}
         read = request("native.journal.read", **context, name="events.jsonl",

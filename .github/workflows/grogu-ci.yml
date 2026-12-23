@@ -48,6 +48,17 @@ jobs:
             --test-concurrency=1 --test-timeout=90000 \
             grogu/member-runtime/send-path-invariants.test.mjs grogu/protected/agents.test.ts
           bash grogu/deploy/protected-backend-preflight.sh "$(git rev-parse HEAD)"
+      - name: Run checkpoint guards
+        run: |
+          node --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=90000 \
+            grogu/member-runtime/copilot-checkpoint.test.mjs
+          node --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=90000 \
+            --test-name-pattern="native checkpoints" grogu/member-runtime/copilot-native-auth.test.mjs
+          # Selected by name: the full member-scripts suite is not a PR gate.
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
+            --test-concurrency=1 --test-timeout=90000 \
+            --test-name-pattern="native checkpoints" grogu/protected/member-scripts.test.ts
+          python3 -B grogu/deploy/member_worker_relay.test.py
       - name: Scoped typecheck and lint of changed files
         run: |
           parents=$(git show -s --format=%P HEAD)

@@ -9,6 +9,7 @@ import {
   ProtectedFileMutationResponseSchema,
   ProtectedTurnEventSchema,
   type ProtectedActivity,
+  type ProtectedAutomationResponse,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
@@ -19,7 +20,11 @@ import { addProtectedSubject } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { processLoadNotes } from "./process-load.js";
-import { admitSyntheticReply, publishSyntheticReply } from "./sharing-fixture.test-support.js";
+import {
+  admitSyntheticReply,
+  publishSyntheticReply,
+  syntheticHistoryWorker,
+} from "./sharing-fixture.test-support.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import type { ProtectedTurn } from "./turns.js";
 
@@ -95,8 +100,14 @@ void test("protected chunks publish without remote access work and stop at local
       };
     },
     turns: {
+      mainJournalWorker: syntheticHistoryWorker,
       models: [
-        { provider: "sparky", id: "synthetic", label: "Synthetic" },
+        {
+          provider: "sparky",
+          id: "synthetic",
+          label: "Synthetic",
+          thinking: { levels: ["medium"], default: "medium" },
+        },
         {
           provider: "anthropic",
           id: "synthetic-anthropic",
@@ -156,6 +167,7 @@ void test("protected chunks publish without remote access work and stop at local
     });
 
   const smooth = await setup("smooth");
+  await app.startAutomations(() => {});
   await t.test(
     "repeated authenticated GETs do not commit writes and still enforce expiry",
     async () => {
@@ -808,6 +820,48 @@ void test("protected chunks publish without remote access work and stop at local
     /synthetic|smooth|chunk-|draft|authorization|subject|profile|session|credential/iu,
   );
   assert.equal(streamingChecks, 0, "Chunks must not trigger identity requests or SQLite checks.");
+  await t.test("editing a running member automation fences its next output", async () => {
+    const headers = { "x-grogu-profile": smooth.profileId };
+    const created = await call("smooth", "/automations", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Synthetic member automation",
+        instructions: "Return a synthetic result.",
+        whenToNotify: "Never",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        contextAccess: "member",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    const { automation } = (await created.json()) as ProtectedAutomationResponse;
+    const route = `/automations/${automation.id}`;
+    const running = Promise.withResolvers<ProtectedTurn>();
+    const hold = Promise.withResolvers<void>();
+    releaseHeld = hold.resolve;
+    run = async (turn) => {
+      running.resolve(turn);
+      await hold.promise;
+      turn.assertCurrent();
+    };
+    try {
+      const started = await call("smooth", `${route}/run`, { method: "POST", headers });
+      assert.equal(started.status, 202, await started.clone().text());
+      const turn = await running.promise;
+      await turn.delta("before-automation-edit");
+      const edited = await call("smooth", route, {
+        method: "PATCH",
+        headers: { ...headers, "if-match": automation.version },
+        body: JSON.stringify({ instructions: "Return an updated synthetic result." }),
+      });
+      assert.equal(edited.status, 200, await edited.clone().text());
+      await assert.rejects(turn.delta("after-automation-edit"), { code: "definition_changed" });
+    } finally {
+      hold.resolve();
+    }
+  });
   await t.test("maintenance closes new writes but lets an accepted user turn settle", async () => {
     const active = await setup("maintenance");
     const accepted = Promise.withResolvers<void>();

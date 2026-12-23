@@ -58,12 +58,19 @@ jobs:
           # Selected by name: the full member-scripts suite is not a PR gate.
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=90000 \
-            --test-name-pattern="native checkpoints" grogu/protected/member-scripts.test.ts
+            --test-name-pattern="native checkpoints|native Sparky keeps grant reads flat only for ordinary data" \
+            grogu/protected/member-scripts.test.ts
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=90000 \
             --test-name-pattern="run checkpoint" grogu/protected/chats.test.ts \
             grogu/protected/personal-connections-source.test.ts
           python3 -B grogu/deploy/member_worker_relay.test.py
+      - name: Run protected streaming authority guards
+        run: |
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
+            --test-concurrency=1 --test-timeout=90000 \
+            --test-name-pattern="protected chunks publish without remote access work and stop at local invalidation" \
+            grogu/protected/http-streaming.test.ts
       - name: Scoped typecheck and lint of changed files
         run: |
           parents=$(git show -s --format=%P HEAD)

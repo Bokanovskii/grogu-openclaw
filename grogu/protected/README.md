@@ -4667,13 +4667,16 @@ calls that run in parallel overlap. `searchMs` and `fetchMs` are the
 parts spent in web search and web fetch. These totals do not include arguments or results.
 `loopBusyMs` is the time the server's main thread spent running code during the turn, and
 `loopMaxStallMs` is the longest delay of a 50 ms timer on it (delays under 100 ms count as
-zero, and a stall that began before the turn counts from the turn's start). `sqliteWrites`,
-`sqliteWriteQueueMs`, and `sqliteWriteMs` count completed SQLite writer-broker requests (including
-reads and no-op transactions), their queue time, and their time after dispatch, including any
-wait for admission on the main thread. `transcriptTasks`,
+zero, and a stall that began before the turn counts from the turn's start).
+`sqliteBrokerRequests` replaces `sqliteWrites` and still counts all completed requests on
+the SQLite writer broker. `sqliteBrokerReads` and `sqliteBrokerWrites` count requests for
+known read and write operations. `sqliteBrokerUnclassified` counts the rest. These counts
+describe the requests, not committed transactions or rows changed. `sqliteWriteQueueMs`
+and `sqliteWriteMs` still measure queue time and time after dispatch for all requests on
+this broker, including any wait for admission on the main thread. `transcriptTasks`,
 `transcriptQueueMs`, and `transcriptMs` give the same three totals for the transcript worker,
 and `workerTasks`, `workerQueueMs`, and `workerMs` for every other worker (for example state
-reads, read-only snapshots, and memory). These eleven fields cover the whole server, not only
+reads, read-only snapshots, and memory). These fields cover the whole server, not only
 the turn: they include other members' work in the same period, and requests that overlap add
 up, so a total can exceed the turn's wall time. A request's wait counts for the turn in which it
 starts and its count and time for the turn in which it finishes; events reach the totals a moment

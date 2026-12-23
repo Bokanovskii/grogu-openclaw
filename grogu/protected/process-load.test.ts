@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import type { DiagnosticWorkerRequestFields } from "../../src/infra/diagnostic-process-types.js";
+import { classifyWorkerRequest } from "../../src/infra/worker-request-diagnostics.js";
 import { createProcessLoad } from "./process-load.js";
 
 type Utilization = ReturnType<typeof performance.eventLoopUtilization>;
@@ -46,11 +47,12 @@ function fakeProcess() {
       kind: RequestEvent["kind"],
       phase: RequestEvent["phase"],
       times: { queueWaitMs?: number; durationMs?: number } = {},
+      requestClass = "execute",
     ) => {
       emit({
         type: "worker.request",
         kind,
-        requestClass: "execute",
+        requestClass,
         phase,
         queueDepth: 0,
         ...times,
@@ -94,8 +96,13 @@ void test("worker requests are totaled by group from their queue wait and durati
   sim.request("stateRead", "completed", { durationMs: 30 });
   sim.request("sqlite_read", "started", { queueWaitMs: 1 });
   sim.request("sqlite_read", "completed", { durationMs: 2 });
-  sim.request("sqlite_writer", "started", { queueWaitMs: 100 });
-  sim.request("sqlite_writer", "completed", { durationMs: 900 });
+  const authority = classifyWorkerRequest("protectedAutomations.checkRunAuthority");
+  const validate = classifyWorkerRequest("userProfiles.access", { action: "validate" });
+  const commit = classifyWorkerRequest("session.entry.patch.commit");
+  sim.request("sqlite_writer", "started", { queueWaitMs: 100 }, authority);
+  sim.request("sqlite_writer", "completed", { durationMs: 300 }, authority);
+  sim.request("sqlite_writer", "completed", { durationMs: 400 }, validate);
+  sim.request("sqlite_writer", "completed", { durationMs: 200 }, commit);
   // A request canceled while it was still queued finishes without a duration.
   sim.request("sqlite_writer", "completed");
   sim.request("sessionTranscript", "started", { queueWaitMs: 8 });
@@ -103,7 +110,10 @@ void test("worker requests are totaled by group from their queue wait and durati
   assert.deepEqual(sim.load.since(start), {
     loopBusyMs: 0,
     loopMaxStallMs: 0,
-    sqliteWrites: 2,
+    sqliteBrokerRequests: 4,
+    sqliteBrokerReads: 2,
+    sqliteBrokerWrites: 1,
+    sqliteBrokerUnclassified: 1,
     sqliteWriteQueueMs: 100,
     sqliteWriteMs: 900,
     transcriptTasks: 1,
@@ -128,7 +138,10 @@ void test("a turn sees only the load that came after its own start", () => {
   assert.deepEqual(sim.load.since(start), {
     loopBusyMs: 5,
     loopMaxStallMs: 0,
-    sqliteWrites: 1,
+    sqliteBrokerRequests: 1,
+    sqliteBrokerReads: 0,
+    sqliteBrokerWrites: 0,
+    sqliteBrokerUnclassified: 1,
     sqliteWriteQueueMs: 1,
     sqliteWriteMs: 2,
     transcriptTasks: 0,

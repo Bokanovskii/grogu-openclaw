@@ -106,9 +106,32 @@ const families = [
   "worktrees",
 ] as const;
 
+// Classify audited operations by intent, not by whether SQLite changed a row.
+const accessByRequestClass = new Map<string, "read" | "write">([
+  ["protectedAccess.isAdmissionCurrent", "read"],
+  ["protectedAccess.listAdmissions", "read"],
+  ["protectedAutomations.checkRunAuthority", "read"],
+  ["protectedAutomations.read", "read"],
+  ["protectedAutomationLifecycle.inbox", "read"],
+  ["protectedAutomationLifecycle.runState", "read"],
+  ["protectedAutomationLifecycle.runs", "read"],
+  ["userProfiles.access.read", "read"],
+  ["protectedAutomationLifecycle.commit", "write"],
+  ["protectedAutomationResults.commit", "write"],
+  ["protectedUsage.record", "write"],
+  ["session.entries.replace", "write"],
+  ["session.entry.patch.commit", "write"],
+  ["userProfiles.access.write", "write"],
+]);
+
+export function sqliteWorkerRequestAccess(requestClass: string): "read" | "write" | undefined {
+  return accessByRequestClass.get(requestClass);
+}
+
 export const sqliteWorkerRequestClasses: ReadonlySet<string> = new Set([
   ...operations,
   ...families,
+  ...accessByRequestClass.keys(),
 ]);
 
 export function classifySqliteWorkerExecute(commandType: string): string {

@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import type { DiagnosticWorkerRequestFields } from "../../src/infra/diagnostic-process-types.js";
+import { sqliteWorkerRequestAccess } from "../../src/infra/sqlite-worker-request-class.js";
 
 /**
  * What the whole process did while one turn ran, so a slow turn can be told apart from a busy
@@ -9,7 +10,10 @@ import type { DiagnosticWorkerRequestFields } from "../../src/infra/diagnostic-p
 export const processLoadNotes = [
   "loopBusyMs",
   "loopMaxStallMs",
-  "sqliteWrites",
+  "sqliteBrokerRequests",
+  "sqliteBrokerReads",
+  "sqliteBrokerWrites",
+  "sqliteBrokerUnclassified",
   "sqliteWriteQueueMs",
   "sqliteWriteMs",
   "transcriptTasks",
@@ -25,7 +29,11 @@ type EventLoopUtilization = ReturnType<typeof performance.eventLoopUtilization>;
 type RequestTotals = { count: number; queueMs: number; ms: number };
 // Every worker request lands in exactly one group: the SQLite writer, the transcript pool, or
 // any other worker pool (state reads, read snapshots, model catalog, memory, files).
-type GroupTotals = { writer: RequestTotals; transcript: RequestTotals; other: RequestTotals };
+type GroupTotals = {
+  writer: RequestTotals & { read: number; write: number };
+  transcript: RequestTotals;
+  other: RequestTotals;
+};
 type ProcessLoadMark = { at: number; loop: EventLoopUtilization; groups: GroupTotals };
 
 type ProcessLoadDeps = {
@@ -80,7 +88,7 @@ export function createProcessLoad(deps: ProcessLoadDeps = {}) {
   }, tickMs);
 
   const groups: GroupTotals = {
-    writer: { count: 0, queueMs: 0, ms: 0 },
+    writer: { count: 0, queueMs: 0, ms: 0, read: 0, write: 0 },
     transcript: { count: 0, queueMs: 0, ms: 0 },
     other: { count: 0, queueMs: 0, ms: 0 },
   };
@@ -97,6 +105,12 @@ export function createProcessLoad(deps: ProcessLoadDeps = {}) {
       // A request canceled while queued completes without a duration.
       totals.count++;
       totals.ms += event.durationMs ?? 0;
+      if (event.kind === "sqlite_writer") {
+        const access = sqliteWorkerRequestAccess(event.requestClass);
+        if (access) {
+          groups.writer[access]++;
+        }
+      }
     }
   });
 
@@ -120,10 +134,16 @@ export function createProcessLoad(deps: ProcessLoadDeps = {}) {
       },
     }),
     since: (start: ProcessLoadMark): Record<ProcessLoadNote, number> => {
+      const sqliteBrokerRequests = groups.writer.count - start.groups.writer.count;
+      const sqliteBrokerReads = groups.writer.read - start.groups.writer.read;
+      const sqliteBrokerWrites = groups.writer.write - start.groups.writer.write;
       return {
         loopBusyMs: readLoop(start.loop).active,
         loopMaxStallMs: loopStallBetween(start.at, now()),
-        sqliteWrites: groups.writer.count - start.groups.writer.count,
+        sqliteBrokerRequests,
+        sqliteBrokerReads,
+        sqliteBrokerWrites,
+        sqliteBrokerUnclassified: sqliteBrokerRequests - sqliteBrokerReads - sqliteBrokerWrites,
         sqliteWriteQueueMs: groups.writer.queueMs - start.groups.writer.queueMs,
         sqliteWriteMs: groups.writer.ms - start.groups.writer.ms,
         transcriptTasks: groups.transcript.count - start.groups.transcript.count,

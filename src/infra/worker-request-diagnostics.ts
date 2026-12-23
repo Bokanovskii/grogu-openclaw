@@ -4,6 +4,7 @@ import { emitTrustedDiagnosticEvent } from "./diagnostic-events.js";
 import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
 import {
   classifySqliteWorkerExecute,
+  sqliteWorkerRequestAccess,
   sqliteWorkerRequestClasses,
 } from "./sqlite-worker-request-class.js";
 import type { WorkerRequestKind } from "./worker-request-kind.js";
@@ -20,7 +21,7 @@ const requestPrefixes = [
   ["cron.", "cron"],
 ] as const;
 
-export function classifyWorkerRequest(commandType: PropertyKey): string {
+export function classifyWorkerRequest(commandType: PropertyKey, input?: unknown): string {
   if (typeof commandType !== "string") {
     return "execute";
   }
@@ -29,6 +30,25 @@ export function classifyWorkerRequest(commandType: PropertyKey): string {
   }
   if (commandType === "database.domain.execute") {
     return "domain_execute";
+  }
+  if (
+    commandType === "userProfiles.access" &&
+    input &&
+    typeof input === "object" &&
+    "action" in input
+  ) {
+    switch (input.action) {
+      case "validate":
+      case "protected-profile-current":
+        return "userProfiles.access.read";
+      case "admit":
+      case "logout":
+      case "revoke":
+        return "userProfiles.access.write";
+    }
+  }
+  if (sqliteWorkerRequestAccess(commandType)) {
+    return commandType;
   }
   for (const [prefix, requestClass] of requestPrefixes) {
     if (commandType.startsWith(prefix)) {

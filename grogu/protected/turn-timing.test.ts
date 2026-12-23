@@ -129,25 +129,38 @@ void test("a no-response turn keeps the last Sparky HTTP request facts rather th
   t.mock.method(console, "info", (...args: unknown[]) => {
     lines.push(args[1]);
   });
-  const timing = createProtectedTurnTiming(performance.now());
+  const startedAt = performance.now() - 100;
+  const timing = createProtectedTurnTiming(startedAt);
   for (let index = 1; index <= 17; index++) {
     timing.noteSparkyRequestOutcome({ finishReason: "tool_calls", promptTokens: index });
   }
-  timing.noteSparkyRequestOutcome({
-    finishReason: "length",
-    promptTokens: 100,
-    completionTokens: 0,
-  });
+  timing.noteSparkyRequestOutcome(
+    {
+      finishReason: "length",
+      promptTokens: 100,
+      completionTokens: 0,
+      termination: "upstream_stream_disconnected",
+      transportErrorCode: "UND_ERR_SOCKET",
+    },
+    startedAt + 2,
+    startedAt + 4,
+    startedAt + 10,
+  );
   timing.finish("failed", { phase: "sdk_session", reason: "no_response" });
   const record = JSON.parse(String(lines[0]));
   assert.equal(record.outcome, "failed");
   assert.equal(record.failureReason, "no_response");
   assert.equal(record.sparkyRequestOutcomes.truncated, true);
   assert.equal(record.sparkyRequestOutcomes.requests[0]?.promptTokens, 3);
-  assert.deepEqual(record.sparkyRequestOutcomes.requests.at(-1), {
+  assert.partialDeepStrictEqual(record.sparkyRequestOutcomes.requests.at(-1), {
     finishReason: "length",
     promptTokens: 100,
     completionTokens: 0,
+    openedMs: 2,
+    sentMs: 4,
+    headersMs: 10,
+    termination: "upstream_stream_disconnected",
+    transportErrorCode: "UND_ERR_SOCKET",
   });
 });
 

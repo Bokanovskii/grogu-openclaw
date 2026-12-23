@@ -25,7 +25,11 @@ for (const status of [undefined, 400, 530] as const) {
         : null;
     t.mock.method(globalThis, "fetch", async () => {
       if (status === undefined) {
-        throw new TypeError("fetch failed", { cause: new Error("private transport detail") });
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("private transport detail"), {
+            code: "UND_ERR_CONNECT_TIMEOUT",
+          }),
+        });
       }
       return errorBody ? Response.json(errorBody, { status }) : new Response(null, { status });
     });
@@ -65,6 +69,11 @@ for (const status of [undefined, 400, 530] as const) {
       retained.requests[0]?.termination,
       status === undefined ? "upstream_fetch_failed" : undefined,
     );
+    assert.equal(
+      retained.requests[0]?.transportErrorCode,
+      status === undefined ? "UND_ERR_CONNECT_TIMEOUT" : undefined,
+    );
+    assert.doesNotMatch(JSON.stringify(retained), /private transport detail/u);
   });
 }
 
@@ -96,7 +105,7 @@ void test("Sparky marks the actual request send before the provider replies", as
   const address = provider.address();
   assert.ok(address && typeof address === "object");
 
-  const timings: Array<{ openedAt: number; sentAt: number | undefined }> = [];
+  const timings: Array<{ openedAt: number; sentAt?: number; headersAt?: number }> = [];
   const frames = exchangeNativeSparkyResponse(
     prepareNativeSparkyRelay({
       baseUrl: `https://127.0.0.1:${address.port}/v1`,
@@ -110,7 +119,7 @@ void test("Sparky marks the actual request send before the provider replies", as
     "request",
     undefined,
     undefined,
-    (_outcome, openedAt, sentAt) => timings.push({ openedAt, sentAt }),
+    (_outcome, openedAt, sentAt, headersAt) => timings.push({ openedAt, sentAt, headersAt }),
   );
   const statuses: number[] = [];
   for await (const frame of frames) {
@@ -121,7 +130,8 @@ void test("Sparky marks the actual request send before the provider replies", as
   assert.deepEqual(statuses, [503]);
   assert.equal(timings.length, 1);
   const [timing] = timings;
-  assert.ok(timing && timing.sentAt !== undefined && receivedAt !== undefined);
+  assert.ok(timing && timing.sentAt !== undefined && timing.headersAt !== undefined);
+  assert.ok(receivedAt !== undefined && receivedAt <= timing.headersAt);
   assert.ok(timing.openedAt <= timing.sentAt && timing.sentAt <= receivedAt);
 });
 

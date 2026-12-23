@@ -324,7 +324,12 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         truncated: order.truncated || events.length < order.events.length,
       });
     },
-    noteSparkyRequestOutcome(outcome: SparkyRequestOutcome, openedAt?: number, sentAt?: number) {
+    noteSparkyRequestOutcome(
+      outcome: SparkyRequestOutcome,
+      openedAt?: number,
+      sentAt?: number,
+      headersAt?: number,
+    ) {
       firstSparkySentAt ??= sentAt;
       sparkyRequestOutcomes ??= { requests: [], truncated: false };
       appendSparkyRequestOutcome(sparkyRequestOutcomes, {
@@ -334,6 +339,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           closedMs: Math.round(performance.now() - startedAt),
         }),
         ...(sentAt !== undefined && { sentMs: Math.round(sentAt - startedAt) }),
+        ...(headersAt !== undefined && { headersMs: Math.round(headersAt - startedAt) }),
       });
     },
     noteSparkyWatchdog(exchangeInFlight: boolean) {

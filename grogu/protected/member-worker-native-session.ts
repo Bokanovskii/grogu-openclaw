@@ -40,6 +40,7 @@ import {
   appendNativeSparkyRequest,
   exchangeNativeSparkyResponse,
   prepareNativeSparkyRelay,
+  sparkySdkClosed,
   type NativeSparkyRoute,
 } from "./member-worker-native-sparky.js";
 import {
@@ -1514,7 +1515,7 @@ export async function openMemberWorkerNativeSession(options: {
               if (sparkyExchange?.id !== event.requestId) {
                 break; // The host already sent the terminal frame.
               }
-              sparkyExchange.abort.abort();
+              sparkyExchange.abort.abort(sparkySdkClosed);
               await sparkyOutput?.return(undefined);
               sparkyExchange = undefined;
               sparkyOutput = undefined;

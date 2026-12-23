@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { ProtectedChatModelFallbackStatus } from "@openclaw/gateway-protocol/protected";
+import {
+  collectNestedErrorCandidates,
+  extractErrorCode,
+} from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Dispatcher } from "undici";
 import { readResponseWithLimit } from "../../src/infra/http-body.js";
@@ -17,11 +21,13 @@ import {
 } from "./member-worker-contract.js";
 import {
   observeSparkyReply,
+  readSparkyTransportErrorCode,
   type ReplyRepeatEvidence,
   type SparkyRequestOutcome,
 } from "./reply-repeat-evidence.js";
 
 const maxResponseBytes = 4 * 1024 * 1024;
+export const sparkySdkClosed = Symbol("Sparky SDK request closed");
 type ProviderFrame = Extract<NativeSessionFrame, { type: "sparkyResponse" }>;
 type ObserveTools = (names: string[] | null) => void;
 
@@ -385,7 +391,7 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
       if (error instanceof TypeError) {
         return {
           response: new Response(null, { status: 502 }),
-          fetchFailed: true,
+          fetchFailure: error,
         };
       }
       throw error;
@@ -402,13 +408,24 @@ export async function* exchangeNativeSparkyResponse(
   requestId: string,
   observeTools?: ObserveTools,
   observeReply?: (facts: NonNullable<ReplyRepeatEvidence["provider"]>) => void,
-  observeOutcome?: (outcome: SparkyRequestOutcome, openedAt: number, sentAt?: number) => void,
+  observeOutcome?: (
+    outcome: SparkyRequestOutcome,
+    openedAt: number,
+    sentAt?: number,
+    headersAt?: number,
+  ) => void,
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
   let openedAt: number | undefined;
   let sentAt: number | undefined;
   let requestedOutputTokens: number | undefined;
   let upstream: Awaited<ReturnType<typeof relay>>;
+  const cancelledBy = () =>
+    signal.aborted
+      ? signal.reason === sparkySdkClosed
+        ? ("sdk_cancelled" as const)
+        : ("host_cancelled" as const)
+      : undefined;
   try {
     upstream = await relay(
       body,
@@ -427,15 +444,20 @@ export async function* exchangeNativeSparkyResponse(
     );
   } catch (error) {
     if (openedAt !== undefined) {
+      const termination = cancelledBy();
       observeOutcome?.(
-        requestedOutputTokens === undefined ? {} : { requestedOutputTokens },
+        {
+          ...(requestedOutputTokens !== undefined && { requestedOutputTokens }),
+          ...(termination && { termination }),
+        },
         openedAt,
         sentAt,
       );
     }
     throw error;
   }
-  const { response, fetchFailed } = upstream;
+  const { response, fetchFailure } = upstream;
+  const headersAt = fetchFailure ? undefined : performance.now();
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");
@@ -450,6 +472,7 @@ export async function* exchangeNativeSparkyResponse(
       : undefined;
   let reachedEof = false;
   let disconnected = false;
+  let readFailure: TypeError | undefined;
   let bytes = 0;
   try {
     let first: ReadableStreamReadResult<Uint8Array> | undefined;
@@ -465,6 +488,7 @@ export async function* exchangeNativeSparkyResponse(
         if (!(error instanceof TypeError)) {
           throw error;
         }
+        readFailure = error;
         status = 502;
       }
     }
@@ -484,6 +508,7 @@ export async function* exchangeNativeSparkyResponse(
           if (error instanceof TypeError) {
             // End the relayed response as a disconnect so the guest can continue the turn.
             disconnected = true;
+            readFailure = error;
             return { done: true, value: undefined } as const;
           }
           throw error;
@@ -507,7 +532,7 @@ export async function* exchangeNativeSparkyResponse(
           };
         }
       }
-      reachedEof = !disconnected && status === 200 && !signal.aborted;
+      reachedEof = !disconnected && response.status === 200 && !signal.aborted;
     }
   } finally {
     const facts = reply?.finish();
@@ -515,22 +540,30 @@ export async function* exchangeNativeSparkyResponse(
       observeReply?.(facts.repeat);
     }
     if (openedAt !== undefined) {
-      const termination = disconnected
-        ? "upstream_stream_disconnected"
-        : reachedEof && contentType === "text/event-stream" && facts && !facts.finished
-          ? "upstream_stream_closed_without_finish"
-          : undefined;
+      const termination = fetchFailure
+        ? "upstream_fetch_failed"
+        : readFailure
+          ? "upstream_stream_disconnected"
+          : reachedEof && contentType === "text/event-stream" && facts && !facts.finished
+            ? "upstream_stream_closed_without_finish"
+            : cancelledBy();
+      const transportErrorCode = collectNestedErrorCandidates(fetchFailure ?? readFailure)
+        .map((error) => readSparkyTransportErrorCode(extractErrorCode(error)))
+        .find((code) => code !== undefined);
       observeOutcome?.(
         {
           ...facts?.outcome,
           ...(requestedOutputTokens !== undefined && { requestedOutputTokens }),
-          ...(fetchFailed
-            ? { termination: "upstream_fetch_failed" as const }
-            : response.status >= 400 && { httpStatus: response.status }),
-          ...(termination && { termination, responseBytes: bytes }),
+          ...(!fetchFailure && response.status >= 400 && { httpStatus: response.status }),
+          ...(termination && {
+            termination,
+            ...(headersAt !== undefined && { responseBytes: bytes }),
+          }),
+          ...(transportErrorCode && { transportErrorCode }),
         },
         openedAt,
         sentAt,
+        headersAt,
       );
     }
     if (reader) {

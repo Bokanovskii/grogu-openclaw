@@ -101,7 +101,7 @@ void test("an aborted Sparky exchange before headers remains the last dispatched
   assert.deepEqual(receipts, []);
   await assert.rejects(exchange("fixture").next(), aborted);
   assert.equal(fetch.mock.callCount(), 1);
-  assert.deepEqual(receipts, [{}]);
+  assert.deepEqual(receipts, [{ termination: "host_cancelled" }]);
 });
 
 for (const disconnected of [false, true]) {
@@ -142,7 +142,11 @@ for (const disconnected of [false, true]) {
     assert.equal((await frames.next()).value?.phase, "status");
     assert.equal((await frames.next()).value?.phase, "data");
     if (disconnected) {
-      upstream.error(new TypeError("synthetic-private-transport"));
+      upstream.error(
+        new TypeError("synthetic-private-transport", {
+          cause: Object.assign(new Error("synthetic private address"), { code: "UND_ERR_SOCKET" }),
+        }),
+      );
       assert.equal((await frames.next()).value?.phase, "disconnect");
     } else {
       upstream.close();
@@ -154,6 +158,8 @@ for (const disconnected of [false, true]) {
     const [request] = retained.requests;
     assert.equal(request?.termination, termination);
     assert.equal(request?.responseBytes, partial.byteLength);
+    assert.equal(request?.transportErrorCode, disconnected ? "UND_ERR_SOCKET" : undefined);
+    assert.doesNotMatch(JSON.stringify(retained), /synthetic private address/u);
   });
 }
 

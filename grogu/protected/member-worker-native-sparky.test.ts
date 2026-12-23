@@ -16,14 +16,18 @@ import {
 } from "./member-worker-native-sparky.js";
 import { readSparkyRequestOutcomes } from "./reply-repeat-evidence.js";
 
-for (const status of [undefined, 530] as const) {
+for (const status of [undefined, 400, 530] as const) {
   void test(`Sparky retains ${status === undefined ? "a failed fetch" : `upstream HTTP ${status}`}`, async (t) => {
     const receipts: unknown[] = [];
+    const errorBody =
+      status === 400
+        ? { error: { code: "invalid_request_error", message: "Synthetic rejected arguments." } }
+        : null;
     t.mock.method(globalThis, "fetch", async () => {
       if (status === undefined) {
         throw new TypeError("fetch failed", { cause: new Error("private transport detail") });
       }
-      return new Response(null, { status });
+      return errorBody ? Response.json(errorBody, { status }) : new Response(null, { status });
     });
     const frames = exchangeNativeSparkyResponse(
       prepareNativeSparkyRelay({
@@ -44,12 +48,16 @@ for (const status of [undefined, 530] as const) {
       },
     );
     const statuses: number[] = [];
+    const body: Buffer[] = [];
     for await (const frame of frames) {
       if (frame.phase === "status") {
         statuses.push(frame.status);
+      } else if (frame.phase === "data") {
+        body.push(Buffer.from(frame.data, "base64"));
       }
     }
     assert.deepEqual(statuses, [status ?? 502]);
+    assert.equal(Buffer.concat(body).toString(), errorBody ? JSON.stringify(errorBody) : "");
     const retained = readSparkyRequestOutcomes({ requests: receipts, truncated: false });
     assert.equal(retained?.requests.length, 1);
     assert.equal(retained.requests[0]?.httpStatus, status);

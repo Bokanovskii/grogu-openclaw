@@ -157,7 +157,7 @@ test("overlapping SDK requests queue behind the active Sparky exchange and hold 
   await turnEnd;
 });
 
-test("journal transport changes only the length stop of a reasoning-only stream", async (t) => {
+test("journal transport drops tool calls only on a length stop", async (t) => {
   const lifetime = new AbortController();
   const turn = { id: "turn" };
   let published;
@@ -175,11 +175,15 @@ test("journal transport changes only the length stop of a reasoning-only stream"
 
   const event = (delta, finish_reason) =>
     `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\r\n\r\n`;
-  const length = event({}, "length");
-  for (const [prefix, stops] of [
-    [event({ reasoning_content: "Still thinking." }, null), true],
-    [event({ content: "A partial answer" }, null), false],
-    [event({ tool_calls: [{ index: 0, id: "call" }] }, null), false],
+  const tool = event({ tool_calls: [{ index: 0, id: "call" }] }, null);
+  for (const [prefix, reason, expected, done = true] of [
+    [event({ reasoning_content: "Still thinking." }, null), "length", "stop"],
+    [event({ content: "A partial answer" }, null), "length", "length"],
+    [tool, "length", "stop"],
+    [tool, "tool_calls", "tool_calls"],
+    [tool, "stop", "stop"],
+    [tool, undefined, undefined],
+    [tool, undefined, undefined, false],
   ]) {
     published = Promise.withResolvers();
     const response = fetch(`${endpoint.baseUrl}/chat/completions`, {
@@ -195,12 +199,10 @@ test("journal transport changes only the length stop of a reasoning-only stream"
       status: 200,
       contentType: "text/event-stream",
     });
-    const split = length.indexOf("length") + 2;
-    for (const bytes of [
-      prefix + length.slice(0, split),
-      length.slice(split),
-      "data: [DONE]\r\n\r\n",
-    ]) {
+    const finish = reason ? event({}, reason) : "";
+    const split = reason ? finish.indexOf(reason) + 2 : 0;
+    const marker = done ? "data: [DONE]\r\n\r\n" : "";
+    for (const bytes of [prefix + finish.slice(0, split), finish.slice(split), marker]) {
       await endpoint.accept({
         ...frame,
         phase: "data",
@@ -208,9 +210,12 @@ test("journal transport changes only the length stop of a reasoning-only stream"
       });
     }
     await endpoint.accept({ ...frame, phase: "end" });
-    assert.equal(
-      await (await response).text(),
-      `${prefix}${stops ? event({}, "stop") : length}data: [DONE]\r\n\r\n`,
+    const body = await (await response).text();
+    assert.deepEqual(
+      body.split(/\r?\n/u).filter(Boolean),
+      `${prefix === tool && reason === "length" ? "" : prefix}${expected ? event({}, expected) : ""}${marker}`
+        .split(/\r?\n/u)
+        .filter(Boolean),
     );
   }
 });

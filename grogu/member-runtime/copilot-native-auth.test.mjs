@@ -2304,6 +2304,9 @@ test("native journal saves an image-only first message before inference and cont
 test("the first length-limited Sparky reply hands its settled tool result to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true));
 
+test("a Sparky tool call cut off mid-argument never reaches the SDK journal", (t) =>
+  checkSparkyLunaContinuation(t, true, { cutoff: true, resumeAutomation: true }));
+
 test("a native Sparky turn with no answer hands the admitted prompt to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, false));
 
@@ -2318,6 +2321,9 @@ test("a Sparky 503 after a settled tool continues the automation on Luna without
 
 test("a Sparky 502 after a settled tool continues the automation on Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true, { overload: 502, resumeAutomation: true }));
+
+test("a Sparky invalid request after settled tools continues on Luna without replay", (t) =>
+  checkSparkyLunaContinuation(t, true, { invalidRequest: true, resumeAutomation: true }));
 
 test("Luna completes a managed notification decision and Main post after Sparky truncation", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: true }));
@@ -2883,7 +2889,14 @@ test("scheduled Sparky compaction carries earlier facts into the next request", 
 async function checkSparkyLunaContinuation(
   t,
   withTool,
-  { stall = false, overload = false, notify, resumeAutomation = false } = {},
+  {
+    cutoff = false,
+    invalidRequest = false,
+    stall = false,
+    overload = false,
+    notify,
+    resumeAutomation = false,
+  } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -2932,7 +2945,7 @@ async function checkSparkyLunaContinuation(
     clientTurnId: randomUUID(),
     model: "sparky/fixture",
     prompt,
-    ...(overload && { recordModelCalls: true }),
+    ...((overload || invalidRequest) && { recordModelCalls: true }),
     tools: [
       ...(withTool
         ? [
@@ -2993,23 +3006,49 @@ async function checkSparkyLunaContinuation(
                 },
               ],
             }
-          : {
-              role: "assistant",
-              reasoning_content: "The tool finished.",
-              content: withTool ? "" : "\n\n",
-            };
+          : cutoff
+            ? {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "cutoff-call",
+                    type: "function",
+                    function: { name: "research_topics", arguments: '{"action":"cutoff-' },
+                  },
+                ],
+              }
+            : {
+                role: "assistant",
+                reasoning_content: "The tool finished.",
+                content: withTool ? "" : "\n\n",
+              };
       if (withTool && sparkyCalls > 1) {
         assert.match(JSON.stringify(body.messages), /The fixture contains 42/u);
       }
       const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
-      if (overload && sparkyCalls > 1) {
+      if ((overload || invalidRequest) && sparkyCalls > 1) {
         send({
           ...frame,
           phase: "status",
-          status: overload,
-          contentType: "application/json",
+          status: invalidRequest ? 200 : overload,
+          contentType: invalidRequest ? "text/event-stream" : "application/json",
           retryAfter: "0",
         });
+        if (invalidRequest) {
+          const error = {
+            code: "invalid_request_error",
+            type: "invalid_request_error",
+            message: `Synthetic tool arguments rejected. ${"界".repeat(300)}`,
+          };
+          send({
+            ...frame,
+            phase: "data",
+            data: Buffer.from(`data: ${JSON.stringify({ error })}\n\ndata: [DONE]\n\n`).toString(
+              "base64",
+            ),
+          });
+        }
         send({ ...frame, phase: "end" });
         continue;
       }
@@ -3030,6 +3069,9 @@ async function checkSparkyLunaContinuation(
       }
       const wire =
         [
+          ...(cutoff && sparkyCalls === 2
+            ? [[{ content: "Checking one more record." }, null]]
+            : []),
           [delta, null],
           [{}, withTool && sparkyCalls === 1 ? "tool_calls" : "length"],
         ]
@@ -3058,7 +3100,18 @@ async function checkSparkyLunaContinuation(
     } else if (event.type === "continuationReady") {
       assert.equal(toolCalls, withTool ? 1 : 0);
       continued = true;
-      if (overload) {
+      if (invalidRequest) {
+        assert.partialDeepStrictEqual(event.failure, {
+          reason: "sdk_error",
+          status: null,
+          diagnostic: {
+            code: "invalid_request_error",
+          },
+        });
+        assert.match(event.failure.diagnostic.message, /Synthetic tool arguments rejected\./u);
+        assert.ok(Buffer.byteLength(event.failure.diagnostic.message) <= 800);
+        assert.doesNotMatch(event.failure.diagnostic.message, /\uFFFD/u);
+      } else if (overload) {
         assert.deepEqual(event.failure, {
           reason: overload === 503 ? "overloaded" : "server_error",
           status: overload,
@@ -3100,12 +3153,12 @@ async function checkSparkyLunaContinuation(
   send({ type: "close" });
   disconnect();
   await worker;
-  if (overload) {
+  if (overload || invalidRequest) {
     assert.ok(sparkyCalls >= 2);
     assert.ok(
       providerCalls.some(
         ({ outcome, failureKind, httpStatus }) =>
-          outcome === "failed" && failureKind === "api" && httpStatus === overload,
+          outcome === "failed" && failureKind === "api" && httpStatus === (overload || undefined),
       ),
     );
     assert.ok(
@@ -3152,6 +3205,10 @@ async function checkSparkyLunaContinuation(
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.equal(events.filter(({ type }) => type === "user.message").length, 1);
+  if (cutoff) {
+    assert.doesNotMatch(JSON.stringify(luna.input), /cutoff-call/u);
+    assert.doesNotMatch(JSON.stringify(events), /cutoff-call/u);
+  }
   assert.equal(
     events.find(({ id }) => id === final.continuationReplyEventId)?.data.content,
     answer,

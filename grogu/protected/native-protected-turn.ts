@@ -608,6 +608,7 @@ function nativeSdkErrorDiagnostic(
   const selection = { provider, model };
   const withhold =
     toolSeen ||
+    (provider === "sparky" && code === "invalid_request_error") ||
     /\b(?:tools?|arguments?|payload|function[_ -]?call|mcp)\b/iu.test(
       `${code ?? ""} ${message ?? ""}`.replaceAll("_", " "),
     );

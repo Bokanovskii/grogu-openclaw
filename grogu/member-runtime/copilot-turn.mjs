@@ -502,6 +502,7 @@ async function sendTurn(
     replayEmptySparkyResponse,
     recoverSparkyTurn,
     sparkyRelayStopped,
+    wasSparkyToolCutoff,
   },
 ) {
   signal.throwIfAborted();
@@ -814,7 +815,8 @@ async function sendTurn(
   }
   signal.throwIfAborted();
   const continuationWithoutAnswer = () => {
-    if (contentFiltered || untrackedWork || finalReplyText?.trim()) {
+    const toolCutoff = wasSparkyToolCutoff?.();
+    if (contentFiltered || untrackedWork || (!toolCutoff && finalReplyText?.trim())) {
       return;
     }
     if (
@@ -824,7 +826,11 @@ async function sendTurn(
     ) {
       return "settled-tools";
     }
-    if (!startedTools.size && !requestedTools.size && !sawText && !lastReplyText) {
+    if (
+      !startedTools.size &&
+      !requestedTools.size &&
+      (toolCutoff || (!sawText && !lastReplyText))
+    ) {
       return "unanswered";
     }
   };
@@ -833,16 +839,24 @@ async function sendTurn(
       native && !(outcome.error instanceof NativeCopilotRequestFailure)
         ? nativeRequestFailure(outcome.error, replaySafe)
         : outcome.error;
+    const invalidRequest =
+      ((failure.reason === "http_error" && failure.status === 400) ||
+        (failure.reason === "sdk_error" && failure.status === null)) &&
+      failure.cause?.data?.providerErrorCode === "invalid_request_error";
     if (
       recoverSparkyTurn &&
       failure instanceof NativeCopilotRequestFailure &&
       (["timeout", "stall", "stream_disconnected"].includes(failure.reason) ||
+        invalidRequest ||
         sparkyServerFailure(failure)) &&
       !relayInterruptedTool &&
       !assistantStream?.finish()?.trim()
     ) {
       const continuation = continuationWithoutAnswer();
-      if (continuation && (!sparkyServerFailure(failure) || continuation === "settled-tools")) {
+      if (
+        continuation &&
+        ((!invalidRequest && !sparkyServerFailure(failure)) || continuation === "settled-tools")
+      ) {
         failure.journalContinuation = continuation;
       }
     }
@@ -856,7 +870,7 @@ async function sendTurn(
     native && (sawFinalMessage || startedTools.size > 0)
       ? finalReplyText
       : (lastReplyText ?? outcome.message?.data.content);
-  if (text === undefined || (native && !text.trim())) {
+  if (text === undefined || (native && (!text.trim() || wasSparkyToolCutoff?.()))) {
     const error = new Error("Copilot did not return an assistant response.");
     if (!native) {
       throw error;
@@ -869,7 +883,9 @@ async function sendTurn(
       replayEmptySparkyResponse ? noResponseReplaySafe : replaySafe,
       error,
       undefined,
-      !tail?.trim() || startedTools.size ? continuationWithoutAnswer() : undefined,
+      wasSparkyToolCutoff?.() || !tail?.trim() || startedTools.size
+        ? continuationWithoutAnswer()
+        : undefined,
     );
   }
   if (finishWithCurrentHistory) {

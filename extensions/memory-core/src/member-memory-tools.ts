@@ -28,10 +28,10 @@ export function declareMemberMemoryTool(name: MemberToolName, options: MemoryToo
     name,
     description:
       name === "memory_search"
-        ? "Before answering questions about prior work or preferences, search this member's private memory. Put the search keywords in the required `query` argument. Results do not include chat transcripts."
+        ? "Before answering questions about prior work or preferences, search this member's private memory. Put the search keywords in the required `query` argument. Results do not include chat transcripts. If memory does not have the fact and `sessions_search` is available, use it without a `sessionKey` to look in the member's other chats."
         : name === "memory_get"
           ? "Read a bounded excerpt from this member's private memory."
-          : "Save one short, useful and durable personal preference or fact. Do not save chat summaries, travel plans, automation instructions, or run details. Search for an existing memory first.",
+          : "Save one short, useful and durable personal preference or fact. Use this when the member states a durable fact or lasting preference that will help in future chats. Do not save chat summaries, travel plans, automation instructions, or run details. Search for an existing memory first.",
     parameters:
       name === "memory_store"
         ? {

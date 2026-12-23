@@ -24,6 +24,7 @@ export type ProtectedAutomationMutationAuthority = {
   assertCurrent: () => void;
   admitStorage?: (facts: ProtectedAutomationStoredBytes) => void;
   onStorageCommitted?: (facts: ProtectedAutomationCommittedBytes) => void;
+  onDefinitionCommitted?: (revision: number) => void;
   onStorageAborted?: (facts: ProtectedAutomationStoredBytes) => void;
   onNativeAdmission?: (
     admission: SqliteWorkerOperationAdmission,
@@ -108,14 +109,23 @@ function createMutationAdmission(
         throw new Error("Protected automation commit is missing storage facts.");
       }
       const { storage, ...baseFacts } = committed;
+      const { definitionRevision, ...mutationFacts } = baseFacts;
       const { committedStoredBytes, ...storedBytes } = storage;
+      const expectedRevision = facts.expectedRevision;
       if (
-        !isDeepStrictEqual(baseFacts, facts) ||
+        !isDeepStrictEqual(mutationFacts, facts) ||
+        (facts.action === "patch"
+          ? typeof expectedRevision !== "number" ||
+            (definitionRevision !== expectedRevision && definitionRevision !== expectedRevision + 1)
+          : definitionRevision !== undefined) ||
         !isDeepStrictEqual(storedBytes, admittedStorage) ||
         typeof committedStoredBytes !== "number" ||
         committedStoredBytes !== admittedStorage.nextStoredBytes
       ) {
         throw new Error("Protected automation commit has invalid storage facts.");
+      }
+      if (typeof definitionRevision === "number") {
+        authority.onDefinitionCommitted?.(definitionRevision);
       }
       authority.onStorageCommitted?.({ ...admittedStorage, committedStoredBytes });
     });

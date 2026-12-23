@@ -1674,6 +1674,7 @@ export async function runNativeProtectedTurn(options: {
     const githubTools = sparky ? await turn.prepareNativeGithubTools?.() : undefined;
     const attemptAuthority = {
       ...authority,
+      ...(sparky && { streamAuthority: turn.streamAuthority }),
       assertCurrent() {
         authority.assertCurrent();
         assertCredentialCurrent?.();

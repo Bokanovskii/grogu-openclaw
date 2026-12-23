@@ -551,6 +551,7 @@ export function patchProtectedAutomation(
       requestSqliteWorkerOperationAdmission({ stage: "commit", facts: admissionFacts });
       deferSqliteWorkerCommitReceipt(db, {
         ...admissionFacts,
+        definitionRevision: nextRevision,
         storage: { ...storage, committedStoredBytes },
       });
       return {

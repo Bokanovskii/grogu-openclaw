@@ -182,6 +182,8 @@ export function observeSparkyReply(streaming: boolean) {
   let observed = false;
   let done = false;
   let skipLine = false;
+  let eventOrdinary = true;
+  let eventHasData = false;
   const outcome: SparkyRequestOutcome = {};
   function record(payload: string, key: "delta" | "message") {
     let parsed: unknown;
@@ -191,10 +193,10 @@ export function observeSparkyReply(streaming: boolean) {
       if (!(error instanceof SyntaxError)) {
         throw error;
       }
-      return;
+      return false;
     }
     if (!isRecord(parsed)) {
-      return;
+      return false;
     }
     if (isRecord(parsed.usage)) {
       outcome.promptTokens = tokenCount(parsed.usage.prompt_tokens) ?? outcome.promptTokens;
@@ -219,29 +221,64 @@ export function observeSparkyReply(streaming: boolean) {
       observed = true;
       text += part.content.slice(0, maxText - text.length);
     }
+    return (
+      Array.isArray(parsed.choices) &&
+      parsed.choices.length === 1 &&
+      isRecord(choice) &&
+      choice.index === 0 &&
+      Object.keys(parsed).every((name) =>
+        ["id", "object", "created", "model", "system_fingerprint", "choices", "usage"].includes(
+          name,
+        ),
+      ) &&
+      Object.keys(choice).every((name) =>
+        ["index", "delta", "finish_reason", "logprobs"].includes(name),
+      ) &&
+      parsed.usage == null &&
+      choice.finish_reason === null &&
+      isRecord(part) &&
+      Object.entries(part).every(
+        ([name, value]) =>
+          ["content", "reasoning", "reasoning_content", "role"].includes(name) &&
+          (typeof value === "string" || value === null),
+      )
+    );
   }
   function line(value: string) {
+    const body = value.endsWith("\r") ? value.slice(0, -1) : value;
+    let ordinary = !skipLine && (body === "" || body.startsWith(":"));
     if (!skipLine && value.length <= maxText && value.startsWith("data:")) {
       const data = value.slice(5);
       if (data.trim() === "[DONE]") {
         done = true;
       } else {
-        record(data, "delta");
+        ordinary = record(data, "delta") && !eventHasData;
       }
+      eventHasData = true;
+    }
+    // A blank line can release data from an earlier chunk to an SSE consumer.
+    ordinary &&= eventOrdinary && !body.includes("\r") && !body.includes("\uFFFD");
+    if (!skipLine && body === "") {
+      eventOrdinary = true;
+      eventHasData = false;
+    } else {
+      eventOrdinary = ordinary;
     }
     skipLine = false;
+    return ordinary;
   }
   return {
     push(chunk: Uint8Array) {
       const next = decoder.decode(chunk, { stream: true });
       if (!streaming) {
         buffer += next.slice(0, maxText + 1 - buffer.length);
-        return;
+        return false;
       }
+      let ordinary = true;
       const parts = next.split("\n");
       const tail = parts.pop() ?? "";
       for (const part of parts) {
-        line(buffer + part);
+        ordinary = line(buffer + part) && ordinary;
         buffer = "";
       }
       if (!skipLine) {
@@ -251,6 +288,7 @@ export function observeSparkyReply(streaming: boolean) {
           buffer = "";
         }
       }
+      return ordinary && !skipLine && !buffer && !eventHasData && chunk.at(-1) === 10;
     },
     finish() {
       buffer += decoder.decode();

@@ -143,6 +143,9 @@ type NativeInvocation = Pick<
   ScriptInvocation,
   "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
 > & {
+  streamAuthority?: Parameters<
+    typeof openMemberWorkerNativeSession
+  >[0]["authority"]["streamAuthority"];
   firstChatId?: string;
   chatWorkspace?: NativeChatWorkspace;
   prepareChatWorkspace?: (signal: AbortSignal) => Promise<{

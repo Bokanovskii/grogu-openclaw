@@ -2366,7 +2366,7 @@ export function createProtectedHttp(options: {
               catalog: await creationCatalog(authority, current),
               retainedAgent: (agentId) => agentCatalog.get(agentId),
             },
-            authority,
+            fenceAutomationPatch(authority, automationId),
             {
               revalidate: authority.revalidate,
               scheduledRead: scheduledPersonalRead,
@@ -3086,8 +3086,11 @@ export function createProtectedHttp(options: {
       if (deniedProfiles.has(member.profileId) || retiringProfiles.has(member.profileId)) {
         throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
       }
+      const active = run && activeAutomations.get(run.automationId);
+      if (active?.runId === run?.runId && active?.revoked) {
+        throw new ProtectedError(409, "definition_changed", "This automation changed.");
+      }
       if (run?.isolated) {
-        const active = activeAutomations.get(run.automationId);
         if (
           !active ||
           active.profileId !== member.profileId ||
@@ -3256,7 +3259,7 @@ export function createProtectedHttp(options: {
                 catalog: pacingCatalog,
                 retainedAgent: (agentId) => agentCatalog.get(agentId),
               },
-              grant.authority,
+              fenceAutomationPatch(grant.authority, automationId),
               {
                 revalidate: grant.revalidate,
                 authorizeContextChange: patch.contextAccess
@@ -5583,6 +5586,7 @@ export function createProtectedHttp(options: {
                     signal,
                     assertCurrent: assertRun,
                     revalidate: checkRun,
+                    streamAuthority: { pendingValidation: () => validation },
                     markTiming: timing.mark,
                     markStep: timing.at,
                     noteTiming: timing.note,
@@ -6864,7 +6868,7 @@ export function createProtectedHttp(options: {
         catalog: pacingCatalog,
         retainedAgent: (agentId) => agentCatalog.get(agentId),
       },
-      authority,
+      fenceAutomationPatch(authority, run.automationId),
       {
         revalidate,
         scheduledRead: scheduledPersonalRead,
@@ -7340,9 +7344,24 @@ export function createProtectedHttp(options: {
       profileId: string;
       runId: string;
       version: number;
+      revoked?: true;
       completion?: Promise<ProtectedAutomationCheckDecision | undefined>;
     }
   >();
+  function fenceAutomationPatch(
+    authority: Parameters<typeof saveProtectedAutomationPatch>[2],
+    automationId: string,
+  ): Parameters<typeof saveProtectedAutomationPatch>[2] {
+    return {
+      ...authority,
+      onDefinitionCommitted(revision) {
+        const active = activeAutomations.get(automationId);
+        if (active?.profileId === authority.profileId && active.version !== revision) {
+          active.revoked = true;
+        }
+      },
+    };
+  }
   const orphanedAutomationRuns = new Map<string, { profileId: string; runId: string }>();
   const recoveringAutomationRuns = new Map<string, Promise<void>>();
   let automationOperator: AutomationMember | undefined;
@@ -7745,7 +7764,7 @@ export function createProtectedHttp(options: {
         catalog: input.catalog,
         retainedAgent: (agentId) => agentCatalog.get(agentId),
       },
-      input.authority,
+      fenceAutomationPatch(input.authority, automationId),
       {
         revalidate: input.revalidate,
         authorizeContextChange: input.authorizeContextChange,

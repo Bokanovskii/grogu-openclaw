@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
+import { request as httpRequest } from "node:http";
 import test from "node:test";
-import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
+import { openNativeSparkyEndpoint, sparkyMaxRequestBytes } from "./copilot-native-sparky.mjs";
 
 for (const phase of ["end", "disconnect"]) {
   test(`closed SDK requests release the Sparky queue on ${phase}`, { timeout: 2000 }, async (t) => {
@@ -60,102 +62,192 @@ for (const phase of ["end", "disconnect"]) {
   });
 }
 
-test("overlapping SDK requests queue behind the active Sparky exchange and hold turn end", async (t) => {
-  const lifetime = new AbortController();
-  const published = [];
-  let notify;
-  const turn = { id: "turn-1" };
-  const turnReads = [];
-  const turnRead = (count) => {
-    const read = Promise.withResolvers();
-    turnReads.push({ count, read });
-    return read.promise;
-  };
-  let reads = 0;
-  const endpoint = await openNativeSparkyEndpoint({
-    getTurn: () => {
-      reads += 1;
-      for (const { count, read } of turnReads) {
-        if (reads === count) {
-          read.resolve();
+test(
+  "overlapping SDK uploads drain behind an active Sparky exchange and publish in arrival order",
+  { timeout: 5000 },
+  async (t) => {
+    const lifetime = new AbortController();
+    const published = [];
+    let notify;
+    const turn = { id: "turn-1" };
+    const endpoint = await openNativeSparkyEndpoint({
+      getTurn: () => turn,
+      signal: lifetime.signal,
+      async publish(frame) {
+        if (frame.last) {
+          published.push(frame);
+          notify?.();
+        }
+      },
+    });
+
+    t.after(async () => {
+      lifetime.abort();
+      await endpoint.close();
+    });
+    const nextPublished = (count) =>
+      published.length >= count
+        ? Promise.resolve()
+        : new Promise((resolve) => {
+            notify = () => published.length >= count && resolve();
+          });
+    const post = (content) =>
+      fetch(`${endpoint.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${endpoint.key}`, "content-type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content }] }),
+      });
+    const firstWaiterArrived = Promise.withResolvers();
+    const secondWaiterRead = Promise.withResolvers();
+    const incoming = channel("http.server.request.start");
+    const watch = ({ request }) => {
+      if (request.headers.authorization === `Bearer ${endpoint.key}`) {
+        if (request.headers["x-fixture"] === "partial") {
+          firstWaiterArrived.resolve();
+        } else {
+          request.once("end", secondWaiterRead.resolve);
         }
       }
-      return turn;
-    },
-    signal: lifetime.signal,
-    async publish(frame) {
-      if (frame.last) {
-        published.push(frame);
-        notify?.();
-      }
-    },
-  });
+    };
+    const respond = async ({ turnId, requestId }, text) => {
+      await endpoint.accept({
+        turnId,
+        requestId,
+        phase: "status",
+        status: 200,
+        contentType: "application/json",
+      });
+      await endpoint.accept({
+        turnId,
+        requestId,
+        phase: "data",
+        data: Buffer.from(text).toString("base64"),
+      });
+      await endpoint.accept({ turnId, requestId, phase: "end" });
+    };
 
-  t.after(async () => {
-    lifetime.abort();
-    await endpoint.close();
-  });
-  const nextPublished = (count) =>
-    published.length >= count
-      ? Promise.resolve()
-      : new Promise((resolve) => {
-          notify = () => published.length >= count && resolve();
-        });
-  const post = (content) =>
-    fetch(`${endpoint.baseUrl}/chat/completions`, {
+    // Hold a fake provider open with no response headers while two uploads arrive.
+    const turnRequest = post("turn");
+    await nextPublished(1);
+    incoming.subscribe(watch);
+    t.after(() => incoming.unsubscribe(watch));
+    const partial = httpRequest(`${endpoint.baseUrl}/chat/completions`, {
       method: "POST",
-      headers: { authorization: `Bearer ${endpoint.key}`, "content-type": "application/json" },
-      body: JSON.stringify({ messages: [{ role: "user", content }] }),
+      headers: {
+        authorization: `Bearer ${endpoint.key}`,
+        "content-length": 2,
+        "x-fixture": "partial",
+      },
     });
-  const respond = async ({ turnId, requestId }, text) => {
-    await endpoint.accept({
-      turnId,
-      requestId,
-      phase: "status",
-      status: 200,
-      contentType: "application/json",
+    const firstWaiter = new Promise((resolve, reject) => {
+      partial
+        .on("response", (response) => response.resume().once("end", resolve))
+        .on("error", reject);
     });
-    await endpoint.accept({
-      turnId,
-      requestId,
-      phase: "data",
-      data: Buffer.from(text).toString("base64"),
-    });
-    await endpoint.accept({ turnId, requestId, phase: "end" });
-  };
+    t.after(() => partial.destroy());
+    void firstWaiter.catch(() => {});
+    partial.write("{");
+    await firstWaiterArrived.promise;
+    const secondWaiter = post("x".repeat(480_000));
+    void secondWaiter.catch(() => {});
+    await secondWaiterRead.promise;
+    assert.equal(published.length, 1);
 
-  // The turn request has no response headers yet, as while Sparky reads a large prompt.
-  const turnRequest = post("turn");
-  await nextPublished(1);
-  // The turn request read the turn on arrival and after its body; the third
-  // read is the overlapping request reaching the endpoint.
-  const arrived = turnRead(3);
-  const compaction = post("compaction");
-  await arrived;
-  assert.equal(published.length, 1);
+    let turnEnded = false;
+    const turnEnd = endpoint.waitForEnd("turn-1").then(() => {
+      turnEnded = true;
+    });
+    await respond(published[0], "first");
+    assert.equal(await (await turnRequest).text(), "first");
+    partial.end("}");
+    await nextPublished(2);
+    assert.equal(Buffer.from(published[1].data, "base64").toString(), "{}");
+    assert.equal(turnEnded, false);
+    await respond(published[1], "second");
+    await firstWaiter;
+    await nextPublished(3);
+    await respond(published[2], "third");
+    assert.equal(await (await secondWaiter).text(), "third");
+    await turnEnd;
+  },
+);
 
-  let turnEnded = false;
-  const turnEnd = endpoint.waitForEnd("turn-1").then(() => {
-    turnEnded = true;
-  });
-  await respond(published[0], "first");
-  assert.equal(await (await turnRequest).text(), "first");
-  assert.equal(
-    await Promise.race([
-      compaction.then((response) => response.status),
-      nextPublished(2).then(() => "published"),
-    ]),
-    "published",
-  );
-  assert.notEqual(published[1].requestId, published[0].requestId);
-  // The host refuses turn completion while the queued exchange is in flight.
-  assert.equal(turnEnded, false);
-  await respond(published[1], "second");
-  const response = await compaction;
-  assert.equal(response.status, 200);
-  assert.equal(await response.text(), "second");
-  await turnEnd;
-});
+test(
+  "Sparky refuses excess uploads and releases a buffered queue slot on disconnect",
+  { timeout: 5000 },
+  async (t) => {
+    const lifetime = new AbortController();
+    const turn = { id: "turn" };
+    const published = [];
+    const endpoint = await openNativeSparkyEndpoint({
+      getTurn: () => turn,
+      signal: lifetime.signal,
+      publish: (frame) => published.push(frame),
+    });
+    t.after(() => endpoint.close());
+    const incoming = channel("http.server.request.start");
+    const observations = new Map();
+    const watch = ({ request, response }) => {
+      const observed = observations.get(request.headers["x-fixture"]);
+      if (observed) {
+        observed.arrived.resolve();
+        request.once("end", observed.read.resolve);
+        response.once("close", observed.closed.resolve);
+      }
+    };
+    incoming.subscribe(watch);
+    t.after(() => incoming.unsubscribe(watch));
+    const upload = (id, length = 2, key = endpoint.key) => {
+      const observed = {
+        arrived: Promise.withResolvers(),
+        read: Promise.withResolvers(),
+        closed: Promise.withResolvers(),
+      };
+      observations.set(id, observed);
+      const client = httpRequest(`${endpoint.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${key}`,
+          ...(length !== null && { "content-length": length }),
+          "x-fixture": id,
+        },
+      });
+      t.after(() => client.destroy());
+      const status = new Promise((resolve, reject) => {
+        client.on("response", (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        });
+        client.on("error", reject);
+      });
+      void status.catch(() => {});
+      client.flushHeaders();
+      return { client, status, ...observed };
+    };
+    assert.equal(await upload("unauthorized", 2, "wrong-key").status, 403);
+    assert.equal(await upload("oversize", sparkyMaxRequestBytes + 1).status, 413);
+    const active = upload("still-uploading");
+    await active.arrived.promise;
+    const chunked = upload("chunked-oversize", null);
+    chunked.client.end(Buffer.alloc(sparkyMaxRequestBytes + 1));
+    assert.equal(await chunked.status, 413);
+    const queued = Array.from({ length: 8 }, (_, index) => upload(`queued-${index}`));
+    await Promise.all(queued.map(({ arrived }) => arrived.promise));
+    const cancelled = queued[0];
+    cancelled.client.end("{}");
+    await cancelled.read.promise;
+    assert.equal(await upload("full").status, 503);
+    cancelled.client.destroy();
+    await cancelled.closed.promise;
+    const replacement = upload("replacement");
+    replacement.client.end("{}");
+    await replacement.read.promise;
+    lifetime.abort();
+    await Promise.all([active, replacement, ...queued].map(({ closed }) => closed.promise));
+    await endpoint.waitForEnd("turn");
+    assert.deepEqual(published, []);
+  },
+);
 
 test("journal transport drops tool calls only on a length stop", async (t) => {
   const lifetime = new AbortController();

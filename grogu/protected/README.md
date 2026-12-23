@@ -4612,6 +4612,11 @@ indicates that older requests were dropped.
 When the SDK closes a relayed request during a turn, the host cancels that
 upstream request and acknowledges its end before the guest sends the next
 queued request. This does not stop the turn or cancel another request.
+The guest reads authenticated uploads as they arrive, even while another request
+uses the relay. It still sends requests in arrival order. If the first request
+in the queue is still uploading, ready requests behind it wait. Up to eight
+waiting requests can hold 14 MiB each, for up to 112 MiB of queued body data.
+This excludes the active request, its temporary copies, and socket buffers.
 The exact `turn-timings REQUEST_ID` output can include `sdkTurnOrder`: the
 ordered, elapsed event types for each
 native attempt, with turn-local tool ordinals and a final or no-final

@@ -58,6 +58,10 @@ jobs:
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=90000 \
             --test-name-pattern="native checkpoints" grogu/protected/member-scripts.test.ts
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
+            --test-concurrency=1 --test-timeout=90000 \
+            --test-name-pattern="run checkpoint" grogu/protected/chats.test.ts \
+            grogu/protected/personal-connections-source.test.ts
           python3 -B grogu/deploy/member_worker_relay.test.py
       - name: Scoped typecheck and lint of changed files
         run: |

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { deserialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createInitialSubagentSession } from "../../src/agents/subagents/spawn/subagent-spawn-session-patch.js";
 import {
@@ -372,6 +374,255 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       /"reason":"fork_worker_cleanup_failed_after_commit","code":"script_cleanup_pending"/u,
     );
   });
+});
+
+test("run checkpoints commit run state with each mid-turn generation", async (t) => {
+  const chats = await createChats(t);
+  // One-shot faults for the unconfirmed checkpoint case below.
+  const faults = { read: false, retire: false, retain: false };
+  const authority = {
+    profileId: "run-checkpoint-owner",
+    assertCurrent() {
+      if (faults.read) {
+        faults.read = false;
+        throw new Error("Synthetic authority loss during reread");
+      }
+    },
+    async revalidate() {},
+  };
+  const files = await createAuthorizedUserFiles({
+    usersRoot: chats.usersRoot,
+    ...authority,
+    maxBytes: 64_000,
+  });
+  t.after(() => files.dispose());
+  const chatId = randomUUID();
+  const sdkSessionId = randomUUID();
+  const requestId = randomUUID();
+  const messageId = randomUUID();
+  const userText = "Synthetic automation instructions.";
+  const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
+  const admitted = await chats.prepareSdkJournalTurn({
+    authority,
+    chatId,
+    expectedGeneration: null,
+    firstEntry: await chats.prepareFirstTurnEntry(
+      authority,
+      requestId,
+      "Run",
+      "grogu",
+      () => chatId,
+    ),
+    worker,
+    readWorkerFence: () => worker,
+    files: {
+      ...files,
+      async remove(name: string) {
+        if (faults.retire) {
+          faults.retire = false;
+          throw new Error("Synthetic retire failure");
+        }
+        await files.remove(name);
+      },
+    },
+    retainForRecovery: () => {
+      if (faults.retain) {
+        faults.retain = false;
+        faults.read = true;
+        throw new Error("Synthetic recovery failure");
+      }
+    },
+  });
+  const { publishFirstMessage, publishCheckpoint } = admitted;
+  assert.ok(publishFirstMessage && publishCheckpoint);
+  const snapshot = (...events: object[]) => {
+    const sources = {
+      "events.jsonl": Buffer.from(events.map((event) => `${JSON.stringify(event)}\n`).join("")),
+      "workspace.yaml": Buffer.from("fixture: true\n"),
+    };
+    return {
+      manifest: {
+        leaseId: admitted.opening.leaseId,
+        sdkSessionId,
+        files: Object.entries(sources).map(([name, content]) => ({
+          name,
+          bytes: content.length,
+          sha256: createHash("sha256").update(content).digest("hex"),
+        })),
+      },
+      async read(name: keyof typeof sources, offset: number, limit: number) {
+        const bytes = sources[name];
+        const data = bytes.subarray(offset, offset + limit);
+        return { data, totalBytes: bytes.length, eof: offset + data.length === bytes.length };
+      },
+    };
+  };
+  const user = {
+    type: "user.message",
+    id: randomUUID(),
+    data: { messageId, clientTurnId: requestId, content: userText },
+  };
+  const first = snapshot(user);
+  await publishFirstMessage(first.manifest, first.read, { messageId, requestId, userText });
+  assert.equal((await chats.readEntry(authority, chatId)).protectedRunCheckpoint, undefined);
+  const toolStep = (name: string) => {
+    const stepId = randomUUID();
+    return [
+      { type: "assistant.turn_start", id: randomUUID(), data: { turnId: stepId } },
+      {
+        type: "assistant.message",
+        id: randomUUID(),
+        data: { turnId: stepId, content: "", toolRequests: [{ name }] },
+      },
+    ];
+  };
+  const tail: object[] = [];
+  const records: string[] = [];
+  for (const name of ["research_topics", "sessions_send"]) {
+    tail.push(...toolStep(name));
+    const checkpoint = snapshot(user, ...tail);
+    const generation = await publishCheckpoint(checkpoint.manifest, checkpoint.read, (next) => {
+      records.push(next);
+      return `record:${name}:${next}`;
+    });
+    const entry = await chats.readEntry(authority, chatId);
+    assert.equal(entry.protectedSdkJournal?.generation, generation);
+    assert.deepEqual(entry.protectedRunCheckpoint, {
+      generation,
+      ciphertext: `record:${name}:${generation}`,
+    });
+  }
+  assert.equal(new Set(records).size, 2);
+
+  await t.test("a lost checkpoint commit reply still settles as committed", async () => {
+    tail.push(...toolStep("bash"));
+    const checkpoint = snapshot(user, ...tail);
+    let dropCommit = false;
+    let replaced = 0;
+    const sessionKey = chats.scope(authority, chatId).sessionKey;
+    const postMessage = Worker.prototype.postMessage;
+    const posted = t.mock.method(
+      Worker.prototype,
+      "postMessage",
+      function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
+        postMessage.apply(this, args);
+      },
+    );
+    const emit = Worker.prototype.emit;
+    const emitted = t.mock.method(
+      Worker.prototype,
+      "emit",
+      function (this: Worker, event: string | symbol, ...args: unknown[]) {
+        const reply = args[0];
+        if (dropCommit && event === "message" && isRecord(reply) && reply.ok === true) {
+          const request: unknown = posted.mock.calls.findLast(
+            ({ this: target, arguments: [candidate] }) =>
+              target === this && isRecord(candidate) && candidate.id === reply.id,
+          )?.arguments[0];
+          const command: unknown =
+            isRecord(request) && request.input instanceof Uint8Array
+              ? deserialize(request.input)
+              : undefined;
+          if (
+            isRecord(command) &&
+            command.type === "session.entry.patch.commit" &&
+            isRecord(command.input) &&
+            command.input.sessionKey === sessionKey
+          ) {
+            dropCommit = false;
+            replaced += 1;
+            // The write is real; only its reply becomes an unknown outcome.
+            return emit.call(this, event, {
+              id: reply.id,
+              ok: false,
+              error: {
+                name: "SqliteWorkerError",
+                message: "Synthetic lost checkpoint reply",
+                code: "outcome-unknown",
+              },
+            });
+          }
+        }
+        return emit.call(this, event, ...args);
+      },
+    );
+    const generation = await publishCheckpoint(checkpoint.manifest, checkpoint.read, (next) => {
+      dropCommit = true;
+      return `record:lost:${next}`;
+    });
+    emitted.mock.restore();
+    posted.mock.restore();
+    assert.equal(replaced, 1, "The commit reply must have been replaced.");
+    const entry = await chats.readEntry(authority, chatId);
+    assert.equal(entry.protectedSdkJournal?.generation, generation);
+    assert.equal(entry.protectedRunCheckpoint?.ciphertext, `record:lost:${generation}`);
+  });
+
+  await t.test("a checkpoint whose record cannot be written is not committed", async () => {
+    const before = await chats.readEntry(authority, chatId);
+    const checkpoint = snapshot(user, ...tail, ...toolStep("browser_click"));
+    await assert.rejects(
+      publishCheckpoint(checkpoint.manifest, checkpoint.read, () => {
+        throw new Error("Synthetic record failure");
+      }),
+    );
+    const after = await chats.readEntry(authority, chatId);
+    assert.deepEqual(after.protectedSdkJournal, before.protectedSdkJournal);
+    assert.deepEqual(after.protectedRunCheckpoint, before.protectedRunCheckpoint);
+  });
+
+  const beforeClear = await chats.readEntry(authority, chatId);
+  await chats.clearRunCheckpoint(authority, chatId);
+  const cleared = await chats.readEntry(authority, chatId);
+  assert.equal(cleared.protectedRunCheckpoint, undefined);
+  assert.deepEqual(cleared.protectedSdkJournal, beforeClear.protectedSdkJournal);
+  const last = snapshot(user, ...tail);
+  await publishCheckpoint(last.manifest, last.read, (next) => `record:last:${next}`);
+  assert.ok((await chats.readEntry(authority, chatId)).protectedRunCheckpoint);
+
+  // The patch commits, then retiring the prior generation and reading the entry back both
+  // fail: the save cannot confirm itself, and the next publication must accept it.
+  const prior = (await chats.readEntry(authority, chatId)).protectedSdkJournal?.generation;
+  assert.ok(prior);
+  tail.push(...toolStep("bash"));
+  const unconfirmed = snapshot(user, ...tail);
+  let attempted = "";
+  await assert.rejects(
+    publishCheckpoint(unconfirmed.manifest, unconfirmed.read, (next) => {
+      attempted = next;
+      faults.retire = true;
+      faults.retain = true;
+      return `record:unconfirmed:${next}`;
+    }),
+  );
+  assert.deepEqual(faults, { read: false, retire: false, retain: false });
+  assert.equal(
+    (await chats.readEntry(authority, chatId)).protectedSdkJournal?.generation,
+    attempted,
+  );
+  const journalPaths = async () =>
+    (await readdir(path.join(chats.env.OPENCLAW_STATE_DIR, "users"), { recursive: true }))
+      .map(String)
+      .join("\n");
+  assert.match(await journalPaths(), new RegExp(prior));
+
+  const answer = "Synthetic run summary.";
+  const finalTurn = randomUUID();
+  const completed = snapshot(
+    user,
+    ...tail,
+    { type: "assistant.turn_start", id: randomUUID(), data: { turnId: finalTurn } },
+    { type: "assistant.message", id: randomUUID(), data: { turnId: finalTurn, content: answer } },
+    { type: "assistant.turn_end", id: randomUUID(), data: { turnId: finalTurn } },
+  );
+  await admitted.publish(completed.manifest, completed.read, { requestId, userText, answer });
+  const published = await chats.readEntry(authority, chatId);
+  assert.equal(published.protectedRunCheckpoint, undefined);
+  assert.doesNotMatch(await journalPaths(), new RegExp(`${prior}|${attempted}`));
+  assert.deepEqual(
+    (await chats.read(authority, chatId)).messages.map(({ role }) => role),
+    ["user", "assistant"],
+  );
 });
 
 test("publishes an SDK journal only under the current chat and worker lease", async (t) => {

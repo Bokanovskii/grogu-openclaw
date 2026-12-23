@@ -195,7 +195,9 @@ type TurnInput = {
   // Opts the turn into mid-turn journal checkpoints. A failed save or commit never fails the
   // turn; the guest lets the tool run and the owner records the reason.
   checkpoint?: {
-    commit(sealed: SealedSdkJournal): Promise<void>;
+    // Runs synchronously when a sealed save arrives, so host run state is captured at the
+    // moment the journal was sealed; the returned commit publishes both.
+    begin(): (sealed: SealedSdkJournal) => Promise<void>;
     // `detail` is the relay's seal code, the guest's redacted save message or the commit error.
     onFailure(reason: "save_failed" | "seal_failed" | "commit_failed", detail: unknown): void;
   };
@@ -1367,7 +1369,8 @@ export async function openMemberWorkerNativeSession(options: {
               let committed = !event.unsealed;
               if (committed) {
                 try {
-                  await input.checkpoint.commit(await readSealedJournal(current));
+                  const commit = input.checkpoint.begin();
+                  await commit(await readSealedJournal(current));
                 } catch (error) {
                   signal.throwIfAborted();
                   current.assertCurrent();

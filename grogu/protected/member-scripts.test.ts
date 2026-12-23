@@ -2260,6 +2260,7 @@ test("native checkpoints settle each save, and a refused seal or commit lets the
   const leaseId = randomUUID();
   const bootGeneration = randomUUID();
   const settled: unknown[] = [];
+  const order: string[] = [];
   let sessionTurnId: unknown;
   const { broker } = fixture(async (request) => {
     switch (request.op) {
@@ -2270,6 +2271,7 @@ test("native checkpoints settle each save, and a refused seal or commit lets the
       case "native.start":
         return { accepted: true };
       case "native.journal.manifest":
+        order.push("read");
         return {
           leaseId,
           sdkSessionId,
@@ -2363,12 +2365,15 @@ test("native checkpoints settle each save, and a refused seal or commit lets the
     onTool: async () => assert.fail("Unexpected tool call."),
     commitJournal: async () => {},
     checkpoint: {
-      async commit(sealed) {
-        assert.equal(sealed.manifest.sdkSessionId, sdkSessionId);
-        commits.push(sealed.manifest.sdkSessionId);
-        if (commits.length === 1) {
-          throw new Error("Synthetic commit refusal.");
-        }
+      begin: () => {
+        order.push("capture");
+        return async (sealed) => {
+          assert.equal(sealed.manifest.sdkSessionId, sdkSessionId);
+          commits.push(sealed.manifest.sdkSessionId);
+          if (commits.length === 1) {
+            throw new Error("Synthetic commit refusal.");
+          }
+        };
       },
       onFailure: (reason, detail) =>
         failures.push(`${reason}:${detail instanceof Error ? detail.message : String(detail)}`),
@@ -2376,6 +2381,9 @@ test("native checkpoints settle each save, and a refused seal or commit lets the
   });
   assert.deepEqual(result, { type: "complete", text: "Checked." });
   assert.equal(commits.length, 2);
+  // Run state is captured when the seal is accepted, before the host reads that journal; an
+  // unsealed save captures nothing, and the last read is the final journal.
+  assert.deepEqual(order, ["capture", "read", "capture", "read", "read"]);
   assert.deepEqual(failures, [
     "commit_failed:Synthetic commit refusal.",
     "seal_failed:conflict",

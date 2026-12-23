@@ -91,5 +91,20 @@ export function bindPersonalConnectionsSources(
       const reference = binding?.incarnation === topicKey(topic) ? binding.reference : undefined;
       return reference === undefined ? undefined : citations.get(reference);
     },
+    /** Completed exact reads by topic key, for a run checkpoint; pending reads are not evidence. */
+    snapshot(): [string, string][] {
+      return [...bindings].flatMap(([selected, { reference }]) => {
+        const citation = reference === undefined ? undefined : citations.get(reference);
+        return citation === undefined ? [] : [[selected, citation]];
+      });
+    },
+    restore(sources: readonly (readonly [string, string])[]) {
+      for (const [selected, citation] of sources) {
+        // The checkpoint keeps the citation only, so the restored reference is local to this run.
+        const reference = `restored:${selected}`;
+        bindings.set(selected, { reference });
+        citations.set(reference, citation);
+      }
+    },
   };
 }

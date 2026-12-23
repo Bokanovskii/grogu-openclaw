@@ -95,6 +95,7 @@ import {
   projectScriptActivity,
 } from "./tool-events.js";
 import {
+  JournalProjectionMismatch,
   journalPublishFailure,
   providerTurnIssue,
   retainedSdkFailureSchema,
@@ -2153,6 +2154,29 @@ export async function runNativeProtectedTurn(options: {
     if (resumeFirstGeneration !== undefined) {
       input.turn.resumeFirstMessage = true;
       input.images = undefined;
+    }
+    const runCheckpoint = turn.runCheckpoint;
+    const publishCheckpoint = admittedJournal.publishCheckpoint;
+    if (runCheckpoint && publishCheckpoint) {
+      input.checkpoint = {
+        begin() {
+          const runRecord = runCheckpoint.capture();
+          return async (sealed) => {
+            await publishCheckpoint(sealed.manifest, sealed.source.read, runRecord);
+          };
+        },
+        // Only fixed codes are recorded: the seal code or the refused projection stage.
+        onFailure(failure, detail) {
+          if (detail instanceof JournalProjectionMismatch) {
+            runCheckpoint.failed("verify_failed", detail.mismatch);
+          } else {
+            runCheckpoint.failed(
+              failure,
+              failure === "seal_failed" && typeof detail === "string" ? detail : undefined,
+            );
+          }
+        },
+      };
     }
     input.commitJournal = async (sealed, answer, continuation) => {
       turn.markStep("journalCommitStarted");

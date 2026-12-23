@@ -535,6 +535,8 @@ export function createProtectedChats(options: {
     // A refusal thrown inside the worker scope retires the read worker; the next read pays its boot.
     return check(authority, id, entry);
   };
+  /** Seals run state to the journal generation it was captured with. */
+  type RunCheckpointRecord = (generation: string) => string;
   const commitSdkJournal = async (
     authority: ProtectedChatAuthority,
     lease: SdkJournalLease,
@@ -545,6 +547,7 @@ export function createProtectedChats(options: {
     >,
     acknowledge: () => void,
     firstEntry?: SessionEntry,
+    runCheckpoint?: RunCheckpointRecord,
   ) => {
     const assertCurrent = () => {
       authority.assertCurrent();
@@ -607,6 +610,11 @@ export function createProtectedChats(options: {
         });
         return {
           protectedSdkJournalPending: undefined,
+          // Only a checkpoint commit carries run state; every other commit retires it.
+          protectedRunCheckpoint: runCheckpoint && {
+            generation: next.generation,
+            ciphertext: runCheckpoint(next.generation),
+          },
           protectedSdkJournal: {
             ...(previous?.importedIdentities && {
               importedIdentities: previous.importedIdentities,
@@ -740,6 +748,7 @@ export function createProtectedChats(options: {
           | StoredSdkJournal["importedIdentities"]
           | NonNullable<Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]>,
         continuationAuthority?: Pick<ProtectedChatAuthority, "assertCurrent">,
+        runCheckpoint?: RunCheckpointRecord,
       ) {
         assertCurrent();
         if (publishing) {
@@ -777,6 +786,7 @@ export function createProtectedChats(options: {
               },
               acknowledge,
               input.firstEntry,
+              runCheckpoint,
             );
           },
           retainForRecovery: input.retainForRecovery,
@@ -1577,6 +1587,53 @@ export function createProtectedChats(options: {
           "Chat history changed. Retry this turn.",
         );
       }
+      // Each publication consumes custody. A checkpointed turn rereads its committed generation
+      // before the next one; the reply history stays the one fixed by the first message.
+      let historyFixed = false;
+      // A checkpoint patch whose outcome is unknown; the stored entry decides it.
+      let unresolved: string | undefined;
+      const resolveStored = async () => {
+        const committed = await readEntry(authority, chatId);
+        const checkpoint = committed.protectedSdkJournal;
+        if (
+          !previous ||
+          !checkpoint ||
+          (checkpoint.generation !== previous.generation && checkpoint.generation !== unresolved) ||
+          checkpoint.lifecycleRevision !== entry.lifecycleRevision
+        ) {
+          throw new Error("The committed first SDK message could not be recovered.");
+        }
+        const superseded = previous;
+        unresolved = undefined;
+        previous = checkpoint;
+        if (checkpoint.generation !== superseded.generation) {
+          await retireSdkJournalGeneration(files, chatId, superseded).catch((retireError) =>
+            fence.retainForRecovery(superseded, retireError),
+          );
+        }
+        return { committed, checkpoint };
+      };
+      const reacquire = async () => {
+        const { committed, checkpoint } = await resolveStored();
+        if (!historyFixed) {
+          before = await projectSdkJournalEntry(authority, chatId, files, committed);
+          if (!before) {
+            throw new Error("The committed first SDK message could not be recovered.");
+          }
+          historyFixed = true;
+        }
+        custody = await prepareSdkJournal(
+          { authority, chatId, files, ...fence },
+          {
+            ...fence.worker,
+            leaseId: custody.admission.leaseId,
+            profileId: authority.profileId,
+            chatId,
+            lifecycleRevision: checkpoint.lifecycleRevision,
+            expected: checkpoint,
+          },
+        );
+      };
       return {
         opening: {
           leaseId: custody.admission.leaseId,
@@ -1660,6 +1717,67 @@ export function createProtectedChats(options: {
             }
             return previous.generation;
           },
+          /**
+           * Commits a mid-turn generation with its run state. Resolves once the entry patch has
+           * committed, even if the reply could not confirm it; rejects only when it did not.
+           */
+          async publishCheckpoint(
+            manifest: unknown,
+            readFile: Parameters<typeof custody.publish>[1],
+            runCheckpoint: RunCheckpointRecord,
+          ) {
+            if (publishingReply) {
+              throw new Error("The SDK journal already attempted reply publication.");
+            }
+            await reacquire();
+            const prior = previous;
+            const history = before?.messages ?? [];
+            let attempted: string | undefined;
+            try {
+              previous = await custody.publish(
+                manifest,
+                readFile,
+                async (records) => {
+                  const projected = await projectSdkJournal(
+                    chatId,
+                    records,
+                    new Map(prior?.importedIdentities),
+                  );
+                  if (!isDeepStrictEqual(projected.messages.slice(0, history.length), history)) {
+                    throw new JournalProjectionMismatch(
+                      "history",
+                      journalHistoryMismatch(history, projected.messages),
+                    );
+                  }
+                  await authority.revalidate();
+                  return prior?.importedIdentities;
+                },
+                undefined,
+                (generation) => {
+                  attempted = generation;
+                  return runCheckpoint(generation);
+                },
+              );
+            } catch (error) {
+              if (attempted === undefined) {
+                throw error;
+              }
+              // The patch may have committed although its reply was lost. If the entry cannot
+              // be read now, the next reacquire decides it.
+              unresolved = attempted;
+              const stored = await resolveStored().then(
+                ({ checkpoint }) => checkpoint,
+                () => undefined,
+              );
+              if (stored?.generation !== attempted) {
+                throw error;
+              }
+              previous = stored;
+            } finally {
+              custody.settle();
+            }
+            return previous.generation;
+          },
         }),
         async publish(
           manifest: unknown,
@@ -1711,32 +1829,7 @@ export function createProtectedChats(options: {
               if (!previous) {
                 throw new Error("The first SDK message was not committed.");
               }
-              // The checkpoint is durable before inference. Read it back when the reply needs custody.
-              const committed = await readEntry(authority, chatId);
-              const checkpoint = committed.protectedSdkJournal;
-              if (
-                !checkpoint ||
-                checkpoint.generation !== previous.generation ||
-                checkpoint.lifecycleRevision !== entry.lifecycleRevision
-              ) {
-                throw new Error("The committed first SDK message could not be recovered.");
-              }
-              before = await projectSdkJournalEntry(authority, chatId, files, committed);
-              if (!before) {
-                throw new Error("The committed first SDK message could not be recovered.");
-              }
-              previous = checkpoint;
-              custody = await prepareSdkJournal(
-                { authority, chatId, files, ...fence },
-                {
-                  ...fence.worker,
-                  leaseId: custody.admission.leaseId,
-                  profileId: authority.profileId,
-                  chatId,
-                  lifecycleRevision: checkpoint.lifecycleRevision,
-                  expected: checkpoint,
-                },
-              );
+              await reacquire();
               expected.mark?.("journalCheckpointRead");
             }
             let replyRepeatEvidence: SdkJournalProjection["replyRepeatEvidence"];
@@ -3012,6 +3105,24 @@ export function createProtectedChats(options: {
         version,
         { displayName: title, protectedTitlePending: false },
         new ProtectedError(412, "version_conflict", "This chat changed. Reload before renaming."),
+      );
+    },
+    /** Retires a run's checkpointed state when the run ends without its reply publication. */
+    async clearRunCheckpoint(authority: ProtectedChatAuthority, chatId: string) {
+      if (!validId(chatId)) {
+        return;
+      }
+      await patchSessionEntryCore(
+        scope(authority, chatId),
+        (current) => {
+          const entry = check(authority, chatId, current);
+          return entry.protectedRunCheckpoint ? { protectedRunCheckpoint: undefined } : null;
+        },
+        {
+          workerGuard: { assertCurrent: authority.assertCurrent },
+          requireWriteSuccess: true,
+          preserveActivity: true,
+        },
       );
     },
     async nameFromFirstInput(authority: ProtectedChatAuthority, entry: SessionEntry, text: string) {

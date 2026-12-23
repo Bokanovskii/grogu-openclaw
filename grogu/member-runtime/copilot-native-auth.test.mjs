@@ -2719,7 +2719,16 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
 });
 
-test("scheduled Sparky compaction carries earlier facts into the next request", async (t) => {
+test("scheduled Sparky compaction uses a smaller budget and carries facts into the next request", (t) =>
+  checkScheduledSparkyCompaction(t, false));
+
+test("scheduled Sparky can continue from its history when a capped summary returns no text", (t) =>
+  checkScheduledSparkyCompaction(t, "reasoning"));
+
+test("scheduled Sparky can continue when its summary is cut off mid-text", (t) =>
+  checkScheduledSparkyCompaction(t, "text"));
+
+async function checkScheduledSparkyCompaction(t, cutoff) {
   const directory = await mkdtemp(join(tmpdir(), "native-automation-compact-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const sessionId = randomUUID();
@@ -2814,7 +2823,8 @@ test("scheduled Sparky compaction carries earlier facts into the next request", 
   const chunks = [];
   const summary = `Topics and decisions\n${facts[0]}\nOpen tasks and next actions\n${facts[1]}\nTool results and evidence\n${facts[2]}`;
   let compacting = false;
-  let usedSummary = false;
+  let continued = false;
+  let compactionRequests = 0;
   for (;;) {
     const event = await receive();
     assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
@@ -2828,7 +2838,11 @@ test("scheduled Sparky compaction carries earlier facts into the next request", 
       const request = JSON.parse(Buffer.concat(chunks.splice(0)));
       const input = JSON.stringify(request.messages);
       const frame = { type: "sparkyResponse", turnId, requestId: event.requestId };
+      assert.equal(request.model, "fixture");
+      const outputBudget = request.max_completion_tokens ?? request.max_tokens;
       if (compacting) {
+        assert.ok(++compactionRequests <= 2, "Compaction kept retrying the capped summary.");
+        assert.equal(outputBudget, 3072);
         assert.match(input, /3000 tokens/u);
         assert.match(
           input,
@@ -2838,25 +2852,46 @@ test("scheduled Sparky compaction carries earlier facts into the next request", 
           assert.ok(input.includes(fact), `Missing earlier fact: ${fact}`);
         }
       } else {
-        assert.ok(request.messages.some(({ content }) => content?.includes(summary)));
-        usedSummary = true;
+        assert.equal(outputBudget, 8192);
+        if (cutoff) {
+          for (const fact of facts) {
+            assert.ok(input.includes(fact), `Lost earlier fact after compaction failed: ${fact}`);
+          }
+        } else {
+          assert.ok(request.messages.some(({ content }) => content?.includes(summary)));
+        }
+        continued = true;
       }
-      const body = `data: ${JSON.stringify({
-        id: compacting ? "summary" : "reply",
-        object: "chat.completion.chunk",
-        created: 1,
-        model: "fixture",
-        choices: [
-          {
-            index: 0,
-            delta: { role: "assistant", content: compacting ? summary : "Synthetic continuation." },
-            finish_reason: "stop",
-          },
-        ],
-        usage: { prompt_tokens: 6000, completion_tokens: 31, total_tokens: 6031 },
-      })}\n\ndata: [DONE]\n\n`;
+      const exhausted = compacting && cutoff;
+      const completionChunk = (delta, finish_reason, usage) =>
+        `data: ${JSON.stringify({
+          id: compacting ? "summary" : "reply",
+          object: "chat.completion.chunk",
+          created: 1,
+          model: "fixture",
+          choices: [{ index: 0, delta, finish_reason }],
+          usage,
+        })}\n\n`;
+      const delta =
+        exhausted === "reasoning"
+          ? { role: "assistant", reasoning_content: "Only reasoning before the output limit." }
+          : {
+              role: "assistant",
+              content: compacting ? (exhausted ? facts[0] : summary) : "Synthetic continuation.",
+            };
       send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
-      send({ ...frame, phase: "data", data: Buffer.from(body).toString("base64") });
+      for (const body of [
+        completionChunk(delta, null),
+        completionChunk(
+          {},
+          exhausted ? "length" : "stop",
+          exhausted
+            ? { prompt_tokens: 6000, completion_tokens: 3072, total_tokens: 9072 }
+            : { prompt_tokens: 6000, completion_tokens: 31, total_tokens: 6031 },
+        ) + "data: [DONE]\n\n",
+      ]) {
+        send({ ...frame, phase: "data", data: Buffer.from(body).toString("base64") });
+      }
       send({ ...frame, phase: "end" });
     } else if (event.type === "complete") {
       break;
@@ -2864,7 +2899,8 @@ test("scheduled Sparky compaction carries earlier facts into the next request", 
   }
   send({ type: "close" });
   await worker;
-  assert.ok(usedSummary, "The real SDK must use the replacement summary.");
+  assert.ok(continued, "The real SDK must continue the turn after compaction.");
+  assert.equal(compactionRequests, 1, "The SDK must not retry the summary.");
   const journal = await readFile(
     join(directory, "session-state", sessionId, "events.jsonl"),
     "utf8",
@@ -2872,9 +2908,12 @@ test("scheduled Sparky compaction carries earlier facts into the next request", 
   const events = journal.trim().split("\n").map(JSON.parse);
   const settled = events.find(
     ({ type, data, checkpoint }) =>
-      type === "session.compaction_complete" && checkpoint !== true && data.success,
+      type === "session.compaction_complete" && checkpoint !== true && data.success === !cutoff,
   );
-  assert.equal(settled?.data.compactionTokensUsed?.outputTokens, 31);
+  assert.ok(settled);
+  if (!cutoff) {
+    assert.equal(settled.data.compactionTokensUsed?.outputTokens, 31);
+  }
   assert.ok(
     events.some(
       ({ type, data, timestamp }) =>
@@ -2884,7 +2923,7 @@ test("scheduled Sparky compaction carries earlier facts into the next request", 
     ),
     "The sealed journal must retain the start and end of the same compaction.",
   );
-});
+}
 
 async function checkSparkyLunaContinuation(
   t,

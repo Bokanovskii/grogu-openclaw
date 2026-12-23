@@ -3356,12 +3356,13 @@ under the original request ID. For a completed reply, the worker seals both
 files after the SDK closes. An unconfirmed close does not publish a reply.
 
 The native SDK manages compaction during live journal turns. For scheduled
-Sparky automations, the SDK asks for a summary of at most 3,000 tokens. The
-summary keeps topics and decisions, open tasks, and tool results needed later.
-This is an instruction, not a hard limit. The SDK uses low summarizer effort
-when the model supports it. The model and thresholds do not change. The
-retained SDK journal records compaction start and completion and the
-summarizer token counts that the provider reports.
+Sparky automations, the SDK asks for a summary of at most 3,000 tokens. Sparky
+receives a 3,072-token output limit for this request, not for regular replies.
+The summary keeps topics and decisions, open tasks, and tool results needed
+later. If the limit cuts off the summary, the SDK keeps the original history
+and continues without retrying that summary. The model and compaction
+thresholds do not change. The SDK requests low reasoning effort when supported.
+The journal records the start, result, and token counts reported by the provider.
 
 Requests do not migrate or rebuild legacy history, and chat reads do not open SDK sessions.
 Retained report excerpts and pinned shares are verified against the SDK

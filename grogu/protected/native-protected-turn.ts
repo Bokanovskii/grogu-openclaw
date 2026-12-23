@@ -2537,6 +2537,7 @@ export async function runNativeProtectedTurn(options: {
       primary.input,
       !cachedFallback && (fallback || turn.prepareNativeFallback)
         ? {
+            continuationOnly: turn.nativeFallbackContinuationOnly,
             async prepare(failure) {
               if (
                 selection.provider === "sparky" &&

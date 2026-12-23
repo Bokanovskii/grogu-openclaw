@@ -229,6 +229,7 @@ type TurnResult =
   | { type: "complete"; text: string }
   | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
 type Fallback = {
+  continuationOnly?: true;
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
@@ -1042,6 +1043,8 @@ export async function openMemberWorkerNativeSession(options: {
       return completedClose;
     },
     async send(input, fallback) {
+      // An implicit continuation must not change who handles a provider refusal.
+      const fullFallback = fallback?.continuationOnly ? undefined : fallback;
       if (
         opening.historyOnly ||
         Boolean(input.commitJournal) !== Boolean(journal) ||
@@ -1232,13 +1235,13 @@ export async function openMemberWorkerNativeSession(options: {
                     status === 429
                       ? "rate_limit"
                       : status >= 500 &&
-                          fallback?.prepareContinuation &&
+                          fullFallback?.prepareContinuation &&
                           (handled.size > 0 || sawSdkTool)
                         ? undefined // The SDK owns settlement and can continue in this journal.
                         : status === 503
                           ? "overloaded"
                           : status === 530 ||
-                              (fallback &&
+                              (fullFallback &&
                                 canReplay &&
                                 !input.turn.resumeFirstMessage &&
                                 status >= 500)
@@ -1710,7 +1713,7 @@ export async function openMemberWorkerNativeSession(options: {
           return await retireAfterError(error);
         } catch (settledError) {
           if (
-            !fallback ||
+            !fullFallback ||
             !(settledError instanceof NativeWorkerRequestFailure) ||
             !settledError.replaySafe
           ) {
@@ -1721,7 +1724,7 @@ export async function openMemberWorkerNativeSession(options: {
           await current.revalidate();
           current.signal.throwIfAborted();
           current.assertCurrent();
-          const next = await fallback.prepare(settledError.failure);
+          const next = await fullFallback.prepare(settledError.failure);
           if (!next) {
             throw settledError;
           }
@@ -1745,7 +1748,7 @@ export async function openMemberWorkerNativeSession(options: {
                 candidate.assertCurrent();
               },
             };
-            fallback.onAttempt({
+            fullFallback.onAttempt({
               ...settledError.failure,
               primaryModel: input.turn.model,
               fallbackModel: next.input.turn.model,

@@ -5050,13 +5050,21 @@ export function createProtectedHttp(options: {
             input.provider === "sparky" &&
             !context.automationId &&
             !sessionEntry.protectedAutomationRunId;
+          const canUseAutomationFallback =
+            input.provider === "sparky" && Boolean(context.automationRunId) && !input.fallback;
           let replacementPreparationFailed = false;
-          const prepareChatFallback: NonNullable<ProtectedTurn["prepareNativeFallback"]> = async (
+          const prepareSparkyFallback: NonNullable<ProtectedTurn["prepareNativeFallback"]> = async (
             fallbackSignal,
             failure,
             continueFromJournal,
           ) => {
-            const settings = fallbackSettings;
+            if (
+              canUseAutomationFallback &&
+              (!continueFromJournal || failure?.reason !== "no_response")
+            ) {
+              return undefined;
+            }
+            const settings = canUseAutomationFallback ? defaultChatModelFallback : fallbackSettings;
             const replacement = settings.replacementModel;
             if (
               !settings.enabled ||
@@ -5074,7 +5082,9 @@ export function createProtectedHttp(options: {
             const report = (decision: string, code?: string) =>
               process.stderr.write(
                 `${JSON.stringify({
-                  event: "protected.chat-model-fallback",
+                  event: canUseAutomationFallback
+                    ? "protected.automation-model-fallback"
+                    : "protected.chat-model-fallback",
                   phase,
                   reason: failure?.reason ?? "cached_outage",
                   httpStatus: failure?.status ?? null,
@@ -5092,7 +5102,7 @@ export function createProtectedHttp(options: {
               const assertCurrent = () => {
                 assertRunLifetime();
                 fallbackSignal.throwIfAborted();
-                if (settings !== fallbackSettings) {
+                if (!canUseAutomationFallback && settings !== fallbackSettings) {
                   throw new ProtectedError(
                     409,
                     "model_fallback_changed",
@@ -5101,17 +5111,19 @@ export function createProtectedHttp(options: {
                 }
               };
               const fallbackAuthority = {
-                profileId: profile.id,
+                profileId: canUseAutomationFallback ? signInProfileId : profile.id,
                 assertCurrent,
                 async revalidate() {
                   await checkRun();
                   assertCurrent();
                 },
               };
-              const account = await prepareSharedChatAccount(fallbackAuthority);
+              const account = canUseAutomationFallback
+                ? await modelAccounts.prepare(fallbackAuthority, { modelId: replacement.id })
+                : await prepareSharedChatAccount(fallbackAuthority);
               const candidate = (
                 await fetchServerCopilotModels(fallbackSignal, account, {
-                  backgroundRefresh: turnCatalogRefresh,
+                  ...(!canUseAutomationFallback && { backgroundRefresh: turnCatalogRefresh }),
                 })
               ).find(({ model: candidateModel }) => candidateModel.id === replacement.id);
               if (!candidate) {
@@ -5124,7 +5136,9 @@ export function createProtectedHttp(options: {
               await account.revalidateOwnSelection();
               account.assertCurrent();
               const fallback = withThinking(candidate.model);
-              fallbackReplacementLabel = fallback.label;
+              if (!canUseAutomationFallback) {
+                fallbackReplacementLabel = fallback.label;
+              }
               fallbackServerAccount = account;
               const prepared = {
                 provider: fallback.provider,
@@ -5150,7 +5164,8 @@ export function createProtectedHttp(options: {
               assertRun();
               fallbackSignal.throwIfAborted();
               report("unavailable", publicError(error).code);
-              replacementPreparationFailed = settings === fallbackSettings;
+              replacementPreparationFailed =
+                !canUseAutomationFallback && settings === fallbackSettings;
               if (!(error instanceof ProtectedError)) {
                 throw error;
               }
@@ -5633,14 +5648,18 @@ export function createProtectedHttp(options: {
                         profileId: signInProfileId,
                         revalidate: checkRun,
                       }),
+                    ...((canUseAutomationFallback ||
+                      (canUseChatFallback && fallbackSettings.enabled)) && {
+                      prepareNativeFallback: prepareSparkyFallback,
+                      ...(canUseAutomationFallback && { nativeFallbackContinuationOnly: true }),
+                      nativeFallbackSelected: (marker) => {
+                        modelFallback = marker;
+                      },
+                    }),
                     ...(canUseChatFallback &&
                       fallbackSettings.enabled && {
-                        prepareNativeFallback: prepareChatFallback,
                         useCachedNativeFallback: () =>
                           fallbackSettings.enabled && sparkyHealth.status() === "down",
-                        nativeFallbackSelected: (marker) => {
-                          modelFallback = marker;
-                        },
                       }),
                     ...(serverAccount?.grant || fallbackServerAccount?.grant
                       ? {

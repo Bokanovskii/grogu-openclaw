@@ -1839,7 +1839,10 @@ export async function runNativeProtectedTurn(options: {
         await onEvent(event, selected);
       },
       onToolExposure(snapshots) {
-        turn.noteNativeToolExposure?.(snapshots);
+        turn.noteNativeToolExposure?.(
+          snapshots,
+          definitions.map(({ name }) => name),
+        );
         const dispatchCatalog = snapshots.find(({ phase }) => phase === "dispatch");
         travelLoaderOffered =
           dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;

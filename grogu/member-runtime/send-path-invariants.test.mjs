@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,12 @@ import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
+
+// Start the real SDK before the host enrollment fixture and mocked SDK cases.
+test(
+  "base tools and connectors load eagerly in chats, Main, side chats and automations",
+  verifyNativeToolCatalog,
+);
 
 test("native chat opens use one shared session builder", async () => {
   const { parse } = await import("acorn");
@@ -572,206 +578,336 @@ for (const [reopened, label, selected] of warmClaimSends) {
   });
 }
 
-test("base tools and connectors load eagerly in chats, Main, side chats and automations", async (t) => {
+async function verifyNativeToolCatalog(t) {
   const [
     { buildProtectedTurnToolNames },
     { createProtectedAgentCatalog },
     automations,
+    { automationRunTools },
     { protectedOpenClawConfig },
-    { discoverOpenClawPlugins },
-    { createTestPluginApi },
     { projectNativeToolDefinitions },
-    { createPluginCache, retirePluginCache, withPluginCache },
-    { bindPluginInstanceModuleLoader },
-    { PluginInstance },
+    { finalizeAgentTools },
+    { createTestPluginApi },
+    { createSessionsListTool },
+    { createSessionsHistoryTool },
+    { createSessionsSearchTool },
+    { createSessionsSendTool },
+    { createInstalledSkillTools },
+    { prepareInstalledSkillCatalog },
+    { createMemberMemoryTool },
+    { MAIN_CONNECTOR_PLUGIN_ID, MAIN_CONNECTOR_TOOL_NAMES },
+    { ATTACHMENT_PLUGIN_ID, ATTACHMENT_TOOL_NAME },
+    { ALCOVE_FILES_PLUGIN_ID },
+    { SCRIPT_PLUGIN_ID },
     { captureEnv },
   ] = await Promise.all([
     import("../protected/turn-runner-context.ts"),
     import("../protected/agents.ts"),
     import("../protected/automations-chat/contract.ts"),
+    import("../protected/automation-run-tools.ts"),
     import("../protected/settings.ts"),
-    import("../../src/plugins/discovery.ts"),
-    import("../../src/plugin-sdk/plugin-test-api.ts"),
     import("../protected/native-protected-turn.ts"),
-    import("../../src/plugins/plugin-cache.ts"),
-    import("../../src/plugins/plugin-instance-module-loader.ts"),
-    import("../../src/plugins/plugin-instance.ts"),
+    import("../../src/agents/agent-tools.finalize.ts"),
+    import("../../src/plugin-sdk/plugin-test-api.ts"),
+    import("../../src/agents/tools/sessions-list-tool.ts"),
+    import("../../src/agents/tools/sessions-history-tool.ts"),
+    import("../../src/agents/tools/sessions-search-tool.ts"),
+    import("../../src/agents/tools/sessions-send-tool.ts"),
+    import("../../src/agents/tools/installed-skill-tools.ts"),
+    import("../../src/agents/installed-skill-runtime.ts"),
+    import("../../extensions/memory-core/src/member-memory-tools.ts"),
+    import("../protected/main-connector-tools/contract.ts"),
+    import("../protected/attachment-tools/contract.ts"),
+    import("../protected/files/contract.ts"),
+    import("../protected/script-tools/contract.ts"),
     import("../../src/test-utils/env.ts"),
   ]);
   const stateDir = await mkdtemp(join(tmpdir(), "protected-tool-catalog-"));
   const env = captureEnv(["OPENCLAW_STATE_DIR"]);
   process.env.OPENCLAW_STATE_DIR = stateDir;
-  const cache = createPluginCache();
-  const pluginId = "research-topics";
-  const instance = new PluginInstance(pluginId, { cache });
   t.after(async () => {
-    try {
-      await instance.dispose();
-      await retirePluginCache(cache);
-    } finally {
-      env.restore();
-      await rm(stateDir, { recursive: true, force: true });
-    }
+    env.restore();
+    await rm(stateDir, { recursive: true, force: true });
   });
   const config = protectedOpenClawConfig(
     stateDir,
     fileURLToPath(new URL("../..", import.meta.url)),
+    true,
   );
-  const { candidates, diagnostics } = withPluginCache(cache, () =>
-    discoverOpenClawPlugins({
-      extraPaths: config.plugins.load.paths,
-      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
-    }),
-  );
-  const candidate = candidates.find(({ idHint }) => idHint === pluginId);
-  assert.ok(
-    candidate,
-    diagnostics.find(({ pluginId: id }) => id === pluginId)?.message ??
-      "Protected plugin discovery omitted Research Topics.",
-  );
-  const { default: research } = withPluginCache(cache, () => {
-    bindPluginInstanceModuleLoader({
-      instance,
-      origin: candidate.origin,
-      source: candidate.source,
-      rootDir: candidate.rootDir,
-    });
-    return instance.loadModule(candidate.source);
-  });
-  let factory;
-  research.register(
-    createTestPluginApi({
-      id: pluginId,
-      runtimeSource: candidate.source,
-      pluginConfig: config.plugins.entries[pluginId].config,
-      registerTool(tool) {
-        factory = tool;
-      },
-    }),
-  );
-  assert.equal(factory?.contextVersion, 2);
+  const factories = [];
+  for (const { default: plugin } of await Promise.all([
+    import("../protected/automations-chat/index.ts"),
+    import("../protected/files/index.ts"),
+    import("../protected/script-tools/index.ts"),
+    import("../protected/attachment-tools/index.ts"),
+    import("../protected/main-connector-tools/index.ts"),
+    import("../plugins/research-topics/index.ts"),
+  ])) {
+    plugin.register(
+      createTestPluginApi({
+        id: plugin.id,
+        config,
+        pluginConfig: config.plugins.entries[plugin.id]?.config,
+        registerTool(factory) {
+          assert.equal(factory.contextVersion, 2);
+          factories.push(factory.create);
+        },
+      }),
+    );
+  }
+  const noop = () => {};
+  const unexpected = () => assert.fail("The fake provider must not call this tool.");
   const researchTopics = {
-    ledger: { storageMode: "member", run: t.mock.fn(), close: t.mock.fn() },
-    assertCurrent() {},
-    withMutationAdmission: t.mock.fn(),
+    ledger: { storageMode: "member", run: unexpected, close: noop },
+    assertCurrent: noop,
+    withMutationAdmission: unexpected,
   };
   const agent = createProtectedAgentCatalog().resolveStoredAgent().native;
-  const connectors = ["gmail_search_threads", "recent_messages"];
-  const automationTools = [
-    automations.AUTOMATION_COMPLETE_TOOL_NAME,
-    automations.NEXT_CHECK_TOOL_NAME,
-    "automation_state",
-  ];
-  // Names the worker serves itself: SDK builtins and the GitHub MCP web_search.
   const workerOwned = new Set(["exec", "bash", "web_search", "web_fetch"]);
-  const workerBuiltins = ["web_search", "builtin:web_fetch", "builtin:bash", "builtin:view"];
-  const baseHostTools = ["file", "script_execute", "temporary_file_write"];
-  t.mock.method(CopilotClient.prototype, "start", async () => {});
-  t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  for (const [kind, id, automationContextAccess] of [
+  const model = "qwen3.8-flash-next";
+  const workspaceDir = join(stateDir, "workspace");
+  await mkdir(workspaceDir);
+  const coreTools = [
+    createSessionsListTool(),
+    createSessionsHistoryTool(),
+    createSessionsSearchTool(),
+    createSessionsSendTool(),
+    ...createInstalledSkillTools(
+      prepareInstalledSkillCatalog({
+        snapshot: agent.skillsSnapshot,
+        workspaceDir,
+        assertCurrent: noop,
+      }),
+    ),
+  ];
+  const saved = new Map();
+  const expectedMarkers = { lastProcessed: 17 };
+  const answer = (delta, finish_reason) =>
+    `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+  for (const [kind, id, automationContextAccess, nextRun = false] of [
     ["chat", "chat", undefined],
     ["Main", "main", undefined],
     ["side chat", "side", undefined],
     ["member automation", "member-automation", "member"],
     ["isolated automation", "isolated-automation", "isolated"],
+    ["next member automation run", "member-automation", "member", true],
+    ["next isolated automation run", "isolated-automation", "isolated", true],
   ]) {
     await t.test(kind, async (subtest) => {
       const isolated = automationContextAccess === "isolated";
-      const automation = automationContextAccess ? automationTools : undefined;
-      const eagerHostTools = [
-        ...baseHostTools,
-        ...(!isolated ? ["research_topics"] : []),
-        ...(automation ?? []),
-      ];
+      let markers = nextRun ? saved.get(id) : {};
+      const controls =
+        automationContextAccess &&
+        automationRunTools(
+          {
+            automationState: {
+              get: () => markers,
+              set: (value) => {
+                markers = value;
+              },
+            },
+            proposeNextCheck: unexpected,
+            decideNotification: unexpected,
+            completeAutomation: unexpected,
+          },
+          noop,
+        );
+      const connectors = {
+        names: MAIN_CONNECTOR_TOOL_NAMES,
+        read: unexpected,
+        assertReleaseCurrent: noop,
+        bindTopicReads: automationContextAccess === "member",
+      };
       const names = buildProtectedTurnToolNames(
         {
           id,
           automationContextAccess,
           researchTopics,
-          nativeConnectors: { names: connectors },
+          nativeConnectors: connectors,
         },
         agent,
-        { automation, memory: true, scripts: true },
+        {
+          automation: controls?.names ?? automations.AUTOMATIONS_CHAT_TOOL_NAMES,
+          attachments: [ATTACHMENT_TOOL_NAME],
+          memory: true,
+          scripts: true,
+        },
       );
-      for (const name of ["web_search", "web_fetch", ...eagerHostTools]) {
-        assert.ok(names.includes(name), `${kind} lacks host tool ${name}`);
+      for (const required of [
+        "web_search",
+        "web_fetch",
+        "file",
+        "script_execute",
+        "temporary_file_write",
+        ...(!isolated ? ["research_topics", ...connectors.names] : []),
+        ...(controls ? ["automation_state", "next_check", "notification_decision"] : []),
+      ]) {
+        assert.ok(names.includes(required), `${kind} lacks ${required}`);
       }
-      const researchTool = factory.create({
+      const admitted = names.filter((name) => !workerOwned.has(name));
+      const context = {
+        agentId: "protected",
         sessionKey: `agent:protected:${id}`,
-        sessionId: id,
-        toolRuntimeBindings: { [pluginId]: researchTopics },
-      });
-      assert.equal(researchTool?.name, "research_topics");
-      let registered;
-      const createSession = subtest.mock.method(
-        CopilotClient.prototype,
-        "createSession",
-        async () => ({
-          setTools: async (definitions) => {
-            registered = definitions;
+        sessionId: randomUUID(),
+        assertInvocationCurrent: noop,
+        toolRuntimeBindings: {
+          [automations.AUTOMATIONS_CHAT_PLUGIN_ID]: controls?.bindings ?? {
+            chat: {
+              list: unexpected,
+              read: unexpected,
+              proposeCreate: unexpected,
+              proposePatch: unexpected,
+            },
+            proposalModelIds: [model],
           },
-          on: () => () => {},
-          sendAndWait: async () => ({ data: { content: "Done." } }),
-        }),
-      );
-      const { send, receive, worker } = await workerSocket(subtest);
+          [ALCOVE_FILES_PLUGIN_ID]: { execute: unexpected },
+          [ATTACHMENT_PLUGIN_ID]: { read: unexpected },
+          [SCRIPT_PLUGIN_ID]: {
+            version: 1,
+            read: unexpected,
+            write: unexpected,
+            edit: unexpected,
+            input: unexpected,
+            execute: unexpected,
+            status: unexpected,
+            output: unexpected,
+            stop: unexpected,
+            publish: unexpected,
+          },
+          ...(!isolated && {
+            "research-topics": { ...researchTopics, ...(controls && { producer: true }) },
+            [MAIN_CONNECTOR_PLUGIN_ID]: connectors,
+          }),
+        },
+      };
+      const memoryTools = isolated
+        ? []
+        : ["memory_search", "memory_get", "memory_store"].map((name) =>
+            createMemberMemoryTool({
+              name,
+              context,
+              options: {
+                config,
+                agentId: context.agentId,
+                memoryAudience: { kind: "member-private" },
+              },
+            }),
+          );
+      const candidates = [
+        ...coreTools,
+        ...memoryTools,
+        ...factories.flatMap((create) => create(context) ?? []),
+      ];
+      // The production host finalizes bound tools before serializing them for the worker.
+      const tools = finalizeAgentTools({
+        tools: candidates.filter((tool) => tool && admitted.includes(tool.name)),
+        hookContext: { ...context, config, cwd: workspaceDir },
+      });
+      const definitions = projectNativeToolDefinitions(tools);
+      assert.deepEqual(definitions.map(({ name }) => name).toSorted(), admitted.toSorted());
+      const directory = join(stateDir, randomUUID());
+      await mkdir(directory);
+      const { send, receive, worker } = await workerSocket(subtest, {
+        directory,
+        resume: false,
+        journal: true,
+      });
       send({
         type: "open",
         sessionId: randomUUID(),
-        model: "claude-haiku-5.5",
-        github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
-        sparky: null,
+        model: `sparky/${model}`,
+        github: null,
+        sparky: { model },
       });
       assert.equal((await receive()).type, "ready");
-      const { tools, github } = createSession.mock.calls[0].arguments[0];
-      assert.deepEqual(github.mcp, { additionalToolsets: ["web_search"] });
-      assert.deepEqual(tools.search, { enabled: false });
-      for (const name of workerBuiltins) {
-        assert.ok(tools.availableTools.includes(name), `${kind} lacks ${name}`);
-      }
+      const turnId = randomUUID();
       send({
         type: "turn",
-        model: "claude-haiku-5.5",
-        turnId: "kind-turn",
+        model: `sparky/${model}`,
+        turnId,
+        clientTurnId: randomUUID(),
         prompt: "Answer briefly.",
-        tools: names
-          .filter((name) => !workerOwned.has(name))
-          .map((name) =>
-            name === researchTool.name
-              ? projectNativeToolDefinitions([researchTool])[0]
-              : {
-                  name,
-                  description: `Synthetic ${name}.`,
-                  parameters: { type: "object", additionalProperties: false },
-                },
-          ),
+        tools: definitions,
       });
-      let frame = await receive();
-      while (frame.type !== "complete") {
-        assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
-        frame = await receive();
-      }
-      const registeredNames = new Set(registered.map(({ name }) => name));
-      assert.ok(registered.every(({ defer }) => defer === undefined));
-      assert.ok(
-        !registered.some(({ name }) => name === "web_fetch"),
-        `${kind}: a custom tool shadows the SDK's built-in web_fetch`,
-      );
-      for (const name of [...eagerHostTools, ...(isolated ? [] : connectors)]) {
-        assert.ok(registeredNames.has(name), `${kind}: ${name} must be registered`);
-      }
-      if (isolated) {
-        assert.ok(!registeredNames.has("research_topics"), `${kind} must not expose the ledger`);
-        for (const name of connectors) {
-          assert.ok(!registeredNames.has(name), `${kind} must not expose connector ${name}`);
+      const calls = controls
+        ? nextRun
+          ? [{ action: "get" }]
+          : [{ action: "get" }, { action: "set", markers: expectedMarkers }]
+        : [];
+      const results = [];
+      let request = 0;
+      const chunks = [];
+      for (let frame; (frame = await receive()).type !== "complete";) {
+        assert.ok(!["error", "requestFailed"].includes(frame.type), JSON.stringify(frame));
+        if (frame.type === "tool") {
+          assert.equal(frame.name, "automation_state");
+          assert.deepEqual(frame.arguments, calls[results.length]);
+          const output = await tools
+            .find(({ name }) => name === frame.name)
+            .execute(frame.callId, frame.arguments);
+          results.push(output.details);
+          send({
+            type: "toolResult",
+            turnId,
+            callId: frame.callId,
+            text: JSON.stringify(output.details),
+          });
+        } else if (frame.type === "sparkyRequest") {
+          chunks.push(Buffer.from(frame.data, "base64"));
+          if (!frame.last) {
+            continue;
+          }
+          const body = JSON.parse(Buffer.concat(chunks.splice(0)));
+          const offered = new Set(body.tools.map((tool) => (tool.function ?? tool.custom).name));
+          assert.deepEqual(
+            admitted.filter((name) => !offered.has(name)),
+            [],
+            "Missing provider tools",
+          );
+          if (isolated) {
+            assert.ok(!offered.has("research_topics"));
+            assert.ok(connectors.names.every((name) => !offered.has(name)));
+          }
+          const args = calls[request++];
+          const reply = args
+            ? answer(
+                {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `marker_${request}`,
+                      type: "function",
+                      function: { name: "automation_state", arguments: JSON.stringify(args) },
+                    },
+                  ],
+                },
+                null,
+              ) + answer({}, "tool_calls")
+            : answer({ role: "assistant", content: "Done." }, null) + answer({}, "stop");
+          const response = { type: "sparkyResponse", turnId, requestId: frame.requestId };
+          send({ ...response, phase: "status", status: 200, contentType: "text/event-stream" });
+          send({
+            ...response,
+            phase: "data",
+            data: Buffer.from(`${reply}data: [DONE]\n\n`).toString("base64"),
+          });
+          send({ ...response, phase: "end" });
         }
-      } else {
-        assert.ok(
-          registered.find(({ name }) => name === "research_topics")?.parameters.properties.action,
-        );
+      }
+      assert.equal(request, calls.length + 1);
+      if (controls) {
+        assert.deepEqual(results, [
+          { status: "ok", markers: nextRun ? expectedMarkers : {} },
+          ...(!nextRun ? [{ status: "staged", writeApplied: false }] : []),
+        ]);
+        if (!nextRun) {
+          assert.deepEqual(markers, expectedMarkers);
+          saved.set(id, markers);
+        }
       }
       send({ type: "close" });
       await worker;
     });
   }
-});
+}

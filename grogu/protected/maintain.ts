@@ -21,6 +21,7 @@ import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js"
 import {
   isNativePromptProfile,
   isNativeRegisteredTools,
+  isNativeToolNames,
   isNativeSdkTiming,
   isNativeSdkTurnOrder,
   isNativeSparkyRequestTools,
@@ -668,6 +669,17 @@ async function main() {
           );
           if (isRecord(dispatch) && isNativeRegisteredTools(dispatch.tools)) {
             printed.registeredTools = dispatch.tools;
+          }
+          const registrationFailure = record.nativeToolRegistrationFailure;
+          if (
+            isRecord(registrationFailure) &&
+            registrationFailure.reason === "missing_from_sdk_catalog" &&
+            isNativeToolNames(registrationFailure.tools)
+          ) {
+            printed.nativeToolRegistrationFailure = {
+              reason: registrationFailure.reason,
+              tools: registrationFailure.tools,
+            };
           }
           const first = record.sdkToolExposure.find(
             (sample: unknown) => isRecord(sample) && sample.phase === "first-response",

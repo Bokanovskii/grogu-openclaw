@@ -4,7 +4,7 @@ import { resolveRuntimeWorkerThreadExecArgv } from "../../src/infra/runtime-work
 import { createOwnedWorkerTaskPool, WorkerTaskError } from "../../src/infra/worker-task-pool.js";
 import { VERSION, resolveRuntimeServiceCommit } from "../../src/version.js";
 import {
-  telemetryRecordsForRecovery,
+  prepareTelemetryWrite,
   type TelemetryWorkerWrite,
   type TelemetryWrite,
   type TelemetryWriteResult,
@@ -66,7 +66,7 @@ export function createProtectedTelemetryWriter(stateDir: string) {
             atMs: Date.now(),
             version,
             reason,
-            records: telemetryRecordsForRecovery(records),
+            records: prepareTelemetryWrite(records),
           });
         } catch (receiptError) {
           console.error(

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { TelemetryWrite } from "./telemetry-contract.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 
-test("commits linked evidence and records rejected events and rolled-back batches", async (t) => {
+test("commits linked evidence despite invalid siblings and gives each rejected row a receipt", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-"));
   const writer = createProtectedTelemetryWriter(stateDir);
   t.after(async () => {
@@ -121,51 +121,105 @@ test("commits linked evidence and records rejected events and rolled-back batche
         duration: 13,
       },
     );
-    await assert.rejects(
-      writer.write({
-        traces: [{ ...trace, trace_id: "unrelated" }],
-        spans: [
-          { ...span, trace_id: "unrelated", span_id: "mislinked", parent_span_id: span.span_id },
-        ],
-        events: [],
-      }),
-      /batch was rejected; failure receipt committed/,
-    );
+    const invalidTrace = { ...trace, trace_id: "invalid-trace", started_at_ms: -1 };
+    const invalidSpan = { ...span, span_id: "invalid-span", outcome: "not-an-outcome" as never };
     const extraFields = {
       ...event,
       event_id: "unapproved-facts",
       facts: { duration_ms: 13, raw_message: "synthetic text" },
     };
     await writer.write({
-      traces: [],
-      spans: [],
+      traces: [invalidTrace, { ...trace, trace_id: "unrelated" }],
+      spans: [
+        { ...span, span_id: "child", parent_span_id: "parent" },
+        { ...span, span_id: "parent" },
+        invalidSpan,
+        { ...span, trace_id: "invalid-trace", span_id: "missing-trace" },
+        { ...span, trace_id: "unrelated", span_id: "mislinked", parent_span_id: span.span_id },
+      ],
       events: [
         extraFields,
-        { ...event, event_id: "mislinked-event", span_id: "absent" },
-        { ...event, event_id: "valid-sibling" },
+        { ...event, event_id: "mislinked-event", span_id: "invalid-span" },
+        { ...event, event_id: "valid-sibling", span_id: "child" },
       ],
     });
+    const invalidEnvelope = {
+      trace_id: trace.trace_id,
+      traces: null as never,
+      spans: [],
+      events: [{ ...event, event_id: "bad-envelope-survivor" }],
+    };
+    await writer.write(invalidEnvelope);
     assert.equal(
-      reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'unrelated'").get(),
-      undefined,
+      reader
+        .prepare(
+          "SELECT count(*) AS count FROM traces WHERE trace_id IN ('unrelated', 'invalid-trace')",
+        )
+        .get()?.count,
+      1,
+    );
+    assert.equal(
+      reader.prepare("SELECT parent_span_id FROM spans WHERE span_id = 'child'").get()
+        ?.parent_span_id,
+      "parent",
+    );
+    assert.equal(
+      reader.prepare("SELECT count(*) AS count FROM events WHERE type = 'model.failed'").get()
+        ?.count,
+      3,
     );
     await writer.close();
     assert.deepEqual(
       reader
         .prepare(`
-          SELECT t.feature, e.type, e.reason, e.facts_json
-          FROM events e JOIN traces t USING (trace_id)
-          WHERE e.type <> 'telemetry.write_committed'
-          ORDER BY type, reason, event_id
+          SELECT facts_json FROM events
+          WHERE type = 'telemetry.record_rejected'
+          ORDER BY json_extract(facts_json, '$.recordId'), json_extract(facts_json, '$.issues[0].code')
         `)
         .all()
-        .map(({ feature, type, reason, facts_json }) => [feature, type, reason, facts_json]),
+        .map(({ facts_json }) => JSON.parse(String(facts_json))),
       [
-        ["research", "model.failed", "overloaded", '{"duration_ms":13}'],
-        ["research", "model.failed", "overloaded", '{"duration_ms":13}'],
-        ["research", "telemetry.event_rejected", "event_constraint_failed", "{}"],
-        ["research", "telemetry.event_rejected", "invalid_event_contract", "{}"],
-        ["telemetry", "telemetry.write_failed", "batch_constraint_failed", "{}"],
+        { record: "batch", issues: [{ code: "invalid_type", path: ["traces"] }] },
+        { record: "batch", issues: [{ code: "unrecognized_keys", path: [], keys: ["trace_id"] }] },
+        {
+          record: "span",
+          traceId: "research-run",
+          recordId: "invalid-span",
+          issues: [{ code: "invalid_value", path: ["outcome"] }],
+        },
+        {
+          record: "trace",
+          traceId: "invalid-trace",
+          recordId: "invalid-trace",
+          issues: [{ code: "too_small", path: ["started_at_ms"] }],
+        },
+        {
+          record: "span",
+          traceId: "unrelated",
+          recordId: "mislinked",
+          parentId: "attempt",
+          issues: [{ code: "missing_parent", path: ["parent_span_id"] }],
+        },
+        {
+          record: "event",
+          traceId: "research-run",
+          recordId: "mislinked-event",
+          parentId: "invalid-span",
+          issues: [{ code: "missing_parent", path: ["span_id"] }],
+        },
+        {
+          record: "span",
+          traceId: "invalid-trace",
+          recordId: "missing-trace",
+          parentId: "invalid-trace",
+          issues: [{ code: "missing_parent", path: ["trace_id"] }],
+        },
+        {
+          record: "event",
+          traceId: "research-run",
+          recordId: "unapproved-facts",
+          issues: [{ code: "unrecognized_keys", path: ["facts"], keys: ["raw_message"] }],
+        },
       ],
     );
   } finally {
@@ -214,7 +268,10 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   db.exec("BEGIN IMMEDIATE");
   try {
     await assert.rejects(
-      first.write({ ...batch("sqlite-busy"), spans: [span] }),
+      first.write({
+        ...batch("sqlite-busy"),
+        spans: [span, { ...span, span_id: "bad-replay", started_at_ms: -1 }],
+      }),
       /saved for replay/,
     );
   } finally {
@@ -294,6 +351,20 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   assert.equal(
     db.prepare("SELECT count(*) AS n FROM events WHERE type = 'telemetry.write_failed'").get()?.n,
     0,
+  );
+  assert.deepEqual(
+    db
+      .prepare("SELECT facts_json FROM events WHERE type = 'telemetry.record_rejected'")
+      .all()
+      .map(({ facts_json }) => JSON.parse(String(facts_json))),
+    [
+      {
+        record: "span",
+        traceId: "sqlite-busy",
+        recordId: "bad-replay",
+        issues: [{ code: "too_small", path: ["started_at_ms"] }],
+      },
+    ],
   );
   assert.deepEqual(
     db

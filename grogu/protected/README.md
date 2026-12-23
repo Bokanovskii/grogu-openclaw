@@ -2275,16 +2275,19 @@ at query time; they are not a drain for an existing-chat privacy transition.
 The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
 state directory on first use. One worker commits traces, spans, and events
 together using SQLite's write-ahead log (WAL). A write succeeds only after
-commit. An invalid trace or span prevents the batch from committing.
+commit.
 The listener does not use this writer yet. Health and existing stores are
 unchanged.
 
-Each event type has a version and a fixed set of fields. If an event fails
-validation or points to a missing span, the worker stores a
-`telemetry.event_rejected` event instead. It keeps valid events in the same
-batch and does not store unrecognized values. It links the rejection to the
-original trace when that trace exists. A read-only test pins the database columns,
-types, and keys.
+Each event type has a version and a fixed set of fields. If a trace, span, or
+event fails validation or cannot link to its parent, the worker stores a
+`telemetry.record_rejected` event instead. Valid siblings still commit, even
+when spans arrive before their parents. Rejection receipts include the record
+kind, usable IDs, the failed field path, and the error code. They can name
+unrecognized fields but never include their values. If the original trace
+exists, the worker links the receipt to it. The same rules apply to failed
+writes saved for replay. A read-only test pins the database columns, types, and
+keys.
 
 If the worker cannot accept a batch or SQLite cannot write it, the writer saves
 the evidence in the private `telemetry/failed-writes.jsonl` file. It records

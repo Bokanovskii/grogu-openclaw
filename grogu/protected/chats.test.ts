@@ -29,6 +29,7 @@ import {
   chatTitleFromFirstInput,
   createProtectedChats,
   hasMemberFacingMainAlert,
+  mainAlertRefusal,
   memberFacingSavedAlertText,
   protectedConversationId,
 } from "./chats.js";
@@ -926,6 +927,23 @@ void test("a Main alert that only reports run plumbing is not posted", () => {
   assert.equal(
     hasMemberFacingMainAlert(notice("💶 Your Lisbon budget still fits two museum days.")),
     true,
+  );
+});
+
+void test("a refused Main post names the rule it broke", () => {
+  // Inline markers do not parse, so they are refused as unmarked rather than as not useful.
+  assert.equal(
+    mainAlertRefusal("[[GROGU_NOTIFICATION]] 🚋 Tram 28 runs again. [[/GROGU_NOTIFICATION]]"),
+    "notification_unmarked",
+  );
+  assert.equal(mainAlertRefusal("🚋 Tram 28 runs again."), "notification_unmarked");
+  assert.equal(
+    mainAlertRefusal("[[GROGU_NOTIFICATION]]\nNo new updates.\n[[/GROGU_NOTIFICATION]]"),
+    "notification_not_useful",
+  );
+  assert.equal(
+    mainAlertRefusal("[[GROGU_NOTIFICATION]]\n🚋 Tram 28 runs again.\n[[/GROGU_NOTIFICATION]]"),
+    undefined,
   );
 });
 

@@ -108,6 +108,7 @@ const reasons = new Set([
   "notification_already_staged",
   "notification_not_requested",
   "notification_not_useful",
+  "notification_unmarked",
   "operation_failed",
   "outcome_unavailable",
   "owner_protected",

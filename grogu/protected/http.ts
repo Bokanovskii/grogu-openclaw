@@ -336,6 +336,7 @@ import {
   createProtectedChats,
   firstTurnChatId,
   hasMemberFacingMainAlert,
+  mainAlertRefusal,
   isExactProtectedMainChat,
   isOrdinaryProtectedChat,
   isProtectedMainChat,
@@ -6712,12 +6713,9 @@ export function createProtectedHttp(options: {
             mainAutomationPostRefusals.notification_not_requested,
           );
         }
-        if (!hasMemberFacingMainAlert(message)) {
-          throw new ProtectedError(
-            409,
-            "notification_not_useful",
-            mainAutomationPostRefusals.notification_not_useful,
-          );
+        const refusal = mainAlertRefusal(message);
+        if (refusal) {
+          throw new ProtectedError(409, refusal, mainAutomationPostRefusals[refusal]);
         }
         // A staged write can settle after a lost reply. Do not reverse its notification intent.
         mainPostAdmitted = true;

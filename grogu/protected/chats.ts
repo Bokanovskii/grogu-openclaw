@@ -200,6 +200,17 @@ export function hasMemberFacingMainAlert(text: string, allowRoutine = false): bo
   return Boolean(memberFacingAlertText(text, allowRoutine));
 }
 
+/** Names the rule a Main automation post breaks, so the model and telemetry see which one to fix. */
+export function mainAlertRefusal(
+  text: string,
+): "notification_unmarked" | "notification_not_useful" | undefined {
+  const notice = extractAutomationNotice(text);
+  if (!notice) {
+    return "notification_unmarked";
+  }
+  return filterAlertBody(notice, false) ? undefined : "notification_not_useful";
+}
+
 function mainAlertText(
   text: string,
   alert: ProtectedAutomationAlert,

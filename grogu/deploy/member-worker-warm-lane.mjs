@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { appendFileSync, fstatSync, lstatSync, readdirSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -212,35 +212,44 @@ try {
     throw new Error("The isolated warm lane did not reach readiness.");
   };
   await Promise.race([workerReady, workerExit, bounded(8 * 60_000)]);
-  const hostExit = launch(
-    "host",
-    process.execPath,
-    [
-      "--title=grogu-qualification-host",
-      "--import",
-      "./scripts/tsx.mjs",
-      "./grogu/protected/main.ts",
-      config,
-    ],
-    (line) => {
-      if (line.startsWith("[protected-turn-timing] ")) {
-        const observedEpochMs = Math.ceil(performance.timeOrigin + performance.now());
-        appendFileSync(path.join(gate, "host-timing.log"), `${observedEpochMs} ${line}\n`, {
-          mode: 0o600,
-        });
-        if (uploadRequestId) {
-          const timing = JSON.parse(line.slice("[protected-turn-timing] ".length));
-          if (timing.requestId === uploadRequestId) {
-            uploadTiming.resolve(timing);
+  // Only an exit the lane did not request fails the arm; gate/restart-host requests one.
+  const { promise: hostExit, reject: hostFailed } = Promise.withResolvers();
+  hostExit.catch(() => {});
+  let hostRestarting = false;
+  let hostGeneration = 0;
+  const launchHost = () =>
+    launch(
+      "host",
+      process.execPath,
+      [
+        "--title=grogu-qualification-host",
+        "--import",
+        "./scripts/tsx.mjs",
+        "./grogu/protected/main.ts",
+        config,
+      ],
+      (line) => {
+        if (line.startsWith("[protected-turn-timing] ")) {
+          const observedEpochMs = Math.ceil(performance.timeOrigin + performance.now());
+          appendFileSync(path.join(gate, "host-timing.log"), `${observedEpochMs} ${line}\n`, {
+            mode: 0o600,
+          });
+          if (uploadRequestId) {
+            const timing = JSON.parse(line.slice("[protected-turn-timing] ".length));
+            if (timing.requestId === uploadRequestId) {
+              uploadTiming.resolve(timing);
+            }
           }
+        } else if (line.includes("nativeWarm")) {
+          appendFileSync(path.join(gate, "host-timing.log"), `${line}\n`, { mode: 0o600 });
         }
-      } else if (line.includes("nativeWarm")) {
-        appendFileSync(path.join(gate, "host-timing.log"), `${line}\n`, { mode: 0o600 });
+      },
+    ).then(() => {
+      if (!hostRestarting) {
+        hostFailed(new Error("The isolated warm host exited before the arm finished."));
       }
-    },
-  ).then(() => {
-    throw new Error("The isolated warm host exited before the arm finished.");
-  });
+    }, hostFailed);
+  launchHost();
   const waitForHost = async () => {
     while (!controller.signal.aborted) {
       const signedIn = await client.signIn().then(
@@ -274,11 +283,34 @@ try {
   await writeFile(tokenFile, token, { mode: 0o600, flag: "wx" });
   tokenPublished = true;
   process.stderr.write(`${JSON.stringify({ laneReady: true, port })}\n`);
+  // Stops the host the way a release does (drain, then SIGTERM) and starts it again on the same
+  // state, so a candidate proof can observe automation resume.
+  const restartHost = async () => {
+    await maintain("drain");
+    const { child, exited } = children.findLast(({ name }) => name === "host");
+    hostRestarting = true;
+    child.kill("SIGTERM");
+    const code = await Promise.race([exited, sleep(90_000, "timeout", { ref: false })]);
+    assert.equal(code, 0, "The warm host did not stop cleanly after the release drain.");
+    hostRestarting = false;
+    launchHost();
+    await Promise.race([waitForHost(), hostExit, workerExit, bounded(5 * 60_000)]);
+    hostGeneration += 1;
+    const pid = children.findLast(({ name }) => name === "host").child.pid;
+    const next = path.join(gate, "host-restarted.next");
+    await writeFile(next, JSON.stringify({ generation: hostGeneration, pid }), { mode: 0o600 });
+    await rename(next, path.join(gate, "host-restarted"));
+    await unlink(path.join(gate, "restart-host"));
+    await evidence.record({ kind: "host-restart", generation: hostGeneration, stopCode: code });
+  };
   const waitForStop = async () => {
     while (true) {
       controller.signal.throwIfAborted();
       if (lstatSync(path.join(gate, "stop"), { throwIfNoEntry: false })) {
         return;
+      }
+      if (lstatSync(path.join(gate, "restart-host"), { throwIfNoEntry: false })) {
+        await restartHost();
       }
       await sleep(250, undefined, { signal: controller.signal });
     }
@@ -301,7 +333,11 @@ try {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGTERM");
     }
-    const code = await Promise.race([exited, sleep(90_000, "timeout", { ref: false })]);
+    // A child that failed to spawn has a rejected exit; record it instead of skipping cleanup.
+    const code = await Promise.race([
+      exited.catch(() => "spawn-failed"),
+      sleep(90_000, "timeout", { ref: false }),
+    ]);
     stopped.push({ name, code });
   }
   const receipt = {

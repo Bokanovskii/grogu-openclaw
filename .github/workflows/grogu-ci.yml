@@ -69,6 +69,11 @@ jobs:
         run: |
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=90000 grogu/protected/usage-retention.test.ts
+      - name: Run protected release bootstrap guards
+        run: |
+          # The harness rejects group-writable fixtures, as the installed release does.
+          umask 022
+          python3 -B grogu/deploy/protected-release.test.py
       - name: Scoped typecheck and lint of changed files
         run: |
           parents=$(git show -s --format=%P HEAD)

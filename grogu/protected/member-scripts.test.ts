@@ -2222,6 +2222,140 @@ test("native turns keep accepting sequential calls and reject unadmitted or repe
   }
 });
 
+test("native checkpoints settle each save, and a refused seal or commit lets the turn continue", async (t) => {
+  const { scope } = invocation();
+  const sdkSessionId = randomUUID();
+  const leaseId = randomUUID();
+  const bootGeneration = randomUUID();
+  const settled: unknown[] = [];
+  let sessionTurnId: unknown;
+  const { broker } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, bootGeneration };
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration, journalRouting: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.journal.manifest":
+        return {
+          leaseId,
+          sdkSessionId,
+          files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+            name,
+            bytes: 1,
+            sha256: createHash("sha256").update("x").digest("hex"),
+          })),
+        };
+      case "native.exchange": {
+        const { frame } = request;
+        if (frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready", retainedState: true } };
+        }
+        if (frame?.type === "turn") {
+          assert.equal(frame.checkpoints, true);
+          sessionTurnId = frame.turnId;
+          return {
+            admitted: true,
+            frame: { type: "checkpointSaved", turnId: frame.turnId, checkpointId: "first" },
+          };
+        }
+        if (frame?.type === "checkpointSettled") {
+          settled.push(frame);
+          return {
+            admitted: true,
+            frame:
+              frame.checkpointId === "first"
+                ? { type: "checkpointSaved", turnId: frame.turnId, checkpointId: "second" }
+                : frame.checkpointId === "second"
+                  ? {
+                      type: "checkpointSaved",
+                      turnId: frame.turnId,
+                      checkpointId: "third",
+                      unsealed: "conflict",
+                    }
+                  : {
+                      type: "checkpointFailed",
+                      turnId: frame.turnId,
+                      reason: "save_failed",
+                      message: "Synthetic save failure.",
+                    },
+          };
+        }
+        if (frame === null && settled.length === 3) {
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: String(sessionTurnId), text: "Checked." },
+          };
+        }
+        return { admitted: true, frame: null };
+      }
+      case "workspace.status":
+        return {
+          state: "exited",
+          settled: true,
+          executionSettled: true,
+          workspaceClosed: false,
+          exitCode: 0,
+          textBytes: 0,
+          textTruncated: false,
+        };
+      case "workspace.close":
+        return { closing: true, settled: true };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(
+    scope,
+    {
+      type: "open",
+      sessionId: sdkSessionId,
+      model: "fixture",
+      github: { kind: "member-oauth", token: "gho_synthetic" },
+      sparky: null,
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ sdkSessionId, leaseId }),
+  );
+  const commits: string[] = [];
+  const failures: string[] = [];
+  const result = await session.send({
+    authority: scope,
+    turn: { model: "fixture", prompt: "Check.", tools: [] },
+    onEvent: async () => {},
+    onTool: async () => assert.fail("Unexpected tool call."),
+    commitJournal: async () => {},
+    checkpoint: {
+      async commit(sealed) {
+        assert.equal(sealed.manifest.sdkSessionId, sdkSessionId);
+        commits.push(sealed.manifest.sdkSessionId);
+        if (commits.length === 1) {
+          throw new Error("Synthetic commit refusal.");
+        }
+      },
+      onFailure: (reason, detail) =>
+        failures.push(`${reason}:${detail instanceof Error ? detail.message : String(detail)}`),
+    },
+  });
+  assert.deepEqual(result, { type: "complete", text: "Checked." });
+  assert.equal(commits.length, 2);
+  assert.deepEqual(failures, [
+    "commit_failed:Synthetic commit refusal.",
+    "seal_failed:conflict",
+    "save_failed:Synthetic save failure.",
+  ]);
+  assert.deepEqual(
+    settled.map((frame) => (frame as { committed: boolean }).committed),
+    [false, true, false],
+  );
+  await session.close();
+});
+
 test("a native turn installs its Copilot credential only when it differs from the session's", async (t) => {
   const { scope } = invocation();
   const frames: unknown[] = [];

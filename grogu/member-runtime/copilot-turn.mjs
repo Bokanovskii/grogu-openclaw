@@ -8,6 +8,7 @@ import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
 import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json" };
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
+import { createCheckpointer } from "./copilot-checkpoint.mjs";
 import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
@@ -999,6 +1000,41 @@ export async function createNativeCopilotSession({
   let finishOnly = false;
   const finishToolNames = new Set();
   let navigationCall;
+  let checkpointer;
+  let toolCheckpointSignal;
+  function preToolDecision(toolName, toolCallId, toolArgs) {
+    if (
+      finishOnly &&
+      (!finishToolNames.has(toolName) ||
+        (toolName === "sessions_send" &&
+          (toolArgs?.mode !== "post" ||
+            toolArgs?.sessionKey !== "main" ||
+            toolArgs?.contextId !== undefined)))
+    ) {
+      return {
+        permissionDecision: "deny",
+        permissionDecisionReason: "This action is not available during reply recovery.",
+      };
+    }
+    if (toolName === nativeImageTool && !publishGeneratedImages) {
+      return {
+        permissionDecision: "deny",
+        permissionDecisionReason: "Image attachments are unavailable in this turn.",
+      };
+    }
+    if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
+      return;
+    }
+    if (navigationCall && navigationCall !== toolCallId) {
+      return {
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "Navigation is already in progress on the selected tab. Wait for it to finish before navigating again.",
+      };
+    }
+    navigationCall = toolCallId;
+  }
+
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
   const journalProvider = {
@@ -1113,36 +1149,10 @@ export async function createNativeCopilotSession({
           },
           hooks: {
             onPreToolUse({ toolName, toolCallId, toolArgs }) {
-              if (
-                finishOnly &&
-                (!finishToolNames.has(toolName) ||
-                  (toolName === "sessions_send" &&
-                    (toolArgs?.mode !== "post" ||
-                      toolArgs?.sessionKey !== "main" ||
-                      toolArgs?.contextId !== undefined)))
-              ) {
-                return {
-                  permissionDecision: "deny",
-                  permissionDecisionReason: "This action is not available during reply recovery.",
-                };
-              }
-              if (toolName === nativeImageTool && !publishGeneratedImages) {
-                return {
-                  permissionDecision: "deny",
-                  permissionDecisionReason: "Image attachments are unavailable in this turn.",
-                };
-              }
-              if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
-                return;
-              }
-              if (navigationCall && navigationCall !== toolCallId) {
-                return {
-                  permissionDecision: "deny",
-                  permissionDecisionReason:
-                    "Navigation is already in progress on the selected tab. Wait for it to finish before navigating again.",
-                };
-              }
-              navigationCall = toolCallId;
+              return (
+                preToolDecision(toolName, toolCallId, toolArgs) ??
+                checkpointer?.beforeTool(toolName, toolArgs, toolCheckpointSignal)
+              );
             },
             onPostToolUse({ toolName, toolResult }) {
               if (toolName === nativeImageTool && toolResult.resultType === "success") {
@@ -1475,6 +1485,8 @@ export async function createNativeCopilotSession({
       onGeneratedImages,
       onFirstMessage,
       onFirstMessageSave,
+      onCheckpoint,
+      onCheckpointFailure,
       github: turnGithub,
       tools = [],
       ...turn
@@ -1491,7 +1503,18 @@ export async function createNativeCopilotSession({
       if (active || finishOnly) {
         throw new Error("Copilot already has an active turn.");
       }
+      if (onCheckpoint && !retainedState?.journal) {
+        throw new Error("Native checkpoints require a journal.");
+      }
       active = true;
+      if (onCheckpoint) {
+        toolCheckpointSignal = signal;
+        checkpointer = createCheckpointer({
+          save: () => client.rpc.sessions.save({ sessionId }),
+          commit: onCheckpoint,
+          onFailure: onCheckpointFailure,
+        });
+      }
       const sparkyTurn = (model ?? initialModel).startsWith("sparky/");
       publishGeneratedImages =
         !sparkyTurn && onGeneratedImages
@@ -2068,6 +2091,8 @@ export async function createNativeCopilotSession({
       } finally {
         publishGeneratedImages = undefined;
         navigationCall = undefined;
+        checkpointer = undefined;
+        toolCheckpointSignal = undefined;
         currentTurn.abort();
         active = false;
       }

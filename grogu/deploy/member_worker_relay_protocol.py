@@ -228,6 +228,7 @@ def validate_request(value):
                 "historyFork": {"turnId"},
                 "historyTruncate": {"turnId", "eventId"},
                 "firstMessageCommitted": {"turnId", "messageId"},
+                "checkpointSettled": {"turnId", "checkpointId", "committed"},
                 "continueSettledTurn": {"turnId", "selection"},
                 "park": {"turnId"},
                 "close": set(),
@@ -236,7 +237,7 @@ def validate_request(value):
                          "imageCount", "traceWarmSdk", "recordModelCalls", "compactAutomation", "clientTurnId",
                          "promptContext", "preloadSkill",
                          "seatsAero", "loadedPlugins", "commitFirstMessage",
-                         "resumeFirstMessage", "displayPrompt", "github"}
+                         "resumeFirstMessage", "displayPrompt", "github", "checkpoints"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "historyFork":
                 optional.add("eventId")
@@ -342,10 +343,14 @@ def validate_request(value):
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
                                  "historyImport", "historyImportChunk", "historyCompact",
                                  "historyTruncate", "historyFork", "workspaceFileRead",
-                                 "firstMessageCommitted", "continueSettledTurn"):
+                                 "firstMessageCommitted", "checkpointSettled", "continueSettledTurn"):
                 handle(frame["turnId"])
             if frame["type"] == "firstMessageCommitted":
                 handle(frame["messageId"])
+            if frame["type"] == "checkpointSettled":
+                handle(frame["checkpointId"])
+                if type(frame["committed"]) is not bool:
+                    raise Refused("invalid-request")
             if frame["type"] == "workspaceFileRead":
                 if not isinstance(frame["callId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"]):
                     raise Refused("invalid-request")
@@ -392,6 +397,8 @@ def validate_request(value):
             if "commitFirstMessage" in frame and (
                 frame["commitFirstMessage"] is not True or "clientTurnId" not in frame
             ):
+                raise Refused("invalid-request")
+            if "checkpoints" in frame and frame["checkpoints"] is not True:
                 raise Refused("invalid-request")
             if "resumeFirstMessage" in frame and (
                 frame["resumeFirstMessage"] is not True or "clientTurnId" not in frame

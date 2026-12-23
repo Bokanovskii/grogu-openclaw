@@ -191,6 +191,13 @@ type TurnInput = {
   onSparkyRequestOutcome?: Parameters<typeof exchangeNativeSparkyResponse>[8];
   onEvent(event: Output): void | Promise<void>;
   commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
+  // Opts the turn into mid-turn journal checkpoints. A failed save or commit never fails the
+  // turn; the guest lets the tool run and the owner records the reason.
+  checkpoint?: {
+    commit(sealed: SealedSdkJournal): Promise<void>;
+    // `detail` is the relay's seal code, the guest's redacted save message or the commit error.
+    onFailure(reason: "save_failed" | "seal_failed" | "commit_failed", detail: unknown): void;
+  };
   commitJournal?(
     sealed: SealedSdkJournal,
     text: string,
@@ -999,6 +1006,7 @@ export async function openMemberWorkerNativeSession(options: {
         opening.historyOnly ||
         Boolean(input.commitJournal) !== Boolean(journal) ||
         (input.commitFirstMessage && (!journal || journal.restore || !input.turn.clientTurnId)) ||
+        (input.checkpoint && !journal) ||
         (input.turn.resumeFirstMessage &&
           (!journal?.restore || !input.turn.clientTurnId || input.images?.length))
       ) {
@@ -1138,6 +1146,7 @@ export async function openMemberWorkerNativeSession(options: {
         ...(stagedTiming && { traceWarmSdk: true }),
         ...(images.length > 0 && { imageCount: images.length }),
         ...(firstMessagePending && { commitFirstMessage: true }),
+        ...(input.checkpoint && { checkpoints: true }),
         ...(rebind && { github: rebind }),
         type: "turn",
         turnId,
@@ -1347,6 +1356,39 @@ export async function openMemberWorkerNativeSession(options: {
                 messageId: event.messageId,
               };
               firstMessagePending = false;
+              break;
+            case "checkpointSaved": {
+              if (!input.checkpoint || outbound) {
+                throw unexpected();
+              }
+              let committed = !event.unsealed;
+              if (committed) {
+                try {
+                  await input.checkpoint.commit(await readSealedJournal(current));
+                } catch (error) {
+                  signal.throwIfAborted();
+                  current.assertCurrent();
+                  committed = false;
+                  input.checkpoint.onFailure("commit_failed", error);
+                }
+              } else {
+                input.checkpoint.onFailure("seal_failed", event.unsealed);
+              }
+              await current.revalidate();
+              signal.throwIfAborted();
+              outbound = {
+                type: "checkpointSettled",
+                turnId,
+                checkpointId: event.checkpointId,
+                committed,
+              };
+              break;
+            }
+            case "checkpointFailed":
+              if (!input.checkpoint) {
+                throw unexpected();
+              }
+              input.checkpoint.onFailure(event.reason, event.message);
               break;
             case "complete":
               if (

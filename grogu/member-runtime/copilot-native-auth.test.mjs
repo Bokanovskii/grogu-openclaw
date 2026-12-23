@@ -7344,3 +7344,57 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   send({ type: "close" });
   await worker;
 });
+
+test("native checkpoints settle through the socket and refuse an unbound settlement", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-checkpoint-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const saves = [];
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.getter(CopilotClient.prototype, "rpc", () => ({
+    sessions: { save: async ({ sessionId }) => saves.push(sessionId) },
+  }));
+  const decisions = [];
+  t.mock.method(CopilotClient.prototype, "createSession", async ({ hooks }) => ({
+    setTools: async () => {},
+    on: () => () => {},
+    abort: async () => {},
+    disconnect: async () => {},
+    async sendAndWait() {
+      for (let batch = 0; batch < 3; batch += 1) {
+        decisions.push(await hooks.onPreToolUse({ toolName: "bash", toolCallId: `call-${batch}` }));
+      }
+      return { data: { content: "Checked." } };
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
+  const failed = assert.rejects(worker, /Unbound native checkpoint settlement/u);
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const model = "claude-haiku-5.5";
+  const github = { kind: "member-oauth", token: "gho_syntheticfixture" };
+  send({ type: "open", sessionId, model, github, sparky: null });
+  const ready = await receive();
+  assert.equal(ready.type, "ready", JSON.stringify(ready));
+  send({ type: "turn", turnId, model, prompt: "Check.", tools: [], checkpoints: true });
+  for (const committed of [true, false]) {
+    const saved = await receive();
+    assert.equal(saved.type, "checkpointSaved", JSON.stringify(saved));
+    assert.equal(saved.turnId, turnId);
+    send({ type: "checkpointSettled", turnId, checkpointId: saved.checkpointId, committed });
+  }
+  const third = await receive();
+  assert.equal(third.type, "checkpointSaved");
+  send({ type: "checkpointSettled", turnId, checkpointId: randomUUID(), committed: true });
+  await failed;
+  // The worker awaits the turn before rejecting, so the turn's exit code is already set.
+  // It marks the process failed when it cannot report the stopped turn.
+  assert.equal(process.exitCode, 1);
+  process.exitCode = undefined;
+  assert.deepEqual(saves, [sessionId, sessionId, sessionId]);
+  // Settled checkpoints let their tool run; the refused settlement stops the held one.
+  assert.deepEqual(decisions.slice(0, 2), [undefined, undefined]);
+  assert.equal(decisions[2]?.permissionDecision, "deny");
+});

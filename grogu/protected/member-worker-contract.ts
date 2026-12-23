@@ -202,6 +202,7 @@ export type NativeSessionFrame =
       clientTurnId?: string;
       commitFirstMessage?: true;
       resumeFirstMessage?: true;
+      checkpoints?: true;
       promptContext?: string;
       preloadSkill?: "automations";
       loadedPlugins?: readonly { plugin: string; skill: string }[];
@@ -242,6 +243,7 @@ export type NativeSessionFrame =
   | { type: "historyFork"; turnId: string; eventId?: string }
   | { type: "historyTruncate"; turnId: string; eventId: string }
   | { type: "firstMessageCommitted"; turnId: string; messageId: string }
+  | { type: "checkpointSettled"; turnId: string; checkpointId: string; committed: boolean }
   | { type: "continueSettledTurn"; turnId: string; selection: NativeSettledTurnSelection | null }
   | { type: "park"; turnId: string; resident?: true }
   | { type: "close" };
@@ -617,6 +619,32 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     { type: Type.Literal("firstMessageSaved"), turnId: nativeId, messageId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("checkpointSaved"),
+      turnId: nativeId,
+      checkpointId: nativeId,
+      // Set by the relay, never the guest, with the code that refused the seal.
+      unsealed: Type.Optional(
+        Type.Union([
+          Type.Literal("conflict"),
+          Type.Literal("invalid_range"),
+          Type.Literal("invalid_path"),
+        ]),
+      ),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("checkpointFailed"),
+      turnId: nativeId,
+      reason: Type.Literal("save_failed"),
+      // Bounded and redacted by the guest.
+      message: Type.String({ maxLength: 240 }),
+    },
     { additionalProperties: false },
   ),
   Type.Object(

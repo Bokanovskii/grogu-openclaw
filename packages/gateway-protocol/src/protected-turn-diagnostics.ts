@@ -377,13 +377,20 @@ export const ProtectedTurnIssueSchema = node({
 const protectedTurnIssueIdentity = {
   runId: id,
   outcome: Type.Union([Type.Literal("failed"), Type.Literal("degraded")]),
+  webSearchUnavailable: Type.Optional(Type.Literal(true)),
+};
+const protectedTurnNoticeIdentity = {
+  runId: id,
+  outcome: Type.Literal("complete"),
+  webSearchUnavailable: Type.Literal(true),
 };
 
-export const ProtectedLatestTurnIssueSchema = node(protectedTurnIssueIdentity);
-export const ProtectedTurnDiagnosticsSchema = node({
-  ...protectedTurnIssueIdentity,
+export const ProtectedLatestTurnIssueSchema = Type.Union([
+  node(protectedTurnIssueIdentity),
+  node(protectedTurnNoticeIdentity),
+]);
+const turnDiagnosticFacts = {
   durationMs: Type.Integer({ minimum: 0 }),
-  issue: ProtectedTurnIssueSchema,
   attempts: Type.Array(
     node({
       provider: Type.String(),
@@ -392,7 +399,20 @@ export const ProtectedTurnDiagnosticsSchema = node({
       issue: Type.Optional(ProtectedTurnIssueSchema),
     }),
   ),
+};
+const turnProblemDiagnostics = node({
+  ...turnDiagnosticFacts,
+  ...protectedTurnIssueIdentity,
+  issue: ProtectedTurnIssueSchema,
 });
+export const ProtectedTurnDiagnosticsSchema = Type.Union([
+  turnProblemDiagnostics,
+  node({
+    ...turnDiagnosticFacts,
+    ...protectedTurnNoticeIdentity,
+    issue: Type.Optional(Type.Never()),
+  }),
+]);
 
 export type ProtectedTurnIssue = Static<typeof ProtectedTurnIssueSchema>;
 export type ProtectedLatestTurnIssue = Static<typeof ProtectedLatestTurnIssueSchema>;

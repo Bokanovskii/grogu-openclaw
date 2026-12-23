@@ -564,6 +564,12 @@ struct ControlRequest {
           keys.insert("prepareSdk")
           try require(try boolean(prepare), "Invalid native SDK preparation flag.")
         }
+        if type == "open", let search = frame["githubSearchStartup"] {
+          keys.insert("githubSearchStartup")
+          try require(["bounded", "disabled"].contains(search as? String ?? "")
+            && frame["prepareSdk"] == nil && frame["historyOnly"] == nil
+            && frame["github"] is [String: Any], "Invalid GitHub search startup mode.")
+        }
         if type == "open", let history = frame["historyOnly"] {
           keys.insert("historyOnly")
           let compaction = frame["historyCompaction"]

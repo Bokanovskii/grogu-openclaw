@@ -45,6 +45,7 @@ const nativeBrowserTools = [
 ];
 const nativeImageTool = "image_generation";
 const nativeGithubServer = "github-mcp-server";
+const nativeGithubSearchStartupLimitMs = 8_000;
 const nativeGithubSearchToolset = "web_search";
 const nativeFetchHttpError =
   /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code ([45]\d\d)\b/u;
@@ -965,6 +966,8 @@ export async function createNativeCopilotSession({
   signal: sessionSignal,
   runtime,
   prepareSdk,
+  githubSearchStartup,
+  onGithubSearchStartupTimeout,
   retainedState,
   historyOnly,
   historyCompaction,
@@ -1202,9 +1205,10 @@ export async function createNativeCopilotSession({
                 : { kind: "approve-once" },
           },
         };
-    const sessionConfig = historyOnly
-      ? { ...config, mcp: { disabledServers: [nativeGithubServer] } }
-      : config;
+    const sessionConfig =
+      historyOnly || githubSearchStartup === "disabled"
+        ? { ...config, mcp: { disabledServers: [nativeGithubServer] } }
+        : config;
     const sessionStarted = performance.now();
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {
@@ -1229,6 +1233,37 @@ export async function createNativeCopilotSession({
       runtimeWaitMs,
       sessionMs: Math.round(performance.now() - sessionStarted),
     };
+    if (githubSearchStartup === "bounded") {
+      // Start after journal admission, but before Send can wait for GitHub MCP.
+      const started = performance.now();
+      const deadline = AbortSignal.timeout(nativeGithubSearchStartupLimitMs);
+      const checkSignal = AbortSignal.any([sessionSignal, deadline]);
+      let phase = "github-catalog";
+      let abortCheck;
+      try {
+        await Promise.race([
+          session.rpc.mcp.list().then(() => {
+            checkSignal.throwIfAborted();
+            phase = "github-tools";
+            return session.rpc.tools.initializeAndValidate();
+          }),
+          new Promise((_, reject) => {
+            abortCheck = addAbortListener(checkSignal, () => reject(checkSignal.reason));
+          }),
+        ]);
+      } catch (error) {
+        sessionSignal.throwIfAborted();
+        if (deadline.aborted) {
+          onGithubSearchStartupTimeout({
+            phase,
+            elapsedMs: Math.round(performance.now() - started),
+          });
+        }
+        throw error;
+      } finally {
+        abortCheck?.[Symbol.dispose]();
+      }
+    }
     let preparationTiming;
     if (prepareSdk) {
       const cancelPreparation = addAbortListener(sessionSignal, () => {

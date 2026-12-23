@@ -1441,7 +1441,7 @@ void test("a failed scheduled turn records its normal failure with a source writ
     const saved = deliveredHistory.runs.find((run) => run.status === "succeeded");
     assert.ok(saved);
     assert.equal(saved.diagnostics?.outcome, "degraded");
-    assert.equal(saved.diagnostics?.issue.reason, "delivery_failed");
+    assert.equal(saved.diagnostics?.issue?.reason, "delivery_failed");
     const savedHealth = await ok(await call("admin", `/admin/health?requestId=${saved.id}`));
     assert.equal(savedHealth.status, "complete");
     assert.equal(savedHealth.phase, "persistence");
@@ -1470,8 +1470,8 @@ void test("a failed scheduled turn records its normal failure with a source writ
     const orphan = recovered.runs.find((run) => run.id === orphanId);
     assert.equal(orphan?.status, "failed");
     assert.equal(orphan?.diagnostics?.runId, orphanId);
-    assert.equal(orphan?.diagnostics?.issue.phase, "worker");
-    assert.equal(orphan?.diagnostics?.issue.reason, "interrupted");
+    assert.equal(orphan?.diagnostics?.issue?.phase, "worker");
+    assert.equal(orphan?.diagnostics?.issue?.reason, "interrupted");
   } finally {
     db.close();
   }

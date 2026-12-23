@@ -205,6 +205,8 @@ export type ProtectedTurn = {
     issue?: ProtectedTurnIssue,
   ) => void;
   nativeErrorDiagnostic?: (message: string) => void;
+  noteWebSearchUnavailable?: () => void;
+  noteGithubSearchStartupTimeout?: ProtectedTurnTimer["noteGithubSearchStartupTimeout"];
   noteSdkIdentityFailure?: (failure: ProtectedSdkIdentityFailure) => void;
   nativeTurnFailure?: (
     issue: ProtectedTurnIssue,

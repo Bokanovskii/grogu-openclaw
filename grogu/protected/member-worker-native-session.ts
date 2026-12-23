@@ -28,6 +28,7 @@ import {
   statusFields,
   type MemberWorkerControl,
   type NativeClaimRefusal,
+  type NativeGithubSearchTimeout,
   type NativeHistoryImportMessage,
   type NativeSessionEvent,
   type NativeSessionFrame,
@@ -249,6 +250,12 @@ export class NativeSdkCacheMiss extends Error {
 export class NativeGithubToolsUnavailable extends Error {
   constructor() {
     super("The native SDK could not prepare the admitted GitHub tool identity.");
+  }
+}
+
+export class NativeGithubSearchStartupTimeout extends Error {
+  constructor(readonly timing: NativeGithubSearchTimeout) {
+    super("GitHub web search startup timed out before the request was sent.");
   }
 }
 
@@ -691,6 +698,12 @@ export async function openMemberWorkerNativeSession(options: {
     }
     if (event.type === "githubToolsUnavailable" && opening.github && options.sparky) {
       throw new NativeGithubToolsUnavailable();
+    }
+    if (event.type === "githubSearchStartupTimeout" && opening.githubSearchStartup === "bounded") {
+      throw new NativeGithubSearchStartupTimeout({
+        phase: event.phase,
+        elapsedMs: event.elapsedMs,
+      });
     }
     if (event.type === "resumeMiss" && sdkCache && sdkCache !== "seed") {
       throw new NativeSdkCacheMiss();
@@ -1627,6 +1640,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "resumeMiss":
             case "journalOpenFailed":
             case "githubToolsUnavailable":
+            case "githubSearchStartupTimeout":
             case "prepareFailed":
             case "workspaceFileChunk":
               throw unexpected();

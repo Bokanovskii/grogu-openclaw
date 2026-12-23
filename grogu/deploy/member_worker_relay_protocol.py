@@ -274,8 +274,13 @@ def validate_request(value):
                 if not pattern or not re.fullmatch(pattern, token):
                     raise Refused("invalid-request")
             if frame["type"] == "open":
-                optional = {"prepareSdk", "historyOnly", "historyCompaction"}
+                optional = {"prepareSdk", "historyOnly", "historyCompaction", "githubSearchStartup"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
+                    raise Refused("invalid-request")
+                if "githubSearchStartup" in frame and (
+                        frame["githubSearchStartup"] not in ("bounded", "disabled")
+                        or frame.get("github") is None
+                        or "prepareSdk" in frame or "historyOnly" in frame):
                     raise Refused("invalid-request")
                 compaction = "historyCompaction" in frame
                 if compaction and (frame["historyCompaction"] is not True

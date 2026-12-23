@@ -4133,6 +4133,49 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
   }
 });
 
+test("foreground GitHub search timeout is reported before SDK shutdown settles", async (t) => {
+  const deadline = new AbortController();
+  const realTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms) => (ms === 8_000 ? deadline.signal : realTimeout(ms)));
+  const catalogStarted = Promise.withResolvers();
+  const catalog = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  const sessionId = randomUUID();
+  const session = new CopilotSession(sessionId, {
+    async sendRequest(method) {
+      assert.equal(method, "session.mcp.list");
+      catalogStarted.resolve();
+      return catalog.promise;
+    },
+  });
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => session);
+  t.mock.method(CopilotClient.prototype, "stop", () => stopped.promise);
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  try {
+    const outcome = receive();
+    send({
+      type: "open",
+      sessionId,
+      model: "gpt-6-luna",
+      github: { kind: "member-oauth", token: "gho_syntheticfixture" },
+      sparky: null,
+      githubSearchStartup: "bounded",
+    });
+    await catalogStarted.promise;
+    deadline.abort(new DOMException("Search startup timed out.", "TimeoutError"));
+    const frame = await outcome;
+    assert.equal(frame.type, "githubSearchStartupTimeout");
+    assert.equal(frame.phase, "github-catalog");
+    assert.ok(Number.isInteger(frame.elapsedMs) && frame.elapsedMs >= 0);
+  } finally {
+    catalog.resolve({ servers: [] });
+    stopped.resolve();
+    send({ type: "close" });
+    await worker;
+  }
+});
+
 test("fresh and reopened warm workers keep expensive SDK calls out of Send", async (t) => {
   const sdkPackage = new URL("../package.json", import.meta.resolve("@microsoft/copilot-sdk"));
   assert.equal(

@@ -1377,7 +1377,12 @@ export async function runNativeCopilotSocket(
               frame.prepareSdk !== undefined)) ||
           (frame.historyCompaction !== undefined &&
             (frame.historyOnly !== true || frame.historyCompaction !== true)) ||
-          (frame.prepareSdk !== undefined && frame.prepareSdk !== true)
+          (frame.prepareSdk !== undefined && frame.prepareSdk !== true) ||
+          (frame.githubSearchStartup !== undefined &&
+            (!frame.github ||
+              frame.prepareSdk ||
+              frame.historyOnly ||
+              !["bounded", "disabled"].includes(frame.githubSearchStartup)))
         ) {
           throw new Error("Invalid native session admission.");
         }
@@ -1403,6 +1408,7 @@ export async function runNativeCopilotSocket(
           });
         }
         let openTiming;
+        let githubSearchTimedOut = false;
         // Warm and foreground opens share this builder; see "native chat opens use one shared session builder".
         const admit = () =>
           createNativeCopilotSession({
@@ -1418,6 +1424,11 @@ export async function runNativeCopilotSocket(
             signal: lifetime.signal,
             runtime,
             prepareSdk: frame.prepareSdk,
+            githubSearchStartup: frame.githubSearchStartup,
+            onGithubSearchStartupTimeout(timing) {
+              githubSearchTimedOut = true;
+              writeFrame(socket, { type: "githubSearchStartupTimeout", ...timing });
+            },
             retainedState,
             historyOnly,
             historyCompaction: frame.historyCompaction,
@@ -1428,6 +1439,10 @@ export async function runNativeCopilotSocket(
         } catch (error) {
           if (lifetime.signal.aborted) {
             throw error;
+          }
+          if (githubSearchTimedOut) {
+            admissionFailed = true;
+            continue;
           }
           // The pinned SDK can resolve the GitHub identity even with CAPI disabled.
           if (frame.prepareSdk && error instanceof NativeCopilotPreparationFailure) {

@@ -331,6 +331,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             activeTurns: 2,
             nativeSdk,
             nativeSdkModel,
+            nativeGithubSearchStartupTimeouts: [{ phase: "github-tools", elapsedMs: 8_002 }],
             sdkTurnOrder,
             sdkToolExposure: [
               { phase: "dispatch", tools: registeredTools },
@@ -407,6 +408,9 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             failureReason: "private text",
             sdkFailure: { ...sdkFailure, message: "do-not-export" },
             activeTurns: -1,
+            nativeGithubSearchStartupTimeouts: [
+              { phase: "github-catalog", elapsedMs: 8_002, payload: "do-not-export" },
+            ],
             marks: "private text",
             nativeSdk: {
               ...nativeSdk,
@@ -519,6 +523,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     },
     nativeSdk,
     nativeSdkModel,
+    nativeGithubSearchStartupTimeouts: [{ phase: "github-tools", elapsedMs: 8_002 }],
     registeredTools,
     promptProfile,
     sparkyRequestTools,
@@ -549,6 +554,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "sdkFailure",
     "requestId",
     "turnOrdinal",
+    "nativeGithubSearchStartupTimeouts",
     "finishedAtSec",
     "activeTurns",
     "admissionSteps",

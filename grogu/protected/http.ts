@@ -9707,6 +9707,10 @@ export function createProtectedHttp(options: {
           apiResponses,
         };
       };
+      // Health is closed, typed telemetry. The log field redactor would mask contract
+      // fields such as `key`, so only bearer tokens are masked here.
+      const healthResponseBody = (data: Record<string, unknown>) =>
+        maskProtectedReportReaderTokens(JSON.stringify(data));
       const healthRunId = /^\/admin\/health\/runs\/([^/]+)$/u.exec(pathname)?.[1];
       if (
         method === "GET" &&
@@ -9730,7 +9734,7 @@ export function createProtectedHttp(options: {
               ? "runs"
               : "overview";
         const data = await readHealth(surface, revalidate, healthRunId);
-        return new Response(redactReportReaderResponse(data), {
+        return new Response(healthResponseBody(data), {
           headers: { ...commonHeaders, "content-type": "application/json" },
         });
       }
@@ -9849,7 +9853,9 @@ export function createProtectedHttp(options: {
           if (reportHealthRoute) {
             const data = await readHealth("operator", revalidateReport);
             reports.audit("read");
-            return reply(data);
+            return new Response(healthResponseBody(data), {
+              headers: { ...commonHeaders, "content-type": "application/json" },
+            });
           }
           const reportSummary = (report: ProtectedReportRecord) =>
             feedbackReportSummary({

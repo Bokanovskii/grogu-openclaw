@@ -384,8 +384,13 @@ zero-duration phase. Ordinary warm-ups do not collect SDK traces.
 Automations accept personal primary models and one optional
 `fallbackModel: {provider, id, accountGrantId?}`, and reads always return both.
 The catalog reports `capabilities.automations.models: true` independently of connected accounts.
-Sparky remains the default. Existing definitions have no fallback.
-Both models must be available to the member, and `fallbackModel: null` clears a patch.
+Sparky remains the default. If a Sparky automation has no configured fallback,
+it can continue on GPT-6 Luna when the SDK settles without an answer. This
+includes Research. It uses the automation's existing server Copilot sign-in,
+not the shared chat account. It does not change the saved definition or select
+Luna before Sparky runs. A configured fallback takes precedence.
+Configured models must be available to the member. Set `fallbackModel: null`
+to clear the configured override.
 If Sparky refuses the first request with a server error before producing output
 or using tools, the run can use its configured fallback without waiting for SDK
 retries. Run diagnostics retain the failed attempt's reason and HTTP status.
@@ -406,11 +411,11 @@ it produced no visible output and did no tool work. Token usage alone does
 not prevent this fallback or mark Sparky as down.
 Authorization failure, cancellation, invalid user input, compaction, or uncertain work never starts a second model.
 Completed tools and automation checks are not replayed.
-If Sparky returns HTTP 5xx or rejects its next inference request with
-`invalid_request_error` after all tool calls settle and before a visible answer,
-the configured Luna fallback continues in the same SDK session.
-Chats, automations and Research share this one continuation path.
-Luna receives the saved tool results. The service does not replay those calls.
+If Sparky reaches its output limit without an answer, returns HTTP 5xx, or
+rejects its next request with `invalid_request_error`, an eligible Luna
+fallback can continue in the same SDK session after all tool calls settle.
+Chats, Main, automations, and Research share this continuation path.
+Luna receives the saved tool results. The service does not repeat those calls.
 Protected chats and automation runs retry an individual HTTP 429 or 503 inference
 rejection up to twice, honoring `Retry-After` within a one-minute retry window.
 They do not retry accepted streams. Exhausted Copilot rate limits surface as

@@ -378,6 +378,7 @@ async function prepareNativeTurns(
   const automationOutagePrompt = "Synthetic scheduled Sparky outage.";
   let simulateAutomationOutage: "first-request" | "after-output" | "after-tool" | undefined;
   let automationSparkyRequests = 0;
+  let automationSparkyRefusalsSeenBySdk = 0;
   const automationOutageJobs = new Map<string, "first-request" | "after-output">();
   const automationOutputPending = new Map<string, string>();
   const automationSparkyRequest = (turnId: string) => ({
@@ -404,7 +405,9 @@ async function prepareNativeTurns(
   const settledToolPending = new Set<string>();
   const settledOverloadJobs = new Set<string>();
   const settledToolJobs = new Set<string>();
-  let settledSparkyFailure: 400 | 502 | 503 | undefined;
+  let settledSparkyFailure: 400 | 502 | 503 | "length" | undefined;
+  const cutoffPost = "The fixture library reopens on Friday.";
+  let stagedCutoffPosts = 0;
   const providerInvalidArguments = 'Invalid request: {"address":"synthetic private address"}';
   let settledToolResults = 0;
   const privateContinuationDetail = "Synthetic private continuation detail.";
@@ -425,11 +428,20 @@ async function prepareNativeTurns(
         automationSparkyRequests++;
         return Promise.resolve(new Response(null, { status: 502 }));
       }
-      if (text.includes(emptySparkyPrompt) || text.includes(failedFallbackOpenPrompt)) {
-        const finishReason = text.includes(emptySparkyPrompt) ? "length" : "stop";
+      if (
+        text.includes(emptySparkyPrompt) ||
+        text.includes(failedFallbackOpenPrompt) ||
+        (settledSparkyFailure === "length" && text.includes(settledSparkyPrompt))
+      ) {
+        const finishReason = text.includes(failedFallbackOpenPrompt) ? "stop" : "length";
         return Promise.resolve(
           new Response(
             [
+              ...(settledSparkyFailure === "length"
+                ? [
+                    'data: {"choices":[{"index":0,"delta":{"reasoning_content":"Fixture reasoning"},"finish_reason":null}]}',
+                  ]
+                : []),
               `data: {"choices":[{"index":0,"delta":{},"finish_reason":"${finishReason}"}]}`,
               'data: {"choices":[],"usage":{"prompt_tokens":128,"completion_tokens":8192,"completion_tokens_details":{"reasoning_tokens":8192}}}',
               "data: [DONE]",
@@ -457,7 +469,9 @@ async function prepareNativeTurns(
           status: text.includes(fallbackPrompt)
             ? 530
             : text.includes(settledSparkyPrompt)
-              ? (settledSparkyFailure ?? 503)
+              ? typeof settledSparkyFailure === "number"
+                ? settledSparkyFailure
+                : 503
               : 503,
         }),
       );
@@ -903,10 +917,37 @@ async function prepareNativeTurns(
                   },
                 };
               }
-              if (frame?.type === "toolResult" && frame.callId === "settled-sparky-tool") {
-                settledToolResults++;
-                settledToolJobs.add(request.jobId);
-                assertMessagesResult(frame.text);
+              if (frame?.type === "toolResult" && frame.callId === "cutoff-notify") {
+                assert.equal(JSON.parse(frame.text).notify, true);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "cutoff-post",
+                    name: "sessions_send",
+                    arguments: {
+                      mode: "post",
+                      sessionKey: "main",
+                      operationId: "cutoff-fixture",
+                      message: `[[GROGU_NOTIFICATION]]\n${cutoffPost}\n[[/GROGU_NOTIFICATION]]`,
+                    },
+                  },
+                };
+              }
+              if (
+                frame?.type === "toolResult" &&
+                (frame.callId === "settled-sparky-tool" || frame.callId === "cutoff-post")
+              ) {
+                if (frame.callId === "settled-sparky-tool") {
+                  settledToolResults++;
+                  settledToolJobs.add(request.jobId);
+                  assertMessagesResult(frame.text);
+                } else {
+                  assert.equal(JSON.parse(frame.text).state, "pending-source-commit");
+                  stagedCutoffPosts++;
+                }
                 job.files["events.jsonl"] = Buffer.concat([
                   job.files["events.jsonl"],
                   journalEvent("tool.execution_complete", {
@@ -917,6 +958,19 @@ async function prepareNativeTurns(
                   }),
                   journalEvent("assistant.turn_end", { turnId: frame.turnId }),
                 ]);
+                if (settledSparkyFailure === "length" && frame.callId === "settled-sparky-tool") {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "cutoff-notify",
+                      name: "notification_decision",
+                      arguments: { notify: true },
+                    },
+                  };
+                }
                 if (settledSparkyFailure) {
                   settledOverloadJobs.add(request.jobId);
                   return {
@@ -953,7 +1007,10 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "sparkyResponse" && settledOverloadJobs.has(request.jobId)) {
                 if (frame.phase === "status") {
-                  assert.equal(frame.status, settledSparkyFailure);
+                  assert.equal(
+                    frame.status,
+                    settledSparkyFailure === "length" ? 200 : settledSparkyFailure,
+                  );
                 } else if (frame.phase === "data" && settledSparkyFailure === 400) {
                   assert.match(
                     Buffer.from(frame.data, "base64").toString(),
@@ -970,20 +1027,22 @@ async function prepareNativeTurns(
                   frame: {
                     type: "continuationReady",
                     turnId: frame.turnId,
-                    failure:
-                      settledSparkyFailure === 400
-                        ? {
-                            reason: "http_error",
-                            status: 400,
-                            diagnostic: {
-                              name: "Error",
-                              code: "invalid_request_error",
-                              message: providerInvalidArguments,
-                            },
-                          }
-                        : settledSparkyFailure === 503
-                          ? { reason: "overloaded", status: 503 }
-                          : { reason: "server_error", status: 502 },
+                    ...(settledSparkyFailure !== "length" && {
+                      failure:
+                        settledSparkyFailure === 400
+                          ? {
+                              reason: "http_error",
+                              status: 400,
+                              diagnostic: {
+                                name: "Error",
+                                code: "invalid_request_error",
+                                message: providerInvalidArguments,
+                              },
+                            }
+                          : settledSparkyFailure === 503
+                            ? { reason: "overloaded", status: 503 }
+                            : { reason: "server_error", status: 502 },
+                    }),
                   },
                 };
               }
@@ -991,25 +1050,33 @@ async function prepareNativeTurns(
                 const afterTools = settledToolJobs.delete(request.jobId);
                 if (!afterTools) {
                   assert.equal(job.input?.frame.prompt, emptySparkyPrompt);
-                  if (!frame.selection) {
-                    return {
-                      ...base,
-                      admitted: true,
-                      frame: {
-                        type: "requestFailed",
-                        turnId: frame.turnId,
-                        reason: "no_response",
-                        status: null,
-                        replaySafe: true,
-                      },
-                    };
-                  }
+                }
+                if (!frame.selection && (!afterTools || settledSparkyFailure === "length")) {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "requestFailed",
+                      turnId: frame.turnId,
+                      reason: "no_response",
+                      status: null,
+                      replaySafe: !afterTools,
+                    },
+                  };
                 }
                 assert.equal(frame.selection?.model, copilotModel);
                 if (afterTools) {
                   assert.match(
                     job.files["events.jsonl"].toString("utf8"),
                     /Synthetic message body/u,
+                  );
+                }
+                if (settledSparkyFailure === "length") {
+                  assert.equal(frame.selection?.github?.token, "github_pat_syntheticOwner");
+                  assert.equal(frame.selection?.resumeAutomation, true);
+                  assert.match(
+                    job.files["events.jsonl"].toString("utf8"),
+                    /pending-source-commit/u,
                   );
                 }
                 if (afterTools && failSettledContinuation === "sdk") {
@@ -1060,6 +1127,7 @@ async function prepareNativeTurns(
               if (frame?.type === "sparkyResponse" && automationOutageJobs.has(request.jobId)) {
                 if (frame.phase === "status") {
                   assert.equal(frame.status, 502);
+                  automationSparkyRefusalsSeenBySdk++;
                 }
                 if (frame.phase !== "end") {
                   return { ...base, admitted: true, frame: null };
@@ -4065,7 +4133,7 @@ async function prepareNativeTurns(
         body: {
           name: "Scheduled native Messages read",
           instructions: "Request the synthetic Messages read.",
-          whenToNotify: "Never",
+          whenToNotify: "Notify for a verified fixture update.",
           agentId: "grogu",
           model: { provider: model.provider, id: model.id },
           contextAccess: "member",
@@ -4168,6 +4236,67 @@ async function prepareNativeTurns(
     assert.equal(sawIsolatedTurn, true);
     assert.equal(claimedJobs.size, beforeAutomationClaims, "Scheduled runs never claim a spare.");
     assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
+    const cutoffRun = scheduled.get(`protected-automation:${automation.id}`);
+    assert.ok(cutoffRun && "atMs" in cutoffRun);
+    const toolsBeforeCutoff = settledToolResults;
+    const previousContinuationFailure = failSettledContinuation;
+    failSettledContinuation = undefined;
+    simulateAutomationOutage = "after-tool";
+    settledSparkyFailure = "length";
+    await cutoffRun.run();
+    simulateAutomationOutage = undefined;
+    settledSparkyFailure = undefined;
+    failSettledContinuation = previousContinuationFailure;
+    const { runs: cutoffRuns } = await ok(
+      await call("admin", `/automations/${automation.id}/run-history`, {}),
+    );
+    assert.ifError(failure);
+    assert.equal(settledToolResults, toolsBeforeCutoff + 1);
+    assert.equal(stagedCutoffPosts, 1);
+    assert.equal(
+      cutoffRuns[0]?.status,
+      "succeeded",
+      "An implicit Luna continuation must finish the run.",
+    );
+    const { chat: cutoffChat }: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${cutoffRuns[0].runChatId}`, {}),
+    );
+    assert.ok(cutoffChat.messages.some(({ text }) => text === finishedByLuna));
+    const { diagnostics: cutoffDiagnostics }: { diagnostics: ProtectedTurnDiagnostics[] } =
+      await ok(await call("admin", `/chats/${cutoffChat.id}/turn-diagnostics`));
+    assert.deepEqual(
+      cutoffDiagnostics[0]?.attempts.map(({ provider: attemptedProvider, issue }) => [
+        attemptedProvider,
+        issue?.reason,
+      ]),
+      [
+        ["sparky", "no_response"],
+        ["github-copilot", undefined],
+      ],
+    );
+    const { chatId: cutoffMainId } = await ok(await call("admin", "/conversations/main", {}));
+    const { chat: cutoffMain }: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${cutoffMainId}`, {}),
+    );
+    assert.equal(
+      cutoffMain.messages.filter(
+        ({ text, automationAlert }) =>
+          automationAlert?.runId === cutoffRuns[0].id && text.includes(cutoffPost),
+      ).length,
+      1,
+    );
+    const sdkOutageRun = scheduled.get(`protected-automation:${automation.id}`);
+    assert.ok(sdkOutageRun && "atMs" in sdkOutageRun);
+    simulateAutomationOutage = "first-request";
+    await sdkOutageRun.run();
+    simulateAutomationOutage = undefined;
+    assert.equal(
+      automationSparkyRefusalsSeenBySdk,
+      1,
+      "The implicit cutoff fallback must leave HTTP 502 recovery to the SDK.",
+    );
+    const requestsBeforeExplicitFallback = automationSparkyRequests;
+    failure = undefined;
     const fallbackModel = { provider: "github-copilot", id: copilotModel };
     const { automation: beforeFallback } = await ok(
       await call("admin", `/automations/${automation.id}`, {}),
@@ -4194,7 +4323,7 @@ async function prepareNativeTurns(
     await outageRun.run();
     simulateAutomationOutage = undefined;
     assert.ifError(failure);
-    assert.equal(automationSparkyRequests, 1);
+    assert.equal(automationSparkyRequests, requestsBeforeExplicitFallback + 1);
     const { runs: outageRuns } = await ok(
       await call("admin", `/automations/${automation.id}/run-history`, {}),
     );
@@ -4230,7 +4359,7 @@ async function prepareNativeTurns(
     await laterOutageRun.run();
     simulateAutomationOutage = undefined;
     assert.ifError(failure);
-    assert.equal(automationSparkyRequests, 2);
+    assert.equal(automationSparkyRequests, requestsBeforeExplicitFallback + 2);
     const { runs: laterOutageRuns } = await ok(
       await call("admin", `/automations/${automation.id}/run-history`, {}),
     );

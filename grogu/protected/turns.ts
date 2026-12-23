@@ -119,6 +119,7 @@ export type ProtectedTurn = {
     failure?: Pick<ProtectedProviderFailure, "reason"> & { status: number | null },
     continueFromJournal?: boolean,
   ) => Promise<TurnInput["fallback"]>;
+  nativeFallbackContinuationOnly?: true;
   useCachedNativeFallback?: () => boolean;
   nativeFallbackSelected?: (marker: NonNullable<ProtectedMessage["modelFallback"]>) => void;
   /** Owner connector reads for native chats; never set for isolated automations. */

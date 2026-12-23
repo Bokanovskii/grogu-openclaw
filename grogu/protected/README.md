@@ -1344,6 +1344,11 @@ limited to private repositories, so its absence does not waive this step.
 One deployment lock protects preparation, activation, and recovery.
 The backend command extracts and checks the exact archive, installs frozen
 dependencies, and runs synthetic candidate tests while the installed runtime runs.
+The candidate also runs its own `release-check` in a disposable home that copies
+the modes and group of the real service home, `state/` and `state/member-files/`
+(the worker installer shares them). A candidate that refuses that layout fails
+here, before any service stops. A failed `release-check` prints one bounded,
+redacted `Release-check failure:` line with the reason.
 It then starts maintenance and the bounded user drain.
 After native stop, both installed and candidate code must pass `release-check`.
 The check inspects child recovery without loading the chat runtime.

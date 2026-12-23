@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import {
+  chmod,
+  chown,
   copyFile,
   link,
   lstat,
@@ -227,6 +229,31 @@ export function createProtectedPreparedRelease(home: string) {
     ).finally(() => stampReleaseTiming(phase, "end"));
     process.stdout.write(result.stdout);
     return result.stderr;
+  };
+  // The worker installer shares the service home, state and member-files with a group. The
+  // candidate's own release-check must accept those exact modes and group while production runs.
+  const mirrorServiceLayout = async (preflightHome: string) => {
+    for (const relative of ["", "state", "state/member-files"]) {
+      const source = await lstat(path.join(home, relative)).catch((error: unknown) => {
+        if (relative && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      });
+      if (!source) {
+        continue;
+      }
+      const target = path.join(preflightHome, relative);
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      await chown(target, -1, source.gid);
+      await chmod(target, source.mode & 0o7777);
+    }
+    await mkdir(path.join(preflightHome, "state/users"), { recursive: true, mode: 0o700 });
+    await mkdir(path.join(preflightHome, "secrets"), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(preflightHome, "secrets/storage-key"), randomBytes(32), {
+      flag: "wx",
+      mode: 0o600,
+    });
   };
   const metadata = async (directory: string) =>
     parsePackageMetadata(JSON.parse(await readFile(path.join(directory, "package.json"), "utf8")));
@@ -659,6 +686,22 @@ export function createProtectedPreparedRelease(home: string) {
                 OPENCLAW_CONFIG_PATH: path.join(preflightHome, "config/openclaw.json"),
               },
               timeout: 90_000,
+              maxBuffer: 1024 * 1024,
+            },
+          );
+          await mirrorServiceLayout(preflightHome);
+          await execute(
+            node,
+            ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "release-check"],
+            {
+              cwd: candidate,
+              env: {
+                HOME: preflightHome,
+                PATH: environment.PATH,
+                OPENCLAW_STATE_DIR: path.join(preflightHome, "state"),
+                OPENCLAW_CONFIG_PATH: path.join(preflightHome, "config/openclaw.json"),
+              },
+              timeout: 10 * 60_000,
               maxBuffer: 1024 * 1024,
             },
           );

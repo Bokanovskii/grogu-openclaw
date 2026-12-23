@@ -3,6 +3,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
+  chown,
   lstat,
   mkdir,
   mkdtemp,
@@ -469,10 +470,9 @@ void test("declared rollback preparation runs the fixed installed command before
 // A backend prepared and promoted through the owner whose start failed: service is the recorded
 // generation, previous is its predecessor, candidate.tar is the exact transport archive, the
 // runtime is stopped and the restarted entry holds maintenance.
-async function promotedGeneration(t: TestContext, legacyEntry = false) {
-  const home = await realpath(await fixture(t));
+// A synthetic installed backend and a reviewed successor archive that preparation admits.
+async function backendSource(home: string) {
   const service = path.join(home, "service");
-  const releases = path.join(home, "releases");
   const source = path.join(home, "source");
   const node = path.join(home, "runtime/node/bin/node");
   for (const directory of [service, path.dirname(node), path.join(source, "grogu/protected")]) {
@@ -532,6 +532,13 @@ async function promotedGeneration(t: TestContext, legacyEntry = false) {
   ]);
   const bytes = await readFile(transport);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return { service, node, predecessor, sourceCommit, bytes, sha256 };
+}
+
+async function promotedGeneration(t: TestContext, legacyEntry = false) {
+  const home = await realpath(await fixture(t));
+  const releases = path.join(home, "releases");
+  const { service, node, predecessor, sourceCommit, bytes, sha256 } = await backendSource(home);
   // release-check refuses while the synthetic listener owns state.
   await writeFile(
     node,
@@ -593,6 +600,62 @@ async function promotedGeneration(t: TestContext, legacyEntry = false) {
     entry: (action: string) => callProtectedDeploymentControl(entrySocket, action, "entry"),
   };
 }
+
+void test("backend preparation runs the candidate release-check on the installer's shared layout", async (t) => {
+  const group = process.getgroups?.().find((gid) => gid !== process.getgid?.());
+  if (group === undefined) {
+    t.skip("needs a supplementary group");
+    return;
+  }
+  const home = await realpath(await fixture(t));
+  const { node, sourceCommit, bytes, sha256 } = await backendSource(home);
+  const memberFiles = path.join(home, "state/member-files");
+  await mkdir(memberFiles, { recursive: true });
+  for (const [directory, mode] of [
+    [home, 0o710],
+    [path.join(home, "state"), 0o710],
+    [memberFiles, 0o750],
+  ] as const) {
+    await chown(directory, -1, group);
+    await chmod(directory, mode);
+  }
+  const layout = path.join(home, "config/layout");
+  const accept = path.join(home, "config/accept");
+  // Like 1631c155, this candidate refuses a shared service home until it is fixed.
+  await writeFile(
+    node,
+    [
+      "#!/bin/sh",
+      'case " $* " in *" release-check "*)',
+      `  for p in "$HOME" "$HOME/state" "$HOME/state/member-files" "$HOME/secrets/storage-key"; do ls -ldn "$p" | awk '{print substr($1, 1, 10), $4}'; done > ${layout}`,
+      `  if ls -ldn "$HOME" | grep -q '^drwx--x---' && [ ! -e ${accept} ]; then exit 1; fi;;`,
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  const release = createProtectedPreparedRelease(home);
+  const prepare = () => release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]));
+  await assert.rejects(prepare(), /release-check/u);
+  assert.deepEqual(await readdir(path.join(home, "releases")), []);
+  const [homeMode, stateMode, shareMode, key] = (await readFile(layout, "utf8")).trim().split("\n");
+  assert.deepEqual(
+    [homeMode, stateMode, shareMode],
+    [`drwx--x--- ${group}`, `drwx--x--- ${group}`, `drwxr-x--- ${group}`],
+  );
+  assert.match(key ?? "", /^-rw-------/u);
+  await writeFile(accept, "");
+  await prepare();
+  assert.equal(
+    JSON.parse(await readFile(path.join(home, "releases/generation.json"), "utf8")).phase,
+    "prepared",
+  );
+  assert.deepEqual((await readdir(path.join(home, "releases"))).toSorted(), [
+    "candidate",
+    "candidate.tar",
+    "generation.json",
+  ]);
+});
 
 void test("legacy1668 failure without a journal quarantines exact staging and promotes only the successor", async (t) => {
   const failed = await promotedGeneration(t, true);

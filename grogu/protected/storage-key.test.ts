@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  chown,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  rmdir,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -21,8 +33,69 @@ import {
   registerSqliteStorageValueEncryption,
   setSqliteStorageValueEncryptionStrict,
 } from "../../src/storage/sqlite-encryption.js";
+import { captureEnv } from "../../src/test-utils/env.js";
+import { requireProtectedStorageEncryption } from "./storage-key.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+void test("storage key admits only the prepared search-only member-files layout", async (t) => {
+  const uid = process.getuid?.();
+  const primaryGid = process.getgid?.();
+  const shareGid = process.getgroups?.().find((gid) => gid !== primaryGid);
+  if (uid === undefined || primaryGid === undefined || shareGid === undefined) {
+    t.skip("Requires a supplementary group for the installed layout fixture.");
+    return;
+  }
+  const home = await mkdtemp(path.join(os.tmpdir(), "protected-storage-custody-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = captureEnv(["HOME", "OPENCLAW_STATE_DIR", PROTECTED_STORAGE_KEY_FILE_ENV]);
+  t.after(() => env.restore());
+  const state = path.join(home, "state");
+  const share = path.join(state, "member-files");
+  const secrets = path.join(home, "secrets");
+  const key = path.join(secrets, "storage-key");
+  for (const dir of [state, share, secrets]) {
+    await mkdir(dir, { mode: 0o700 });
+  }
+  await writeFile(key, Buffer.alloc(32, 0x42), { mode: 0o600 });
+  process.env.HOME = home;
+  process.env.OPENCLAW_STATE_DIR = state;
+  process.env[PROTECTED_STORAGE_KEY_FILE_ENV] = key;
+  requireProtectedStorageEncryption().dispose();
+
+  for (const [dir, mode] of [
+    [home, 0o710],
+    [state, 0o710],
+    [share, 0o750],
+  ] as const) {
+    await chown(dir, uid, shareGid);
+    await chmod(dir, mode);
+  }
+  requireProtectedStorageEncryption().dispose();
+  for (const mode of [0o750, 0o711]) {
+    await chmod(home, mode);
+    assert.throws(requireProtectedStorageEncryption, /service home must be a private directory/u);
+  }
+  await chmod(home, 0o710);
+  await chown(state, uid, primaryGid);
+  assert.throws(requireProtectedStorageEncryption, /service home must be a private directory/u);
+  await chown(state, uid, shareGid);
+  await chmod(secrets, 0o710);
+  assert.throws(
+    requireProtectedStorageEncryption,
+    /secrets directory must be a private directory/u,
+  );
+  await chmod(secrets, 0o700);
+  for (const dir of [share, state, home]) {
+    await chown(dir, uid, primaryGid);
+  }
+  assert.throws(requireProtectedStorageEncryption, /service home must be a private directory/u);
+  for (const dir of [state, home]) {
+    await chown(dir, uid, shareGid);
+  }
+  await rmdir(share);
+  assert.throws(requireProtectedStorageEncryption, /service home must be a private directory/u);
+});
 
 void test("the predecessor maintenance environment provisions and migrates without replacing a key", async (t) => {
   const home = await mkdtemp(path.join(os.tmpdir(), "protected-storage-key-"));

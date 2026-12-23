@@ -61,16 +61,18 @@ export function buildHealthDetail({ runs, requests, lifecycle = [] }: Telemetry,
   if (!exact && lifecycleRun) {
     return lifecycleHealth(lifecycleRun);
   }
-  if (!exact && runs.length > 1) {
+  const admitted = runs.filter((run) => !run.health?.admissionRefused);
+  const candidates = admitted.length ? admitted : runs;
+  if (!exact && candidates.length > 1) {
     throw new ProtectedError(
       409,
       "request_id_ambiguous",
-      `This request ID matched several runs. Look up one of these run IDs: ${runs
+      `This request ID matched several runs. Look up one of these run IDs: ${candidates
         .map((run) => run.id)
         .join(", ")}.`,
     );
   }
-  const run = exact ?? runs[0];
+  const run = exact ?? candidates[0];
   if (!run?.health) {
     return undefined;
   }

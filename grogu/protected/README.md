@@ -2323,8 +2323,12 @@ state directory on first use. One worker commits traces, spans, and events
 together using SQLite's write-ahead log (WAL). A write succeeds only after
 commit.
 The listener records regular chat Sends, including side chats and known
-admission refusals. Each attempt has its own trace ID, even when a client
-reuses a request ID. Errors record a phase and reason, not the message text.
+admission refusals. The server assigns one run ID per Send attempt and uses it
+as the trace ID. The client request ID is a separate alias for receipts and
+duplicate detection within one chat. Running and newly saved receipts return
+the server run ID. Health can find a duplicate refusal by its own ID, but an
+alias lookup prefers the original admitted run. Errors record a phase and
+reason, not the message text.
 Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores
 are unchanged.

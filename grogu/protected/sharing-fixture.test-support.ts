@@ -366,6 +366,7 @@ export async function admitSyntheticReply(
   });
   const admitted = {
     requestId,
+    runId: turn.runId,
     userText: turn.input.text,
     attachments: turn.input.attachments?.map(({ metadata }) => metadata),
     modelImages: inputImages.map(({ bytes, mimeType }) => ({
@@ -408,7 +409,6 @@ export async function admitSyntheticReply(
     await checkpoint.publish(manifest(), read, {
       ...admitted,
       ...metadata,
-      runId: turn.runId,
       answer,
       reply,
     });

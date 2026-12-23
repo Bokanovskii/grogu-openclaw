@@ -1650,6 +1650,7 @@ export function createProtectedChats(options: {
             expected: {
               messageId: string;
               requestId: string;
+              runId: string;
               userText: string;
               attachments?: ProtectedMessage["attachments"];
               modelImages?: readonly AdmittedJournalImageInput[];
@@ -1698,6 +1699,7 @@ export function createProtectedChats(options: {
                       role: "user",
                       native: true,
                       nativeFirstMessage: true,
+                      runId: expected.runId,
                       ...(expected.mainPostSequence !== undefined && {
                         mainPostSequence: expected.mainPostSequence,
                       }),
@@ -1923,6 +1925,7 @@ export function createProtectedChats(options: {
                           id: user.id,
                           role: "user",
                           native: true,
+                          runId: expected.runId,
                           attachments: expected.attachments,
                           ...(expected.mainPostSequence !== undefined && {
                             mainPostSequence: expected.mainPostSequence,

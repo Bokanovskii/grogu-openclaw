@@ -163,6 +163,113 @@ async function sendSyntheticChatTurn(
   assert.match(stream, /"type":"done"/u);
 }
 
+void test("existing chats keep distinct Send run IDs for one reused alias", async (t) => {
+  const { call, ok, restart, stop, stateDir, databasePath } = await createSharingFixture(
+    t,
+    async (turn) => {
+      if (turn.input.text === "Hold for Stop") {
+        turn.signal.throwIfAborted();
+        await new Promise<never>((_, reject) => {
+          turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
+        });
+      }
+    },
+  );
+  const { chat: first } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const { chat: second } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const requestId = randomUUID();
+  const send = (chatId: string, text = "Synthetic Send", alias = requestId) =>
+    call("admin", `/chats/${chatId}/turns`, {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text, requestId: alias },
+    });
+  const receipt = async (chatId: string, alias = requestId) =>
+    ok(await call("admin", `/chats/${chatId}/turns/${alias}`));
+  const settle = async (chatId: string) => {
+    const response = await send(chatId);
+    const stream = await response.text();
+    assert.equal(response.status, 200, stream);
+    const start = JSON.parse(stream.split("\n", 1)[0]!);
+    assert.equal(start.type, "start");
+    assert.equal(start.requestId, requestId);
+    assert.equal(typeof start.runId, "string");
+    assert.notEqual(start.runId, requestId);
+    assert.match(stream, /"type":"done"/u);
+    return start.runId;
+  };
+  const firstRun = await settle(first.id);
+  const duplicate = await send(first.id);
+  assert.equal(duplicate.status, 409);
+  assert.equal((await duplicate.json()).error.code, "turn_already_admitted");
+  assert.equal((await receipt(first.id)).runId, firstRun);
+  assert.equal(
+    (await ok(await call("admin", `/admin/health?requestId=${requestId}`))).runId,
+    firstRun,
+  );
+
+  const secondRun = await settle(second.id);
+  assert.notEqual(firstRun, secondRun);
+  assert.equal((await call("admin", `/admin/health?requestId=${requestId}`)).status, 409);
+  const heldAlias = randomUUID();
+  const held = await send(second.id, "Hold for Stop", heldAlias);
+  assert.equal(held.status, 200);
+  const reader = held.body!.getReader();
+  const start = JSON.parse(new TextDecoder().decode((await reader.read()).value));
+  assert.equal(start.type, "start");
+  assert.notEqual(start.runId, heldAlias);
+  assert.deepEqual(await receipt(second.id, heldAlias), {
+    state: "running",
+    requestId: heldAlias,
+    runId: start.runId,
+  });
+  assert.equal((await ok(await call("admin", `/chats/${second.id}`))).activeRun.id, start.runId);
+  const busy = await send(second.id, "Duplicate while running", heldAlias);
+  assert.equal(busy.status, 409);
+  assert.equal((await busy.json()).error.code, "busy");
+  const stopRun = (runId: string) =>
+    call("admin", `/chats/${second.id}/runs/${runId}/stop`, { method: "POST" });
+  assert.equal((await stopRun(heldAlias)).status, 404);
+  assert.deepEqual(await ok(await stopRun(start.runId)), { stopped: true });
+  while (!(await reader.read()).done) {
+    // Drain settlement before restarting the fixture.
+  }
+  assert.equal(
+    (await ok(await call("admin", `/admin/health?requestId=${heldAlias}`))).runId,
+    start.runId,
+  );
+  await restart();
+  assert.equal((await receipt(first.id)).runId, firstRun);
+  assert.equal((await receipt(second.id)).runId, secondRun);
+  await stop();
+
+  const legacy = new DatabaseSync(databasePath, { readOnly: true });
+  const traces = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const oldRows = legacy
+      .prepare("SELECT id, chat_id, error_code FROM protected_feedback_runs WHERE request_id = ?")
+      .all(requestId);
+    assert.equal(oldRows.find(({ id }) => id === firstRun)?.chat_id, first.id);
+    assert.equal(oldRows.find(({ id }) => id === secondRun)?.chat_id, second.id);
+    const refusal = oldRows.find(({ error_code }) => error_code === "turn_already_admitted");
+    assert.ok(refusal && typeof refusal.id === "string");
+    const outcomes = new Map(
+      traces
+        .prepare("SELECT trace_id, outcome FROM traces WHERE request_id = ?")
+        .all(requestId)
+        .map(({ trace_id, outcome }) => [trace_id, outcome]),
+    );
+    assert.deepEqual(
+      [outcomes.size, outcomes.get(firstRun), outcomes.get(secondRun), outcomes.get(refusal.id)],
+      [3, "complete", "complete", "refused"],
+    );
+  } finally {
+    traces.close();
+    legacy.close();
+  }
+});
+
 function seedLegacyPublication(databasePath: string, automationId: string, followerId: string) {
   const db = new DatabaseSync(databasePath);
   try {
@@ -374,11 +481,11 @@ void test("native first-turn HTTP preserves the input only after journal admissi
         throw new Error("Synthetic worker startup failure on reopen.");
       }
       const journal = turn.prepareMainJournal;
-      const requestId = turn.input.requestId;
-      assert.ok(journal && requestId);
+      assert.ok(journal);
+      const requestId = turn.input.requestId ?? turn.runId;
       if (turn.automationContextAccess) {
         assert.equal(turn.automationContextAccess, "isolated");
-        assert.equal(requestId, turn.runId);
+        assert.equal(turn.input.requestId, undefined);
         scheduledChatId = turn.id;
         turn.decideNotification?.(false);
       } else {
@@ -430,7 +537,9 @@ void test("native first-turn HTTP preserves the input only after journal admissi
       const generation = await checkpoint.publishFirstMessage(first.manifest, first.read, {
         ...admitted,
         messageId,
+        runId: turn.runId,
       });
+
       await journal.onFirstMessage?.();
       if (turn.input.text === "Fail after admission") {
         throw new Error("Synthetic provider failure after admission.");
@@ -548,6 +657,8 @@ void test("native first-turn HTTP preserves the input only after journal admissi
   const scheduledEntry = await chats.readEntry(authority, scheduledChatId);
   const scheduledMessages = (await chats.read(authority, scheduledChatId)).messages;
   assert.equal(scheduledMessages.length, 2);
+  assert.equal(scheduledMessages[0]?.runId, occurrence.id);
+  assert.equal(scheduledMessages[1]?.runId, occurrence.id);
   assert.equal(scheduledMessages[1]?.text, answer);
   assert.deepEqual(
     await chats.readRunSource(authority, {
@@ -905,7 +1016,7 @@ void test("unwritable turn diagnostics emit safe host facts and send no push", a
     );
   }
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
-  const runId = randomUUID();
+  const requestId = randomUUID();
   const logs: string[] = [];
   const stderr = process.stderr.write;
   t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
@@ -927,8 +1038,8 @@ void test("unwritable turn diagnostics emit safe host facts and send no push", a
           isRecord(operation) &&
           operation.type === "protectedUsage.record" &&
           isRecord(operation.input) &&
-          operation.input.runId === runId &&
           isRecord(operation.input.telemetry) &&
+          operation.input.telemetry.requestId === requestId &&
           isRecord(operation.input.telemetry.diagnostics)
         ) {
           return postMessage.call(
@@ -955,14 +1066,19 @@ void test("unwritable turn diagnostics emit safe host facts and send no push", a
   );
   const response = await call("owner", `/chats/${chat.id}/turns`, {
     method: "POST",
-    body: { provider: "sparky", model: "synthetic", text: "Synthetic prompt.", requestId: runId },
+    body: { provider: "sparky", model: "synthetic", text: "Synthetic prompt.", requestId },
   });
   assert.equal(response.status, 200);
-  assert.match(await response.text(), /"reason":"timeout"/u);
+  const stream = await response.text();
+  const start = JSON.parse(stream.split("\n", 1)[0]!);
+  assert.equal(start.type, "start");
+  assert.equal(start.requestId, requestId);
+  assert.notEqual(start.runId, requestId);
+  assert.match(stream, /"reason":"timeout"/u);
   const [log] = logs;
   assert.ok(log);
   assert.equal(logs.length, 1);
-  assert.match(log, new RegExp(`"runId":"${runId}".*"reason":"timeout"`, "u"));
+  assert.match(log, new RegExp(`"runId":"${start.runId}".*"reason":"timeout"`, "u"));
   assert.ok(!log.includes(secret) && !log.includes(chat.id));
   assert.deepEqual(await ok(await call("owner", `/chats/${chat.id}/turn-diagnostics`)), {
     diagnostics: [],

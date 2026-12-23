@@ -1081,7 +1081,7 @@ else:
                         self.assertEqual(refs, {live_ref.encode()})
                     if scenario == "member-files":
                         control.execute.assert_any_call(
-                            ["mount", "-t", "virtiofs", "-o", "nosuid,nodev", "grogu-member-files",
+                            ["mount", "-t", "virtiofs", "-o", "ro,nosuid,nodev,noexec", "grogu-member-files",
                              str(media_dir / "member-files")], seconds=10)
                 if scenario in ("media", "import-error", "space-floor", "import-headroom", "no-reclaim",
                                 "unsettled-native-warmup", "member-files"):

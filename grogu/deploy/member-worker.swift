@@ -140,8 +140,8 @@ func validateIsolation(
     let share = device?.share as? VZSingleDirectoryShare
     try require(
       control && device?.tag == memberFilesShareTag && share?.directory.url == memberFilesRoot
-        && share?.directory.isReadOnly == false,
-      "The worker requires only the admitted writable member files share.")
+        && share?.directory.isReadOnly == true,
+      "The worker requires only the admitted read-only member files share.")
   }
   let root = configuration.storageDevices[0].attachment as? VZDiskImageStorageDeviceAttachment
   let seed = configuration.storageDevices[1].attachment as? VZDiskImageStorageDeviceAttachment
@@ -199,7 +199,7 @@ func makeConfiguration(
     boot.commandLine += " grogu.member_files=\(memberFilesShareTag)"
     let device = VZVirtioFileSystemDeviceConfiguration(tag: memberFilesShareTag)
     device.share = VZSingleDirectoryShare(
-      directory: VZSharedDirectory(url: memberFilesRoot, readOnly: false))
+      directory: VZSharedDirectory(url: memberFilesRoot, readOnly: true))
     configuration.directorySharingDevices = [device]
   } else {
     configuration.directorySharingDevices = []

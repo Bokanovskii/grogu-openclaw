@@ -149,9 +149,10 @@ def validate_request(value):
         optional.add("traceSdk")
     if op == "native.start" and "chatWorkspace" in value:
         workspace = value["chatWorkspace"]
-        if not isinstance(workspace, dict) or set(workspace) != {"profileId", "chatId"}:
+        if (not isinstance(workspace, dict) or set(workspace) != {"profileDirectory", "chatId"}
+                or not isinstance(workspace["profileDirectory"], str)
+                or not SHA256.fullmatch(workspace["profileDirectory"])):
             raise Refused("invalid-request")
-        handle(workspace["profileId"])
         handle(workspace["chatId"])
         optional.add("chatWorkspace")
     if op == "native.start" and "sdkCache" in value:

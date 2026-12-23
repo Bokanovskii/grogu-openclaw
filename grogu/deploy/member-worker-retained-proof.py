@@ -226,10 +226,13 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
     binding = {}
     chat_directory = None
     if scenario == "member-files":
-        profile_id, chat_id = str(uuid.uuid4()), str(uuid.uuid4())
-        binding["chatWorkspace"] = {"profileId": profile_id, "chatId": chat_id}
-        chat_directory = Path("member-files/members") / profile_id / "chats" / chat_id
+        profile_directory, chat_id = uuid.uuid4().hex + uuid.uuid4().hex, str(uuid.uuid4())
+        binding["chatWorkspace"] = {"profileDirectory": profile_directory, "chatId": chat_id}
+        chat_directory = Path("member-files/members") / profile_directory / "chats" / chat_id
         chat_directory.mkdir(mode=0o700, parents=True)
+        sibling = chat_directory.with_name(str(uuid.uuid4()))
+        sibling.mkdir(mode=0o700)
+        (sibling / "private.txt").write_text("another chat")
     turn_id = str(uuid.uuid4())
     model = f"sparky/{FIXTURE_MODEL}"
     expected_text = f"{FIXTURE_REPLY} {uuid.uuid4()}"
@@ -376,6 +379,12 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
             edited = "sdk-edited"
             path = "sdk-proof.txt"
             for name, values, content in (
+                ("bash", {"command": "test \"$PWD\" = /work && test -d uploads "
+                                     "&& test ! -e uploads/late.txt && test ! -e uploads/private.txt "
+                                     "&& printf 'empty-uploads\\n'",
+                          "description": "Check the new chat's empty upload mount", "mode": "sync"},
+                 "empty-uploads"),
+                ("view", {"path": "/work/uploads/late.txt"}, "host upload after ready"),
                 ("create", {"path": path, "file_text": original}, None),
                 ("edit", {"path": path, "old_str": original, "new_str": edited}, None),
                 ("view", {"path": path}, edited),
@@ -385,9 +394,13 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                 ("bash", {"command": "test \"$PWD\" = /work && mv sdk-proof.txt sdk-renamed.txt "
                                      "&& printf '\\nshell-edit\\n' >> sdk-renamed.txt "
                                      "&& printf 'printf \"sdk-script-ran\\\\n\"\\n' > sdk-proof.sh "
-                                     "&& bash ./sdk-proof.sh",
+                                     "&& bash ./sdk-proof.sh "
+                                     "&& test \"$(cat uploads/late.txt)\" = 'host upload after ready' "
+                                     "&& ! (printf overwrite > uploads/late.txt) "
+                                     "&& ! rm uploads/late.txt && ! touch uploads/new.txt "
+                                     "&& printf 'protected-upload\\n'",
                           "description": "Run a synthetic workspace script", "mode": "sync"},
-                 "sdk-script-ran"),
+                 "protected-upload"),
             ):
                 schema = next((tool["function"] for tool in body.get("tools", ())
                                if tool.get("type") == "function" and tool["function"]["name"] == name), None)
@@ -396,7 +409,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                 require(set(parameters.get("required", ())) <= values.keys()
                         and values.keys() <= parameters["properties"].keys(),
                         f"The SDK {name} tool requires different proof arguments.")
-                call_id = "workspace-proof-" + name
+                call_id = "workspace-proof-" + str(uuid.uuid4())
                 answer_tool(request_id, body, name, call_id, values)
                 request_id, body = request_body()
                 require(activities.get(call_id) == [(name, "running"), (name, "done")]
@@ -404,12 +417,11 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                                 and (content is None or content in str(item.get("content")))
                                 for item in body["messages"]),
                         f"The SDK did not confirm the {name} operation.")
-            require({item.name for item in chat_directory.iterdir()}
-                    == {"sdk-renamed.txt", "sdk-proof.sh"}
-                    and (chat_directory / "sdk-renamed.txt").read_text().splitlines()
-                    == [edited, "shell-edit"]
-                    and "sdk-script-ran" in (chat_directory / "sdk-proof.sh").read_text(),
-                    "The host share did not contain only the exact SDK edits and script.")
+                if content == "empty-uploads":
+                    (chat_directory / "late.txt").write_text("host upload after ready")
+            require({item.name for item in chat_directory.iterdir()} == {"late.txt"}
+                    and (chat_directory / "late.txt").read_text() == "host upload after ready",
+                    "The guest changed the host's saved upload directory.")
 
         if before_inference is not None:
             before_inference()

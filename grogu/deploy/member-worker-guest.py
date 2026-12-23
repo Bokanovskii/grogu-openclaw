@@ -526,7 +526,7 @@ def mount_member_files():
     started = time.monotonic()
     MEMBER_FILES_MOUNT.mkdir(mode=0o700, exist_ok=True)
     require_root_path(MEMBER_FILES_MOUNT, directory=True, mode=0o700)
-    execute(["mount", "-t", "virtiofs", "-o", "nosuid,nodev", MEMBER_FILES_TAG,
+    execute(["mount", "-t", "virtiofs", "-o", "ro,nosuid,nodev,noexec", MEMBER_FILES_TAG,
              str(MEMBER_FILES_MOUNT)], seconds=10)
     print(f"Member files mounted: freeBytes={shutil.disk_usage(MEMBER_FILES_MOUNT).free} "
           f"elapsedMs={round((time.monotonic() - started) * 1000)}", flush=True)

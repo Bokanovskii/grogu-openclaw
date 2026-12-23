@@ -430,16 +430,18 @@ class FramingTest(unittest.TestCase):
     def test_native_job_mounts_only_the_admitted_chat_directory(self):
         resources = sys.modules["member_worker_resources"]
         engine_module = sys.modules["member_worker_relay_engine"]
-        binding = {"profileId": REQUEST_ID, "chatId": TRANSFER_ID}
+        profile_directory = "a" * 64
+        binding = {"profileDirectory": profile_directory, "chatId": TRANSFER_ID}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            chat = root / "members" / REQUEST_ID / "chats" / TRANSFER_ID
+            chat = root / "members" / profile_directory / "chats" / TRANSFER_ID
             sibling = chat.with_name(WORKSPACE_ID)
             sibling.mkdir(parents=True)
             chat.mkdir()
             engine = engine_module.Engine.__new__(engine_module.Engine)
             engine.available = True
             engine.member_files = True
+            engine.member_files_gid = 497
             engine.native_network = "fixture"
             engine.memory_admission = None
             engine.image = "synthetic"
@@ -462,11 +464,17 @@ class FramingTest(unittest.TestCase):
                   patch.object(engine_module, "set_browser_task_budget")):
                 args = container()
                 self.assertIn("--workdir=/work", args)
-                self.assertIn("--env=TMPDIR=/tmp", args)
+                self.assertIn("--group-add=497", args)
                 self.assertIn("--pids-limit=1024", args)
                 self.assertIn("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777", args)
                 self.assertEqual([arg for arg in args if ",target=/work" in arg],
-                                 [f"type=bind,source={chat},target=/work,bind-recursive=disabled"])
+                                 [f"type=bind,source={workspace.mount / 'work'},target=/work",
+                                  f"type=bind,source={chat},target=/work/uploads,"
+                                  "readonly,bind-recursive=disabled"])
+                with self.assertRaisesRegex(protocol.Refused, "invalid-request"):
+                    protocol.validate_request({
+                        **launch, "chatWorkspace": {**binding, "profileDirectory": "../../state"},
+                    })
                 chat.rmdir()
                 chat.symlink_to(sibling, target_is_directory=True)
                 with self.assertRaisesRegex(protocol.Refused, "not-ready"):

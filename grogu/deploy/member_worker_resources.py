@@ -185,7 +185,7 @@ def docker(*args):
 
 
 def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None,
-                   capacity_trial=False, browser=False, *, chat_workspace=None):
+                   capacity_trial=False, browser=False, *, chat_workspace=None, chat_workspace_gid=None):
     """Inputs are supervisor-held facts, never fields from a member request."""
     limits, shm_mib = job_policy(group_name, capacity_trial, browser)
     if capacity_trial and not name.startswith("grogu-proof-"):
@@ -199,12 +199,7 @@ def container_args(name, group_name, image, seccomp, scratch=None, network_socke
         f"--shm-size={shm_mib}m", "--env=HOME=/work/home", "--env=TMPDIR=/work",
         "--workdir=/work", "--pull=never",
     )
-    if chat_workspace is not None:
-        if (scratch is not None or capacity_trial or chat_workspace.parent.name != "chats"
-                or chat_workspace.parent.parent.parent != MEMBER_FILES_MOUNT / "members"):
-            raise ValueError("Chat workspace is outside the admitted member files share.")
-        args += ["--mount", f"type=bind,source={chat_workspace},target=/work,bind-recursive=disabled"]
-    elif scratch is None:
+    if scratch is None:
         args.append("--tmpfs=/work:rw,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001")
     else:
         # This is a fixed guest mount, not a host share or caller-selected Docker option.
@@ -212,6 +207,16 @@ def container_args(name, group_name, image, seccomp, scratch=None, network_socke
         if scratch.parent.parent != root or scratch.name != "work":
             raise ValueError("Scratch is outside the supervisor-owned guest root.")
         args += ["--mount", f"type=bind,source={scratch},target=/work"]
+    if chat_workspace is not None:
+        if (scratch is None or capacity_trial or chat_workspace.parent.name != "chats"
+                or chat_workspace.parent.parent.parent != MEMBER_FILES_MOUNT / "members"):
+            raise ValueError("Chat workspace is outside the admitted member files share.")
+        args += ["--mount", f"type=bind,source={chat_workspace},target=/work/uploads,"
+                "readonly,bind-recursive=disabled"]
+        if chat_workspace_gid is not None:
+            if not 0 < chat_workspace_gid < 2**32 - 1 or chat_workspace_gid == 10001:
+                raise ValueError("Invalid member files group.")
+            args.append(f"--group-add={chat_workspace_gid}")
     if network_socket is not None:
         if (network_socket.parent.parent != GUEST_ROOT / "relay/channels"
                 or network_socket.parent.name != name[12:] or network_socket.name != "network.sock"):

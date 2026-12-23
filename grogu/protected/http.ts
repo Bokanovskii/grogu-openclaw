@@ -117,7 +117,10 @@ import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/convers
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  authorizedUserFilesDirectory,
+  createAuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import { resolveTimezone } from "../../src/infra/format-time/format-datetime.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
@@ -442,7 +445,13 @@ import {
   managedResearchMemberPatchKeys,
 } from "./managed-research.js";
 import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
-import { bindProtectedMemberFiles, openProtectedMemberFilesRoot } from "./member-files.js";
+import {
+  bindProtectedMemberFiles,
+  createProtectedMemberWorkspaceFiles,
+  openProtectedMemberFilesRoot,
+  prepareProtectedChatWorkspace,
+  protectedMemberFilesShare,
+} from "./member-files.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import {
   MemberWorkerConnectionLost,
@@ -2771,7 +2780,7 @@ export function createProtectedHttp(options: {
       throw error;
     }
   };
-  const startOwnCopilotSpare = (
+  const startOwnCopilotSpare = async (
     memberId: string,
     sessionId: string,
     account: NonNullable<Awaited<ReturnType<typeof prepareOwnCopilotWarmAccount>>>,
@@ -2791,6 +2800,7 @@ export function createProtectedHttp(options: {
         assertCurrent: account.assertCurrent,
         revalidate: account.revalidateOwnSelection,
         shutdownSignal: shutdown.signal,
+        prepareChatWorkspace: await warmMemberFiles(memberId, account.assertCurrent),
       },
       binding,
       model.id,
@@ -2801,9 +2811,12 @@ export function createProtectedHttp(options: {
       prime,
     );
   };
-  let memberFilesRoot: Awaited<ReturnType<typeof openProtectedMemberFilesRoot>> | undefined;
-  const getMemberFilesRoot = async () =>
-    (memberFilesRoot ??= await openProtectedMemberFilesRoot(options.stateDir));
+  let memberFilesRoot: ReturnType<typeof openProtectedMemberFilesRoot> | undefined;
+  const getMemberFilesRoot = () =>
+    (memberFilesRoot ??= openProtectedMemberFilesRoot(options.stateDir));
+  let memberFilesShare: ReturnType<typeof protectedMemberFilesShare> | undefined;
+  const getMemberFilesShare = () =>
+    (memberFilesShare ??= getMemberFilesRoot().then(protectedMemberFilesShare));
   const withProtectedFiles = async <T>(
     profileId: string,
     use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
@@ -2821,13 +2834,23 @@ export function createProtectedHttp(options: {
     const encrypted = await createAuthorizedUserFiles(custody);
     let owned = encrypted;
     try {
+      const users = await getMemberFilesRoot();
+      const permissions = await getMemberFilesShare();
       owned = bindProtectedMemberFiles(
         encrypted,
-        await createAuthorizedUserFiles({
-          ...custody,
-          usersRoot: await getMemberFilesRoot(),
-          encryption: undefined,
+        await createProtectedMemberWorkspaceFiles({
+          profileId,
+          assertCurrent,
+          signal,
+          maxBytes: options.maxFileBytes,
+          usersRoot: users,
+          share: permissions,
         }),
+        permissions && {
+          users,
+          permissions,
+          profileDirectory: authorizedUserFilesDirectory(profileId),
+        },
       );
       return await use(owned);
     } catch (error) {
@@ -2839,6 +2862,133 @@ export function createProtectedHttp(options: {
       owned.dispose();
     }
   };
+  type FirstWorkspace = {
+    refs: number;
+    ready?: ReturnType<typeof prepareProtectedChatWorkspace>;
+    cleaning?: Promise<void>;
+  };
+  const firstWorkspaces = new Map<string, FirstWorkspace>();
+  type FirstWorkspaceHold = {
+    prepare(): ReturnType<typeof prepareProtectedChatWorkspace>;
+    release(): Promise<void>;
+    retain(): FirstWorkspaceHold;
+  };
+  const holdFirstWorkspace = (
+    profileId: string,
+    chatId: string,
+    permissions: NonNullable<Awaited<ReturnType<typeof getMemberFilesShare>>>,
+  ): FirstWorkspaceHold => {
+    const key = `${authorizedUserFilesDirectory(profileId)}/${chatId}`;
+    const held = firstWorkspaces.get(key) ?? { refs: 0 };
+    firstWorkspaces.set(key, held);
+    held.refs++;
+    let active = true;
+    const assertStorage = () => {
+      assertStorageHostCurrent?.();
+      if (firstWorkspaces.get(key) !== held) {
+        throw new Error("First-turn files no longer own the chat workspace.");
+      }
+    };
+    const signal = new AbortController().signal;
+    return {
+      retain: () => holdFirstWorkspace(profileId, chatId, permissions),
+      prepare: () =>
+        (held.ready ??= (async () => {
+          await held.cleaning;
+          return withProtectedFiles(
+            profileId,
+            async (owned) => {
+              await beginFirstTurnFiles(owned, chatId);
+              return prepareProtectedChatWorkspace(
+                await getMemberFilesRoot(),
+                permissions,
+                profileId,
+                chatId,
+                assertStorage,
+              );
+            },
+            assertStorage,
+            signal,
+          );
+        })()),
+      async release() {
+        if (!active) {
+          return;
+        }
+        active = false;
+        if (--held.refs) {
+          return;
+        }
+        const ready = held.ready;
+        const previous = held.cleaning;
+        held.ready = undefined;
+        const cleaning = (async () => {
+          await previous;
+          if (!ready) {
+            return;
+          }
+          await ready.catch(() => {});
+          const saved = await chats
+            .readEntry({ profileId, assertCurrent: assertStorage }, chatId)
+            .then(
+              () => true,
+              (error: unknown) => {
+                if (error instanceof ProtectedError && error.status === 404) {
+                  return false;
+                }
+                throw error;
+              },
+            );
+          await withProtectedFiles(
+            profileId,
+            (owned) => settleFirstTurnFiles(owned, chatId, saved),
+            assertStorage,
+            signal,
+          );
+        })();
+        held.cleaning = cleaning;
+        try {
+          await cleaning;
+        } finally {
+          if (!held.refs && held.cleaning === cleaning) {
+            firstWorkspaces.delete(key);
+          }
+        }
+      },
+    };
+  };
+  async function warmMemberFiles(profileId: string, assertCurrent: () => void) {
+    const permissions = await getMemberFilesShare();
+    if (!permissions) {
+      return undefined;
+    }
+    const users = await getMemberFilesRoot();
+    return async (chatId: string, reserved: boolean, signal: AbortSignal) => {
+      const assertWarm = () => {
+        signal.throwIfAborted();
+        assertCurrent();
+      };
+      assertWarm();
+      if (!reserved) {
+        return {
+          workspace: await chats.withFileAction(
+            { profileId, assertCurrent: assertWarm },
+            chatId,
+            () => prepareProtectedChatWorkspace(users, permissions, profileId, chatId, assertWarm),
+          ),
+        };
+      }
+      const hold = holdFirstWorkspace(profileId, chatId, permissions);
+      try {
+        const workspace = await hold.prepare();
+        assertWarm();
+        return { workspace, release: hold.release };
+      } catch (error) {
+        await hold.release();
+        throw error;
+      }
+    };
+  }
   const automationAuthority = (
     member: {
       id: string;
@@ -3336,6 +3486,7 @@ export function createProtectedHttp(options: {
       input: ProtectedFirstTurnRequest;
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
       attachments: readonly File[];
+      workspace?: ReturnType<typeof holdFirstWorkspace>;
     };
     profile: { id: string; displayName?: string | null };
     /** The owner test profile's acting member; `profile` remains its storage root. */
@@ -3849,6 +4000,9 @@ export function createProtectedHttp(options: {
           chatWrite = chatDisclosures.admitTranscriptWrite(target);
         }
         let settleNativeFirstFiles: ((saved: boolean) => Promise<unknown>) | undefined;
+        let nativeChatWorkspace:
+          | Awaited<ReturnType<typeof prepareProtectedChatWorkspace>>
+          | undefined;
         if (context.first) {
           const assertAdmission = () => {
             context.assertCurrent();
@@ -3872,10 +4026,13 @@ export function createProtectedHttp(options: {
               new AbortController().signal,
             );
           try {
+            nativeChatWorkspace = await context.first.workspace?.prepare();
             if (attachments) {
               firstAbsent = false;
               await files(async (owned) => {
-                await beginFirstTurnFiles(owned, id);
+                if (!nativeChatWorkspace) {
+                  await beginFirstTurnFiles(owned, id);
+                }
                 await storeTurnAttachments(
                   storage?.files(owned, "attachment-input") ?? owned,
                   attachments,
@@ -3885,7 +4042,7 @@ export function createProtectedHttp(options: {
             }
             await revalidate();
             assertAdmission();
-            settleNativeFirstFiles = attachments ? settleFiles : undefined;
+            settleNativeFirstFiles = attachments && !nativeChatWorkspace ? settleFiles : undefined;
             assertGrant();
             profileAuthority.assertCurrent();
           } catch (error) {
@@ -3903,7 +4060,7 @@ export function createProtectedHttp(options: {
                 }
                 saved = false;
               }
-              if (attachments) {
+              if (attachments && !context.first.workspace) {
                 await settleFiles(saved);
               }
               firstAbsent = !saved;
@@ -3933,6 +4090,7 @@ export function createProtectedHttp(options: {
         return {
           run,
           settleNativeFirstFiles,
+          nativeChatWorkspace,
           browserEligible,
           selectedAgent,
           storage,
@@ -3992,6 +4150,7 @@ export function createProtectedHttp(options: {
     const {
       run,
       settleNativeFirstFiles,
+      nativeChatWorkspace: firstNativeChatWorkspace,
       browserEligible,
       selectedAgent,
       storage,
@@ -4826,6 +4985,24 @@ export function createProtectedHttp(options: {
             );
             await files(
               async (owned) => {
+                let nativeChatWorkspace = firstNativeChatWorkspace;
+                if (
+                  !context.first &&
+                  (context.automationContextAccess !== "isolated" ||
+                    (context.automationRunId &&
+                      sessionEntry.protectedAutomationRunId === context.automationId))
+                ) {
+                  const permissions = await getMemberFilesShare();
+                  if (permissions) {
+                    nativeChatWorkspace = await prepareProtectedChatWorkspace(
+                      await getMemberFilesRoot(),
+                      permissions,
+                      profile.id,
+                      id,
+                      assertRun,
+                    );
+                  }
+                }
                 const artifactContext = {
                   profileId: profile.id,
                   chatId: id,
@@ -4867,6 +5044,8 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    nativeChatWorkspace,
+                    holdNativeChatWorkspace: context.first?.workspace?.retain,
                     seatsAeroEligible: true,
                     ...(countOwnerRoute
                       ? {
@@ -13417,7 +13596,7 @@ export function createProtectedHttp(options: {
             });
             if (account) {
               if (primeSpare && usesNativeChatWarm) {
-                startOwnCopilotSpare(
+                await startOwnCopilotSpare(
                   profile.id,
                   protectedConversationId(profile.id, "main"),
                   account,
@@ -13515,6 +13694,7 @@ export function createProtectedHttp(options: {
               assertCurrent: assertWarmCurrent,
               revalidate: revalidateWarm,
               shutdownSignal: shutdown.signal,
+              prepareChatWorkspace: await warmMemberFiles(profile.id, assertWarmCurrent),
             },
             chatWarmBinding(session.sessionHash, authProfileId ?? null, input.accountGrantId),
             model,
@@ -13615,7 +13795,7 @@ export function createProtectedHttp(options: {
               });
               if (account) {
                 account.assertCurrent();
-                startOwnCopilotSpare(profile.id, id, account);
+                await startOwnCopilotSpare(profile.id, id, account);
                 options.turns.observeNativeChatWarmActivity?.(profile.id);
               }
             }
@@ -13724,6 +13904,7 @@ export function createProtectedHttp(options: {
         const finishCreation = beginChatCreation(profile.id);
         let storage;
         let reservedChatId: string | undefined;
+        let firstWorkspace: ReturnType<typeof holdFirstWorkspace> | undefined;
         try {
           const selectedAgentId = selection.selectedAgentId ?? agentCatalog.defaultAgentId;
           if (!agentCatalog.getSelectable(selectedAgentId)) {
@@ -13732,6 +13913,7 @@ export function createProtectedHttp(options: {
           await revalidate();
           const title = selection.title === undefined ? undefined : text(selection.title, 160);
           if (firstInput) {
+            const permissions = await getMemberFilesShare();
             const starter = (firstInput.text.trim() || attachments[0]?.name || "New chat")
               .slice(0, CONVERSATION_TITLE_MAX_CHARS)
               .trimEnd();
@@ -13745,12 +13927,22 @@ export function createProtectedHttp(options: {
                 firstInput.requestId,
                 firstTitle,
                 selectedAgentId,
-                () =>
-                  (reservedChatId = options.turns.takeNativeFirstChatId?.(profile.id)) ??
-                  randomUUID(),
+                () => {
+                  reservedChatId = options.turns.takeNativeFirstChatId?.(profile.id);
+                  const chatId = reservedChatId ?? randomUUID();
+                  if (permissions) {
+                    firstWorkspace = holdFirstWorkspace(profile.id, chatId, permissions);
+                  }
+                  return chatId;
+                },
               ),
             );
-            return await postTurn(entry.sessionId, { input: firstInput, entry, attachments });
+            return await postTurn(entry.sessionId, {
+              input: firstInput,
+              entry,
+              attachments,
+              workspace: firstWorkspace,
+            });
           }
           storage = await admitStorage?.(
             profile.id,
@@ -13772,6 +13964,11 @@ export function createProtectedHttp(options: {
           finishCreation();
           if (reservedChatId) {
             options.turns.discardUnclaimedNativeFirstChatId?.(profile.id, reservedChatId);
+          }
+          if (firstWorkspace) {
+            void track(firstWorkspace.release()).catch((error: unknown) => {
+              console.warn("[protected-first-turn-files]", publicError(error).code);
+            });
           }
         }
       }

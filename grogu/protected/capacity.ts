@@ -16,6 +16,11 @@ import { validProtectedChatId } from "./chat-session-store.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import {
+  createProtectedMemberWorkspaceFiles,
+  type openProtectedMemberFilesRoot,
+  protectedMemberFilesShare,
+} from "./member-files.js";
+import {
   createStoredDataReplacementReservation,
   createStoredDataBatchReplacementReservation,
   createStoredDataReservation,
@@ -118,9 +123,7 @@ export function measureStorageLimits(stateDir: string): StorageLimits {
 
 type StorageMeasurementOptions = {
   usersRoot: Parameters<typeof measureAuthorizedUserFileTrees>[0]["usersRoot"];
-  openMemberFilesRoot?: () => Promise<
-    Parameters<typeof measureAuthorizedUserFileTrees>[0]["usersRoot"]
-  >;
+  openMemberFilesRoot?: () => ReturnType<typeof openProtectedMemberFilesRoot>;
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   chats: Pick<ProtectedChats, "capacityEntries" | "transcriptBytes">;
   maxFileBytes: number | null;
@@ -155,6 +158,7 @@ export async function measureProtectedStorage(
   let chatCount = 0;
   let lastChatActivityAt: number | null = null;
   const memberFilesRoot = await options.openMemberFilesRoot?.();
+  const memberFilesShare = memberFilesRoot && (await protectedMemberFilesShare(memberFilesRoot));
   for (const entry of await options.chats.capacityEntries()) {
     assertCurrent();
     if (!includeOtherProfiles && entry.profileId !== profileId) {
@@ -170,11 +174,12 @@ export async function measureProtectedStorage(
     let workspace: Awaited<ReturnType<typeof createAuthorizedUserFiles>> | undefined;
     try {
       if (memberFilesRoot) {
-        workspace = await createAuthorizedUserFiles({
+        workspace = await createProtectedMemberWorkspaceFiles({
           usersRoot: memberFilesRoot,
           profileId: entry.profileId,
           assertCurrent,
           maxBytes: options.maxFileBytes,
+          share: memberFilesShare,
         });
       }
       const bytes =

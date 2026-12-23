@@ -47,6 +47,46 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
+    def test_member_files_preflight_precedes_group_and_parent_changes(self):
+        home = self.path / worker.PROTECTED_ACCOUNT
+        state = home / "state"
+        share = state / "member-files"
+        members = share / "members"
+        for directory in (home, state, share, members):
+            directory.mkdir(mode=0o700)
+        sibling = state / "private.sqlite"
+        sibling.write_bytes(b"synthetic private state")
+        sibling.chmod(0o640)
+        upload = members / "upload.bin"
+        upload.write_bytes(b"synthetic upload")
+        upload.chmod(0o600)
+        installed_gid = None
+
+        def group(*, create=False):
+            nonlocal installed_gid
+            if create:
+                installed_gid = os.getgid()
+            return installed_gid
+
+        with patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "protected_identity", return_value={"uid": os.getuid()}), \
+                patch.object(worker, "require_paired_maintenance"), \
+                patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "member_files_group", side_effect=group):
+            with self.assertRaisesRegex(worker.Refused, "protected sibling is not private"):
+                worker.prepare_member_files()
+            self.assertIsNone(installed_gid)
+            self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+            sibling.chmod(0o600)
+            worker.prepare_member_files()
+            self.assertEqual(home.stat().st_mode & 0o777, 0o710)
+            self.assertEqual(state.stat().st_mode & 0o777, 0o710)
+            self.assertEqual(members.stat().st_mode & 0o777, 0o750)
+            self.assertEqual(upload.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(sibling.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(upload.read_bytes(), b"synthetic upload")
+            worker.prepare_member_files()
+
     def test_pinned_cli_still_requires_native_approval_with_environment_overrides(self):
         if sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0:
             self.skipTest("Run CLI refusal coverage without native administrator privileges.")

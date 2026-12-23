@@ -30,6 +30,7 @@ import type { createProtectedChats } from "./chats.js";
 import type { AlcoveFileBindings } from "./files/contract.js";
 import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
 import type {
+  NativeChatWorkspace,
   NativeSessionCredential,
   NativeSettledTurnSelection,
 } from "./member-worker-contract.js";
@@ -89,6 +90,8 @@ export type ProtectedTurn = {
   priorAutomationProposal?: ProtectedMessage["automationProposal"];
   preloadSkill?: "automations";
   nativeOwner?: true;
+  nativeChatWorkspace?: NativeChatWorkspace;
+  holdNativeChatWorkspace?: () => { release(): Promise<void> };
   nativeWarmBindings?: (githubToolsAccountId?: string) => {
     binding: string;
   };

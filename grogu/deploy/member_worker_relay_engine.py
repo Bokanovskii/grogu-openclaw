@@ -701,9 +701,10 @@ class Job:
             if "chatWorkspace" in self.request:
                 chat_workspace = self.engine.chat_workspace(self.request["chatWorkspace"])
             args = container_args(self.name, self.workspace.name, self.engine.image,
-                                  seccomp, None if chat_workspace else self.workspace.mount / "work",
+                                  seccomp, self.workspace.mount / "work",
                                   network_socket, browser=self._browser_profile is not None,
-                                  chat_workspace=chat_workspace)
+                                  chat_workspace=chat_workspace,
+                                  chat_workspace_gid=self.engine.member_files_gid if chat_workspace else None)
             if self.native_session:
                 args[args.index("--network=none")] = f"--network={self.engine.native_network}"
                 # Xvfb keeps its X11 socket here, and Playwright's --disable-dev-shm-usage puts
@@ -711,11 +712,6 @@ class Job:
                 # per 1280x800 frame, so script-heavy pages crashed in the old 8 MiB mount.
                 # tmpfs pages are charged to this Job's memory cgroup only when used.
                 args.append("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777")
-                if chat_workspace is not None:
-                    args += ["--env=HOME=/run/grogu-native-home", "--env=TMPDIR=/tmp",
-                             "--env=GROGU_NATIVE_CHAT_WORKSPACE=1",
-                             "--tmpfs=/run/grogu-native-home:rw,nosuid,nodev,"
-                             "mode=0700,uid=10001,gid=10001"]
                 args.append("--tmpfs=/run/grogu-sdk-timing:rw,nosuid,nodev,noexec,"
                             "size=4m,mode=0700,uid=10001,gid=10001")
                 args += ["--sysctl=net.ipv6.conf.all.disable_ipv6=1",
@@ -1249,7 +1245,7 @@ class Engine:
             raise Refused("not-ready")
         path = MEMBER_FILES_MOUNT
         try:
-            for component in ("members", handle(binding["profileId"]), "chats", handle(binding["chatId"])):
+            for component in ("members", binding["profileDirectory"], "chats", binding["chatId"]):
                 path = path / component
                 if not stat.S_ISDIR(path.lstat().st_mode):
                     raise Refused("not-ready")
@@ -1275,12 +1271,17 @@ class Engine:
         share_admitted = not shared if not member_files else (
             len(shared) == 1
             and shared[0][:3] == (["virtiofs", MEMBER_FILES_TAG], "/", str(MEMBER_FILES_MOUNT))
-            and {"rw", "nosuid", "nodev"} <= shared[0][3])
+            and {"ro", "nosuid", "nodev", "noexec"} <= shared[0][3])
         if (os.geteuid() != 0 or os.uname().machine != "aarch64"
                 or {p.name for p in Path("/sys/class/net").iterdir()} != network_devices
                 or not share_admitted):
             raise Refused("not-ready")
         self.member_files = member_files
+        self.member_files_gid = None
+        if member_files:
+            share = MEMBER_FILES_MOUNT.stat()
+            if stat.S_IMODE(share.st_mode) == 0o750:
+                self.member_files_gid = share.st_gid
         if not re.fullmatch(r"docker.io/library/grogu-runtime@sha256:[0-9a-f]{64}", image):
             raise Refused("not-ready")
         info = self.seccomp.lstat()

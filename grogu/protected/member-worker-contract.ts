@@ -923,6 +923,8 @@ export function parseNativeSessionExchange(
   return { admitted, frame };
 }
 
+export type NativeChatWorkspace = { profileDirectory: string; chatId: string };
+
 export type WorkspaceRequest =
   | { op: "workspace.open"; memberKey: string; priority?: "warm" }
   | {
@@ -957,6 +959,7 @@ export type WorkspaceRequest =
       traceSdk?: true;
       sdkCache?: string;
       journal?: { sessionId: string; leaseId: string; restore: boolean };
+      chatWorkspace?: NativeChatWorkspace;
     }
   | { op: "native.claim"; jobId: string }
   | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }

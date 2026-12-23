@@ -3,6 +3,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type {
   NativeFetchFailureCodeSchema,
+  ProtectedBrowserPreparationFailure,
   ProtectedTurnDiagnostics,
   ProtectedTurnIssue,
   ProtectedToolFailureEvidence,
@@ -473,8 +474,12 @@ export function turnDiagnostics(
   attemptIssues: ReadonlyMap<string, Issue>,
   issue?: Issue,
   degradedIssue?: Issue,
-  webSearchUnavailable?: true,
+  notices?: {
+    webSearchUnavailable?: true;
+    browserPreparationFailure?: ProtectedBrowserPreparationFailure;
+  },
 ): ProtectedTurnDiagnostics | undefined {
+  const { webSearchUnavailable, browserPreparationFailure } = notices ?? {};
   const attempts = requests.flatMap((request) => {
     if (!request.provider || !request.model) {
       return [];
@@ -504,11 +509,21 @@ export function turnDiagnostics(
       issue: primaryIssue,
       attempts,
       ...(webSearchUnavailable && { webSearchUnavailable }),
+      ...(browserPreparationFailure && { browserPreparationFailure }),
     };
   }
   return webSearchUnavailable
-    ? { runId, durationMs, outcome: "complete", attempts: [], webSearchUnavailable }
-    : undefined;
+    ? {
+        runId,
+        durationMs,
+        outcome: "complete",
+        attempts: [],
+        webSearchUnavailable,
+        ...(browserPreparationFailure && { browserPreparationFailure }),
+      }
+    : browserPreparationFailure
+      ? { runId, durationMs, outcome: "complete", attempts: [], browserPreparationFailure }
+      : undefined;
 }
 
 const toolHttpExplanations = new Map([

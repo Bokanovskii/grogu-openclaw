@@ -31,6 +31,7 @@ import { createNativeSdkTiming, maxSdkTimingSpans } from "./copilot-sdk-timing.m
 function withoutSdkTurnOrder({ sdkTurnOrder: _order, ...terminal }) {
   return terminal;
 }
+const browserDiscoveryRpc = { startServer: async () => {} };
 
 test("native SDK timing releases only fixed phases and removes its raw export", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
@@ -903,7 +904,7 @@ test("successive native sends reuse unchanged settings and apply changed model s
   );
   const sendAndWait = t.mock.fn(async ({ prompt }) => ({ data: { content: prompt } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    rpc: { model: { setReasoningEffort, switchTo } },
+    rpc: { model: { setReasoningEffort, switchTo }, mcp: browserDiscoveryRpc },
     setTools: async () => {},
     on: () => () => {},
     sendAndWait,
@@ -994,7 +995,7 @@ test("a warm session installs the Send's Copilot credential before switching mod
     return { modelId };
   });
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    rpc: { model: { switchTo }, gitHubAuth: { setCredentials } },
+    rpc: { model: { switchTo }, gitHubAuth: { setCredentials }, mcp: browserDiscoveryRpc },
     setTools: async () => {},
     on: () => () => {},
     sendAndWait: async ({ prompt }) => ({ data: { content: prompt } }),
@@ -1056,7 +1057,7 @@ test("a reopened Luna session clears inherited effort on the first Haiku 4.5 sen
     CopilotClient.prototype,
     "resumeSession",
     async (_sessionId, { model }) => ({
-      rpc: { model: { switchTo } },
+      rpc: { model: { switchTo }, mcp: browserDiscoveryRpc },
       setTools: async () => {},
       on: () => () => {},
       async sendAndWait({ prompt }) {
@@ -3318,66 +3319,73 @@ test("native Copilot registers every host tool eagerly without tool search", asy
   await worker;
 });
 
-test("native Copilot host tools return their fixed failure text instead of throwing to the SDK", async (t) => {
+test("native browser discovery records a failure on the turn and retries on the next turn", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  let tools;
+  const navigate = { name: "alcove_browser-browser_navigate", deferLoading: false };
+  const secret = "github_pat_synthetic_not_a_token";
+  let attempts = 0;
+  let exposed = [];
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setTools: async (definitions) => {
-      tools = definitions;
-    },
+    setTools: async () => {},
     rpc: {
+      metadata: {
+        getContextAttribution: async () => ({ contextAttribution: null }),
+      },
       tools: {
-        getCurrentMetadata: async () => ({
-          tools: [{ name: "alcove_browser-browser_navigate", deferLoading: false }],
-        }),
+        getCurrentMetadata: async () => ({ tools: exposed }),
       },
       mcp: {
-        list: async () => ({ servers: [] }),
-        isServerRunning: async () => ({ running: false }),
-        startServer: async () => {
-          throw new Error("Synthetic private Playwright launch detail.");
+        startServer: async ({ serverName }) => {
+          assert.equal(serverName, "alcove_browser");
+          if (++attempts === 1) {
+            throw new Error(`Catalog connection refused: ${secret}`);
+          }
+          exposed = [navigate];
         },
       },
     },
     on: () => () => {},
-    sendAndWait: async () => {
-      const call = (name, args) =>
-        tools
-          .find((tool) => tool.name === name)
-          .handler(args, { toolCallId: name, signal: new AbortController().signal });
-      // The SDK would replace a thrown message with "Tool execution failed".
-      const failure = {
-        resultType: "failure",
-        textResultForLlm: "Alcove could not start Playwright.",
-        error: "Alcove could not start Playwright.",
-      };
-      assert.deepEqual(await call("open_alcove_browser", {}), failure);
-      assert.deepEqual(
-        await call("alcove_browser-browser_navigate", { url: "https://example.test/" }),
-        failure,
-      );
-      const reply = { type: "assistant.message", data: { content: "Browser unavailable." } };
-      return reply;
-    },
+    sendAndWait: async () => ({ type: "assistant.message", data: { content: "Reply survived." } }),
   }));
-  const { send, receive } = await nativeSocketFixture(t);
+  const { send, receive, worker } = await nativeSocketFixture(t);
   const model = "claude-haiku-5.5";
   send({
     type: "open",
     sessionId: "6d1f8a2e-34c5-4b1e-9a77-0c2f5e9b8d41",
     model,
-    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    github: { kind: "delegated-copilot", token: secret },
     sparky: null,
   });
   assert.equal((await receive()).type, "ready");
-  send({ type: "turn", turnId: "browser", model, prompt: "Open the browser.", tools: [] });
-  let frame = await receive();
-  while (frame.type !== "complete") {
-    assert.ok(!["error", "requestFailed"].includes(frame.type), JSON.stringify(frame));
-    frame = await receive();
-  }
-  assert.equal(frame.text, "Browser unavailable.");
+  const reply = async (turnId) => {
+    send({ type: "turn", turnId, model, prompt: "Open the browser.", tools: [] });
+    for (;;) {
+      const frame = await receive();
+      assert.ok(!["error", "requestFailed"].includes(frame.type), JSON.stringify(frame));
+      if (frame.type === "complete") {
+        assert.equal(frame.turnId, turnId);
+        assert.equal(frame.text, "Reply survived.");
+        return frame;
+      }
+    }
+  };
+  const first = await reply("browser-unavailable");
+  const { durationMs, ...failure } = first.browserPreparationFailure;
+  assert.ok(Number.isInteger(durationMs) && durationMs >= 0);
+  assert.deepEqual(failure, {
+    phase: "browser-discovery",
+    message: "Catalog connection refused: [redacted]",
+  });
+  assert.equal(attempts, 1);
+  const next = await reply("browser-recovered");
+  assert.equal(next.browserPreparationFailure, undefined);
+  assert.equal(attempts, 2);
+  assert.ok(
+    next.sdkToolExposure?.some(({ tools }) => tools?.some(({ name }) => name === navigate.name)),
+  );
+  send({ type: "close" });
+  await worker;
 });
 
 test("native Copilot queues parallel tool calls past the in-flight cap and classifies SDK failures", async (t) => {
@@ -3858,6 +3866,9 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
+      if (method === "session.mcp.startServer") {
+        return;
+      }
       if (method === "session.tools.getCurrentMetadata") {
         return catalog.promise;
       }
@@ -4015,6 +4026,7 @@ test("the native socket acknowledges idle retention only for the last completed 
   });
   const disconnect = t.mock.fn(async () => {});
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    rpc: { mcp: browserDiscoveryRpc },
     setTools: async () => {},
     on: (listener) => {
       emit = listener;
@@ -4597,6 +4609,7 @@ test("native provider exceptions reach the bound turn without exposing credentia
         },
       );
       subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
+        rpc: { mcp: browserDiscoveryRpc },
         setTools: async () => {},
         on: () => () => {},
         sendAndWait: async () => {
@@ -4791,6 +4804,7 @@ async function checkNativeToolCatalog(t, provider) {
   let registered;
   let emit;
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    rpc: { mcp: browserDiscoveryRpc },
     setTools: async (definitions) => {
       registered = definitions;
     },
@@ -6067,6 +6081,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     setTools,
     rpc: {
       model: { switchTo },
+      mcp: browserDiscoveryRpc,
       tools: {
         async getCurrentMetadata() {
           return {

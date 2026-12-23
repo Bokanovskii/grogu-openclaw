@@ -994,6 +994,17 @@ export async function createNativeCopilotSession({
   let stopping;
   let browser;
   let browserPreparation;
+  const prepareBrowser = async () => {
+    const started = performance.now();
+    try {
+      if (typeof session.rpc?.mcp?.startServer !== "function") {
+        throw new Error("The Copilot SDK does not expose mcp.startServer.");
+      }
+      await session.rpc.mcp.startServer({ serverName: nativeBrowserServer });
+    } catch (error) {
+      return { error, durationMs: Math.round(performance.now() - started) };
+    }
+  };
   const stop = () =>
     (stopping ??= (async () => {
       try {
@@ -1217,16 +1228,10 @@ export async function createNativeCopilotSession({
         })
       : await client.createSession({ ...sessionConfig, sessionId });
     sessionSignal.throwIfAborted();
-    if (browser && session.rpc?.mcp?.startServer) {
+    if (browser) {
       // Start only browser discovery here. The SDK's all-server preparation can
       // wait on GitHub and is owned by the account preparation path below.
-      browserPreparation = session.rpc.mcp
-        .startServer({ serverName: nativeBrowserServer })
-        .catch(() => {
-          if (!sessionSignal.aborted && !stopping) {
-            process.stderr.write("Alcove could not prepare the browser tool catalog.\n");
-          }
-        });
+      browserPreparation = prepareBrowser();
     }
     const openTiming = {
       runtimeStartMs,
@@ -1484,6 +1489,7 @@ export async function createNativeCopilotSession({
       contextSize,
       contextTier,
       onToolExposure,
+      onBrowserPreparationFailure,
       onBeforeFailureClose,
       onRecoverSettledTurn,
       openSeats,
@@ -1591,8 +1597,18 @@ export async function createNativeCopilotSession({
         }
       };
       try {
-        if (browserPreparation) {
-          await Promise.race([setup.promise, browserPreparation]);
+        if (browser) {
+          const failure = await Promise.race([
+            setup.promise,
+            (browserPreparation ??= prepareBrowser()),
+          ]);
+          if (failure) {
+            browserPreparation = undefined;
+            onBrowserPreparationFailure?.(
+              failure,
+              browser.config.headers.authorization.slice("Bearer ".length),
+            );
+          }
         }
         let prompt = turn.prompt;
         if (Boolean(compactAutomation) !== automationCompaction) {

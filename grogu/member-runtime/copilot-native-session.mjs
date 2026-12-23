@@ -2051,12 +2051,17 @@ export async function runNativeCopilotSocket(
         orderTruncated = false;
         replyCandidate = undefined;
       }
+      let browserPreparationFailure;
       const withExposure = (event) => {
         const current = finishOrder(event.type === "complete");
         const attempts = primaryOrder
           ? [primaryOrder, truncateOrder(current, 128 - primaryOrder.events.length)]
           : [current];
-        let terminal = toolEvidenceTruncated ? { ...event, toolEvidenceTruncated: true } : event;
+        let terminal = {
+          ...event,
+          ...(toolEvidenceTruncated && { toolEvidenceTruncated: true }),
+          ...(browserPreparationFailure && { browserPreparationFailure }),
+        };
         for (let count = 128; count > 0; count = Math.floor(count / 2)) {
           const withOrder = {
             ...terminal,
@@ -2237,6 +2242,18 @@ export async function runNativeCopilotSocket(
             }),
             onPluginLoad(event) {
               writeFrame(socket, { type: "pluginLoad", turnId: accepted.id, ...event });
+            },
+            onBrowserPreparationFailure({ error, durationMs }, browserKey) {
+              const { message, code, name } = providerDiagnostic(
+                error,
+                [githubToken, reboundGithubToken, sparky?.key, browserKey],
+                240,
+              );
+              browserPreparationFailure = {
+                phase: "browser-discovery",
+                durationMs,
+                message: message || code || name,
+              };
             },
             ...(!flushTiming &&
               sdkTiming && {

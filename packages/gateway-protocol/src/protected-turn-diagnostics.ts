@@ -384,6 +384,14 @@ const protectedTurnNoticeIdentity = {
   outcome: Type.Literal("complete"),
   webSearchUnavailable: Type.Literal(true),
 };
+export const ProtectedBrowserPreparationFailureSchema = node({
+  phase: Type.Literal("browser-discovery"),
+  durationMs: Type.Integer({ minimum: 0 }),
+  message: Type.String({ minLength: 1, maxLength: 240 }),
+});
+export type ProtectedBrowserPreparationFailure = Static<
+  typeof ProtectedBrowserPreparationFailureSchema
+>;
 
 export const ProtectedLatestTurnIssueSchema = Type.Union([
   node(protectedTurnIssueIdentity),
@@ -391,6 +399,7 @@ export const ProtectedLatestTurnIssueSchema = Type.Union([
 ]);
 const turnDiagnosticFacts = {
   durationMs: Type.Integer({ minimum: 0 }),
+  browserPreparationFailure: Type.Optional(ProtectedBrowserPreparationFailureSchema),
   attempts: Type.Array(
     node({
       provider: Type.String(),
@@ -410,6 +419,14 @@ export const ProtectedTurnDiagnosticsSchema = Type.Union([
   node({
     ...turnDiagnosticFacts,
     ...protectedTurnNoticeIdentity,
+    issue: Type.Optional(Type.Never()),
+  }),
+  node({
+    ...turnDiagnosticFacts,
+    runId: id,
+    outcome: Type.Literal("complete"),
+    browserPreparationFailure: ProtectedBrowserPreparationFailureSchema,
+    webSearchUnavailable: Type.Optional(Type.Never()),
     issue: Type.Optional(Type.Never()),
   }),
 ]);

@@ -107,6 +107,8 @@ Chromium is ready, drops cancelled actions from that queue, then forwards calls
 and cancellations to Playwright. The catalog comes from
 the pinned MCP package. After changing that package, run
 `node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
+If SDK discovery fails, the turn records the phase, duration, and a redacted
+reason in its diagnostics. The next turn retries browser discovery.
 The installed skill reader is also present in the first request when the host admits it.
 Copilot SDK tool search is disabled, so every model family gets the same host
 tools up front, including connectors. The SDK still picks each family's own

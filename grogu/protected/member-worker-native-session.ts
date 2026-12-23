@@ -177,6 +177,11 @@ type TurnInput = {
   onPluginLoad?(event: Extract<NativeSessionEvent, { type: "pluginLoad" }>): void | Promise<void>;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
   onToolEvidenceTruncated?(): void;
+  onBrowserPreparationFailure?(
+    failure: NonNullable<
+      Extract<NativeSessionEvent, { type: "complete" }>["browserPreparationFailure"]
+    >,
+  ): void;
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
@@ -1304,6 +1309,9 @@ export async function openMemberWorkerNativeSession(options: {
             input.onFrame?.(event.type, name && tools.has(name) ? name : undefined);
             if ("toolEvidenceTruncated" in event && event.toolEvidenceTruncated) {
               input.onToolEvidenceTruncated?.();
+            }
+            if ("browserPreparationFailure" in event && event.browserPreparationFailure) {
+              input.onBrowserPreparationFailure?.(event.browserPreparationFailure);
             }
             if (
               (event.type === "complete" || event.type === "requestFailed") &&

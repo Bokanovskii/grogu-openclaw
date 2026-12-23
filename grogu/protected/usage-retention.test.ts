@@ -678,7 +678,8 @@ function unrestrictedStrings(schema: unknown, at: string, found: Set<string>) {
 
 void test("kept run telemetry has no free text beyond the fields chat deletion scrubs", () => {
   // Identifiers (run ID, tool, provider, and model names) stay; deletedChatRunEvidence rewrites
-  // summaries, error messages, and host failure detail. A new free-text field fails here.
+  // summaries, error messages, browser preparation messages, and host failure detail. A new
+  // free-text field fails here.
   const issueFields = [".summary", ".toolName", ".browserFailure.errorMessage"];
   assert.deepEqual(
     [...unrestrictedStrings(ProtectedTurnDiagnosticsSchema, "diagnostics", new Set())].toSorted(),
@@ -686,6 +687,7 @@ void test("kept run telemetry has no free text beyond the fields chat deletion s
       ...issueFields.map((field) => `diagnostics.attempts[].issue${field}`),
       "diagnostics.attempts[].model",
       "diagnostics.attempts[].provider",
+      "diagnostics.browserPreparationFailure.message",
       ...issueFields.map((field) => `diagnostics.issue${field}`),
       "diagnostics.runId",
     ].toSorted(),
@@ -790,6 +792,13 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
           runId,
           outcome: fetchFailure ? "degraded" : "failed",
           durationMs: 9,
+          ...(!fetchFailure && {
+            browserPreparationFailure: {
+              phase: "browser-discovery",
+              durationMs: 3,
+              message: `Chromium could not open ${secret}`,
+            },
+          }),
           issue: {
             phase: "tool",
             reason: "tool_error",
@@ -890,6 +899,11 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
   const [run] = telemetry.runs;
   assert.equal(run?.diagnostics?.issue?.summary, deletedChatIssueSummary);
   assert.equal(run?.diagnostics?.issue?.browserFailure?.cause, "timeout");
+  assert.deepEqual(run?.diagnostics?.browserPreparationFailure, {
+    phase: "browser-discovery",
+    durationMs: 3,
+    message: deletedChatIssueSummary,
+  });
   assert.deepEqual(
     run?.toolCalls?.calls.map(({ tool, hostFailureDetail }) => [tool, hostFailureDetail]),
     [

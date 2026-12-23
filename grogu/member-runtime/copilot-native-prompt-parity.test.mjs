@@ -143,10 +143,21 @@ const hostTools = [
   description: `Synthetic ${name}.`,
   parameters: { type: "object", properties: { query: { type: "string" } } },
 }));
-const guestTools = ["load_plugin", "open_alcove_browser", "alcove_browser-browser_navigate"];
+const guestTools = [
+  "load_plugin",
+  "alcove_browser-browser_navigate",
+  "alcove_browser-browser_click",
+];
 const toolName = (tool) => (tool.function ?? tool.custom).name;
 
 test("every model family receives one identical Alcove system prompt and host tool set", async (t) => {
+  const checkout = process.cwd();
+  const workspace = await mkdtemp(join(tmpdir(), "native-prompt-workspace-"));
+  process.chdir(workspace);
+  t.after(async () => {
+    process.chdir(checkout);
+    await rm(workspace, { recursive: true, force: true });
+  });
   const prompts = [];
   const hostCatalogs = [];
   for (const model of families) {
@@ -187,9 +198,17 @@ test("every model family receives one identical Alcove system prompt and host to
     assert.ok(names.has("grep") || names.has("rg"), `${model} lacks a search tool.`);
     assert.ok(names.has("edit") || names.has("apply_patch"), `${model} lacks an edit tool.`);
     assert.ok(!names.has("tool_search_tool"), `${model} received tool search.`);
+    assert.ok(!names.has("open_alcove_browser"), `${model} received a separate browser opener.`);
     const host = new Set([...hostTools.map(({ name }) => name), ...guestTools]);
-    hostCatalogs.push(body.tools.filter((tool) => host.has(toolName(tool))));
-    assert.deepEqual(hostCatalogs.at(-1).map(toolName).toSorted(), [...host].toSorted());
+    hostCatalogs.push(
+      body.tools.filter((tool) => {
+        const name = toolName(tool);
+        return host.has(name) || name.startsWith("alcove_browser-");
+      }),
+    );
+    for (const name of host) {
+      assert.ok(names.has(name), `${model} lacks ${name}.`);
+    }
     prompts.push(content);
   }
   for (const [index, content] of prompts.entries()) {

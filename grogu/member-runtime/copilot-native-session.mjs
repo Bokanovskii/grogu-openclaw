@@ -455,7 +455,6 @@ function browserActivityTarget(name, args) {
 }
 
 const browserStages = new Map([
-  ["open_alcove_browser", "open"],
   ["browser_navigate", "navigate"],
   ["browser_navigate_back", "navigate"],
   ["browser_wait_for", "wait"],
@@ -892,11 +891,15 @@ function browserFailureCode(text, stage) {
   if (text.includes("The page stopped responding for ")) {
     return "page-unresponsive";
   }
-  // The watchdog restarts a browser server that stops answering and fails its stuck calls.
+  // The watchdog retires a hung server so the next action can start a new one.
   if (text.includes("The browser stopped responding for ")) {
     return "browser-restarted";
   }
-  if (/\bMCP error -32000: Connection closed\b/iu.test(text)) {
+  if (
+    /\bMCP error -32000: Connection closed\b|^Playwright (?:could not (?:start|initialize)|exited before answering|transport closed)/iu.test(
+      text,
+    )
+  ) {
     return "mcp-transport-closed";
   }
   if (/\bMCP error -32001: Request timed out\b/iu.test(text)) {
@@ -1136,7 +1139,7 @@ function observeTools(
         navigation = undefined;
       }
       const stage = browserStages.get(name) ?? (browser ? "action" : undefined);
-      if (stage && (browser || name === "open_alcove_browser")) {
+      if (stage && browser) {
         browserCalls.set(callId, {
           stage,
           origin:

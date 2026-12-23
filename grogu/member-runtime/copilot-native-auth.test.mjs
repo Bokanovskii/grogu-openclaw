@@ -19,10 +19,13 @@ import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { chromium } from "playwright";
+import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
 import { createNativeSdkTiming, maxSdkTimingSpans } from "./copilot-sdk-timing.mjs";
 
 function withoutSdkTurnOrder({ sdkTurnOrder: _order, ...terminal }) {
@@ -4273,7 +4276,7 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
       assert.equal(resume.mock.callCount(), 1);
       assert.equal(resume.mock.calls[0].arguments[0], opening.sessionId);
       assert.equal(resume.mock.calls[0].arguments[1].configDirectory, directory);
-      assert.equal(resume.mock.calls[0].arguments[1].mcp, undefined);
+      assert.equal(resume.mock.calls[0].arguments[1].mcp.disabledServers, undefined);
       assert.equal(list.mock.callCount(), 1);
     });
   }
@@ -4288,7 +4291,11 @@ test("foreground GitHub search timeout is reported before SDK shutdown settles",
   const stopped = Promise.withResolvers();
   const sessionId = randomUUID();
   const session = new CopilotSession(sessionId, {
-    async sendRequest(method) {
+    async sendRequest(method, params) {
+      if (method === "session.mcp.startServer") {
+        assert.equal(params.serverName, "alcove_browser");
+        return {};
+      }
       assert.equal(method, "session.mcp.list");
       catalogStarted.resolve();
       return catalog.promise;
@@ -4366,6 +4373,9 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
             await stages[stage].finish.promise;
           }
           switch (method) {
+            case "session.mcp.startServer":
+              assert.equal(params.serverName, "alcove_browser");
+              return {};
             case "session.model.list":
               return { list: [{ id: model }] };
             case "session.mcp.list":
@@ -4457,7 +4467,10 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         await stages[0].started.promise;
         assert.deepEqual(
           calls,
-          (resume ? prep : prep.slice(0, 2)).map((method) => ({ method, at: 0 })),
+          ["session.mcp.startServer", ...(resume ? prep : prep.slice(0, 2))].map((method) => ({
+            method,
+            at: 0,
+          })),
           "A reopened worker must start validating tools while MCP authentication is pending.",
         );
         if (resume) {
@@ -4481,7 +4494,7 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         const config = resume
           ? reopen.mock.calls[0].arguments[1]
           : create.mock.calls[0].arguments[0];
-        assert.equal(config.mcp, undefined);
+        assert.equal(config.mcp.disabledServers, undefined);
         assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
         assert.ok(config.tools.availableTools.includes("web_search"));
         if (resume) {
@@ -4821,7 +4834,7 @@ async function checkNativeToolCatalog(t, provider) {
   // web_search is the SDK's built-in GitHub MCP tool, for Copilot and Sparky sessions alike.
   assert.equal(config.github.token, "github_pat_synthetic_not_a_token");
   assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
-  assert.equal(config.mcp, undefined);
+  assert.deepEqual(Object.keys(config.mcp.servers), ["alcove_browser"]);
   assert.ok(config.tools.availableTools.includes("web_search"));
   assert.deepEqual(
     config.tools.availableTools.filter((name) => name.startsWith("mcp:github")),
@@ -4862,12 +4875,7 @@ async function checkNativeToolCatalog(t, provider) {
     });
     assert.deepEqual(
       registered
-        .filter(
-          ({ name }) =>
-            !["open_alcove_browser", "alcove_browser-browser_navigate", "load_plugin"].includes(
-              name,
-            ),
-        )
+        .filter(({ name }) => name !== "load_plugin" && !name.startsWith("alcove_browser-"))
         .map(({ name }) => name),
       tools.map(({ name }) => name),
     );
@@ -6055,16 +6063,6 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const largeReply = "\u6f22".repeat(16_330);
   const switchTo = t.mock.fn(async ({ modelId }) => ({ modelId }));
   const setTools = t.mock.fn(async () => {});
-  let browserStarted = false;
-  let browserToolsReady = false;
-  let browserStarts = 0;
-  let browserStartsBeforeMcp = false;
-  let browserMcpInitialized = false;
-  const discoveringBrowserTools = Promise.withResolvers();
-  const releaseBrowserTools = Promise.withResolvers();
-  const browserNavigate = t.mock.fn(async () => ({
-    content: [{ type: "text", text: "Synthetic navigation result." }],
-  }));
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools,
     rpc: {
@@ -6080,27 +6078,6 @@ test("native web and Playwright activity crosses the socket without host wrapper
           };
         },
       },
-      mcp: {
-        async list() {
-          browserMcpInitialized = true;
-          return { servers: [] };
-        },
-        async isServerRunning() {
-          return { running: browserStarted };
-        },
-        async startServer() {
-          browserStarts++;
-          browserStartsBeforeMcp ||= !browserMcpInitialized;
-          browserStarted = true;
-        },
-        async listTools() {
-          discoveringBrowserTools.resolve();
-          await releaseBrowserTools.promise;
-          browserToolsReady = true;
-          return { tools: [{ name: "browser_navigate" }] };
-        },
-        callTool: browserNavigate,
-      },
     },
     on: (listener) => {
       emit = listener;
@@ -6111,37 +6088,6 @@ test("native web and Playwright activity crosses the socket without host wrapper
       if (prompt === "Return a long reply.") {
         return { data: { content: largeReply } };
       }
-      const browser = setTools.mock.calls[0].arguments[0].find(
-        ({ name }) => name === "alcove_browser-browser_navigate",
-      );
-      assert.ok(browser, "Navigation must exist before MCP attachment.");
-      const firstUrl = "https://example.test/first";
-      const opened = browser.handler({ url: firstUrl }, {});
-      const attached = await Promise.race([
-        opened.then(() => false),
-        discoveringBrowserTools.promise.then(() => true),
-      ]);
-      assert.equal(attached, true, "Navigation must wait for tool discovery.");
-      const { hooks } = createSession.mock.calls[0].arguments[0];
-      const takeSnapshot = {
-        toolName: "alcove_browser-browser_snapshot",
-        toolCallId: "first-snapshot",
-      };
-      assert.equal(hooks.onPreToolUse(takeSnapshot).permissionDecision, "deny");
-      assert.equal(browserToolsReady, false);
-      assert.equal(browserNavigate.mock.callCount(), 0);
-      releaseBrowserTools.resolve();
-      assert.equal(await opened, "Synthetic navigation result.");
-      assert.deepEqual(browserNavigate.mock.calls[0].arguments, [
-        {
-          serverName: "alcove_browser",
-          toolName: "browser_navigate",
-          arguments: { url: firstUrl },
-        },
-      ]);
-      assert.equal(browserToolsReady, true);
-      assert.equal(browserStarts, 1);
-      assert.equal(browserStartsBeforeMcp, false);
       for (const status of ["in_progress", "searching", "completed", "completed"]) {
         emit({
           type: "assistant.server_tool_progress",
@@ -6331,7 +6277,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
           { fields: [{ name: "Email", target: "f2e18", value: "secret filled value" }] },
         ],
         ["browser_snapshot", { filename: "private file name" }],
-        ["open_alcove_browser", {}],
+        ["browser_handle_dialog", {}],
         ["browser_hover", {}],
         ["browser_navigate", { url: "https://example.test/lifts" }],
         ["browser_evaluate", { function: "() => 1" }],
@@ -6341,9 +6287,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
           type: "tool.execution_start",
           data: {
             toolCallId: callId,
-            toolName: ["browser_click", "open_alcove_browser"].includes(name)
-              ? name
-              : `alcove_browser-${name}`,
+            toolName: name === "browser_click" ? name : `alcove_browser-${name}`,
             mcpConfigServerName: name === "browser_click" ? "alcove_browser" : undefined,
             mcpToolName: name === "browser_navigate" ? undefined : name,
             arguments: args,
@@ -6356,7 +6300,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
             success: ![
               "browser_type",
               "browser_snapshot",
-              "open_alcove_browser",
+              "browser_handle_dialog",
               "browser_hover",
               "browser_evaluate",
             ].includes(name),
@@ -6375,7 +6319,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
                 content: "### Error\nTimeoutError: snapshot timed out at /private/synthetic-path",
               },
             }),
-            ...(name === "open_alcove_browser" && {
+            ...(name === "browser_handle_dialog" && {
               error: { message: "Alcove could not discover Playwright tools." },
             }),
           },
@@ -6495,7 +6439,9 @@ test("native web and Playwright activity crosses the socket without host wrapper
   }
   assert.ok(openTiming.guestOpenMs >= openTiming.runtimeWaitMs);
   assert.ok(openTiming.guestOpenMs >= openTiming.sessionMs);
-  assert.equal(createSession.mock.calls[0].arguments[0].mcp, undefined);
+  assert.deepEqual(Object.keys(createSession.mock.calls[0].arguments[0].mcp.servers), [
+    "alcove_browser",
+  ]);
   const turnId = "web-turn";
   send({
     type: "turn",
@@ -6702,7 +6648,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ["browser_type", undefined],
     ["browser_fill_form", "f2e18"],
     ["browser_snapshot", undefined],
-    ["open_alcove_browser", undefined],
+    ["browser_handle_dialog", undefined],
     ["browser_hover", undefined],
     ["browser_navigate", "example.test"],
     ["browser_evaluate", undefined],
@@ -6716,7 +6662,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     const failed = [
       "browser_type",
       "browser_snapshot",
-      "open_alcove_browser",
+      "browser_handle_dialog",
       "browser_hover",
       "browser_evaluate",
     ].includes(name);
@@ -6726,13 +6672,11 @@ test("native web and Playwright activity crosses the socket without host wrapper
       ...(failed && {
         browserFailure: {
           stage:
-            name === "open_alcove_browser"
-              ? "open"
-              : name === "browser_snapshot"
-                ? "snapshot"
-                : name === "browser_evaluate"
-                  ? "evaluate"
-                  : "action",
+            name === "browser_snapshot"
+              ? "snapshot"
+              : name === "browser_evaluate"
+                ? "evaluate"
+                : "action",
           error:
             name === "browser_snapshot"
               ? "timeout"
@@ -6754,7 +6698,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
           ...(name === "browser_hover" && {
             errorClass: "McpError",
           }),
-          ...(name === "open_alcove_browser" && {
+          ...(name === "browser_handle_dialog" && {
             rpcPhase: "discover",
             errorClass: "Error",
           }),
@@ -6820,15 +6764,16 @@ test("native web and Playwright activity crosses the socket without host wrapper
     sdkToolExposure: [
       { phase: "dispatch", tools: [gmail, custom, navigate] },
       { phase: "first-response", tools: [gmail, custom, navigate] },
-      { phase: "playwright", tools: [gmail, custom, navigate] },
     ],
   });
   assert.deepEqual(switchTo.mock.calls[0].arguments, [
     { modelId: model, reasoningEffort: "medium", reasoningSummary: "concise" },
   ]);
   assert.deepEqual(
-    setTools.mock.calls[0].arguments[0].map(({ name }) => name),
-    ["open_alcove_browser", "alcove_browser-browser_navigate", "load_plugin", "custom_fixture"],
+    setTools.mock.calls[0].arguments[0]
+      .map(({ name }) => name)
+      .filter((name) => !name.startsWith("alcove_browser-")),
+    ["load_plugin", "custom_fixture"],
   );
   send({
     type: "turn",
@@ -6909,6 +6854,38 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   }
   const executable = browserOverride ?? localChromium;
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
+  const traceSocket = join(browserDir, "mcp.sock");
+  const trace = createSocketServer();
+  trace.listen(traceSocket);
+  await once(trace, "listening");
+  t.after(() => trace.close());
+  const waiting = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  let browserStarts = 0;
+  trace.on("connection", (socket) => {
+    browserStarts++;
+    t.after(() => socket.destroy());
+    createInterface({ input: socket }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "tools/call" && params.name === "browser_evaluate") {
+        waiting.resolve(id);
+      } else if (method === "notifications/cancelled") {
+        cancelled.resolve(params.requestId);
+      }
+    });
+  });
+  // Observe the SDK's real stdio frames without replacing the Playwright server or watchdog.
+  const traceImport = `--import=data:text/javascript,${encodeURIComponent(`
+    import { createConnection } from "node:net";
+    const trace = createConnection(${JSON.stringify(traceSocket)});
+    trace.unref();
+    trace.on("error", () => {});
+    const emit = process.stdin.emit;
+    process.stdin.emit = function(event, ...args) {
+      if (event === "data") trace.write(args[0]);
+      return emit.call(this, event, ...args);
+    };
+  `)}`;
   const checkout = process.cwd();
   const checkoutEntries = await readdir(checkout);
   // The worker keeps its SDK state in cwd, as the guest's private directory does.
@@ -6960,7 +6937,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   for (const [path, marker] of externalInstructions) {
     await writeFile(join(workspace, path), `---\napplyTo: "**"\n---\n${marker}\n`);
   }
-  let browserStarts = 0;
+  let sdkSession;
   t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
     const syntheticCodeSearch = {
       name: "semantic_code_search",
@@ -6971,31 +6948,31 @@ test("the native SDK dispatches an exposed browser click and reports failures th
         assert.fail("The excluded GitHub repository tool must not run.");
       },
     };
+    assert.equal(options.mcp.servers.alcove_browser.type, "http");
+    const browser = await openBrowserEndpoint({
+      command: process.execPath,
+      args: [
+        traceImport,
+        fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
+        "--headless",
+        "--isolated",
+        "--sandbox",
+        "--executable-path",
+        executable ?? "/opt/chromium/chrome-linux-arm64/chrome",
+        "--output-dir",
+        browserDir,
+      ],
+      env: { HOME: browserDir, TMPDIR: browserDir, PWTEST_SOCKETS_DIR: browserDir },
+      workingDirectory: workspace,
+    });
+    t.after(() => browser.close());
+    options.mcp.servers.alcove_browser = browser.config;
     const session = await createSession.call(this, { ...options, workingDirectory: workspace });
+    sdkSession = session;
     const setTools = session.setTools.bind(session);
     t.mock.method(session, "setTools", (definitions) =>
       setTools([...definitions, syntheticCodeSearch]),
     );
-    const startServer = session.rpc.mcp.startServer.bind(session.rpc.mcp);
-    t.mock.method(session.rpc.mcp, "startServer", async (request) => {
-      const { config: browser } = request;
-      browserStarts++;
-      const node = browser.args.indexOf(process.execPath);
-      assert.equal(browser.command, "/usr/bin/xvfb-run");
-      assert.ok(browser.args[node - 1].endsWith("/browser-window-manager.py"));
-      assert.ok(browser.args[node + 1].endsWith("/browser-mcp-watchdog.mjs"));
-      if (process.platform !== "linux") {
-        // The macOS fixture exercises MCP dispatch, not the guest's X11 display.
-        browser.command = process.execPath;
-        browser.args = [...browser.args.slice(node + 1), "--headless"];
-      }
-      if (executable) {
-        browser.args[browser.args.indexOf("--executable-path") + 1] = executable;
-      }
-      browser.args.push("--output-dir", browserDir);
-      browser.env.PWTEST_SOCKETS_DIR = browserDir;
-      return startServer(request);
-    });
     const sendAndWait = session.sendAndWait.bind(session);
     session.sendAndWait = async (...input) => {
       const result = await sendAndWait(...input);
@@ -7014,7 +6991,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     sparky: { model },
   });
   assert.equal((await receive()).type, "ready");
-  const turnId = "sparky-turn";
+  let turnId = "sparky-turn";
   send({
     type: "turn",
     turnId,
@@ -7120,7 +7097,8 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   );
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(
-    body.tools.length <= 15,
+    body.tools.filter(({ function: tool }) => !tool.name.startsWith("alcove_browser-")).length <=
+      15,
     `The first native request exposed ${body.tools.length} tools.`,
   );
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
@@ -7131,13 +7109,15 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   const bannedGithubProductTool = /^(?:github[-_]|semantic_code_search$)/u;
   assert.ok(!body.tools.some(({ function: tool }) => bannedGithubProductTool.test(tool.name)));
   assert.ok(!body.tools.some(({ function: tool }) => tool.name === "tool_search_tool"));
-  const openBrowser = body.tools.find(({ function: tool }) => tool.name === "open_alcove_browser");
-  assert.ok(openBrowser, "The first native request must expose the browser entry point.");
+  assert.ok(!body.tools.some(({ function: tool }) => tool.name === "open_alcove_browser"));
   assert.ok(
     body.tools.some(({ function: tool }) => tool.name === "alcove_browser-browser_navigate"),
     "The first native request must expose navigation before Playwright starts.",
   );
-  assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_click")));
+  const click = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_click"));
+  const navigate = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_navigate"));
+  const wait = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_wait_for"));
+  assert.ok(click && navigate && wait, "Playwright actions must be present on the first request.");
   assert.equal(browserStarts, 0);
   assert.ok(
     body.messages.some(
@@ -7176,31 +7156,15 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     ),
   );
   assert.equal(browserStarts, 0, "Non-browser tool use must not start Playwright.");
-  callTool(afterSearch.requestId, "start-browser", openBrowser.function.name, {})();
-  const browser = await readRequest();
-  assert.equal(browserStarts, 1);
-  const click = browser.body.tools.find(({ function: tool }) =>
-    tool.name.endsWith("browser_click"),
-  );
-  assert.ok(click, "Starting the browser must expose the actual Playwright click tool.");
-  const [navigate, ...duplicateNavigate] = browser.body.tools.filter(({ function: tool }) =>
-    tool.name.endsWith("browser_navigate"),
-  );
-  assert.ok(navigate);
-  assert.equal(
-    duplicateNavigate.length,
-    0,
-    "The MCP attach must not expose a second owner for navigation.",
-  );
-  const wait = browser.body.tools.find(({ function: tool }) =>
-    tool.name.endsWith("browser_wait_for"),
-  );
-  assert.ok(wait);
-  callTool(browser.requestId, "wait-without-page", wait.function.name, {
+  callTool(afterSearch.requestId, "wait-without-page", wait.function.name, {
     text: "synthetic-private-wait-text",
     time: 2,
   })();
   const beforeNavigate = await readRequest();
+  assert.equal(browserStarts, 1, "The first non-navigation action must start Playwright.");
+  const browserCatalog = (request) =>
+    request.tools.filter(({ function: tool }) => tool.name.startsWith("alcove_browser-"));
+  assert.deepEqual(browserCatalog(beforeNavigate.body), browserCatalog(body));
   assert.partialDeepStrictEqual(
     activities.find(({ callId, status }) => callId === "wait-without-page" && status === "failed")
       ?.browserFailure,
@@ -7306,14 +7270,28 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     ],
     "stop",
   );
-  assert.deepEqual(await receive(), { type: "reasoning", turnId, text: "Checking the target." });
-  const { sdkFirstTextMs, ...firstDelta } = await receive();
-  assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
+  const receiveReplyFrame = async () => {
+    let frame = await receive();
+    while (frame.type === "activity" || frame.type === "usage" || frame.type === "sparkyCancel") {
+      if (frame.type === "sparkyCancel") {
+        assert.equal(frame.requestId, missing.requestId);
+      }
+      frame = await receive();
+    }
+    return frame;
+  };
+  assert.deepEqual(await receiveReplyFrame(), {
+    type: "reasoning",
+    turnId,
+    text: "Checking the target.",
+  });
+  const { sdkFirstTextMs, ...firstDelta } = await receiveReplyFrame();
   assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Sparky replied." });
+  assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
   await sdkFinished.promise;
   end();
   for (;;) {
-    const response = await receive();
+    const response = await receiveReplyFrame();
     assert.equal(response.turnId, turnId);
     if (response.type === "complete") {
       assert.equal(response.text, "Sparky replied.");
@@ -7326,7 +7304,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       assert.ok(dispatch?.some(({ name }) => name === "web_fetch"));
       assert.ok(dispatch.some(({ name }) => name === "gmail_search_threads"));
       assert.ok(dispatch.some(({ name }) => name === "alcove_browser-browser_navigate"));
-      assert.ok(!dispatch.some(({ name }) => name.endsWith("browser_click")));
+      assert.ok(dispatch.some(({ name }) => name.endsWith("browser_click")));
       for (const snapshot of response.sdkToolExposure) {
         assert.ok(
           snapshot.tools?.every(({ deferLoading }) => deferLoading !== true),
@@ -7341,13 +7319,32 @@ test("the native SDK dispatches an exposed browser click and reports failures th
       assert.equal(profile.customInstructionTokens, 0);
       const grep = profile.tools.find(({ name }) => name === "grep");
       assert.ok(grep?.schemaBytes > 0 && grep.tokens > 0);
-      assert.ok(
-        observed("playwright")?.some(({ name }) => name.endsWith("browser_click")),
-        "The SDK must report the late-bound Playwright tools.",
-      );
       break;
     }
-    assert.ok(response.type === "delta" || response.type === "usage");
+    assert.equal(response.type, "delta", `Unexpected terminal frame: ${response.type}`);
+  }
+  turnId = "stop-browser-turn";
+  send({
+    type: "turn",
+    turnId,
+    model: `sparky/${model}`,
+    prompt: "Wait for the fixture.",
+    tools: [],
+  });
+  const stopRequest = await readRequest();
+  callTool(stopRequest.requestId, "wait-until-stopped", "alcove_browser-browser_evaluate", {
+    function: "() => new Promise(() => {})",
+  })();
+  const pendingRequest = await waiting.promise;
+  const stopping = sdkSession.abort();
+  assert.equal(await cancelled.promise, pendingRequest, "Stop must cancel the same MCP request.");
+  await stopping;
+  for (;;) {
+    const frame = await receive();
+    assert.equal(frame.turnId, turnId);
+    if (frame.type === "requestFailed" || frame.type === "complete") {
+      break;
+    }
   }
   send({ type: "close" });
   await worker;

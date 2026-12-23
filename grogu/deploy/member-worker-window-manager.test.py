@@ -49,14 +49,14 @@ class WindowManagerTest(unittest.TestCase):
                     signal.signal(name, handler)
             self.assertFalse(marker.exists())
 
-    def test_only_the_watchdog_wrapped_pinned_server_may_launch(self):
+    def test_only_the_pinned_server_may_launch(self):
         node = "/opt/node/bin/node"
         cli = str(path.parent / "node_modules/@playwright/mcp/cli.js")
         watchdog = str(path.parent / "browser-mcp-watchdog.mjs")
-        self.assertTrue(manager.pinned_server([node, watchdog, node, cli, "--isolated"]))
-        self.assertFalse(manager.pinned_server([node, cli, "--isolated"]))
-        self.assertFalse(manager.pinned_server([node, watchdog, node, "/tmp/other.js"]))
-        self.assertFalse(manager.pinned_server([node, watchdog, "/usr/bin/node", cli]))
+        self.assertTrue(manager.pinned_server([node, cli, "--isolated"]))
+        self.assertFalse(manager.pinned_server([node, watchdog, node, cli]))
+        self.assertFalse(manager.pinned_server([node, "/tmp/other.js"]))
+        self.assertFalse(manager.pinned_server(["node", cli]))
 
 
 if __name__ == "__main__":

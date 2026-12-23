@@ -758,11 +758,12 @@ def prepare_runtime_base(context, recipe_files):
     require(recipe_files == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256", "attachment-image-limits.mjs", "automations",
         "browser-mcp-watchdog.mjs", "browser-mcp-watchdog.test.mjs",
-        "browser-process.mjs", "browser-process.test.mjs", "browser-window-manager.py", "copilot-control-proof.mjs",
+        "browser-process.mjs", "browser-process.test.mjs", "browser-tool-catalog.json",
+        "browser-window-manager.py", "copilot-control-proof.mjs",
         "copilot-assistant-text.mjs", "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
-        "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
+        "generate-browser-tool-catalog.mjs", "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "smoke.mjs", "smoke.py", "travel", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")
     require({

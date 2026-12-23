@@ -3,6 +3,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
+import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json" };
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
 import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
@@ -18,32 +20,6 @@ Keep only the useful parts of large results. Do not repeat earlier summaries or 
 export const nativeBrowserTimeouts = { action: 5000, navigation: 60_000 };
 const nativeBrowserNavigate = `${nativeBrowserServer}-browser_navigate`;
 const nativeBrowserNavigationTool = /^(?:alcove_browser-)?browser_navigate(?:_back)?$/u;
-const nativeBrowserTools = [
-  "click",
-  "close",
-  "console_messages",
-  "drag",
-  "drop",
-  "emulate_media",
-  "evaluate",
-  "file_upload",
-  "fill_form",
-  "find",
-  "handle_dialog",
-  "hover",
-  "navigate_back",
-  "network_request",
-  "network_requests",
-  "press_key",
-  "resize",
-  "run_code_unsafe",
-  "select_option",
-  "snapshot",
-  "tabs",
-  "take_screenshot",
-  "type",
-  "wait_for",
-];
 const nativeImageTool = "image_generation";
 const nativeGithubServer = "github-mcp-server";
 const nativeGithubSearchStartupLimitMs = 8_000;
@@ -129,7 +105,7 @@ const nativeAssistantToolFilter = [
   "custom:*",
   // The SDK's built-in GitHub MCP web_search.
   "web_search",
-  ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
+  ...browserToolCatalog.map(({ name }) => `mcp:${nativeBrowserServer}-${name}`),
 ];
 const travelDirectory = new URL("./travel/", import.meta.url);
 const travelManifest = JSON.parse(readFileSync(new URL(".plugin/plugin.json", travelDirectory)));
@@ -216,7 +192,6 @@ function invalidPluginSelection(guidance) {
 function nativeBrowserServerConfig(directory) {
   const sharedWorkspace = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1";
   return {
-    type: "stdio",
     command: "/usr/bin/xvfb-run",
     args: [
       "--auto-servernum",
@@ -224,8 +199,6 @@ function nativeBrowserServerConfig(directory) {
       "/usr/bin/python3",
       "-B",
       fileURLToPath(new URL("./browser-window-manager.py", import.meta.url)),
-      process.execPath,
-      fileURLToPath(new URL("./browser-mcp-watchdog.mjs", import.meta.url)),
       process.execPath,
       fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
       "--browser",
@@ -258,7 +231,7 @@ const alcoveInstructions = [
   "## Tools and research",
   [
     `- Available plugin skills: ${pluginCatalog}. Load the matching skill before answering or searching the web. Match the member's goal and preceding turns, not whether they named a plugin or connector. Do not claim current availability without a live result.`,
-    `- When available, \`web_search\` finds current public pages and \`web_fetch\` reads one. Use \`${nativeBrowserNavigate}\` to open a page; it starts Playwright on demand. For another browser action, use the matching Playwright tool or call open_alcove_browser first if that tool is not available yet. A fetched page does not confirm a click; report what actually completed.`,
+    `- When available, \`web_search\` finds current public pages and \`web_fetch\` reads one. Use \`${nativeBrowserNavigate}\` to open a page. Playwright starts when any browser tool needs it. A fetched page does not confirm a click; report what actually completed.`,
     "- A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
     "- If web_fetch fails, is refused (such as HTTP 403), or returns an empty JavaScript shell, raw HTML, or a page without the requested content, it has not read the rendered page. Use Playwright to open the same URL in this turn and inspect its rendered content before answering. Also use Playwright when a page needs JavaScript or interaction to show what the member asked about. Do not tell the member you could not check a page before trying it in the browser. Search snippets alone do not verify that page's details.",
     "- Report a listing's stock from its own labels and notes, not from a buy button. If an item can be ordered but is marked back soon, awaiting stock, or not yet in stock, say it is not in stock now and give the page's own status or note.",
@@ -1019,14 +992,22 @@ export async function createNativeCopilotSession({
       historyOnly ? retainedState.directory : undefined,
     );
   let stopping;
-  const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
+  let browser;
+  let browserPreparation;
+  const stop = () =>
+    (stopping ??= (async () => {
+      try {
+        await (runtime ? runtime.stop() : client.stop());
+      } finally {
+        await browser?.close();
+      }
+    })());
   let session;
   let promptContext;
   let publishGeneratedImages;
   let finishOnly = false;
   const finishToolNames = new Set();
   let navigationCall;
-  let browserStarting;
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
   const journalProvider = {
@@ -1071,6 +1052,9 @@ export async function createNativeCopilotSession({
       runtimeWaitMs = performance.now() - waitStarted;
       sessionSignal.throwIfAborted();
     }
+    if (!historyOnly) {
+      browser = await openBrowserEndpoint(nativeBrowserServerConfig(directory));
+    }
     const config = historyOnly
       ? {
           workingDirectory: directory,
@@ -1099,6 +1083,7 @@ export async function createNativeCopilotSession({
           model: initialModel,
           systemMessage,
           enableConfigDiscovery: false,
+          mcp: { servers: { [nativeBrowserServer]: browser.config } },
           ...(retainedState && {
             configDirectory: retainedState.directory,
           }),
@@ -1160,17 +1145,6 @@ export async function createNativeCopilotSession({
                   permissionDecisionReason: "Image attachments are unavailable in this turn.",
                 };
               }
-              if (
-                browserStarting &&
-                toolName !== nativeBrowserNavigate &&
-                toolName?.startsWith(`${nativeBrowserServer}-`)
-              ) {
-                return {
-                  permissionDecision: "deny",
-                  permissionDecisionReason:
-                    "Playwright is still attaching. Wait for the browser call to finish.",
-                };
-              }
               if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
                 return;
               }
@@ -1222,7 +1196,7 @@ export async function createNativeCopilotSession({
         };
     const sessionConfig =
       historyOnly || githubSearchStartup === "disabled"
-        ? { ...config, mcp: { disabledServers: [nativeGithubServer] } }
+        ? { ...config, mcp: { ...config.mcp, disabledServers: [nativeGithubServer] } }
         : config;
     const sessionStarted = performance.now();
     session = retainedState?.resume
@@ -1243,6 +1217,17 @@ export async function createNativeCopilotSession({
         })
       : await client.createSession({ ...sessionConfig, sessionId });
     sessionSignal.throwIfAborted();
+    if (browser && session.rpc?.mcp?.startServer) {
+      // Start only browser discovery here. The SDK's all-server preparation can
+      // wait on GitHub and is owned by the account preparation path below.
+      browserPreparation = session.rpc.mcp
+        .startServer({ serverName: nativeBrowserServer })
+        .catch(() => {
+          if (!sessionSignal.aborted && !stopping) {
+            process.stderr.write("Alcove could not prepare the browser tool catalog.\n");
+          }
+        });
+    }
     const openTiming = {
       runtimeStartMs,
       runtimeWaitMs,
@@ -1371,37 +1356,6 @@ export async function createNativeCopilotSession({
   let completed = false;
   let selectedModel;
   let automationCompaction = false;
-  async function ensureBrowser(signal) {
-    browserStarting ??= (async () => {
-      const mcp = session.rpc.mcp;
-      const serverName = nativeBrowserServer;
-      let phase = "initialize the session MCP host";
-      try {
-        await mcp.list();
-        signal.throwIfAborted();
-        phase = "check Playwright readiness";
-        const { running } = await mcp.isServerRunning({ serverName });
-        signal.throwIfAborted();
-        if (!running) {
-          phase = "start Playwright";
-          await mcp.startServer({ serverName, config: nativeBrowserServerConfig(directory) });
-          signal.throwIfAborted();
-        }
-        phase = "discover Playwright tools";
-        const { tools } = await mcp.listTools({ serverName });
-        if (!tools.some(({ name }) => name === "browser_navigate")) {
-          throw new Error("Playwright did not expose browser_navigate.");
-        }
-        return !running;
-      } catch (error) {
-        signal.throwIfAborted();
-        throw new NativeHostToolFailure(`Alcove could not ${phase}.`, { cause: error });
-      }
-    })().finally(() => {
-      browserStarting = undefined;
-    });
-    return await browserStarting;
-  }
   const close = () => {
     closing ??= (async () => {
       cancellation[Symbol.dispose]();
@@ -1578,7 +1532,6 @@ export async function createNativeCopilotSession({
       let exposureBudget = 8;
       let firstResponseSnapshot;
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
-      const exposureChanges = new Set();
       const boundTools = [];
       const snapshot = async (phase) => {
         const firstResponse = phase === "first-response";
@@ -1638,6 +1591,9 @@ export async function createNativeCopilotSession({
         }
       };
       try {
+        if (browserPreparation) {
+          await Promise.race([setup.promise, browserPreparation]);
+        }
         let prompt = turn.prompt;
         if (Boolean(compactAutomation) !== automationCompaction) {
           await Promise.race([
@@ -1875,60 +1831,7 @@ export async function createNativeCopilotSession({
             return await loads.get(key);
           },
         };
-        const openBrowser = {
-          name: "open_alcove_browser",
-          description: "Load Playwright tools without visiting a page.",
-          parameters: { type: "object", properties: {}, additionalProperties: false },
-          async handler(_args, { signal: toolSignal }) {
-            if (await ensureBrowser(toolSignal)) {
-              exposureChanges.add("playwright");
-            }
-            return "Playwright is ready. Use the matching browser tool for the requested action.";
-          },
-        };
-        const navigateBrowser = {
-          name: nativeBrowserNavigate,
-          description: "Navigate to a URL in Playwright. Starts the browser when needed.",
-          parameters: {
-            type: "object",
-            properties: { url: { type: "string", description: "The URL to navigate to." } },
-            required: ["url"],
-            additionalProperties: false,
-          },
-          async handler({ url }, { signal: toolSignal }) {
-            if (await ensureBrowser(toolSignal)) {
-              exposureChanges.add("playwright");
-            }
-            toolSignal.throwIfAborted();
-            // Use the SDK's MCP dispatch so Playwright keeps its server and permission policy.
-            const result = await session.rpc.mcp
-              .callTool({
-                serverName: nativeBrowserServer,
-                toolName: "browser_navigate",
-                arguments: { url },
-              })
-              .catch((error) => {
-                toolSignal.throwIfAborted();
-                throw new NativeHostToolFailure(
-                  (error instanceof Error && error.message) || "Playwright navigation failed.",
-                  { cause: error },
-                );
-              });
-            const text = Array.isArray(result?.content)
-              ? result.content
-                  .filter((entry) => entry?.type === "text" && typeof entry.text === "string")
-                  .map((entry) => entry.text)
-                  .join("\n\n")
-              : "";
-            if (!text) {
-              throw new NativeHostToolFailure("Playwright navigation returned no result.");
-            }
-            return result.isError
-              ? { resultType: "failure", textResultForLlm: text, error: text }
-              : text;
-          },
-        };
-        for (const tool of [openBrowser, navigateBrowser, loadPlugin, ...tools]) {
+        for (const tool of [loadPlugin, ...tools]) {
           const handler = tool.handler;
           if (typeof handler !== "function") {
             throw new Error("Native Copilot host tools require a turn-bound handler.");
@@ -2042,11 +1945,6 @@ export async function createNativeCopilotSession({
                 void snapshot("dispatch");
               } else if (event.type === "assistant.usage") {
                 firstResponseSnapshot ??= snapshot("first-response");
-                // The SDK publishes refreshed metadata after rebuilding tools for inference.
-                for (const change of exposureChanges) {
-                  void snapshot(change);
-                }
-                exposureChanges.clear();
               }
             }
             turn.onEvent?.(event);

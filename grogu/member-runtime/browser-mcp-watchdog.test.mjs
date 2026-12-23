@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { mock, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import mcp from "playwright-core/lib/utilsBundle";
 import {
   closeAnswerMs,
   createPageWatchdog,
   forcedCloseText,
+  openBrowserEndpoint,
   pageProbeAfterMs,
   pageProbeCode,
   restartedServerText,
@@ -142,14 +143,10 @@ test("a navigation that times out waiting for DOMContentLoaded directs the model
   watchdog.close();
 });
 
-test("a server that stops answering is restarted and its stuck calls fail", (t) => {
+test("a server that stops answering is retired and its stuck calls fail", (t) => {
   t.after(() => mock.timers.reset());
   let restarts = 0;
-  const { watchdog, toServer, toClient, advance, call, reply } = harness(() => (restarts += 1));
-  const initialize = { jsonrpc: "2.0", id: 0, method: "initialize", params: { capabilities: {} } };
-  watchdog.fromClient(JSON.stringify(initialize));
-  reply(0, { capabilities: {} });
-  watchdog.fromClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+  const { watchdog, toServer, toClient, advance, call } = harness(() => (restarts += 1));
   call(4, "browser_navigate");
   advance(pageProbeAfterMs);
   const ping = toServer.at(-1);
@@ -160,15 +157,7 @@ test("a server that stops answering is restarted and its stuck calls fail", (t) 
   const sent = toServer.length;
   advance(1);
   assert.equal(restarts, 1);
-  assert.deepEqual(
-    toServer.slice(sent).map(({ id, method }) => [typeof id, method]),
-    [
-      ["string", "initialize"],
-      ["undefined", "notifications/initialized"],
-    ],
-  );
-  const reinit = toServer.at(-2);
-  assert.deepEqual(reinit.params, initialize.params);
+  assert.equal(toServer.length, sent, "Do not send requests to the retired server.");
   assert.deepEqual(toClient, [
     {
       jsonrpc: "2.0",
@@ -180,13 +169,6 @@ test("a server that stops answering is restarted and its stuck calls fail", (t) 
     },
   ]);
   assert.match(toClient[0].result.content[0].text, /browser stopped responding for 35 s/u);
-  // The new server's replay answer stays inside the proxy and the next call works.
-  reply(reinit.id, { capabilities: {} });
-  call(5, "browser_snapshot");
-  const done = { content: [{ type: "text", text: "### Page" }] };
-  reply(5, done);
-  assert.deepEqual(toClient.at(-1), { jsonrpc: "2.0", id: 5, result: done });
-  assert.equal(toClient.length, 2);
   watchdog.close();
 });
 
@@ -263,18 +245,110 @@ test("a slow page on a responsive server keeps loading without a cap", (t) => {
   watchdog.close();
 });
 
-test("the proxy exits with a dead server so the client sees the connection close", async (t) => {
-  const proxy = spawn(process.execPath, [
-    fileURLToPath(new URL("./browser-mcp-watchdog.mjs", import.meta.url)),
-    process.execPath,
-    "-e",
-    'process.stdout.write(\'{"jsonrpc":"2.0","method":"last"}\\n\'); process.exit(3)',
-  ]);
-  t.after(() => proxy.kill("SIGKILL"));
-  // The client keeps stdin open, as the SDK does for the whole session.
-  let output = "";
-  proxy.stdout.on("data", (chunk) => (output += chunk));
-  const [code] = await once(proxy, "exit");
-  assert.equal(code, 3);
-  assert.equal(output, '{"jsonrpc":"2.0","method":"last"}\n');
+test("discovery is local, a cancelled startup call is not replayed, and a dead server can reopen", async (t) => {
+  let startups = 0;
+  const firstStartup = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const gate = createServer(async (_req, res) => {
+    const startup = ++startups;
+    if (startup === 1) {
+      firstStartup.resolve();
+      await release.promise;
+    }
+    res.writeHead(startup === 2 ? 503 : 200).end();
+  }).listen(0, "127.0.0.1");
+  t.after(() => {
+    release.resolve();
+    gate.closeAllConnections();
+    gate.close();
+  });
+  await once(gate, "listening");
+  const proxy = await openBrowserEndpoint({
+    command: process.execPath,
+    args: [
+      "-e",
+      `const { createInterface } = require("node:readline");
+    const send = (packet) => console.log(JSON.stringify({ jsonrpc: "2.0", ...packet }));
+    createInterface({ input: process.stdin }).on("line", async (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { capabilities: {} } });
+      if (method === "tools/call") {
+        if (params.name === "browser_wait_for") {
+          const ready = await fetch(${JSON.stringify(`http://127.0.0.1:${gate.address().port}`)});
+          if (!ready.ok) process.exit(4);
+          send({ id, result: { isError: true, content: [{ type: "text", text: "Either time, text or textGone must be provided" }] } });
+          return;
+        }
+        if (params.name !== "browser_snapshot") process.exit(3);
+        if (params._meta?.progressToken !== undefined) {
+          send({method:"notifications/progress", params:{progressToken:params._meta.progressToken, progress:1}});
+        }
+        send({ id, result: { content: [{ type: "text", text: params.name.repeat(20000) }] } });
+      }
+    });`,
+    ],
+  });
+  t.after(() => proxy.close());
+  assert.equal((await fetch(proxy.config.url)).status, 403);
+  const client = new mcp.Client({ name: "fixture", version: "1" });
+  t.after(() => client.close());
+  const transport = new mcp.StreamableHTTPClientTransport(new URL(proxy.config.url), {
+    requestInit: { headers: proxy.config.headers },
+  });
+  await client.connect(transport);
+  assert.equal((await client.listTools()).tools.length, 25);
+  assert.equal(startups, 0);
+  const post = (packet, signal) =>
+    fetch(proxy.config.url, {
+      method: "POST",
+      signal,
+      headers: {
+        ...proxy.config.headers,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-session-id": transport.sessionId,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", ...packet }),
+    });
+  const requestId = "overtaken-action";
+  assert.equal(
+    (await post({ method: "notifications/cancelled", params: { requestId } })).status,
+    202,
+  );
+  const overtaken = await post({
+    id: requestId,
+    method: "tools/call",
+    params: { name: "browser_click" },
+  });
+  assert.match(await overtaken.text(), /Browser action cancelled/u);
+  const abort = new AbortController();
+  const clickId = "queued-action";
+  const cancelled = post(
+    { id: clickId, method: "tools/call", params: { name: "browser_click" } },
+    abort.signal,
+  ).then((response) => response.text());
+  const aborted = assert.rejects(cancelled, { name: "AbortError" });
+  await firstStartup.promise;
+  const progress = Promise.withResolvers();
+  const snapshot = client.callTool({ name: "browser_snapshot" }, undefined, {
+    onprogress: progress.resolve,
+  });
+  assert.equal(
+    (await post({ method: "notifications/cancelled", params: { requestId: clickId } })).status,
+    202,
+  );
+  abort.abort();
+  await aborted;
+  release.resolve();
+  const done = await snapshot;
+  assert.equal((await progress.promise).progress, 1);
+  assert.equal(done.content[0].text, "browser_snapshot".repeat(20000));
+  assert.equal(startups, 1);
+  const failure = await client.callTool({ name: "browser_close" });
+  assert.match(failure.content[0].text, /Playwright exited before answering \(exit 3\)/u);
+  const startupFailure = await client.callTool({ name: "browser_snapshot" });
+  assert.match(startupFailure.content[0].text, /Playwright exited before answering \(exit 4\)/u);
+  const recovered = await client.callTool({ name: "browser_snapshot" });
+  assert.equal(recovered.content[0].text, "browser_snapshot".repeat(20000));
+  assert.equal(startups, 3);
 });

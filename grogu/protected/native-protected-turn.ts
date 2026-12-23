@@ -325,7 +325,9 @@ function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
     tool === "sessions_send" &&
     error instanceof ProtectedError &&
     error.status === 409 &&
-    (error.code === "notification_not_requested" || error.code === "notification_not_useful")
+    (error.code === "notification_not_requested" ||
+      error.code === "notification_unmarked" ||
+      error.code === "notification_not_useful")
   ) {
     return mainAutomationPostRefusals[error.code];
   }

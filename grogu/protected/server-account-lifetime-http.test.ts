@@ -72,15 +72,15 @@ test("native send diagnostics include only fixed trusted sessions_send input err
 });
 
 test("native sessions_send diagnostics retain the Main post refusal without its body", () => {
-  const failure = new ProtectedError(409, "notification_not_useful", "synthetic-private-post");
-  assert.match(
-    nativeSendErrorDiagnostic(failure, "tool", "sessions_send"),
-    /: Use one marked, member-facing report\. Keep internal or placeholder results in run history\.$/u,
-  );
-  assert.doesNotMatch(
-    nativeSendErrorDiagnostic(failure, "tool", "sessions_send"),
-    /synthetic-private-post/u,
-  );
+  for (const [code, detail] of [
+    ["notification_unmarked", /: Put the report between \[\[GROGU_NOTIFICATION\]\] and /u],
+    ["notification_not_useful", /: The marked report has only routine or internal run status\./u],
+  ] as const) {
+    const failure = new ProtectedError(409, code, "synthetic-private-post");
+    const diagnostic = nativeSendErrorDiagnostic(failure, "tool", "sessions_send");
+    assert.match(diagnostic, detail);
+    assert.doesNotMatch(diagnostic, /synthetic-private-post/u);
+  }
 });
 
 test("native history diagnostics explain a rejected cursor without retaining its value", async () => {

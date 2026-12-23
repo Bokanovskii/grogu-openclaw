@@ -6,8 +6,10 @@ export const automationNoticeClose = "[[/GROGU_NOTIFICATION]]";
 export const mainAutomationPostRefusals = {
   notification_not_requested:
     "Post to Main only after notification_decision confirms a useful update.",
+  notification_unmarked:
+    "Put the report between [[GROGU_NOTIFICATION]] and [[/GROGU_NOTIFICATION]], each alone on its own line. Use exactly one pair.",
   notification_not_useful:
-    "Use one marked, member-facing report. Keep internal or placeholder results in run history.",
+    "The marked report has only routine or internal run status. Post a member-facing finding, or keep the result in run history.",
 } as const;
 
 export const resultPostRefusals = {

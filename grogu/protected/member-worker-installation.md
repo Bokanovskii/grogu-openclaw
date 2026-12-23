@@ -1171,8 +1171,10 @@ Run it as `groguQualification` in a native `stage proof` lease. Put the exact
 host inside the lease, and make `gate/` private. Pass the sealed guest inputs
 from the separate root-owned directory required by the retained-disk driver.
 Give the qualification account read access through its proof group.
-Use the reviewed predecessor media for both baseline boots. For the candidate,
-use that same predecessor for the first boot and the replacement for the second.
+For a backend-only Send comparison, use the same admitted media seal in both
+arms. For a separate media-replacement proof, use the reviewed predecessor for
+both baseline boots. Use that predecessor for the first candidate boot and the
+replacement for the second.
 Build and verify the backend artifacts before acquiring either proof media
 lease. After media is sealed, let the native media producer run
 `python3 -B -I -S grogu/deploy/proof-media-consumer.py`. The root comparison

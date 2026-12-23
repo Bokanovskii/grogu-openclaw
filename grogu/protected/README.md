@@ -1017,16 +1017,23 @@ for already open tabs. Frontend publication never drains or restarts either back
 
 ### Compare Send to the SDK RPC
 
-Run both matched Send arms with the same reviewed `member-worker-warm-lane.mjs`
-proof driver and `send-gate-sdk-send.py` collector. Pin each arm's backend,
-worker media, and identical Copilot SDK version. A proof driver change does
-not change those inputs.
+Run both Send arms in sequence on the same host with the reviewed
+`member-worker-warm-lane.mjs` proof driver. Use separate disposable worker
+boots with the same media seal and Copilot SDK version. On each lane, run the
+same Send probe with `x-alcove-native-sdk-timing: 1`.
+
+Before starting the arms, record the installed backend commit from its release
+receipt. Verify the baseline artifact against that commit. Verify that the
+candidate commit has the baseline as its parent and contains only the reviewed
+change. Record the verified artifact digest and commit for each arm alongside
+its lane receipt. Before merging, match the scored arms to both artifacts.
+The collector does not verify backend artifacts.
 
 The scored proxy is **Send → `nativeSdk.sdkSendStartMs`**, the boundary just
 before the guest calls the SDK Send or journal continuation RPC. The collector
-joins each Send to its host timing receipt by request ID and requires the hot
-claim before host dispatch. It adds host elapsed time from request ingress
-through dispatch to worker elapsed time from Send receipt through the SDK RPC.
+joins each Send to its SQLite timing span by request ID. The host writes that
+span only if the Send claimed a warm worker before dispatch. The span adds host
+time from ingress to dispatch and worker time from receipt to the SDK RPC.
 It excludes client-to-host loopback and host-to-worker transit, and doesn't use
 stdout delivery time or compare the two machines' clocks. A missing or
 inconsistent boundary fails the arm.
@@ -1035,6 +1042,28 @@ This is a same-SDK comparison of time before SDK entry, not a measure of model
 call start or provider dispatch. Report SDK RPC to HTTP dispatch separately when
 the SDK exports the HTTP span. SDK 2.0.4 omits that span on reopened and
 save-and-continue Sends, so its absence does not affect the score.
+
+On the worker host, export the two transit observations for the full arm window:
+
+```bash
+/usr/bin/log show --style ndjson --start "$arm_start" --end "$arm_end" \
+  --predicate 'subsystem == "ai.grogu.member-worker" AND (eventMessage BEGINSWITH "GROGU_SEND_TRANSIT_HOST:" OR eventMessage BEGINSWITH "Guest diagnostic: GROGU_SEND_TRANSIT_GUEST:")'
+```
+
+Run the comparison where both telemetry databases are readable:
+
+```bash
+python3 -B grogu/deploy/send-gate-sdk-send.py \
+  "$baseline_rows" "$baseline_db" "$candidate_rows" "$candidate_db" \
+  --baseline-sdk-package "$baseline_sdk" --candidate-sdk-package "$candidate_sdk" \
+  --baseline-worker-log "$baseline_worker_log" --candidate-worker-log "$candidate_worker_log" \
+  --baseline-lane-evidence "$baseline_lane_evidence" --candidate-lane-evidence "$candidate_lane_evidence"
+```
+
+The comparison reads SQLite without writing to it. The gate permits up to
+150 ms of increase in SDK entry p95. It also requires transit bounds that
+rule out a p95 increase greater than 150 ms. Use the live run as supporting
+evidence, not as the scored baseline.
 
 ### Forward-only personal-automation release decision
 

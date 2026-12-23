@@ -113,6 +113,71 @@ test("the Send trace keeps tool receipts beyond the legacy limit and records an 
   assert.equal(gap.reason, "upstream_truncation");
 });
 
+test("a live trace receives each call as it ends and the turn end sends only unwritten calls", () => {
+  const timing = createProtectedTurnTiming(performance.now());
+  const live: { id: string; status: string }[] = [];
+  const hostFailed: unknown[] = [];
+  timing.toolCalls.retainForTrace();
+  timing.toolCalls.writeLive("send", (event) => {
+    assert.equal(event.trace_id, "send");
+    live.push({ id: event.event_id, status: event.facts.status });
+    if (event.facts.tool === "research_topics") {
+      const { reason, facts } = event;
+      hostFailed.push({
+        reason,
+        status: facts.status,
+        failure_stage: facts.failure_stage,
+        operation: facts.operation,
+        host_error_class: facts.host_error_class,
+        host_failure_code: facts.host_failure_code,
+        host_failure_frame: facts.host_failure_frame,
+      });
+    }
+  });
+  timing.toolCalls.start("written", "web_search");
+  timing.toolCalls.finish("written", { status: "done" });
+  timing.toolCalls.start("host-failed", "research_topics");
+  timing.toolCalls.note("host-failed", {
+    failure: "tool_error",
+    toolFailure: { stage: "host", errorClass: "TypeError", reason: "unknown" },
+  });
+  timing.toolCalls.noteHostFailure("host-failed", {
+    operation: "research.update",
+    errorClass: "TypeError",
+    code: "ERR_INVALID_ARG_TYPE",
+    sourceFrame: "member-research.ts:42",
+  });
+  timing.toolCalls.finish("host-failed", { status: "done" });
+  timing.toolCalls.start("changed", "web_fetch");
+  timing.toolCalls.finish("changed", { status: "done" });
+  timing.toolCalls.note("changed", { returnedCount: 7 });
+  timing.toolCalls.start("open", "bash");
+  assert.deepEqual(
+    live.map(({ status }) => status),
+    ["done", "failed", "done"],
+  );
+  assert.deepEqual(hostFailed, [
+    {
+      reason: "unknown",
+      status: "failed",
+      failure_stage: "host",
+      operation: "research.update",
+      host_error_class: "TypeError",
+      host_failure_code: "ERR_INVALID_ARG_TYPE",
+      host_failure_frame: "member-research.ts:42",
+    },
+  ]);
+
+  const ended = timing.qualificationSpans("send").toolEvents;
+  assert.deepEqual(
+    ended.map((event) => (event.type === "tool.call" ? event.facts.tool : event.type)),
+    ["web_fetch", "bash"],
+  );
+  assert.equal(ended[0]?.event_id, live[2]?.id);
+  assert.ok(ended[0]?.type === "tool.call");
+  assert.equal(ended[0].facts.returned_count, 7);
+});
+
 test("script timing distinguishes offered tools from calls refused before execution", (t) => {
   const record = finishedRecord(t, ({ scripts }) => {
     scripts.offered(["script_execute", "untrusted-tool"]);

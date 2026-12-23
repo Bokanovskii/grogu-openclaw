@@ -1021,6 +1021,8 @@ export function createProtectedHttp(options: {
   }
   const encryption = options.encryption ?? ownedEncryption;
   let protectedTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
+  // Retention closes chat traces still running from before this host started.
+  const hostStartedAtMs = Date.now();
   let traceHealth: ReturnType<typeof createTraceHealthReader> | undefined;
   let ownerPushTestPending = false;
   let nextOwnerPushTestAt = 0;
@@ -5206,13 +5208,37 @@ export function createProtectedHttp(options: {
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: ProtectedModelRequestRecord[] = [];
-          const modelEvents: TelemetryWrite["events"] = [];
           const traceId = run.id;
+          // Chats open their trace with the first live event; automation lifecycles own theirs.
+          let liveTraceOpen = context.automationRunId !== undefined;
+          const writeLiveEvents = (events: TelemetryWrite["events"]) => {
+            const opened = liveTraceOpen;
+            liveTraceOpen = true;
+            void writeTraceTelemetry(() => ({
+              traces: opened
+                ? []
+                : [
+                    {
+                      trace_id: traceId,
+                      request_id: run.requestId ?? null,
+                      feature: sessionEntry.protectedSideParentId ? "side-chat" : "chat",
+                      trigger: "send",
+                      started_at_ms: timing.traceStartMs(),
+                      ended_at_ms: null,
+                      outcome: "running",
+                    },
+                  ],
+              spans: [],
+              events,
+            }));
+          };
+          timing.toolCalls.writeLive(traceId, (event) => writeLiveEvents([event]));
           const attempts = new Map<string, ModelAttemptEvent>();
+          const unwrittenAttempts = new Set<string>();
           const modelAttempt: NonNullable<ProtectedTurn["modelAttempt"]> = (attempt) => {
             const existing = attempts.get(attempt.id);
             const now = Date.now();
-            attempts.set(attempt.id, {
+            const event: ModelAttemptEvent = {
               event_id: attempt.id,
               trace_id: traceId,
               span_id: null,
@@ -5238,7 +5264,15 @@ export function createProtectedHttp(options: {
                     : "unreported",
                 outcome: attempt.outcome ?? null,
               },
-            });
+            };
+            attempts.set(attempt.id, event);
+            // An attempt still in progress is written when it reports or when the turn ends.
+            if (event.facts.report_status === "unreported") {
+              unwrittenAttempts.add(attempt.id);
+            } else {
+              unwrittenAttempts.delete(attempt.id);
+              writeLiveEvents([event]);
+            }
           };
           const recordModelRequest = (
             record: ModelRequestObservation,
@@ -5246,41 +5280,43 @@ export function createProtectedHttp(options: {
             issue?: ProtectedTurnIssue,
           ) => {
             const receivedAtMs = Date.now();
-            modelEvents.push({
-              event_id: randomUUID(),
-              trace_id: traceId,
-              span_id: null,
-              at_ms: receivedAtMs,
-              recorded_at_ms: receivedAtMs,
-              source: "protected-model",
-              type: "model.request",
-              schema_version: 1,
-              phase: issue?.phase ?? null,
-              reason: issue?.reason ?? null,
-              http_status: issue?.httpStatus ?? record.httpStatus ?? null,
-              facts: {
-                request_id: record.requestId,
-                ...trace,
-                provider: record.provider,
-                model: record.model,
-                outcome: record.outcome,
-                work_class: record.workClass,
-                usage_source: record.usageSource,
-                duration_ms: record.wallDurationMs,
-                queue_ms: record.queueWaitMs,
-                headers_ms: record.timeToHeadersMs,
-                first_byte_ms: record.timeToFirstByteMs,
-                first_output_ms: record.timeToFirstOutputMs,
-                first_text_ms: record.timeToFirstTextMs,
-                first_reasoning_ms: record.timeToFirstReasoningMs,
-                input_tokens: record.inputTokens,
-                output_tokens: record.outputTokens,
-                cache_read_tokens: record.cacheReadTokens,
-                cache_write_tokens: record.cacheWriteTokens,
-                reasoning_tokens: record.reasoningTokens,
-                output_limit_stops: record.outputLimitStops ?? null,
+            writeLiveEvents([
+              {
+                event_id: randomUUID(),
+                trace_id: traceId,
+                span_id: null,
+                at_ms: receivedAtMs,
+                recorded_at_ms: receivedAtMs,
+                source: "protected-model",
+                type: "model.request",
+                schema_version: 1,
+                phase: issue?.phase ?? null,
+                reason: issue?.reason ?? null,
+                http_status: issue?.httpStatus ?? record.httpStatus ?? null,
+                facts: {
+                  request_id: record.requestId,
+                  ...trace,
+                  provider: record.provider,
+                  model: record.model,
+                  outcome: record.outcome,
+                  work_class: record.workClass,
+                  usage_source: record.usageSource,
+                  duration_ms: record.wallDurationMs,
+                  queue_ms: record.queueWaitMs,
+                  headers_ms: record.timeToHeadersMs,
+                  first_byte_ms: record.timeToFirstByteMs,
+                  first_output_ms: record.timeToFirstOutputMs,
+                  first_text_ms: record.timeToFirstTextMs,
+                  first_reasoning_ms: record.timeToFirstReasoningMs,
+                  input_tokens: record.inputTokens,
+                  output_tokens: record.outputTokens,
+                  cache_read_tokens: record.cacheReadTokens,
+                  cache_write_tokens: record.cacheWriteTokens,
+                  reasoning_tokens: record.reasoningTokens,
+                  output_limit_stops: record.outputLimitStops ?? null,
+                },
               },
-            });
+            ]);
           };
           const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
@@ -6381,7 +6417,9 @@ export function createProtectedHttp(options: {
                     ),
                   }),
                 },
-                modelEvents: [...attempts.values(), ...modelEvents],
+                modelEvents: [...unwrittenAttempts].flatMap(
+                  (attemptId) => attempts.get(attemptId) ?? [],
+                ),
                 readTiming: () =>
                   timing.qualificationSpans(
                     traceId,
@@ -16576,7 +16614,7 @@ export function createProtectedHttp(options: {
         if (protectedTelemetry || (await hasProtectedTelemetryDatabase(options.stateDir))) {
           assertStorageHostCurrent?.();
           protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
-          await protectedTelemetry.prune(now, assertStorageHostCurrent);
+          await protectedTelemetry.prune(now, hostStartedAtMs, assertStorageHostCurrent);
         }
       };
       const pruning = pruneTelemetry().catch((error: unknown) => {

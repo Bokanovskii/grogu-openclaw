@@ -509,7 +509,7 @@ export const telemetryDatabaseName = "telemetry.sqlite";
 export const protectedTelemetryRetentionMs = 90 * 86_400_000;
 export const telemetryWorkerCommand = z.union([
   telemetryWorkerWrite,
-  z.strictObject({ pruneBeforeMs: time }),
+  z.strictObject({ pruneBeforeMs: time, hostStartedAtMs: time }),
 ]);
 export type TelemetryWorkerCommand = z.infer<typeof telemetryWorkerCommand>;
 

@@ -383,3 +383,30 @@ void test("Health names every refusal code the protected server throws", async (
   }
   assert.deepEqual([...unnamed], []);
 });
+
+void test("client failures on the turn receipt and shared chat routes keep their route", () => {
+  const routes = [
+    "/api/protected/v1/chats/private-chat-id/turns/5b0c2d4e-1f2a-4b3c-8d4e-5f6a7b8c9d0e",
+    "/api/protected/v1/shared/chats/private-owner/private-chat/artifacts",
+    "/api/protected/v1/shared/chats/private-owner/private-chat/files/private~file",
+    "/api/protected/v1/shared/chats/private-owner/private-chat/widgets/private-widget",
+  ].map((path) => {
+    const encoded = encodeProtectedClientFailure({
+      method: "GET",
+      path,
+      status: 200,
+      schemaPath: "/name",
+      error: "must be string",
+      build: "f2bae188ea5a",
+    });
+    assert.ok(encoded);
+    return (JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { route: string })
+      .route;
+  });
+  assert.deepEqual(routes, [
+    "/api/protected/v1/chats/:chat/turns/:request",
+    "/api/protected/v1/shared/chats/:owner/:chat/artifacts",
+    "/api/protected/v1/shared/chats/:owner/:chat/files/:file",
+    "/api/protected/v1/shared/chats/:owner/:chat/widgets/:widget",
+  ]);
+});

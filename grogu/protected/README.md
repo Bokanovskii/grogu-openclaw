@@ -2329,6 +2329,12 @@ Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores
 are unchanged. Background runs are not part of this first recording path.
 
+The shared model callback records one `model.request` event for each reported
+model request. A fallback request gets its own event on the same Send trace.
+The event records the time when the host received the report. It keeps measured
+durations, token counts, and known failure codes, but not request or reply text.
+These events commit with the Send when it settles, not while it is in progress.
+
 The `send_to_sdk_rpc` span stores the proxy score, not a provider timestamp.
 It adds time on the host before dispatch to time in the guest before SDK
 entry. It excludes host-to-guest transit. `sdk_rpc_to_provider_dispatch`

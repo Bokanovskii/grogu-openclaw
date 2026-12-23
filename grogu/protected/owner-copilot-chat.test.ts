@@ -3565,13 +3565,14 @@ async function prepareNativeTurns(
       message: "Exception message withheld.",
     });
     failure = undefined;
+    const fallbackRequestId = randomUUID();
     const fallbackTurn = await call("recipient", `${fallbackPath}/turns`, {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
         text: fallbackPrompt,
-        requestId: randomUUID(),
+        requestId: fallbackRequestId,
       },
     });
     const fallbackTrace = await fallbackTurn.text();
@@ -4310,6 +4311,23 @@ async function prepareNativeTurns(
     using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
       readOnly: true,
     });
+    const fallbackModelEvents = telemetry
+      .prepare(`
+        SELECT json_extract(facts_json, '$.provider') AS provider,
+               json_extract(facts_json, '$.model') AS model,
+               http_status
+        FROM traces JOIN events USING (trace_id)
+        WHERE traces.request_id = ? AND events.type = 'model.request'
+        ORDER BY provider
+      `)
+      .all(fallbackRequestId);
+    assert.deepEqual(
+      fallbackModelEvents.map((event) => [event.provider, event.model, event.http_status]),
+      [
+        ["github-copilot", copilotModel, null],
+        ["sparky", model.id, 530],
+      ],
+    );
     const grantRefusal = telemetry
       .prepare(`
         SELECT traces.outcome, events.phase, events.reason, events.http_status

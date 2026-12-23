@@ -3337,6 +3337,7 @@ export function createProtectedHttp(options: {
     outcome,
     readTiming,
     issue,
+    modelEvents = [],
   }: {
     traceId: string;
     requestId: string | undefined;
@@ -3344,6 +3345,7 @@ export function createProtectedHttp(options: {
     outcome: TelemetryWrite["traces"][number]["outcome"];
     readTiming: () => ReturnType<ProtectedTurnTimer["qualificationSpans"]>;
     issue?: ProtectedTurnIssue;
+    modelEvents?: TelemetryWrite["events"];
   }) => {
     try {
       assertStorageHostCurrent?.();
@@ -3364,6 +3366,7 @@ export function createProtectedHttp(options: {
         spans,
         events: issue
           ? [
+              ...modelEvents,
               {
                 event_id: randomUUID(),
                 trace_id: traceId,
@@ -3379,7 +3382,7 @@ export function createProtectedHttp(options: {
                 facts: { duration_ms: endedAtMs - startedAtMs },
               },
             ]
-          : [],
+          : modelEvents,
       });
     } catch (error) {
       console.warn("[protected-send-telemetry]", publicError(error).code);
@@ -4766,6 +4769,8 @@ export function createProtectedHttp(options: {
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: ProtectedModelRequestRecord[] = [];
+          const modelEvents: TelemetryWrite["events"] = [];
+          const traceId = context.telemetryTraceId;
           const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           let firstAdmissionSettled = false;
@@ -5206,6 +5211,43 @@ export function createProtectedHttp(options: {
                     },
                     modelRequest: (record, grantId, issue) => {
                       modelRequests.push(record);
+                      if (traceId) {
+                        const receivedAtMs = Date.now();
+                        modelEvents.push({
+                          event_id: randomUUID(),
+                          trace_id: traceId,
+                          span_id: null,
+                          at_ms: receivedAtMs,
+                          recorded_at_ms: receivedAtMs,
+                          source: "protected-model",
+                          type: "model.request",
+                          schema_version: 1,
+                          phase: issue?.phase ?? null,
+                          reason: issue?.reason ?? null,
+                          http_status: issue?.httpStatus ?? record.httpStatus ?? null,
+                          facts: {
+                            request_id: record.requestId,
+                            provider: record.provider,
+                            model: record.model,
+                            outcome: record.outcome,
+                            work_class: record.workClass,
+                            usage_source: record.usageSource,
+                            duration_ms: record.wallDurationMs,
+                            queue_ms: record.queueWaitMs,
+                            headers_ms: record.timeToHeadersMs,
+                            first_byte_ms: record.timeToFirstByteMs,
+                            first_output_ms: record.timeToFirstOutputMs,
+                            first_text_ms: record.timeToFirstTextMs,
+                            first_reasoning_ms: record.timeToFirstReasoningMs,
+                            input_tokens: record.inputTokens,
+                            output_tokens: record.outputTokens,
+                            cache_read_tokens: record.cacheReadTokens,
+                            cache_write_tokens: record.cacheWriteTokens,
+                            reasoning_tokens: record.reasoningTokens,
+                            output_limit_stops: record.outputLimitStops ?? null,
+                          },
+                        });
+                      }
                       if (issue) {
                         attemptIssues.set(record.requestId, issue);
                       }
@@ -5757,13 +5799,13 @@ export function createProtectedHttp(options: {
               uuidPattern.test(run.id) ? run.id : undefined,
               nativeSdkFailure,
             );
-            const traceId = context.telemetryTraceId;
             if (traceId) {
               const recorded = recordSendTrace({
                 traceId,
                 requestId: run.requestId,
                 isSideChat: Boolean(sessionEntry.protectedSideParentId),
                 outcome: outcome === "interrupted" ? "stopped" : outcome,
+                modelEvents,
                 readTiming: () =>
                   timing.qualificationSpans(
                     traceId,

@@ -12,31 +12,6 @@ async function main() {
     return;
   }
   const release = createProtectedPreparedRelease(home);
-  if (action === "legacy-check" || action === "legacy-forward") {
-    const [, failedSource, failedSha256, predecessor, nextSource, nextSha256, ...rest] = args;
-    if (
-      !failedSource ||
-      !failedSha256 ||
-      !predecessor ||
-      rest.length ||
-      (action === "legacy-check" ? args.length !== 4 : !nextSource || !nextSha256)
-    ) {
-      throw new Error("Unknown prepared release operation.");
-    }
-    if (action === "legacy-check") {
-      await release.legacyCheck(failedSource, failedSha256, predecessor);
-    } else if (nextSource && nextSha256) {
-      await release.legacyForward(
-        failedSource,
-        failedSha256,
-        predecessor,
-        nextSource,
-        nextSha256,
-        process.stdin,
-      );
-    }
-    return;
-  }
   if (action === "forward") {
     const [, failedSource, failedSha256, nextSource, nextSha256, ...rest] = args;
     if (!failedSource || !failedSha256 || !nextSource || !nextSha256 || rest.length) {

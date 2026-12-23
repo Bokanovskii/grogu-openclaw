@@ -6,7 +6,6 @@ export type ReleaseTimingPhase =
   | "activate-installed-body"
   | "activate-candidate-body"
   | "forward"
-  | "legacy-forward"
   | "recover"
   | "resume"
   | "release-check-body";

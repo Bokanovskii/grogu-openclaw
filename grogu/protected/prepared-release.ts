@@ -20,7 +20,6 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { t as listArchive, x as extractArchive } from "tar";
 import { parsePackageMetadata } from "../package-metadata.js";
 import { callProtectedDeploymentControl } from "./deployment-control.js";
-import { createProtectedLegacyRecovery } from "./legacy-release-recovery.js";
 import { forwardReleaseCheckTiming, stampReleaseTiming } from "./release-timing.js";
 import {
   parseRollbackPreparation,
@@ -207,13 +206,7 @@ export function createProtectedPreparedRelease(home: string) {
     [releaseEntryCapabilitiesVariable]: rollbackPreparation,
   };
   const check = async (
-    phase:
-      | "activate-installed"
-      | "activate-candidate"
-      | "forward"
-      | "legacy-forward"
-      | "recover"
-      | "resume",
+    phase: "activate-installed" | "activate-candidate" | "forward" | "recover" | "resume",
     directory: string,
   ) => {
     stampReleaseTiming(phase, "start");
@@ -503,28 +496,6 @@ export function createProtectedPreparedRelease(home: string) {
     }
   };
   return {
-    async legacyCheck(source: string, sha256: string, predecessor: string) {
-      await createProtectedLegacyRecovery(home).inspect(source, sha256, predecessor);
-    },
-    async legacyForward(
-      failedSource: string,
-      failedSha256: string,
-      predecessor: string,
-      sourceCommit: string,
-      sha256: string,
-      input: NodeJS.ReadableStream,
-    ) {
-      generationPins(sourceCommit, sha256);
-      if (sourceCommit === failedSource) {
-        throw new Error("Legacy forward recovery requires a separately qualified successor.");
-      }
-      await createProtectedLegacyRecovery(home).quarantine(failedSource, failedSha256, predecessor);
-      await this.prepare("backend", sourceCommit, sha256, input, { legacyRecovery: true });
-      // The failed installed code cannot admit current state. Only the qualified successor runs
-      // release-check, using the existing state/key paths and its migration owner.
-      await check("legacy-forward", candidate);
-      await promote();
-    },
     // Replaces a promoted generation that never passed its check. The installed failed code never
     // runs; the successor is prepared and checked first, and leaves a prepared record for resume.
     async forward(
@@ -574,7 +545,7 @@ export function createProtectedPreparedRelease(home: string) {
       sourceCommit: string,
       sha256: string,
       input: NodeJS.ReadableStream,
-      options?: { legacyRecovery?: true; replaceGeneration?: true },
+      options?: { replaceGeneration?: true },
     ) {
       const archive = path.join(releases, "candidate.tar");
       await mkdir(releases, { recursive: true, mode: 0o700 });
@@ -622,29 +593,27 @@ export function createProtectedPreparedRelease(home: string) {
           await rm(archive);
           return;
         }
-        if (!options?.legacyRecovery) {
-          // Both native activation paths hold the deployment lock here, unlike operator preflight.
-          const pins = "entry" in manifest ? manifest.entry : undefined;
-          if (
-            typeof pins !== "object" ||
-            pins === null ||
-            !("entrySha256" in pins) ||
-            typeof pins.entrySha256 !== "string" ||
-            !digestPattern.test(pins.entrySha256) ||
-            !("releaseSha256" in pins) ||
-            typeof pins.releaseSha256 !== "string" ||
-            !digestPattern.test(pins.releaseSha256)
-          ) {
-            throw new Error("Backend archive requires reviewed entry code digests.");
-          }
-          if (
-            (await entryCodeDigest(path.join(home, "entry/entry.mjs"))) !== pins.entrySha256 ||
-            (await entryCodeDigest(path.join(home, "entry/release.mjs"))) !== pins.releaseSha256
-          ) {
-            throw new Error(
-              "Installed entry pair differs from the backend archive. Synchronize entry before retrying.",
-            );
-          }
+        // Both native activation paths hold the deployment lock here, unlike operator preflight.
+        const pins = "entry" in manifest ? manifest.entry : undefined;
+        if (
+          typeof pins !== "object" ||
+          pins === null ||
+          !("entrySha256" in pins) ||
+          typeof pins.entrySha256 !== "string" ||
+          !digestPattern.test(pins.entrySha256) ||
+          !("releaseSha256" in pins) ||
+          typeof pins.releaseSha256 !== "string" ||
+          !digestPattern.test(pins.releaseSha256)
+        ) {
+          throw new Error("Backend archive requires reviewed entry code digests.");
+        }
+        if (
+          (await entryCodeDigest(path.join(home, "entry/entry.mjs"))) !== pins.entrySha256 ||
+          (await entryCodeDigest(path.join(home, "entry/release.mjs"))) !== pins.releaseSha256
+        ) {
+          throw new Error(
+            "Installed entry pair differs from the backend archive. Synchronize entry before retrying.",
+          );
         }
         for (const file of [
           "grogu/protected/main.ts",

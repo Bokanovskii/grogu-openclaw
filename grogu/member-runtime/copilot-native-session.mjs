@@ -601,7 +601,7 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
               ? "invalid_arguments"
               : mcpPrefix && mcpError && !/^MCP (?:error -|request failed:)/u.test(mcpError)
                 ? // The tool answered with isError and its own explanation, which the model sees.
-                  "tool_reported_error"
+                  mcpToolReportedReason(mcpError)
                 : data.error?.code || data.error?.message || data.result != null
                   ? "sdk_error_without_cause"
                   : "sdk_error_not_reported";
@@ -859,6 +859,26 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
     return "redirect";
   }
   return details.some(Boolean) || code ? "sdk_error_without_cause" : "sdk_error_not_reported";
+}
+
+// Tool servers explain an isError result in prose. Keep a known reason, never the text.
+function mcpToolReportedReason(text) {
+  const head = text.slice(0, 512);
+  return /^(?:invalid|unknown|unsupported)\b|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu.test(
+    head,
+  )
+    ? "invalid_arguments"
+    : /\b(?:rate limit|too many requests|quota)\b/iu.test(head)
+      ? "rate_limited"
+      : /\b(?:unauthori[sz]ed|forbidden|not authorized|permission denied|requires? (?:an? )?(?:pro|paid|subscription)\b)/iu.test(
+            head,
+          )
+        ? "permission_denied"
+        : /\b(?:timed out|timeout)\b/iu.test(head)
+          ? "timeout"
+          : /\b(?:temporarily unavailable|service unavailable|try again later)\b/iu.test(head)
+            ? "unavailable"
+            : "tool_reported_error";
 }
 
 function browserFailureCode(text, stage) {

@@ -3276,6 +3276,68 @@ test("native Copilot registers every host tool eagerly without tool search", asy
   await worker;
 });
 
+test("native Copilot host tools return their fixed failure text instead of throwing to the SDK", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  let tools;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async (definitions) => {
+      tools = definitions;
+    },
+    rpc: {
+      tools: {
+        getCurrentMetadata: async () => ({
+          tools: [{ name: "alcove_browser-browser_navigate", deferLoading: false }],
+        }),
+      },
+      mcp: {
+        list: async () => ({ servers: [] }),
+        isServerRunning: async () => ({ running: false }),
+        startServer: async () => {
+          throw new Error("Synthetic private Playwright launch detail.");
+        },
+      },
+    },
+    on: () => () => {},
+    sendAndWait: async () => {
+      const call = (name, args) =>
+        tools
+          .find((tool) => tool.name === name)
+          .handler(args, { toolCallId: name, signal: new AbortController().signal });
+      // The SDK would replace a thrown message with "Tool execution failed".
+      const failure = {
+        resultType: "failure",
+        textResultForLlm: "Alcove could not start Playwright.",
+        error: "Alcove could not start Playwright.",
+      };
+      assert.deepEqual(await call("open_alcove_browser", {}), failure);
+      assert.deepEqual(
+        await call("alcove_browser-browser_navigate", { url: "https://example.test/" }),
+        failure,
+      );
+      const reply = { type: "assistant.message", data: { content: "Browser unavailable." } };
+      return reply;
+    },
+  }));
+  const { send, receive } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "6d1f8a2e-34c5-4b1e-9a77-0c2f5e9b8d41",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  send({ type: "turn", turnId: "browser", model, prompt: "Open the browser.", tools: [] });
+  let frame = await receive();
+  while (frame.type !== "complete") {
+    assert.ok(!["error", "requestFailed"].includes(frame.type), JSON.stringify(frame));
+    frame = await receive();
+  }
+  assert.equal(frame.text, "Browser unavailable.");
+});
+
 test("native Copilot queues parallel tool calls past the in-flight cap and classifies SDK failures", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
@@ -3327,6 +3389,23 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
             error: {
               message:
                 "MCP server 'fixture-mcp': End date cannot be in the past. Synthetic private connector context.",
+            },
+          },
+        ],
+        [
+          "mcp-tool-invalid",
+          {
+            error: {
+              message: "MCP server 'fixture-mcp': invalid airport code: SYNTHETIC-PRIVATE-CITY",
+            },
+          },
+        ],
+        [
+          "mcp-tool-window",
+          {
+            error: {
+              message:
+                "MCP server 'fixture-mcp': anonymous searches must use dates from 2026-12-23 through 2027-02-21",
             },
           },
         ],
@@ -3471,7 +3550,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
       failures.push([frame.callId, frame.toolFailure, frame.httpStatus]);
       assert.doesNotMatch(
         JSON.stringify(frame),
-        /private connector context|upstream deadline exceeded|fixture-private-shell|private search context/u,
+        /private connector context|SYNTHETIC-PRIVATE-CITY|upstream deadline exceeded|fixture-private-shell|private search context/u,
       );
     }
     frame = await nextFrame();
@@ -3486,6 +3565,16 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["mcp-rate-limited", { errorClass: "other", reason: "http_error" }, 429],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
     ["mcp-tool-refused", { errorClass: "other", reason: "tool_reported_error" }, undefined],
+    [
+      "mcp-tool-invalid",
+      { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
+      undefined,
+    ],
+    [
+      "mcp-tool-window",
+      { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
+      undefined,
+    ],
     [
       "mcp-invalid-params",
       { errorClass: "other", reason: "invalid_arguments", argumentIssue: { kind: "empty_object" } },

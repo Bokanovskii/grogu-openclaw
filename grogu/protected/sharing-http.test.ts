@@ -166,6 +166,43 @@ async function sendSyntheticChatTurn(
   assert.match(stream, /"type":"done"/u);
 }
 
+void test("Health returns usable model and cause keys for a failed run", async (t) => {
+  const from = Date.now() - 1_000;
+  const { call, ok } = await createSharingFixture(t, async () => {
+    throw new ProtectedError(502, "synthetic_health_failure", "Synthetic failure.");
+  });
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const response = await call("admin", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Fail" },
+  });
+  const stream = await response.text();
+  assert.match(stream, /"type":"error"/u);
+  const { runId } = JSON.parse(stream.split("\n", 1)[0]!);
+  const window = `from=${from}&to=${Date.now() + 1_000}`;
+  const overview = await ok(await call("admin", `/admin/health?${window}`));
+  const modelKey = overview.models[0].key;
+  assert.notEqual(modelKey, "***");
+  const breakdown = await ok(
+    await call(
+      "admin",
+      `/admin/health/breakdown?${window}&modelKey=${encodeURIComponent(modelKey)}`,
+    ),
+  );
+  const causeKey = breakdown.causes[0].key;
+  assert.notEqual(causeKey, "***");
+  const runs = await ok(
+    await call(
+      "admin",
+      `/admin/health/runs?${window}&modelKey=${encodeURIComponent(modelKey)}&causeKey=${encodeURIComponent(causeKey)}`,
+    ),
+  );
+  assert.deepEqual(
+    runs.runs.map((run: { runId: string }) => run.runId),
+    [runId],
+  );
+});
+
 void test("existing chats keep distinct Send run IDs for one reused alias", async (t) => {
   const unlistedCode = "synthetic_private_error_code";
   const { call, ok, restart, stop, stateDir, databasePath } = await createSharingFixture(

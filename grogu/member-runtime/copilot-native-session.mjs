@@ -862,23 +862,23 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
 }
 
 // Tool servers explain an isError result in prose. Keep a known reason, never the text.
+// Credential, quota and outage wording wins over argument wording ("Invalid API key").
 function mcpToolReportedReason(text) {
   const head = text.slice(0, 512);
-  return /^(?:invalid|unknown|unsupported)\b|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu.test(
-    head,
-  )
-    ? "invalid_arguments"
-    : /\b(?:rate limit|too many requests|quota)\b/iu.test(head)
-      ? "rate_limited"
-      : /\b(?:unauthori[sz]ed|forbidden|not authorized|permission denied|requires? (?:an? )?(?:pro|paid|subscription)\b)/iu.test(
-            head,
-          )
-        ? "permission_denied"
-        : /\b(?:timed out|timeout)\b/iu.test(head)
-          ? "timeout"
-          : /\b(?:temporarily unavailable|service unavailable|try again later)\b/iu.test(head)
-            ? "unavailable"
-            : "tool_reported_error";
+  const rules = [
+    [
+      "permission_denied",
+      /\b(?:unauthori[sz]ed|unauthenticated|forbidden|not authorized|permission denied|api key|token|credentials?|log(?:ged)? in|sign(?:ed)? in|authenticat\w*|subscription|requires? (?:an? )?(?:pro|paid)\b)/iu,
+    ],
+    ["rate_limited", /\b(?:rate limit|too many requests|quota)\b/iu],
+    ["timeout", /\b(?:timed out|timeout)\b/iu],
+    ["unavailable", /\b(?:temporarily unavailable|service unavailable|try again later)\b/iu],
+    [
+      "invalid_arguments",
+      /^(?:invalid|unsupported) \w+|^unknown (?:field|parameter|argument|option|value)\b|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu,
+    ],
+  ];
+  return rules.find(([, pattern]) => pattern.test(head))?.[0] ?? "tool_reported_error";
 }
 
 function browserFailureCode(text, stage) {

@@ -3409,6 +3409,8 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
             },
           },
         ],
+        ["mcp-tool-unknown", { error: { message: "MCP server 'fixture-mcp': Unknown error" } }],
+        ["mcp-tool-key", { error: { message: "MCP server 'fixture-mcp': Invalid API key" } }],
         [
           "mcp-invalid-params",
           {
@@ -3575,6 +3577,8 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
       { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
       undefined,
     ],
+    ["mcp-tool-unknown", { errorClass: "other", reason: "tool_reported_error" }, undefined],
+    ["mcp-tool-key", { errorClass: "other", reason: "permission_denied" }, undefined],
     [
       "mcp-invalid-params",
       { errorClass: "other", reason: "invalid_arguments", argumentIssue: { kind: "empty_object" } },

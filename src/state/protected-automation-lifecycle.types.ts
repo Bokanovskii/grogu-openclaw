@@ -154,7 +154,7 @@ export type ProtectedAutomationLifecycleCommand = {
             status: "failed" | "skipped";
             errorCode: ProtectedAutomationRunError;
             providerFailure?: ProtectedProviderFailure;
-            retry?: "after-release" | "minimum";
+            retry?: "minimum";
           };
     }
   | {
@@ -201,7 +201,6 @@ export type ProtectedAutomationLifecycleWrite = {
     scheduledAtMs: number;
   };
   check?: ProtectedAutomationCheckDecision;
-  releaseRetry?: true;
   retiredDefinition?: { id: string; profileId: string; definitionBytes: number };
   replacement?: {
     previous: ProtectedAutomationResultStorageEntry[];

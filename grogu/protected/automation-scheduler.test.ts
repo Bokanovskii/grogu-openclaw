@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDeferredCore } from "../../src/shared/deferred.js";
-import {
-  resolveFinishedAutomationCheck,
-  resolveProtectedAutomationCheck,
-} from "../../src/state/protected-automation-pacing.js";
+import { resolveProtectedAutomationCheck } from "../../src/state/protected-automation-pacing.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
-import {
-  createProtectedAutomationScheduler,
-  type ProtectedScheduledAutomation,
-} from "./automation-scheduler.js";
+import { createProtectedAutomationScheduler } from "./automation-scheduler.js";
 
 void test("coalesces overdue schedules and resumes the normal cadence after restart", async () => {
   const time = createGatewaySchedulerClock(5_000);
@@ -149,59 +143,4 @@ void test("bounds proposed delays and backs off failed checks without losing the
     failures = decision.consecutiveFailures;
   }
   assert.equal(failures, 5);
-});
-
-void test("reruns a run interrupted by a release once, for paced and unpaced schedules", async () => {
-  const dayMs = 86_400_000;
-  const time = createGatewaySchedulerClock(dayMs + 5_000);
-  const base = {
-    name: "Synthetic",
-    instructions: "Check.",
-    whenToNotify: "Never.",
-    agentId: "grogu",
-    model: { provider: "sparky", id: "synthetic" },
-  } as const;
-  const daily = { id: "daily", version: "3", updatedAt: 0, lastScheduledAt: dayMs };
-  const cases: ProtectedScheduledAutomation[] = [
-    { ...daily, schedule: { kind: "cron", expr: "0 0 * * *", tz: "UTC" } },
-    {
-      ...daily,
-      schedule: { kind: "every", everyMs: dayMs },
-      pacing: { minMs: 60_000, maxMs: dayMs },
-    },
-  ];
-  for (const automation of cases) {
-    const interrupted = resolveFinishedAutomationCheck({ ...base, ...automation }, 3, {
-      kind: "finish",
-      profileId: "member",
-      automationId: "daily",
-      runId: "run",
-      now: time.clock.now(),
-      outcome: { status: "failed", errorCode: "interrupted", retry: "after-release" },
-    });
-    assert.deepEqual(interrupted && { version: interrupted.version, atMs: interrupted.atMs }, {
-      version: "3",
-      atMs: dayMs + 5_000,
-    });
-    const runs: number[] = [];
-    const restarted = createProtectedAutomationScheduler(async (_, due) => {
-      runs.push(due);
-    }, time.clock);
-    restarted.update(automation, interrupted);
-    await time.advanceBy(0);
-    assert.deepEqual(runs, [dayMs + 5_000]);
-    await restarted.stop();
-
-    if (!automation.pacing) {
-      // The stored check outlives the rerun; a later restart must not repeat it.
-      const again = createProtectedAutomationScheduler(async (_, due) => {
-        runs.push(due);
-      }, time.clock);
-      again.update({ ...automation, lastScheduledAt: dayMs + 5_000 }, interrupted);
-      await time.advanceBy(0);
-      assert.deepEqual(runs, [dayMs + 5_000]);
-      assert.deepEqual(again.nextCheck("daily", "3"), { atMs: 2 * dayMs });
-      await again.stop();
-    }
-  }
 });

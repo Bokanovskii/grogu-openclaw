@@ -1744,7 +1744,8 @@ export async function runNativeProtectedTurn(options: {
       }
     }
   };
-  let firstMessageGeneration: string | undefined;
+  // The latest committed generation of this turn's journal, which a fallback session reopens.
+  let firstMessageGeneration = turn.prepareMainJournal?.resumeGeneration;
   const open = async (
     selected: Selection,
     assertCredentialCurrent?: () => void,
@@ -2247,7 +2248,11 @@ export async function runNativeProtectedTurn(options: {
         begin() {
           const runRecord = runCheckpoint.capture();
           return async (sealed) => {
-            await publishCheckpoint(sealed.manifest, sealed.source.read, runRecord);
+            firstMessageGeneration = await publishCheckpoint(
+              sealed.manifest,
+              sealed.source.read,
+              runRecord,
+            );
           };
         },
         // Only fixed codes are recorded: the seal code or the refused projection stage.
@@ -2387,7 +2392,11 @@ export async function runNativeProtectedTurn(options: {
   noteAttempt();
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
-  const primary = await open(selection, cachedFallback?.assertCurrent).catch((error: unknown) => {
+  const primary = await open(
+    selection,
+    cachedFallback?.assertCurrent,
+    turn.prepareMainJournal?.resumeGeneration,
+  ).catch((error: unknown) => {
     if (error instanceof NativeGithubToolsUnavailable) {
       throw new ProtectedError(
         502,

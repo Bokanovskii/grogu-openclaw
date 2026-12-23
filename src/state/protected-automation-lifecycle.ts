@@ -25,7 +25,6 @@ import { prepareProtectedAutomationLifecycleRetirements } from "./protected-auto
 import {
   applyProtectedAutomationLifecycleWrite,
   chatRow,
-  hasPendingManualReleaseRetry,
   readPrivateScheduledTarget,
   runRows,
   typed,
@@ -353,13 +352,6 @@ export function prepareProtectedAutomationLifecycle(
       return { status: "busy" };
     }
     if (command.kind === "queue") {
-      if (
-        command.trigger === "manual" &&
-        !automation.enabled &&
-        hasPendingManualReleaseRetry(rows, chat)
-      ) {
-        write.releaseRetry = true;
-      }
       write.admission = {
         definitionRevision: automation.definitionRevision,
         contextAccess: automation.definition?.contextAccess ?? "member",
@@ -542,12 +534,9 @@ export function prepareProtectedAutomationLifecycle(
       ) {
         return { status: "conflict" };
       }
-      // A run that a release stopped reruns once, whatever started it.
       if (
-        (row.trigger === "scheduled" ||
-          (outcome.status === "failed" && outcome.retry === "after-release")) &&
-        // A paused automation keeps a stopped manual run's rerun for startup to queue.
-        (automation.enabled || row.trigger === "manual") &&
+        row.trigger === "scheduled" &&
+        automation.enabled &&
         row.definition_revision === automation.definitionRevision &&
         (outcome.status === "succeeded" ||
           !["automation_disabled", "definition_changed", "member_inactive"].includes(

@@ -6,10 +6,7 @@ import type {
   ProtectedAutomationLifecycleDatabase,
   ProtectedAutomationLifecycleWrite,
 } from "./protected-automation-lifecycle.types.js";
-import {
-  protectedAutomationCheckColumns,
-  readProtectedAutomationCheck,
-} from "./protected-automation-pacing.js";
+import { protectedAutomationCheckColumns } from "./protected-automation-pacing.js";
 import { mainPostLedgerKey } from "./protected-automation-results-encryption.js";
 import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
@@ -58,29 +55,6 @@ export function chatRow(database: OpenClawStateDatabase, automationId: string) {
       .selectAll()
       .where("automation_id", "=", automationId),
   ).rows[0];
-}
-
-/**
- * A paused automation has no scheduler entry, so a manual run that a release stopped keeps
- * its one rerun as this check until startup queues it. Any later run consumes it.
- */
-export function hasPendingManualReleaseRetry(
-  rows: ReturnType<typeof runRows>,
-  chat: ReturnType<typeof chatRow>,
-) {
-  const latest = rows[0];
-  const check = readProtectedAutomationCheck(chat);
-  return Boolean(
-    latest &&
-    check &&
-    latest.trigger === "manual" &&
-    latest.status === "failed" &&
-    latest.error_code === "interrupted" &&
-    check.reason === "fallback" &&
-    check.version === String(latest.definition_revision) &&
-    check.atMs === latest.finished_at_ms &&
-    check.atMs > (chat?.last_scheduled_at_ms ?? 0),
-  );
 }
 
 function updateScheduledChat(
@@ -243,7 +217,7 @@ export function applyProtectedAutomationLifecycleWrite(
     if (command.kind === "refuse") {
       recordProtectedAutomationUsage(db, { ...command, status: "skipped" });
     }
-    if (command.trigger === "scheduled" || write.releaseRetry) {
+    if (command.trigger === "scheduled") {
       const previous = chatRow(database, command.automationId)?.last_scheduled_at_ms ?? 0;
       executeSqliteQuerySync(
         db,
@@ -251,13 +225,6 @@ export function applyProtectedAutomationLifecycleWrite(
           .updateTable("protected_automation_run_chats")
           .set({
             last_scheduled_at_ms: Math.max(previous, command.now),
-            // The rerun consumes the release check, so re-enabling cannot replay it.
-            ...(write.releaseRetry && {
-              pacing_revision: null,
-              pacing_next_at_ms: null,
-              pacing_reason: null,
-              pacing_failures: null,
-            }),
           })
           .where("automation_id", "=", command.automationId),
       );

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { TelemetryWrite } from "./telemetry-contract.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 
-test("commits linked evidence to WAL and rejects a cross-trace span without a partial write", async (t) => {
+test("commits linked evidence and records rejected events and rolled-back batches", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-"));
   const writer = createProtectedTelemetryWriter(stateDir);
   t.after(async () => {
@@ -124,23 +124,172 @@ test("commits linked evidence to WAL and rejects a cross-trace span without a pa
     await assert.rejects(
       writer.write({
         traces: [{ ...trace, trace_id: "unrelated" }],
-        spans: [],
-        events: [{ ...event, event_id: "mislinked", trace_id: "unrelated" }],
+        spans: [
+          { ...span, trace_id: "unrelated", span_id: "mislinked", parent_span_id: span.span_id },
+        ],
+        events: [],
       }),
-      /FOREIGN KEY constraint failed/,
+      /batch was rejected; failure receipt committed/,
     );
     const extraFields = {
       ...event,
       event_id: "unapproved-facts",
       facts: { duration_ms: 13, raw_message: "synthetic text" },
     };
-    await assert.rejects(
-      writer.write({ traces: [], spans: [], events: [extraFields] }),
-      /Unrecognized key.*raw_message/,
+    await writer.write({
+      traces: [],
+      spans: [],
+      events: [
+        extraFields,
+        { ...event, event_id: "mislinked-event", span_id: "absent" },
+        { ...event, event_id: "valid-sibling" },
+      ],
+    });
+    assert.equal(
+      reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'unrelated'").get(),
+      undefined,
     );
-    assert.equal(reader.prepare("SELECT count(*) AS n FROM traces").get()?.n, 1);
-    assert.equal(reader.prepare("SELECT count(*) AS n FROM events").get()?.n, 1);
+    await writer.close();
+    assert.deepEqual(
+      reader
+        .prepare(`
+          SELECT t.feature, e.type, e.reason, e.facts_json
+          FROM events e JOIN traces t USING (trace_id)
+          WHERE e.type <> 'telemetry.write_committed'
+          ORDER BY type, reason, event_id
+        `)
+        .all()
+        .map(({ feature, type, reason, facts_json }) => [feature, type, reason, facts_json]),
+      [
+        ["research", "model.failed", "overloaded", '{"duration_ms":13}'],
+        ["research", "model.failed", "overloaded", '{"duration_ms":13}'],
+        ["research", "telemetry.event_rejected", "event_constraint_failed", "{}"],
+        ["research", "telemetry.event_rejected", "invalid_event_contract", "{}"],
+        ["telemetry", "telemetry.write_failed", "batch_constraint_failed", "{}"],
+      ],
+    );
   } finally {
     reader.close();
   }
+});
+
+test("replays writes that could not reach SQLite and does not duplicate them after a missed cleanup", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-replay-"));
+  const directory = path.join(stateDir, "telemetry");
+  const log = path.join(directory, "failed-writes.jsonl");
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const batch = (id: string): TelemetryWrite => ({
+    traces: [
+      {
+        trace_id: id,
+        request_id: null,
+        feature: "chat",
+        trigger: "send",
+        started_at_ms: 10,
+        ended_at_ms: 20,
+        outcome: "complete",
+      },
+    ],
+    spans: [],
+    events: [],
+  });
+  const first = createProtectedTelemetryWriter(stateDir);
+  t.after(() => first.close());
+  await first.write(batch("seed"));
+  const db = new DatabaseSync(path.join(directory, "telemetry.sqlite"));
+  t.after(() => db.close());
+  const span: TelemetryWrite["spans"][number] = {
+    trace_id: "sqlite-busy",
+    span_id: "provider-attempt",
+    parent_span_id: null,
+    kind: "model_attempt",
+    provider: "sparky",
+    model: "test-model",
+    operation: null,
+    started_at_ms: 10,
+    ended_at_ms: 20,
+    outcome: "failed",
+  };
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    await assert.rejects(
+      first.write({ ...batch("sqlite-busy"), spans: [span] }),
+      /saved for replay/,
+    );
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  const sqlitePending = await readFile(log);
+  await first.write({
+    ...batch("after-busy"),
+    events: [
+      {
+        event_id: "dependent-event",
+        trace_id: span.trace_id,
+        span_id: span.span_id,
+        at_ms: 20,
+        recorded_at_ms: 25,
+        source: "worker",
+        type: "model.failed",
+        schema_version: 1,
+        phase: "provider_request",
+        reason: "overloaded",
+        http_status: 503,
+        facts: { duration_ms: 10 },
+      },
+    ],
+  });
+  await first.close();
+  await assert.rejects(stat(log), { code: "ENOENT" });
+  assert.equal(
+    db.prepare("SELECT reason FROM events WHERE event_id = 'dependent-event'").get()?.reason,
+    "overloaded",
+  );
+  await assert.rejects(first.write(batch("worker-unavailable")), /saved for replay/);
+  const pending = await readFile(log);
+  const recovered = createProtectedTelemetryWriter(stateDir);
+  t.after(() => recovered.close());
+  await recovered.write(batch("next-success"));
+  await recovered.close();
+  await assert.rejects(stat(log), { code: "ENOENT" });
+
+  const closing = createProtectedTelemetryWriter(stateDir);
+  t.after(() => closing.close());
+  await closing.write(batch("before-shutdown"));
+  db.exec("BEGIN IMMEDIATE");
+  let shutdownPending: Buffer;
+  try {
+    const result = assert.rejects(closing.write(batch("during-shutdown")), /saved for replay/);
+    await closing.close();
+    shutdownPending = await readFile(log);
+    await result;
+  } finally {
+    db.exec("ROLLBACK");
+  }
+
+  // Restore the exact pre-cleanup bytes to model an exit after SQLite committed.
+  await writeFile(log, Buffer.concat([sqlitePending, pending, shutdownPending]), { mode: 0o600 });
+  const restarted = createProtectedTelemetryWriter(stateDir);
+  await restarted.close();
+  await assert.rejects(stat(log), { code: "ENOENT" });
+  assert.equal(
+    db.prepare("SELECT count(*) AS n FROM events WHERE type = 'telemetry.write_failed'").get()?.n,
+    0,
+  );
+  assert.deepEqual(
+    db
+      .prepare(`
+      SELECT traces.trace_id, events.reason
+      FROM traces JOIN events USING (trace_id)
+      WHERE events.type = 'telemetry.write_recovered'
+      ORDER BY traces.trace_id
+    `)
+      .all()
+      .map(({ trace_id, reason }) => [trace_id, reason]),
+    [
+      ["during-shutdown", "write"],
+      ["sqlite-busy", "write"],
+      ["worker-unavailable", "admission"],
+    ],
+  );
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -7,12 +8,44 @@ import { openNodeSqliteDatabase } from "../../src/infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
 import { prepareSqliteDatabaseDirectory } from "../../src/infra/sqlite-wal-filesystem.js";
 import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
-import { telemetryWrite, type TelemetryWrite } from "./telemetry-contract.js";
+import {
+  telemetryEvent,
+  telemetryWorkerWrite,
+  telemetryWriteEnvelope,
+  type TelemetryWorkerWrite,
+  type TelemetryWrite,
+  type TelemetryWriteResult,
+} from "./telemetry-contract.js";
+
+type WriteDiagnostic =
+  | {
+      type: "telemetry.event_rejected";
+      reason: "invalid_event_contract" | "event_constraint_failed";
+    }
+  | {
+      type: "telemetry.write_failed";
+      reason: "invalid_batch_contract" | "batch_constraint_failed";
+    }
+  | { type: "telemetry.write_committed"; reason: null }
+  | { type: "telemetry.write_recovered"; reason: "admission" | "write" };
 
 type TelemetryDatabase = {
   traces: TelemetryWrite["traces"][number];
   spans: TelemetryWrite["spans"][number];
-  events: Omit<TelemetryWrite["events"][number], "facts"> & { facts_json: string };
+  events:
+    | (Omit<TelemetryWrite["events"][number], "facts"> & { facts_json: string })
+    | (WriteDiagnostic & {
+        event_id: string;
+        trace_id: string;
+        span_id: null;
+        at_ms: number;
+        recorded_at_ms: number;
+        source: "telemetry";
+        schema_version: 1;
+        phase: null;
+        http_status: null;
+        facts_json: string;
+      });
 };
 
 function openTelemetryDatabase(directory: string): DatabaseSync {
@@ -126,26 +159,177 @@ if (isMainThread || typeof workerData !== "string" || !path.isAbsolute(workerDat
 
 const directory: string = workerData;
 let db: DatabaseSync | undefined;
-serveOwnedWorkerTasks(
-  (input) => {
-    const records = telemetryWrite.parse(input);
-    const database = (db ??= openTelemetryDatabase(directory));
-    const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
+
+function recordWriteDiagnostic(
+  database: DatabaseSync,
+  diagnostic: WriteDiagnostic,
+  {
+    traceId,
+    id = randomUUID(),
+    facts = {},
+  }: { traceId?: unknown; id?: string; facts?: object } = {},
+) {
+  const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
+  const now = Date.now();
+  const knownTrace =
+    typeof traceId === "string" &&
+    database.prepare("SELECT 1 FROM traces WHERE trace_id = ?").get(traceId)
+      ? traceId
+      : undefined;
+  if (!knownTrace) {
+    executeSqliteQuerySync(
+      database,
+      queries.insertInto("traces").values({
+        trace_id: id,
+        request_id: null,
+        feature: "telemetry",
+        trigger: null,
+        started_at_ms: now,
+        ended_at_ms: now,
+        outcome:
+          diagnostic.type === "telemetry.write_committed" ||
+          diagnostic.type === "telemetry.write_recovered"
+            ? "complete"
+            : "failed",
+      }),
+    );
+  }
+  executeSqliteQuerySync(
+    database,
+    queries.insertInto("events").values({
+      event_id: id,
+      trace_id: knownTrace ?? id,
+      span_id: null,
+      at_ms: now,
+      recorded_at_ms: now,
+      source: "telemetry",
+      ...diagnostic,
+      schema_version: 1,
+      phase: null,
+      http_status: null,
+      facts_json: JSON.stringify(facts),
+    }),
+  );
+}
+
+function sqliteErrorCode(error: unknown): number | undefined {
+  return error instanceof Error && "errcode" in error && typeof error.errcode === "number"
+    ? error.errcode
+    : undefined;
+}
+
+function writeEvent(database: DatabaseSync, input: unknown) {
+  const parsed = telemetryEvent.safeParse(input);
+  if (!parsed.success) {
+    recordWriteDiagnostic(
+      database,
+      { type: "telemetry.event_rejected", reason: "invalid_event_contract" },
+      {
+        traceId:
+          input && typeof input === "object" && "trace_id" in input ? input.trace_id : undefined,
+      },
+    );
+    return;
+  }
+  const { facts, ...event } = parsed.data;
+  const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
+  try {
+    executeSqliteQuerySync(
+      database,
+      queries.insertInto("events").values({ ...event, facts_json: JSON.stringify(facts) }),
+    );
+  } catch (error) {
+    // SQLite aborts only the statement for a foreign-key or primary-key violation.
+    const code = sqliteErrorCode(error);
+    if (code !== 787 && code !== 1555) {
+      throw error;
+    }
+    recordWriteDiagnostic(
+      database,
+      { type: "telemetry.event_rejected", reason: "event_constraint_failed" },
+      { traceId: event.trace_id },
+    );
+  }
+}
+
+function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): TelemetryWriteResult {
+  if (input.replay) {
+    const saved = database.prepare("SELECT type FROM events WHERE event_id = ?").get(input.id);
+    if (
+      saved?.type === "telemetry.write_committed" ||
+      saved?.type === "telemetry.write_recovered"
+    ) {
+      return "committed";
+    }
+    if (saved?.type === "telemetry.write_failed") {
+      return "rejected";
+    }
+  }
+  const records = telemetryWriteEnvelope.safeParse(input.records);
+  const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
+  try {
+    if (!records.success) {
+      throw new Error("Invalid protected telemetry batch");
+    }
     runSqliteImmediateTransactionSync(database, () => {
-      for (const trace of records.traces) {
+      for (const trace of records.data.traces) {
         executeSqliteQuerySync(database, queries.insertInto("traces").values(trace));
       }
-      for (const span of records.spans) {
+      for (const span of records.data.spans) {
         executeSqliteQuerySync(database, queries.insertInto("spans").values(span));
       }
-      for (const { facts, ...event } of records.events) {
-        executeSqliteQuerySync(
-          database,
-          queries.insertInto("events").values({ ...event, facts_json: JSON.stringify(facts) }),
-        );
+      for (const rawEvent of records.data.events) {
+        writeEvent(database, rawEvent);
       }
+      const firstEvent = telemetryEvent.safeParse(records.data.events[0]);
+      recordWriteDiagnostic(
+        database,
+        input.replay
+          ? { type: "telemetry.write_recovered", reason: input.replay.reason }
+          : { type: "telemetry.write_committed", reason: null },
+        {
+          id: input.id,
+          traceId:
+            records.data.traces[0]?.trace_id ??
+            records.data.spans[0]?.trace_id ??
+            (firstEvent.success ? firstEvent.data.trace_id : undefined),
+          ...(input.replay && {
+            facts: { failed_at_ms: input.replay.atMs, version: input.replay.version },
+          }),
+        },
+      );
     });
-  },
+    return "committed";
+  } catch (error) {
+    const code = sqliteErrorCode(error);
+    if (records.success && (code === undefined || (code & 255) !== 19)) {
+      throw error;
+    }
+    try {
+      runSqliteImmediateTransactionSync(database, () =>
+        recordWriteDiagnostic(
+          database,
+          {
+            type: "telemetry.write_failed",
+            reason: records.success ? "batch_constraint_failed" : "invalid_batch_contract",
+          },
+          { id: input.id },
+        ),
+      );
+    } catch (receiptError) {
+      throw new AggregateError(
+        [error, receiptError],
+        "Protected telemetry write failed and no failure receipt could be committed",
+        { cause: receiptError },
+      );
+    }
+    return "rejected";
+  }
+}
+
+serveOwnedWorkerTasks<TelemetryWriteResult>(
+  (input) =>
+    writeBatch((db ??= openTelemetryDatabase(directory)), telemetryWorkerWrite.parse(input)),
   {
     closeResource() {
       db?.close();

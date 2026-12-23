@@ -1409,4 +1409,10 @@ void runMaintenance().catch((error: unknown) => {
     "Alcove maintenance failed. Check the isolated account, config, and command arguments.\n",
   );
   process.exitCode = 1;
+  // A refused release must say why; this line is bounded and credential-redacted.
+  if (process.argv[2] === "release-check") {
+    void import("./startup-failure.js").then(({ describeStartupFailure }) => {
+      process.stderr.write(`${describeStartupFailure(error, "Release-check failure")}\n`);
+    });
+  }
 });

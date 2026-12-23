@@ -51,7 +51,7 @@ function describeError(value: unknown) {
 }
 
 /** One bounded, credential-redacted line naming each error in the cause chain. */
-export function describeStartupFailure(error: unknown): string {
+export function describeStartupFailure(error: unknown, label = "Startup failure"): string {
   const chain = [error];
   let next = readErrorCause(error);
   while (next != null && !chain.includes(next) && chain.length <= maxCauses) {
@@ -60,7 +60,7 @@ export function describeStartupFailure(error: unknown): string {
   }
   const omitted = next != null && !chain.includes(next) ? " <- further causes omitted" : "";
   return clip(
-    `Startup failure: ${chain.map(describeError).join(" <- caused by ")}${omitted}`,
+    `${label}: ${chain.map(describeError).join(" <- caused by ")}${omitted}`,
     maxLineChars,
   );
 }

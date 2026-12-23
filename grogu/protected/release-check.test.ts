@@ -234,6 +234,15 @@ for (const kind of ["recoverable", "unsafe", "parent-placeholder", "newer-schema
       } finally {
         owner.release();
       }
+      // A storage-custody refusal names its reason instead of only the generic failure.
+      await chmod(home, 0o750);
+      const refused = run(["grogu/protected/maintain.ts", "release-check"]);
+      await chmod(home, 0o700);
+      assert.equal(refused.status, 1);
+      assert.match(
+        refused.stderr,
+        /^Release-check failure: Error: Protected service home must be a private directory owned by the service user\./mu,
+      );
     }
   });
 }

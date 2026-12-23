@@ -25,15 +25,13 @@ import { ProtectedError } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID } from "./files/contract.js";
 import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
-import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
-import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
+import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   buildProtectedTurnToolNames,
   type ProtectedMemberMemoryLease,
   turnAgentPrompt,
   withProtectedGatewayAuthority,
   isProtectedTurnProvider,
-  openScriptSession,
 } from "./turn-runner-context.js";
 import {
   protectedTurnRuntimeInput,
@@ -160,7 +158,6 @@ export function createNativeProtectedTurns(options: {
         },
       });
       let memberMemory: ProtectedMemberMemoryLease | undefined;
-      let scriptSession: ProtectedScriptSession | undefined;
       try {
         const mainConnectors =
           turn.automationContextAccess !== "isolated" ? turn.nativeConnectors : undefined;
@@ -177,8 +174,6 @@ export function createNativeProtectedTurns(options: {
         const researchTopics =
           turn.automationContextAccess === "isolated" ? undefined : turn.researchTopics;
         const fileActions = turn.fileActions;
-        const scripts = openScriptSession(options.scripts, turn);
-        scriptSession = scripts?.session;
         if (options.memberMemory && turn.automationContextAccess !== "isolated") {
           if (!turn.memoryFiles || !turn.sessionEntry) {
             throw new Error("Member memory requires admitted storage and a current session.");
@@ -223,7 +218,6 @@ export function createNativeProtectedTurns(options: {
           automation: automationTools?.names,
           attachments: attachmentTools,
           memory: memberMemory !== undefined,
-          scripts: scriptSession !== undefined,
         });
         const promptContext = [
           turnAgentPrompt(turn, agentSurface),
@@ -238,7 +232,6 @@ export function createNativeProtectedTurns(options: {
           ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
           ...(researchTopics ? { "research-topics": researchTopics } : {}),
           ...(fileActions ? { [ALCOVE_FILES_PLUGIN_ID]: fileActions } : {}),
-          ...(scripts && { [SCRIPT_PLUGIN_ID]: scripts.bindings }),
         };
         const pluginGrant = automationTools && {
           pluginId: AUTOMATIONS_CHAT_PLUGIN_ID,
@@ -332,7 +325,6 @@ export function createNativeProtectedTurns(options: {
                           }
                         : { ...turn, prepareMainJournal: journal },
                     scriptBroker: warmBroker,
-                    scriptSession,
                     promptContext,
                     tools,
                     sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,
@@ -350,11 +342,7 @@ export function createNativeProtectedTurns(options: {
           try {
             memberMemory?.release();
           } finally {
-            try {
-              await scriptSession?.close();
-            } finally {
-              warmBroker.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
-            }
+            warmBroker.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
           }
         }
       }

@@ -16,7 +16,6 @@ import {
   ProtectedAutomationDraftValidationSchema,
   ProtectedAutomationListResponseSchema,
   ProtectedAutomationResponseSchema,
-  ProtectedChatSchema,
   ProtectedCreateSideChatResponseSchema,
   ProtectedChatResponseSchema,
   ProtectedMeSchema,
@@ -32,11 +31,11 @@ import {
   type ProtectedPeople,
   type ProtectedTurnEvent,
   type ProtectedTurnRequest,
-  ProtectedTurnEventSchema,
 } from "@openclaw/gateway-protocol/protected";
 import { ProtectedIntradayAutomationCatalogSchema } from "@openclaw/gateway-protocol/protected-authoring";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
+import * as copilotApi from "../../extensions/github-copilot/api.js";
 import { ProtectedAutomationLifecycleListResponseSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
@@ -70,12 +69,11 @@ import { createProtectedHttp } from "./http.js";
 import type { ProtectedIdentityVerifier } from "./identity.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
-import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
+import type { MemberWorkerControl } from "./member-worker-contract.js";
 import { createProtectedMemoryReview } from "./memory-review.js";
 import { withThinking } from "./models.js";
 import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import { createProviderRelay } from "./provider-relay.js";
-import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { closeProtectedServer } from "./server-close.js";
 import { createProtectedServer } from "./server.js";
 import { protectedOpenClawConfig } from "./settings.js";
@@ -137,6 +135,25 @@ function getScriptHttpFixture() {
 }
 
 async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<void>) => void) {
+  const catalogMock = mock.module(
+    new URL("../../extensions/github-copilot/api.ts", import.meta.url).href,
+    {
+      namedExports: {
+        ...copilotApi,
+        async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+          return {
+            apiKey: githubToken,
+            source: "fixture",
+            baseUrl: "https://api.individual.githubcopilot.com",
+          };
+        },
+        async fetchCopilotModelCatalog() {
+          return [];
+        },
+      },
+    },
+  );
+  registerCleanup(async () => catalogMock.restore());
   const stateDir = process.env.OPENCLAW_STATE_DIR;
   assert.ok(stateDir);
   const stateOwner = await acquireProtectedStateOwner(stateDir);
@@ -155,8 +172,6 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
     messages: Array<{ role: string; content?: unknown; tool_call_id?: string }>;
     tools?: Array<{ function: { name: string } }>;
   }> = [];
-  const scriptOutput = '<script>alert("inert")</script>\n';
-  const scriptFileBytes = Buffer.from([0, 255, 0x89, 0x50, 0x4e, 0x47, 13, 10]);
   let busyRefusals = 0;
   const provider = createServer((request, response) => {
     void (async () => {
@@ -175,9 +190,6 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
         response.end(JSON.stringify({ error: { message: "Concurrency limit reached" } }));
         return;
       }
-      const script = JSON.stringify(currentMessages[0]?.content).includes(
-        "Prove temporary script delivery",
-      );
       const toolResults = currentMessages.filter((message) => message.role === "tool");
       if (
         toolResults.length > 0 &&
@@ -190,21 +202,6 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
       const completable = body.tools?.some(
         (tool: { function: { name: string } }) => tool.function.name === "automation_complete",
       );
-      const steps = [
-        { name: "temporary_file_write", input: { path: "proof.py", text: "print(6 * 7)" } },
-        { name: "script_execute", input: { language: "python", path: "proof.py" } },
-        { name: "script_status", input: {} },
-        { name: "script_output", input: {} },
-        {
-          name: "script_publish",
-          input: {
-            path: "requested.bin",
-            filename: "requested-script.bin",
-            attachToChat: true,
-          },
-        },
-      ];
-      const step = script ? steps[toolResults.length] : undefined;
       // The schema rejects a model-chosen target; the host binds the running automation.
       const complete = (id: string, input: object) => ({ id, name: "automation_complete", input });
       const completionCalls = [
@@ -215,22 +212,14 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
         complete("completerepeat", { reason: "Repeated evidence." }),
         { id: "completenotify", name: "notification_decision", input: { notify: false } },
       ];
-      const toolCalls = script
-        ? step
-          ? [{ id: `script-${step.name}`, name: step.name, input: step.input }]
-          : []
-        : toolResults.length > 0
+      const toolCalls =
+        toolResults.length > 0
           ? []
           : completable
             ? completionCalls
             : [
                 {
-                  id: "script-exposure-write",
-                  name: "temporary_file_write",
-                  input: { path: "proof.py", text: "print(42)" },
-                },
-                {
-                  id: "script-exposure-notification",
+                  id: "automation-notification",
                   name: "notification_decision",
                   input: { notify: false },
                 },
@@ -259,11 +248,9 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
                   }
                 : {
                     role: "assistant",
-                    content: script
-                      ? "Synthetic answer."
-                      : completable
-                        ? "Private run note.\n[[GROGU_NOTIFICATION]]\n🌤️ A spot opened for the Seattle class.\n\n[Seattle class availability](https://example.test/classes/seattle)\n[[/GROGU_NOTIFICATION]]"
-                        : "Temporary file staged.",
+                    content: completable
+                      ? "Private run note.\n[[GROGU_NOTIFICATION]]\n🌤️ A spot opened for the Seattle class.\n\n[Seattle class availability](https://example.test/classes/seattle)\n[[/GROGU_NOTIFICATION]]"
+                      : "Synthetic answer.",
                   },
               finish_reason: null,
             },
@@ -316,14 +303,12 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
   await prepareProtectedSharedState(stateDir, stateOwner.assertCurrent);
   const issuer = "https://script-automation.example";
   await addProtectedSubject(stateDir, { issuer, subject: "script-member" });
-  const workerCalls: MemberWorkerRequest[] = [];
   const scripts = createProtectedScriptBroker({
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
     control: {
       async exchange(request, assertCurrent) {
         assertCurrent();
-        workerCalls.push(request);
         let fields: object;
         switch (request.op) {
           case "readiness":
@@ -332,12 +317,6 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
           case "workspace.open":
             fields = { opened: true };
             break;
-          case "workspace.write":
-            fields = { nextOffset: request.totalBytes, complete: true };
-            break;
-          case "workspace.execute":
-            fields = { accepted: true };
-            break;
           case "workspace.status":
             fields = {
               state: "exited",
@@ -345,27 +324,10 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
               executionSettled: true,
               workspaceClosed: false,
               exitCode: 0,
-              textBytes: Buffer.byteLength(scriptOutput),
+              textBytes: 0,
               textTruncated: false,
             };
             break;
-          case "workspace.output":
-            fields = {
-              data: Buffer.from(scriptOutput).toString("base64"),
-              eof: true,
-              totalBytes: Buffer.byteLength(scriptOutput),
-            };
-            break;
-          case "workspace.read": {
-            assert.equal(request.path, "requested.bin");
-            const end = Math.min(scriptFileBytes.length, request.offset + request.limit);
-            fields = {
-              data: scriptFileBytes.subarray(request.offset, end).toString("base64"),
-              eof: end === scriptFileBytes.length,
-              totalBytes: scriptFileBytes.length,
-            };
-            break;
-          }
           case "network.exchange":
             fields = { messages: [] };
             break;
@@ -483,15 +445,11 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
     refuseSparkyRequests(count: number) {
       busyRefusals = count;
     },
-    workerCalls,
     user,
-    scriptOutput,
-    scriptFileBytes,
   };
 }
 
-void describe("script-backed SDK journal HTTP", () => {
-  let ordinaryScriptProof: ReturnType<typeof proveOrdinaryScriptOutput> | undefined;
+void describe("SDK journal HTTP", () => {
   beforeTests(getScriptHttpFixture);
   after(async () => {
     for (const cleanup of scriptHttpCleanup.toReversed()) {
@@ -525,117 +483,6 @@ void describe("script-backed SDK journal HTTP", () => {
     assert.doesNotMatch(stream, /"type":"(?:done|delta|reasoning|activity)"/);
   });
 
-  function getOrdinaryScriptProof() {
-    return (ordinaryScriptProof ??= proveOrdinaryScriptOutput());
-  }
-
-  async function proveOrdinaryScriptOutput() {
-    const { call, requests, workerCalls, user, scriptOutput, scriptFileBytes } =
-      await getScriptHttpFixture();
-    const created = await call("/chats", { method: "POST", body: "{}" });
-    assert.equal(created.status, 200, await created.clone().text());
-    const { chat } = await created.json();
-    const selectedTravel = await call(`/chats/${chat.id}/agent`, {
-      method: "PATCH",
-      headers: { "if-match": chat.version },
-      body: '{"selectedAgentId":"travel"}',
-    });
-    assert.equal(selectedTravel.status, 200, await selectedTravel.clone().text());
-    const scriptRequestStart = requests.length;
-    let scriptLog: string | undefined;
-    const info = console.info;
-    console.info = (...args) => {
-      if (args[0] === "[protected-turn-timing]" && typeof args[1] === "string") {
-        scriptLog = args[1];
-      }
-      info(...args);
-    };
-    let scriptStream: string;
-    try {
-      const scriptRun = await call(`/chats/${chat.id}/turns`, {
-        method: "POST",
-        headers: {
-          "x-grogu-profile": user.id,
-        },
-        body: '{"provider":"sparky","text":"Prove temporary script delivery and save the requested binary output"}',
-      });
-      assert.equal(scriptRun.status, 200, scriptRun.status === 200 ? "" : await scriptRun.text());
-      scriptStream = await scriptRun.text();
-    } finally {
-      console.info = info;
-    }
-    assert.ok(scriptLog);
-    const { sparkyRequestTools } = JSON.parse(scriptLog);
-    assert.ok(sparkyRequestTools?.requests[0]?.includes("script_execute"));
-    assert.doesNotMatch(scriptLog, /calc\.py|print\(6 \* 7\)|<script>|requested binary output/u);
-    const scriptEvents = scriptStream
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    await captureScriptFixture("ordinary-script-attempt", {
-      stream: scriptEvents.filter((event) => event.type !== "reasoning"),
-    });
-    assert.ok(scriptEvents.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
-    const outputEvent = scriptEvents.find(
-      (event) => event.type === "activity" && event.script?.kind === "output",
-    );
-    assert.ok(outputEvent?.type === "activity", JSON.stringify(scriptEvents));
-    assert.deepEqual(outputEvent.script, {
-      kind: "output",
-      text: scriptOutput,
-      offset: 0,
-      totalBytes: Buffer.byteLength(scriptOutput),
-    });
-    assert.equal(scriptEvents.at(-1)?.type, "done");
-    const published = scriptEvents.find((event) => event.type === "file");
-    assert.ok(published?.type === "file", "The script file must use canonical file presentation.");
-    const download = await call(`/artifacts/${published.file.id}/download`, {
-      headers: {
-        "x-grogu-profile": user.id,
-        "if-match": published.file.version,
-      },
-    });
-    assert.equal(download.status, 200);
-    assert.deepEqual(Buffer.from(await download.arrayBuffer()), scriptFileBytes);
-    const scriptRequest = requests[scriptRequestStart];
-    const toolNames = scriptRequest?.tools?.map((tool) => tool.function.name);
-    assert.ok(toolNames?.includes("script_execute"));
-    assert.ok(toolNames);
-    assert.ok(!toolNames.includes("web_search"));
-    assert.match(
-      JSON.stringify(scriptRequest?.messages),
-      /VM with no network interface or host shares/u,
-    );
-    const stagedScript = workerCalls.find((request) => request.op === "workspace.write");
-    assert.ok(stagedScript?.op === "workspace.write");
-    assert.equal(Buffer.from(stagedScript.data, "base64").toString(), "print(6 * 7)");
-    const savedScript = await call(`/chats/${chat.id}`);
-    const savedScriptChat = (await savedScript.json()).chat;
-    assert.equal(Value.Check(ProtectedChatSchema, savedScriptChat), true);
-    assert.ok(
-      savedScriptChat.messages.some((message: ProtectedMessage) =>
-        message.files?.some((file) => file.id === published.file.id),
-      ),
-    );
-    assert.ok(
-      savedScriptChat.messages.some((message: ProtectedMessage) =>
-        message.activity?.some(
-          (item) => item.script?.kind === "output" && item.script.text === scriptOutput,
-        ),
-      ),
-    );
-    await captureScriptFixture("stream-history", {
-      stream: scriptEvents.filter((event) => event.type !== "reasoning"),
-      history: savedScriptChat,
-    });
-    return { chat, savedScriptChat, outputEvent };
-  }
-
-  void test("protected script files preserve ordinary output", async () => {
-    await getOrdinaryScriptProof();
-  });
-
   function deliveredScriptRun(
     t: TestContext,
     stateDir: string,
@@ -666,86 +513,6 @@ void describe("script-backed SDK journal HTTP", () => {
       return assert.fail("Automation watcher stopped before delivery.");
     })();
   }
-
-  // Known flake: hangs when run after other shared script-fixture tests and leaves an armed
-  // automation behind; see https://github.com/Bokanovskii/grogu-openclaw/issues/487.
-  void test(
-    "protected manual and isolated scheduled runs materialize script tools",
-    { skip: "flaky shared script fixture (#487)" },
-    async (t) => {
-      const { app, call, completed, requests, workerCalls, user } = await getScriptHttpFixture();
-      t.after(() => t.mock.timers.reset());
-      const writtenStart = workerCalls.filter((request) => request.op === "workspace.write").length;
-      const stateDir = process.env.OPENCLAW_STATE_DIR;
-      assert.ok(stateDir);
-      await app.startAutomations(() => {});
-      for (const [trigger, contextAccess] of [
-        ["manual", "member"],
-        ["scheduled", "isolated"],
-      ] as const) {
-        if (trigger === "scheduled") {
-          t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-        }
-        const completion = Promise.withResolvers<void>();
-        completed.set(contextAccess, completion);
-        const created = await call("/automations", {
-          method: "POST",
-          body: JSON.stringify({
-            name: `${trigger} script tools`,
-            instructions: `Stage a temporary script for this ${trigger} tool-exposure check.`,
-            whenToNotify: "After the check.",
-            agentId: "grogu",
-            model: { provider: "sparky", id: "synthetic" },
-            contextAccess,
-            schedule: { kind: "every", everyMs: 60_000 },
-          }),
-        });
-        assert.equal(created.status, 201, await created.clone().text());
-        const automation = (await created.json()).automation;
-        const requestStart = requests.length;
-        const delivered = deliveredScriptRun(t, stateDir, user.id, automation.id, trigger);
-        if (trigger === "manual") {
-          const run = await call(`/automations/${automation.id}/run`, { method: "POST" });
-          assert.equal(run.status, 202, await run.clone().text());
-        } else {
-          const enabled = await call(`/automations/${automation.id}`, {
-            method: "PATCH",
-            headers: { "if-match": automation.version },
-            body: '{"enabled":true}',
-          });
-          assert.equal(enabled.status, 200, await enabled.clone().text());
-          t.mock.timers.tick(60_000);
-        }
-        const [, deliveredRun] = await Promise.all([completion.promise, delivered]);
-        const runRequests = requests.slice(requestStart);
-        const names = runRequests[0]?.tools?.map((tool) => tool.function.name);
-        assert.ok(names && SCRIPT_TOOL_NAMES.every((name) => names.includes(name)));
-        assert.equal(names.includes("browser_open"), false);
-        assert.equal(names.includes("automation_complete"), false, "only done-when runs complete");
-        const written = workerCalls
-          .filter((request) => request.op === "workspace.write")
-          .slice(writtenStart);
-        assert.equal(written.length, completed.size);
-        const last = written.at(-1);
-        assert.ok(last?.op === "workspace.write");
-        assert.equal(Buffer.from(last.data, "base64").toString("utf8"), "print(42)");
-        assert.ok(
-          workerCalls.some(
-            (request) =>
-              request.op === "workspace.close" && request.workspaceId === last.workspaceId,
-          ),
-          "The actual materialized tool's scratch closes before the run returns.",
-        );
-        assert.equal(deliveredRun.trigger, trigger);
-        await captureScriptFixture(`${trigger}-script-exposure`, {
-          contextAccess,
-          run: deliveredRun,
-          tools: names,
-          requests: runRequests.map(({ messages }) => ({ messages })),
-        });
-      }
-    },
-  );
 
   void test("an accepted manual automation fails if its saved-state lookup does not return in time", async (t) => {
     const { app, call, requests, user } = await getScriptHttpFixture();
@@ -1229,7 +996,6 @@ void test("protected script Stop confirms owned native cleanup before acknowledg
           signal: turn.signal,
           assertCurrent: turn.assertCurrent,
           revalidate: turn.revalidate,
-          inputs: [],
         });
         try {
           await session.bindings.write({ path: "main.py", text: "print(1)" });

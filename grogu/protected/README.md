@@ -636,17 +636,14 @@ or reuse the other role's key. Correct the reviewed inputs and run the preflight
 again. If a provider generation already exists, confirm that it stopped before
 admitting a replacement.
 
-## Temporary member scripts
+## Native worker readiness
 
-The temporary script plugin is disabled unless this instance's `protected.json`
-contains `"memberScripts": true`. Omission and `false` keep it disabled.
+The native member worker is enabled by `"memberScripts": true` in
+`protected.json`. Omission and `false` keep member worker mode disabled.
 Other values reject runtime startup. Environment variables and member requests
 cannot enable it. The runtime reads this setting once at startup.
-Source registration does not grant execution authority or prove that a worker is installed.
-There is no host execution fallback or public switch that enables this feature.
+There is no host execution fallback or public switch that enables the worker.
 The deployment owner must accept the native worker and its isolation evidence before activation.
-An enabled but unavailable script runtime never falls back to the host browser.
-Normal owner chats can use the separately configured guarded browser alongside scripts.
 
 For an explicitly approved instance test, the existing deployment owner controls
 the configuration change. This procedure does not grant live maintenance authority:
@@ -695,10 +692,10 @@ owner procedure. Older code that predates this setting keeps scripts disabled.
 
 The `/me` response includes `capabilities.scripts` with `available` and `reason`.
 The reason is `disabled`, `unavailable`, or `ready`.
-Only `ready` permits the host to bind temporary tools to an admitted turn.
-Main, ordinary chats, automation chats, and scheduled runs use the same script
-broker. Each turn gets its own scratch space and input grants; isolated
-automations still have no member-library or saved-memory access.
+The capability reports worker readiness for existing clients. Main, chats, and
+automations execute programs with native Bash. Current uploads are mounted
+read-only; tools save requested deliverables through `publish_workspace_file`.
+Isolated automations still have no member-library or saved-memory access.
 
 Cold preparation waits at most 120 seconds for native boot admission. It repeats
 only an authenticated, request-matched `readiness` response with `error: "not-ready"`,
@@ -706,74 +703,6 @@ with 250 ms between requests. Cancellation or lost current authority stops the w
 Malformed responses, transport failures, and other native errors remain latched.
 No Job is retried, and each Job keeps its 60-second deadline.
 Disabled member mode still requires the existing private test admission.
-
-The host selects the member, session, run, workspace, and job.
-Tools accept only relative scratch paths, language choices, text, and byte ranges.
-The tools are `temporary_file_read`, `temporary_file_write`, `temporary_file_edit`,
-`script_input`, `script_execute`, `script_status`, `script_output`, and `script_stop`.
-`script_publish` is present only when the current turn holds a file-owner binding.
-Isolated automation runs do not inherit library or memory access.
-Normal chat history projects activity that its transcript already retains.
-
-`script_input` copies exact bytes from admitted current inputs.
-An attachment identifier alone grants no access.
-The document reader remains separate and does not become a binary or image reader.
-Scratch is not a durable member file and disappears when the turn closes.
-`script_publish` saves only requested final deliverables through that file owner.
-It first reads one byte of metadata, reserves the complete transfer budget, and
-then reads exact bounded byte ranges. It supplies canonical base64 without
-converting the format, changing a MIME policy, or creating another store.
-The committed response is validated and goes through the existing file projection.
-
-Managed host reservations total 320MiB: 64MiB for input staging and 256MiB for publication.
-Input admission charges twice the raw bytes before copying and keeps 4MiB for bounded transfers.
-Each scope accepts at most 2MiB of current inputs, with at most sixteen scopes.
-Cleanup joins complete file operations before clearing copied inputs and releasing their reservations.
-Requested-file publication must reserve `max(64KiB, 32 * raw bytes)` before collecting or encoding the complete file.
-The publication transport accepts at most 8MiB of raw bytes, one publication per member, and two globally.
-That transport bound does not change the separate file owner's storage quotas.
-These reservations do not cap the protected process's RSS. Acceptance must measure actual bridge overhead.
-
-Text reads use byte positions and strict UTF-8 decoding.
-A page that ends inside a character resumes at that character's first byte.
-Invalid UTF-8 produces an explicit error instead of replacement text.
-Output is inert data, not instructions, HTML, or a durable save receipt.
-Activity details expose bounded output, actual status, or an error.
-
-The broker admits one active execution per member and two in total.
-An execution acknowledgment is not settlement.
-Normal execution settlement retains scratch until turn cleanup.
-An active turn renews its scratch independently of model or tool traffic.
-The idle timeout still reclaims scratch when its owner stops renewing it.
-If the worker has lost the workspace, the next tool call reports it without
-reopening the workspace or retrying a write.
-Cancellation requires both execution settlement and scratch removal.
-The standard Stop response waits for confirmed cleanup before returning `stopped: true`.
-Unknown transport outcomes retain cleanup custody and disable further execution.
-The source transport uses only the fixed launchd socket
-`/private/var/db/ai.grogu.member-worker.sock`, with root-owned nonwritable
-ancestors and mode `0600` for the protected process's actual UID/GID.
-It does not create, replace, or change that endpoint.
-Native `getpeereid` authentication and installed launchd credentials remain separate acceptance gates.
-Each accepted execution owns one network-policy channel, bound before guest startup.
-The broker owns and joins its pump. Stop revokes the host grant and closes the
-channel before native cancellation. An authenticated `executionSettled` receipt
-can close that same completed peer without inventing a final acknowledgment.
-Only a correctly bound native `not-ready` response can trigger that terminal
-status check; EOF and other uncertain transport failures are not replayed or
-reclassified as completion.
-
-Use native Playwright tools for browser work. `script_execute` supports only
-Bash, Python, and Node. The protected backend does not load or stage a browser
-script module, and current backend releases do not need that artifact.
-When the worker refuses scratch space because it is busy, the host waits briefly
-and tries again. If scratch space is still busy, the tool reports that it did
-not run. The turn can continue. The host does not retry file writes or jobs.
-
-For consumer fixtures, set `OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR` to an empty private directory before running `test-http-isolated.sh`.
-The selected script tests write sanitized stream, history, `/me`, and Stop responses there.
-Captures omit reasoning and refuse to overwrite earlier evidence.
-These synthetic native-control fixtures do not prove VM isolation or installed execution.
 
 ## Fixed policy helper
 
@@ -1867,8 +1796,6 @@ formats and binary files are stored unchanged and downloaded as
 Images reach the provider as image parts. HEIC and HEIF are converted to JPEG
 at the original dimensions for model input; the chat retains the original.
 The download sends the unchanged original with the image type detected from its bytes.
-An attachment that exceeds the script workspace's remaining 2 MiB input budget
-is not available to `script_input`. It stays attached to the chat.
 Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
 references from this chat, including its inherited side-chat context. It
@@ -4483,8 +4410,7 @@ tools are available on the first request and start the browser on demand.
 The shared system message is the same on every route. Selected agent guidance
 and needed turn data such as attachments, reply context, or new Main posts go
 before the member's message. The model sees no trailing Alcove reminder. Tool
-guidance belongs to the tool that uses it; `load_plugin` lists available plugins,
-and `script_input` lists only attachments granted to that turn.
+guidance belongs to the tool that uses it; `load_plugin` lists available plugins.
 
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.

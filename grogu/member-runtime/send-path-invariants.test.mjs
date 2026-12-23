@@ -705,7 +705,6 @@ async function verifyNativeToolCatalog(t) {
     { MAIN_CONNECTOR_PLUGIN_ID, MAIN_CONNECTOR_TOOL_NAMES },
     { ATTACHMENT_PLUGIN_ID, ATTACHMENT_TOOL_NAME },
     { ALCOVE_FILES_PLUGIN_ID },
-    { SCRIPT_PLUGIN_ID },
     { captureEnv },
   ] = await Promise.all([
     import("../protected/turn-runner-context.ts"),
@@ -726,7 +725,6 @@ async function verifyNativeToolCatalog(t) {
     import("../protected/main-connector-tools/contract.ts"),
     import("../protected/attachment-tools/contract.ts"),
     import("../protected/files/contract.ts"),
-    import("../protected/script-tools/contract.ts"),
     import("../../src/test-utils/env.ts"),
   ]);
   const stateDir = await mkdtemp(join(tmpdir(), "protected-tool-catalog-"));
@@ -747,7 +745,6 @@ async function verifyNativeToolCatalog(t) {
   for (const { default: plugin } of await Promise.all([
     import("../protected/automations-chat/index.ts"),
     import("../protected/files/index.ts"),
-    import("../protected/script-tools/index.ts"),
     import("../protected/attachment-tools/index.ts"),
     import("../protected/main-connector-tools/index.ts"),
     import("../plugins/research-topics/index.ts"),
@@ -841,15 +838,12 @@ async function verifyNativeToolCatalog(t) {
           automation: controls?.names ?? automations.AUTOMATIONS_CHAT_TOOL_NAMES,
           attachments: [ATTACHMENT_TOOL_NAME],
           memory: true,
-          scripts: true,
         },
       );
       for (const required of [
         "web_search",
         "web_fetch",
         "file",
-        "script_execute",
-        "temporary_file_write",
         ...(!isolated ? ["research_topics", ...connectors.names] : []),
         ...(controls ? ["automation_state", "next_check", "notification_decision"] : []),
       ]) {
@@ -873,18 +867,6 @@ async function verifyNativeToolCatalog(t) {
           },
           [ALCOVE_FILES_PLUGIN_ID]: { execute: unexpected },
           [ATTACHMENT_PLUGIN_ID]: { read: unexpected },
-          [SCRIPT_PLUGIN_ID]: {
-            version: 1,
-            read: unexpected,
-            write: unexpected,
-            edit: unexpected,
-            input: unexpected,
-            execute: unexpected,
-            status: unexpected,
-            output: unexpected,
-            stop: unexpected,
-            publish: unexpected,
-          },
           ...(!isolated && {
             "research-topics": { ...researchTopics, ...(controls && { producer: true }) },
             [MAIN_CONNECTOR_PLUGIN_ID]: connectors,
@@ -971,6 +953,14 @@ async function verifyNativeToolCatalog(t) {
           const body = JSON.parse(Buffer.concat(chunks.splice(0)));
           const providerTools = body.tools.map((tool) => tool.function ?? tool.custom);
           const offered = new Set(providerTools.map(({ name }) => name));
+          for (const name of ["bash", "web_fetch"]) {
+            assert.ok(offered.has(name), `${kind} lacks ${name}`);
+          }
+          assert.deepEqual(
+            [...offered].filter((name) => /^(?:script_|temporary_file_)/u.test(name)),
+            [],
+            `${kind} exposes retired script tools`,
+          );
           assert.deepEqual(
             admitted.filter((name) => !offered.has(name)),
             [],

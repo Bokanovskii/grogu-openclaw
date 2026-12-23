@@ -15,7 +15,6 @@ const plugins = new Map([
   ["automations-chat", "alcove-automations-chat"],
   ["alcove-browser", "alcove-browser"],
   ["files", "alcove-files"],
-  ["script-tools", "alcove-scripts"],
 ]);
 const hostImports = new Set([
   "@openclaw/gateway-protocol/protected",
@@ -27,7 +26,7 @@ const hostImports = new Set([
 ]);
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const inputPath =
-  /^(?:package\.json|pnpm-lock\.yaml|tsconfig\.json|grogu\/protected\/build-startup-plugins\.mjs|grogu\/protected\/(?:attachment-tools|automations-chat|alcove-browser|files|script-tools)\/[a-z][a-z0-9.-]*\.(?:ts|json))$/u;
+  /^(?:package\.json|pnpm-lock\.yaml|tsconfig\.json|grogu\/protected\/build-startup-plugins\.mjs|grogu\/protected\/(?:attachment-tools|automations-chat|alcove-browser|files)\/[a-z][a-z0-9.-]*\.(?:ts|json))$/u;
 
 async function readReleaseFile(file: string, maximumBytes: number): Promise<Buffer | undefined> {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

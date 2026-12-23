@@ -2,20 +2,26 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { performance } from "node:perf_hooks";
 import timers, { setImmediate as yieldControl, setTimeout as pause } from "node:timers/promises";
-import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
-import { Value } from "typebox/value";
 import type { ProtectedWorkerStartFailure } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { ProtectedError } from "./errors.js";
-import type { AlcoveFileBindings } from "./files/contract.js";
 import { createMemberNetworkChannel } from "./member-network/channel.js";
 import type { NetworkRevocation } from "./member-network/contract.js";
 import { NetworkFailure } from "./member-network/io.js";
 import { createMemberNetworkPolicy } from "./member-network/policy.js";
-import { createScriptBufferBudget, type ScriptBufferReservation } from "./member-script-buffers.js";
+import {
+  isScriptExecute,
+  isScriptOutput,
+  isTemporaryRead,
+  isTemporaryWrite,
+  SCRIPT_WORKSPACE_BUSY,
+  type ScriptBindings,
+  type ScriptStatus,
+  type ScriptText,
+} from "./member-worker-acceptance-scratch.js";
 import {
   MEMBER_WORKER_VERSION as version,
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
@@ -44,21 +50,6 @@ import {
   retryNativeWorkerCapacity,
   type NativeSession,
 } from "./member-worker-native-session.js";
-import {
-  isScriptExecute,
-  isScriptInput,
-  isScriptOutput,
-  isScriptPublish,
-  isTemporaryEdit,
-  isTemporaryRead,
-  isTemporaryWrite,
-  SCRIPT_INPUT_MAX_BYTES,
-  SCRIPT_WORKSPACE_BUSY,
-  type ScriptBindings,
-  type ScriptStatus,
-  type ScriptText,
-  type ScriptPublish,
-} from "./script-tools/contract.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 
 export type ScriptInvocation = {
@@ -69,9 +60,6 @@ export type ScriptInvocation = {
   signal: AbortSignal;
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
-  /** Exact server-admitted current input bytes, not a metadata or library grant. */
-  inputs: readonly { id: string; bytes: Uint8Array }[];
-  files?: AlcoveFileBindings;
 };
 type Job = {
   request: Extract<WorkspaceRequest, { op: "workspace.execute" | "workspace.executeLocal" }>;
@@ -115,8 +103,6 @@ type Scope = {
   quietWorkspaceRefusals?: true;
   warmPrepared?: true;
   nativeResidentIdle?: true;
-  inputs: Map<string, Buffer>;
-  inputReservation: ScriptBufferReservation;
   opened: boolean;
   opening?: Promise<void>;
   warmOpenNotReady?: true;
@@ -389,7 +375,6 @@ export function createProtectedScriptBroker(options: {
   const pending: Job[] = [];
   const active = new Set<Job>();
   const revokedTurns = new Set<string>();
-  const buffers = createScriptBufferBudget();
   const networkPolicy = createMemberNetworkPolicy();
   let closed = false;
   let ready = false;
@@ -1071,76 +1056,6 @@ export function createProtectedScriptBroker(options: {
     };
   }
 
-  async function publish(scope: Scope, input: ScriptPublish) {
-    const files = scope.invocation.files;
-    if (!files) {
-      unavailable();
-    }
-    return fileOperation(scope, async () => {
-      const metadata = await command(
-        scope,
-        { op: "workspace.read", path: input.path, offset: 0, limit: 1 },
-        readFields,
-      );
-      const preview = decodeMemberWorkerChunk(metadata.data, 1);
-      if (
-        preview.length !== Math.min(metadata.totalBytes, 1) ||
-        metadata.eof !== metadata.totalBytes <= 1
-      ) {
-        throw new Error("The script worker returned inconsistent file metadata.");
-      }
-      const reservation = await buffers.reservePublication(metadata.totalBytes, {
-        memberKey: scope.memberKey,
-        signal: scope.lifetime.signal,
-        assertCurrent: () => owned(scope),
-        revalidate: () => check(scope),
-      });
-      try {
-        const bytes = Buffer.alloc(metadata.totalBytes);
-        let offset = 0;
-        do {
-          await check(scope);
-          const limit = Math.max(1, Math.min(chunkBytes, bytes.length - offset));
-          const result = await command(
-            scope,
-            { op: "workspace.read", path: input.path, offset, limit },
-            readFields,
-          );
-          const chunk = decodeMemberWorkerChunk(result.data, limit);
-          if (
-            result.totalBytes !== bytes.length ||
-            chunk.length !== Math.min(limit, bytes.length - offset) ||
-            result.eof !== (offset + chunk.length === bytes.length)
-          ) {
-            throw new Error("The script worker returned inconsistent publication bytes.");
-          }
-          chunk.copy(bytes, offset);
-          offset += chunk.length;
-        } while (offset < bytes.length);
-        await check(scope);
-        const result = await files.execute({
-          action: "create",
-          filename: input.filename,
-          encoding: "base64",
-          content: bytes.toString("base64"),
-          ...(input.attachToChat !== undefined ? { attachToChat: input.attachToChat } : {}),
-        });
-        await check(scope);
-        if (
-          !Value.Check(ProtectedFileMutationResponseSchema, result) ||
-          result.artifact.kind !== "file" ||
-          result.artifact.name !== input.filename ||
-          result.artifact.size !== bytes.length
-        ) {
-          throw new Error("The file owner returned an invalid committed publication.");
-        }
-        return result;
-      } finally {
-        reservation.release();
-      }
-    });
-  }
-
   async function poll(job: Job) {
     if (job.receipt?.settled || job.status.settled || job.scope.job !== job) {
       return { ...(job.receipt ?? job.status) };
@@ -1476,7 +1391,7 @@ export function createProtectedScriptBroker(options: {
     }
   }
 
-  async function close(scope: Scope, cancel = false, retainJobStatus = false) {
+  async function close(scope: Scope) {
     if (scope.closing) {
       return scope.closing;
     }
@@ -1510,27 +1425,7 @@ export function createProtectedScriptBroker(options: {
       }
       await scope.opening?.catch(() => {});
       await Promise.allSettled(scope.operations);
-      scope.inputs.clear();
-      scope.inputReservation.release();
       if (scope.opened) {
-        if (cancel && scope.job?.startedAt !== undefined) {
-          try {
-            await command(
-              scope,
-              { op: "workspace.cancel", jobId: scope.job.request.jobId },
-              { cancelRequested: Type.Literal(true), settled: Type.Boolean() },
-              true,
-            );
-          } catch (error) {
-            if (
-              !scope.scratchKeepalive ||
-              !(error instanceof MemberWorkerFailure) ||
-              error.reason !== "not-found"
-            ) {
-              errors.push(error);
-            }
-          }
-        }
         let settled = false;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
@@ -1642,34 +1537,6 @@ export function createProtectedScriptBroker(options: {
         }
         if (settled) {
           scope.opened = false;
-        }
-        if (
-          settled &&
-          retainJobStatus &&
-          scope.job?.startedAt !== undefined &&
-          !scope.job.receipt?.executionSettled
-        ) {
-          try {
-            const status = await command(
-              scope,
-              { op: "workspace.status", jobId: scope.job.request.jobId },
-              statusFields,
-              true,
-            );
-            if (
-              !status.settled ||
-              !status.executionSettled ||
-              !status.workspaceClosed ||
-              status.state === "running"
-            ) {
-              throw new Error("The script worker did not confirm the final job state.");
-            }
-            scope.job.receipt = status;
-            scope.job.status = status;
-          } catch (error) {
-            // A missing exit receipt cannot undo confirmed workspace cleanup.
-            options.onCleanupError(error);
-          }
         }
       }
       if (errors.length) {
@@ -1823,7 +1690,6 @@ export function createProtectedScriptBroker(options: {
         signal,
         assertCurrent,
         revalidate: async () => assertCurrent(),
-        inputs: Object.freeze([]),
       });
       testAdmission = token;
       try {
@@ -2704,7 +2570,7 @@ export function createProtectedScriptBroker(options: {
           markSetup?.("nativeReadinessReady");
         }
         const scope = openScope(
-          { ...invocation, runId: randomUUID(), inputs: [] },
+          { ...invocation, runId: randomUUID() },
           {
             native: true,
             bootGeneration: native.bootGeneration,
@@ -2855,7 +2721,6 @@ export function createProtectedScriptBroker(options: {
                   memberId: scope.invocation.memberId,
                   sessionId: scope.invocation.sessionId,
                   runId: scope.invocation.runId,
-                  inputs: [],
                   // An idle workspace holds custody but no current turn authority.
                   assertCurrent: unavailable,
                   revalidate: async () => unavailable(),
@@ -2949,40 +2814,17 @@ export function createProtectedScriptBroker(options: {
     if (revokedTurns.has(turnKey(invocation))) {
       unavailable();
     }
-    let totalBytes = 0;
-    const inputIds = new Set<string>();
     if (!invocation.memberId || !invocation.sessionId || !invocation.runId) {
       invalid();
-    }
-    if (invocation.inputs.length > 10) {
-      invalid();
-    }
-    for (const input of invocation.inputs) {
-      totalBytes += input.bytes.byteLength;
-      if (!input.id || inputIds.has(input.id) || totalBytes > SCRIPT_INPUT_MAX_BYTES) {
-        invalid();
-      }
-      inputIds.add(input.id);
     }
     // A parked receipt must keep its opaque member binding after the last workspace closes.
     const key = createHmac("sha256", memberKeySecret).update(invocation.memberId).digest("hex");
     const memberKey = `${key.slice(0, 8)}-${key.slice(8, 12)}-8${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
     const workspaceId = randomUUID();
-    const inputReservation = buffers.reserveInputs(totalBytes);
-    const inputs = new Map<string, Buffer>();
-    try {
-      for (const input of invocation.inputs) {
-        inputs.set(input.id, Buffer.from(input.bytes));
-      }
-      invocation.signal.throwIfAborted();
-      invocation.assertCurrent();
-    } catch (error) {
-      inputs.clear();
-      inputReservation.release();
-      throw error;
-    }
+    invocation.signal.throwIfAborted();
+    invocation.assertCurrent();
     const scope: Scope = {
-      invocation: Object.freeze({ ...invocation, inputs: [] }),
+      invocation: Object.freeze({ ...invocation }),
       workspaceId,
       memberKey,
       native,
@@ -2990,8 +2832,6 @@ export function createProtectedScriptBroker(options: {
       memoryAdmission,
       warm,
       backgroundRun,
-      inputs,
-      inputReservation,
       opened: false,
       closed: false,
       busy: false,
@@ -3012,17 +2852,6 @@ export function createProtectedScriptBroker(options: {
     const scope = openScope(invocation);
     let executions = 0;
     const bindings: ScriptBindings = {
-      version: 1,
-      ...(!scope.invocation.networkless && scope.invocation.files
-        ? {
-            async publish(input: ScriptPublish) {
-              if (!isScriptPublish(input)) {
-                invalid();
-              }
-              return publish(scope, input);
-            },
-          }
-        : {}),
       async read(input) {
         if (!isTemporaryRead(input)) {
           invalid();
@@ -3045,49 +2874,7 @@ export function createProtectedScriptBroker(options: {
           throw new ProtectedError(
             422,
             "script_invalid",
-            "Temporary file text exceeds 48 KiB in UTF-8. Write a smaller file or append in chunks with temporary_file_edit.",
-          );
-        }
-        return fileOperation(scope, () => write(scope, input.path, bytes));
-      },
-      async edit(input) {
-        if (!isTemporaryEdit(input) || input.start > input.end) {
-          invalid();
-        }
-        const bytes = Buffer.from(input.text, "utf8");
-        if (bytes.length > chunkBytes) {
-          invalid();
-        }
-        return fileOperation(scope, () =>
-          command(
-            scope,
-            {
-              op: "workspace.edit",
-              path: input.path,
-              start: input.start,
-              end: input.end,
-              data: bytes.toString("base64"),
-            },
-            {
-              writtenBytes: Type.Integer({
-                minimum: 0,
-                maximum: SCRIPT_INPUT_MAX_BYTES + chunkBytes,
-              }),
-            },
-          ),
-        );
-      },
-      async input(input) {
-        if (!isScriptInput(input)) {
-          invalid();
-        }
-        await check(scope);
-        const bytes = scope.inputs.get(input.attachmentId);
-        if (!bytes) {
-          throw new ProtectedError(
-            404,
-            "script_input_unavailable",
-            "This attachment is not an admitted current script input.",
+            "Temporary file text exceeds 48 KiB in UTF-8. Write a smaller file.",
           );
         }
         return fileOperation(scope, () => write(scope, input.path, bytes));
@@ -3164,25 +2951,10 @@ export function createProtectedScriptBroker(options: {
           }),
         );
       },
-      async stop() {
-        await check(scope);
-        if (!scope.job) {
-          conflict("This run has no script execution.");
-        }
-        const job = scope.job;
-        await close(scope, true);
-        await scope.invocation.revalidate();
-        currentInvocation(scope);
-        return { ...job.status };
-      },
     };
     return {
       bindings,
       close: () => close(scope),
-      async settleForTranscript() {
-        await close(scope, false, true);
-        return scope.job?.receipt?.executionSettled ? scope.job.status : undefined;
-      },
     };
   }
 

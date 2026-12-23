@@ -16,8 +16,6 @@ import {
 import type { ProtectedAgentDefinition } from "./agents.js";
 import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
-import type { ProtectedScriptBroker } from "./member-scripts.js";
-import { SCRIPT_INPUT_MAX_BYTES, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { ProtectedTurn } from "./turns.js";
 
 const memberMemoryToolNames = ["memory_search", "memory_get", "memory_store"] as const;
@@ -37,7 +35,6 @@ export function buildProtectedTurnToolNames(
     automation?: readonly string[];
     attachments?: readonly string[];
     memory: boolean;
-    scripts: boolean;
   },
 ) {
   const member = turn.automationContextAccess !== "isolated";
@@ -46,7 +43,6 @@ export function buildProtectedTurnToolNames(
     ...(bindings.automation ?? []),
     ...(member && turn.researchTopics ? researchToolNames : []),
     ...(member && bindings.memory ? memberMemoryToolNames : []),
-    ...(bindings.scripts ? SCRIPT_TOOL_NAMES : []),
     ...(bindings.attachments ?? []),
     ...(member ? (turn.nativeConnectors?.names ?? []) : []),
   ];
@@ -155,49 +151,4 @@ export async function withProtectedGatewayAuthority<T>(
 
 export function isProtectedTurnProvider(provider: string): provider is "sparky" | "github-copilot" {
   return provider === "sparky" || provider === "github-copilot";
-}
-
-export function openScriptSession(
-  broker: ProtectedScriptBroker | undefined,
-  turn: Pick<
-    ProtectedTurn,
-    "profileId" | "runId" | "signal" | "assertCurrent" | "revalidate" | "fileActions"
-  > & {
-    input: Pick<ProtectedTurn["input"], "attachments">;
-    target: Pick<ProtectedTurn["target"], "nativeSessionId">;
-  },
-) {
-  if (!broker?.availability().available) {
-    return undefined;
-  }
-  const attachments = turn.input.attachments ?? [];
-  let remaining = SCRIPT_INPUT_MAX_BYTES;
-  const admitted = attachments.filter(({ metadata, bytes }) => {
-    if (metadata.size !== bytes.length) {
-      throw new Error("The admitted script input size changed.");
-    }
-    if (bytes.length > remaining) {
-      return false;
-    }
-    remaining -= bytes.length;
-    return true;
-  });
-  const session = broker.openSession({
-    memberId: turn.profileId,
-    sessionId: turn.target.nativeSessionId,
-    runId: turn.runId,
-    signal: turn.signal,
-    assertCurrent: turn.assertCurrent,
-    revalidate: turn.revalidate,
-    ...(turn.fileActions ? { files: turn.fileActions } : {}),
-    inputs: admitted.map(({ metadata, bytes }) => ({ id: metadata.id, bytes })),
-  });
-  return {
-    session,
-    bindings: {
-      ...session.bindings,
-      inputGrants: admitted.map(({ metadata: { id, name, size } }) => ({ id, name, size })),
-      omittedInputs: attachments.length - admitted.length,
-    },
-  };
 }

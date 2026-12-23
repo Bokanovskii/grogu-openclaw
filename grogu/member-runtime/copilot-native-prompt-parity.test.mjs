@@ -135,7 +135,6 @@ const turns = [
 ];
 const hostTools = [
   "file",
-  "script_execute",
   "research_topics",
   "memory_search",
   "sessions_list",

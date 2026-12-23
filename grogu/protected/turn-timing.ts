@@ -35,7 +35,6 @@ import {
   type SparkyRequestOutcome,
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
-import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 import type { TelemetryWrite, ToolArgumentFacts, TurnTimingFacts } from "./telemetry-contract.js";
 import { retainedSdkModelSchema, type RetainedSdkFailure } from "./turn-diagnostics.js";
 type ToolCallEvent = Extract<TelemetryWrite["events"][number], { type: "tool.call" }>;
@@ -279,7 +278,6 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let sparkyWatchdogExchangeInFlight: boolean | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
-  const scripts = createScriptTurnEvidence();
   type TimedToolCall = {
     eventId: string;
     started: number;
@@ -533,7 +531,6 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         };
       },
     },
-    scripts,
     elapsedMs: () => entryOffset(performance.now()),
     mark: (phase: Phase, modelOutputAttempt?: number) => {
       const now = performance.now();
@@ -827,7 +824,6 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           notes.fetchMs = Math.round(toolMsByKind.fetch);
         }
       }
-      const scriptReport = scripts.report();
       const admission = Object.fromEntries(
         [...admissionSteps].map(([step, { start, end }]) => [
           step,
@@ -873,7 +869,6 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...notes,
           marks,
           admissionSteps: admission,
-          ...(scriptReport ? { scripts: scriptReport } : {}),
           ...(nativeSdk ? { nativeSdk } : {}),
           ...(nativeSdkModel ? { nativeSdkModel } : {}),
           ...(sdkTurnOrder.length > 0 ? { sdkTurnOrder } : {}),

@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
-import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
 import { automationReplyFinalization } from "./automation-run-tools.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
@@ -22,11 +20,7 @@ import {
   type MemberWorkerControlLane,
 } from "./member-worker-control.js";
 import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
-import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
-import scriptPlugin from "./script-tools/index.js";
-import { projectToolResult } from "./tool-events.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
-import { openScriptSession } from "./turn-runner-context.js";
 
 function fixture(
   reply?: (
@@ -5411,7 +5405,7 @@ test("native reply recovery settles stale notification calls without repeating w
   }
 });
 
-function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = []) {
+function invocation(memberId = "member-a") {
   const controller = new AbortController();
   let current = true;
   const assertCurrent = () => {
@@ -5428,47 +5422,12 @@ function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = 
       memberId,
       sessionId: randomUUID(),
       runId: randomUUID(),
-      inputs,
       signal: controller.signal,
       assertCurrent,
       revalidate: async () => assertCurrent(),
     } satisfies ScriptInvocation,
   };
 }
-
-function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
-  let factory: OpenClawPluginToolFactory<2> | undefined;
-  scriptPlugin.register(
-    createTestPluginApi({
-      registerTool(tool) {
-        if (typeof tool === "object" && "create" in tool) {
-          factory = tool;
-        }
-      },
-    }),
-  );
-  assert.ok(factory);
-  return factory.create({
-    assertInvocationCurrent,
-    toolRuntimeBindings: { [SCRIPT_PLUGIN_ID]: bindings },
-  });
-}
-
-test("the script tool refuses browser execution before opening a worker workspace", async (t) => {
-  const f = fixture();
-  t.after(() => f.broker.shutdown());
-  await f.broker.start();
-  const session = f.broker.openSession(invocation().scope);
-  const registered = tools(session.bindings);
-  assert.ok(Array.isArray(registered));
-  const execute = registered.find((tool) => tool.name === "script_execute");
-  assert.ok(execute);
-  await assert.rejects(
-    execute.execute("retired-browser", { language: "browser", path: "browse.js" }),
-    /Invalid/u,
-  );
-  assert.ok(!f.calls.some(({ op }) => op.startsWith("workspace.")));
-});
 
 test("a bound not-ready peer closes only after its actual terminal job receipt", async (t) => {
   const f = fixture(async (request) => {
@@ -5593,7 +5552,7 @@ test("a genuine closing network write failure remains reported despite a whole-w
   await f.broker.start();
   const session = f.broker.openSession(invocation().scope);
   await session.bindings.execute({ language: "node", path: "script.js" });
-  await assert.rejects(session.bindings.stop(), /unconfirmed operation/u);
+  await assert.rejects(session.close(), /unconfirmed operation/u);
   assert.equal((await session.bindings.status()).settled, false);
   assert.ok(f.calls.some((call) => call.op === "workspace.close"));
 });
@@ -5639,74 +5598,7 @@ test("uncertain network transport stays fenced until workspace settlement and he
   assert.equal(f.calls.filter((call) => call.op === "network.exchange").length, 1);
 });
 
-test("requested binary publication uses the held file owner and canonical file projection", async (t) => {
-  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255, 13, 10]);
-  let totalBytes = bytes.length;
-  const f = fixture(async (request) => {
-    if (request.op === "workspace.read") {
-      const end = Math.min(bytes.length, request.offset + request.limit);
-      return {
-        data: bytes.subarray(request.offset, end).toString("base64"),
-        totalBytes,
-        eof: end === totalBytes,
-      };
-    }
-    return undefined;
-  });
-  t.after(() => f.broker.shutdown());
-  await f.broker.start();
-  let committed = 0;
-  const artifact = {
-    id: `artifact-${randomUUID()}`,
-    version: "committed-version",
-    name: "requested.bin",
-    kind: "file",
-    size: bytes.length,
-    updatedAt: 1,
-    chatIds: [],
-  } as const;
-  const session = f.broker.openSession({
-    ...invocation().scope,
-    files: {
-      async execute(input) {
-        assert.equal(input.action, "create");
-        assert.ok(input.action === "create" && input.encoding === "base64");
-        assert.equal(input.filename, artifact.name);
-        assert.deepEqual(Buffer.from(input.content, "base64"), bytes);
-        committed++;
-        return { artifact, writeApplied: true };
-      },
-    },
-  });
-  const registered = tools(session.bindings);
-  assert.ok(Array.isArray(registered));
-  const publish = registered.find((tool) => tool.name === "script_publish");
-  assert.ok(publish, "Only a held current file owner can expose publication.");
-  const result = await publish.execute("publish", {
-    path: "requested.bin",
-    filename: "requested.bin",
-  });
-  assert.equal(committed, 1);
-  assert.deepEqual(projectToolResult("script_publish", result.details).files, [
-    {
-      id: artifact.id,
-      version: artifact.version,
-      name: artifact.name,
-      size: artifact.size,
-    },
-  ]);
-  const reads = f.calls.filter((call) => call.op === "workspace.read");
-  assert.ok(reads[0]?.op === "workspace.read" && reads[0].limit === 1);
-  totalBytes = 9 * 1024 * 1024;
-  await assert.rejects(
-    publish.execute("oversize", { path: "requested.bin", filename: "requested.bin" }),
-    /8MiB/u,
-  );
-  assert.equal(f.calls.filter((call) => call.op === "workspace.read").length, reads.length + 1);
-  assert.equal(committed, 1);
-});
-
-test("owned jobs bind the network and revoke it before native cancellation", async (t) => {
+test("owned jobs bind the network and revoke it before workspace close", async (t) => {
   const f = fixture();
   t.after(() => f.broker.shutdown());
   await f.broker.start();
@@ -5718,180 +5610,14 @@ test("owned jobs bind the network and revoke it before native cancellation", asy
   const first = f.calls[binding];
   assert.ok(first?.op === "network.exchange");
   assert.deepEqual(first.messages, []);
-  await session.bindings.stop();
+  await session.close();
   const revocation = f.calls.findIndex(
     (call) =>
       call.op === "network.exchange" && call.messages.some((message) => message.type === "revoked"),
   );
-  const cancellation = f.calls.findIndex((call) => call.op === "workspace.cancel");
+  const cancellation = f.calls.findIndex((call) => call.op === "workspace.close");
   assert.ok(revocation > binding && cancellation > revocation);
   assert.deepEqual(f.errors, []);
-});
-
-test("a large chat photo does not block script setup or grant its bytes to scripts", async (t) => {
-  const { broker, calls } = fixture();
-  t.after(() => broker.shutdown());
-  await broker.start();
-  const { scope } = invocation();
-  const photo = Buffer.alloc(2_500_000);
-  const note = Buffer.from("Admitted chat note.");
-  const scripts = openScriptSession(broker, {
-    profileId: scope.memberId,
-    target: { nativeSessionId: scope.sessionId },
-    runId: scope.runId,
-    signal: scope.signal,
-    assertCurrent: scope.assertCurrent,
-    revalidate: scope.revalidate,
-    input: {
-      attachments: [
-        {
-          metadata: {
-            id: "photo",
-            name: "photo.png",
-            size: photo.length,
-            kind: "image",
-            mimeType: "image/png",
-          },
-          bytes: photo,
-          modelImage: { mimeType: "image/png", bytes: photo },
-        },
-        {
-          metadata: {
-            id: "note",
-            name: "note.txt",
-            size: note.length,
-            kind: "document",
-            mimeType: "text/plain",
-          },
-          bytes: note,
-        },
-      ],
-    },
-  });
-  assert.ok(scripts);
-  t.after(() => scripts.session.close());
-  const registered = tools(scripts.bindings);
-  assert.ok(Array.isArray(registered));
-  const input = registered.find((tool) => tool.name === "script_input");
-  assert.ok(input);
-  assert.match(input.description, /"id":"note","name":"note\.txt"/u);
-  assert.doesNotMatch(input.description, /photo\.png/u);
-  await assert.rejects(
-    scripts.session.bindings.input({ attachmentId: "photo", path: "photo.png" }),
-    { code: "script_input_unavailable" },
-  );
-  await scripts.session.bindings.input({ attachmentId: "note", path: "note.txt" });
-  const staged = calls.find((call) => call.op === "workspace.write");
-  assert.ok(staged);
-  assert.deepEqual(Buffer.from(staged.data, "base64"), note);
-});
-
-test("private script jobs stage only admitted bytes, execute locally, and revoke their own workspace", async (t) => {
-  const f = fixture(undefined, createProtectedScriptBroker, async () => true);
-  t.after(() => f.broker.shutdown());
-  await f.broker.start();
-  const source = Buffer.from('console.log("local fixture")');
-  const actor = invocation("private-member", [{ id: "current-script", bytes: source }]);
-  const session = f.broker.openSession({ ...actor.scope, networkless: true });
-  const registered = tools(session.bindings);
-  assert.ok(Array.isArray(registered));
-  assert.ok(!registered.some((tool) => tool.name === "script_publish"));
-  const execute = registered.find((tool) => tool.name === "script_execute");
-  assert.ok(execute);
-  await assert.rejects(
-    execute.execute("foreign-policy", { language: "node", path: "script.js", networkless: false }),
-    /Invalid/u,
-  );
-  await assert.rejects(
-    session.bindings.input({ attachmentId: "foreign-script", path: "script.js" }),
-    /not an admitted current/u,
-  );
-  await session.bindings.input({ attachmentId: "current-script", path: "script.js" });
-  const staged = f.calls.find((call) => call.op === "workspace.write");
-  assert.ok(staged);
-  assert.deepEqual(Buffer.from(staged.data, "base64"), source);
-  assert.equal(
-    (await session.bindings.execute({ language: "node", path: "script.js" })).state,
-    "running",
-  );
-  const execution = f.calls.find((call) => call.op === "workspace.executeLocal");
-  assert.ok(execution);
-  assert.equal(execution.workspaceId, staged.workspaceId);
-  assert.equal(execution.path, staged.path);
-  f.statuses.set(execution.jobId, "exited");
-  assert.equal((await session.bindings.status()).settled, true);
-  assert.match((await session.bindings.output({})).text, /alert\("inert"\)/u);
-
-  await session.bindings.execute({ language: "node", path: "script.js" });
-  assert.equal((await session.bindings.stop()).workspaceClosed, true);
-  await f.broker.closeTurn(actor.scope);
-  assert.throws(() => f.broker.openSession({ ...actor.scope, networkless: true }), /unavailable/u);
-  actor.revoke();
-  await assert.rejects(
-    session.bindings.execute({ language: "node", path: "script.js" }),
-    /revoked/u,
-  );
-  const executions = f.calls.filter((call) => call.op === "workspace.executeLocal");
-  assert.equal(executions.length, 2);
-  assert.ok(
-    f.calls.some((call) => call.op === "workspace.cancel" && call.jobId === executions[1]?.jobId),
-  );
-  assert.ok(
-    f.calls.some(
-      (call) => call.op === "workspace.close" && call.workspaceId === execution.workspaceId,
-    ),
-  );
-  assert.ok(
-    !f.calls.some((call) => call.op === "network.exchange" || call.op === "workspace.execute"),
-  );
-  assert.deepEqual(f.errors, []);
-});
-
-test("script transcript settlement reads the closed worker's exact exit status", async (t) => {
-  const terminal = {
-    state: "exited",
-    settled: true,
-    executionSettled: true,
-    workspaceClosed: true,
-    exitCode: 7,
-    textBytes: 12,
-    textTruncated: false,
-  };
-  let job: { workspaceId: string; jobId: string } | undefined;
-  let closed = false;
-  let missing = false;
-  const { broker, errors } = fixture(
-    async (request) => {
-      if (request.op === "workspace.executeLocal") {
-        job = { workspaceId: request.workspaceId, jobId: request.jobId };
-      } else if (request.op === "workspace.close") {
-        closed = true;
-      } else if (request.op === "workspace.status") {
-        assert.ok(closed && job);
-        assert.equal(request.workspaceId, job.workspaceId);
-        assert.equal(request.jobId, job.jobId);
-        return missing ? { error: "not-found" } : terminal;
-      }
-      return undefined;
-    },
-    createProtectedScriptBroker,
-    async () => true,
-  );
-  t.after(() => broker.shutdown());
-  await broker.start();
-  const session = broker.openSession({ ...invocation().scope, networkless: true });
-  assert.equal(
-    (await session.bindings.execute({ language: "node", path: "script.js" })).state,
-    "running",
-  );
-  assert.deepEqual(await session.settleForTranscript(), terminal);
-  missing = true;
-  closed = false;
-  const next = broker.openSession({ ...invocation().scope, networkless: true });
-  await next.bindings.execute({ language: "node", path: "script.js" });
-  assert.equal(await next.settleForTranscript(), undefined);
-  assert.equal(broker.availability(true).available, true);
-  assert.equal(errors.length, 1);
 });
 
 test("an older worker refuses private execution without disabling ordinary scripts", async (t) => {
@@ -6017,35 +5743,6 @@ test("quiet script turns renew their scratch and report a lost workspace without
   await next.close();
 });
 
-test("a script tool stops waiting at the admission deadline without cleaning up an unallocated workspace", async (t) => {
-  const deadline = new AbortController();
-  const timeout = AbortSignal.timeout;
-  t.mock.method(AbortSignal, "timeout", (ms: number) =>
-    ms === 6_000 ? deadline.signal : timeout(ms),
-  );
-  const f = fixture(async (request) =>
-    request.op === "workspace.open" ? { error: "capacity" } : undefined,
-  );
-  t.after(() => f.broker.shutdown());
-  await f.broker.start();
-  const session = f.broker.openSession(invocation().scope);
-  const registered = tools(session.bindings);
-  assert.ok(Array.isArray(registered));
-  const write = registered.find((tool) => tool.name === "temporary_file_write");
-  assert.ok(write);
-  const staging = write.execute("stage", { path: "script.js", text: "1" });
-  await setImmediate();
-  deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
-  assert.deepEqual((await staging).details, { error: "script_workspace_busy" });
-  await session.close();
-  assert.equal(f.broker.availability().available, true);
-  assert.deepEqual(
-    f.calls.map((call) => call.op),
-    ["readiness", "workspace.open"],
-  );
-  assert.deepEqual(f.errors, []);
-});
-
 test("script admission does not send an open when the deadline elapses before dispatch", async (t) => {
   const deadline = new AbortController();
   const timeout = AbortSignal.timeout;
@@ -6121,7 +5818,6 @@ test("disabled or missing native runtime exposes no script tools or fallback", a
   await assert.rejects(missing.start(), /unavailable/u);
   assert.deepEqual(missing.availability(), { available: false, reason: "unavailable" });
   assert.throws(() => missing.openSession(invocation().scope), /unavailable/u);
-  assert.equal(tools(undefined), null);
   let handshakes = 0;
   const failed = fixture(async (request) => {
     assert.equal(request.op, "readiness");
@@ -6142,87 +5838,6 @@ test("disabled or missing native runtime exposes no script tools or fallback", a
     await malformed.broker.shutdown();
   }
   await Promise.all([disabled.shutdown(), missing.shutdown(), failed.broker.shutdown()]);
-});
-
-test("tool entrypoint rejects actor selectors and stages only exact current input bytes", async (t) => {
-  const f = fixture();
-  t.after(() => f.broker.shutdown());
-  await f.broker.start();
-  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255, 13, 10]);
-  const expected = Buffer.from(bytes);
-  const a = f.broker.openSession(invocation("member-a", [{ id: "current-image", bytes }]).scope);
-  bytes.fill(0);
-  const registered = tools(a.bindings);
-  assert.ok(Array.isArray(registered));
-  const inputTool = registered.find((tool) => tool.name === "script_input");
-  assert.ok(inputTool);
-  await assert.rejects(
-    inputTool.execute("forged", {
-      attachmentId: "current-image",
-      path: "input.png",
-      memberId: "member-b",
-    }),
-    /Invalid/u,
-  );
-  await assert.rejects(
-    inputTool.execute("foreign", {
-      attachmentId: "old-or-foreign-image",
-      path: "input.png",
-    }),
-    /not an admitted current/u,
-  );
-  await inputTool.execute("owned", { attachmentId: "current-image", path: "input.png" });
-  const writes = f.calls.filter((request) => request.op === "workspace.write");
-  assert.equal(writes.length, 1);
-  const staged = writes[0];
-  assert.ok(staged?.op === "workspace.write");
-  assert.deepEqual(Buffer.from(staged.data, "base64"), expected);
-  const b = f.broker.openSession(invocation("member-b").scope);
-  await assert.rejects(
-    b.bindings.input({ attachmentId: "current-image", path: "input.png" }),
-    /not an admitted/u,
-  );
-  await assert.rejects(a.bindings.write({ path: "../host.txt", text: "bad" }), /Invalid/u);
-  await assert.rejects(
-    a.bindings.write({ path: "large.txt", text: "😀".repeat(16000) }),
-    /exceeds 48 KiB/u,
-  );
-  assert.equal(f.calls.filter((request) => request.op === "workspace.write").length, 1);
-  await Promise.all([a.close(), b.close()]);
-});
-
-test("input staging admission releases copied-byte reservations after cancellation", async (t) => {
-  const f = fixture();
-  t.after(() => f.broker.shutdown());
-  await f.broker.start();
-  const bytes = new Uint8Array(2 * 1024 * 1024);
-  const opened: {
-    controller: AbortController;
-    session: ReturnType<typeof f.broker.openSession>;
-  }[] = [];
-  let refused = false;
-  for (let index = 0; index < 16; index++) {
-    const current = invocation("member-a", [{ id: "current-input", bytes }]);
-    try {
-      opened.push({
-        controller: current.controller,
-        session: f.broker.openSession({ ...current.scope, runId: randomUUID() }),
-      });
-    } catch (error) {
-      assert.match(String(error), /input staging budget/u);
-      refused = true;
-      break;
-    }
-  }
-  assert.ok(refused, "Copied input admission must preserve transfer headroom.");
-  assert.equal(f.calls.length, 1);
-  const first = opened.shift();
-  assert.ok(first);
-  first.controller.abort();
-  await first.session.close();
-  const next = invocation("member-a", [{ id: "current-input", bytes }]);
-  const replacement = f.broker.openSession({ ...next.scope, runId: randomUUID() });
-  await replacement.close();
 });
 
 test("two turns keep separate scratch and share one member execution slot", async (t) => {
@@ -6532,34 +6147,6 @@ test("dispatch keeps serving other members while a refused job's workspace is st
   stalled = undefined;
   await first.close();
   assert.equal((await first.bindings.status()).workspaceClosed, true);
-});
-
-test("script output stays inert and is never projected as an artifact", async (t) => {
-  const f = fixture();
-  t.after(() => f.broker.shutdown());
-  await f.broker.start();
-  const session = f.broker.openSession(invocation().scope);
-  await session.bindings.execute({ language: "node", path: "prepared.js" });
-  const execution = f.calls.find((request) => request.op === "workspace.execute");
-  assert.ok(execution?.op === "workspace.execute");
-  f.statuses.set(execution.jobId, "exited");
-  await session.bindings.status();
-  const registered = tools(session.bindings);
-  assert.ok(Array.isArray(registered));
-  const output = registered.find((tool) => tool.name === "script_output");
-  assert.ok(output);
-  const result = await output.execute("output", {});
-  assert.deepEqual(projectToolResult("script_output", result.details), {
-    sources: [],
-    widgets: [],
-  });
-  assert.ok(
-    result.content.some(
-      (part) => part.type === "text" && part.text.includes("EXTERNAL_UNTRUSTED_CONTENT"),
-    ),
-  );
-  assert.ok(result.content.every((part) => part.type === "text"));
-  await session.close();
 });
 
 test("UTF-8 output paging preserves exact bytes at chunk and retention boundaries", async () => {

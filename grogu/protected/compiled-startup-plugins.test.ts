@@ -36,13 +36,7 @@ async function releaseFixture(t: TestContext) {
   );
   const output = "dist/protected-startup-plugins";
   const artifacts = [];
-  for (const name of [
-    "attachment-tools",
-    "automations-chat",
-    "alcove-browser",
-    "files",
-    "script-tools",
-  ]) {
+  for (const name of ["attachment-tools", "automations-chat", "alcove-browser", "files"]) {
     const source = `grogu/protected/${name}/index.ts`;
     const filename = `${name}.mjs`;
     const code = "export default 'compiled entry';";

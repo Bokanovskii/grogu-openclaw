@@ -2,8 +2,6 @@ import { ProtectedError } from "./errors.js";
 import { MEMBER_WORKER_PUBLICATION_BYTES } from "./member-worker-contract.js";
 
 const MiB = 1024 * 1024;
-const inputBudget = 64 * MiB;
-const inputHeadroom = 4 * MiB;
 const publicationBudget = 256 * MiB;
 
 export type ScriptBufferReservation = { release: () => void };
@@ -28,7 +26,6 @@ function invalidBytes(bytes: number) {
 
 /** Managed payload reservations do not cap the protected process's RSS. */
 export function createScriptBufferBudget() {
-  let inputBytes = inputHeadroom;
   let publicationBytes = 0;
   const members = new Set<string>();
   const waiting: WaitingPublication[] = [];
@@ -79,27 +76,6 @@ export function createScriptBufferBudget() {
   }
 
   return {
-    reserveInputs(rawBytes: number): ScriptBufferReservation {
-      invalidBytes(rawBytes);
-      const weight = 2 * rawBytes;
-      if (inputBytes + weight > inputBudget) {
-        throw new ProtectedError(
-          409,
-          "script_busy",
-          "The script input staging budget is full. Try again after a turn finishes.",
-        );
-      }
-      inputBytes += weight;
-      let released = false;
-      return {
-        release() {
-          if (!released) {
-            released = true;
-            inputBytes -= weight;
-          }
-        },
-      };
-    },
     async reservePublication(
       rawBytes: number,
       admission: PublicationAdmission,

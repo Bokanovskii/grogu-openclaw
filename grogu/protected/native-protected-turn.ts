@@ -67,7 +67,7 @@ import {
   messagesWindowFailureFields,
 } from "./main-connector-tools/contract.js";
 import { nativePublicationBuffers } from "./member-script-buffers.js";
-import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
+import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   MemberWorkerAdmissionFailure,
   MemberWorkerConnectionLost,
@@ -92,7 +92,6 @@ import {
 import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js";
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { compactResearchLookupReply } from "./research-lookup-reply.js";
-import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import type { ToolArgumentFacts } from "./telemetry-contract.js";
 import {
@@ -109,7 +108,6 @@ import {
   activityFileId,
   copyActivityFile,
   projectFileOutcome,
-  projectScriptActivity,
 } from "./tool-events.js";
 import {
   journalPublishFailure,
@@ -405,28 +403,6 @@ function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
       safeSessionHistoryValidation.has(error.message)
       ? error.message
       : undefined;
-  }
-  if (tool === "script_input" || tool === "temporary_file_write") {
-    if (error instanceof MemberWorkerFailure) {
-      return scriptWorkerFailureDetail(error);
-    }
-    if (error instanceof MemberWorkerControlTimeout) {
-      return error.message;
-    }
-    if (error instanceof ProtectedError) {
-      switch (error.code) {
-        case "script_input_unavailable":
-          return "This attachment is not an admitted current script input.";
-        case "script_invalid":
-          return "The scratch request did not meet the script tool's input limits.";
-        case "script_busy":
-          return "Another operation is using the scratch workspace.";
-        case "script_unavailable":
-        case "script_transport_unavailable":
-          return "The isolated script worker is unavailable.";
-      }
-    }
-    return "The host did not receive a classified scratch operation failure.";
   }
   if (tool !== "research_topics" && tool !== "sessions_send") {
     return undefined;
@@ -905,7 +881,6 @@ function fitNativeResearchList(details: unknown) {
 export async function runNativeProtectedTurn(options: {
   turn: ProtectedTurn & { prepareMainJournal: NonNullable<ProtectedTurn["prepareMainJournal"]> };
   scriptBroker: ProtectedScriptBroker;
-  scriptSession?: ProtectedScriptSession;
   promptContext: string;
   tools: readonly AnyAgentTool[];
   sparkyBaseUrl?: string;
@@ -996,7 +971,6 @@ export async function runNativeProtectedTurn(options: {
   const activityOrder = new Map<string, number>();
   let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
-  const currentScriptRows = new Set<string>();
   const activityStartedAt = new Map<string, number>();
   let started = 0;
   let recorded = false;
@@ -1157,11 +1131,6 @@ export async function runNativeProtectedTurn(options: {
     return issue;
   };
   const noResponse = { reason: "no_response", status: null } as const;
-  const hasUnsettledScript = () =>
-    [...currentScriptRows].some((id) => {
-      const script = journalActivity.get(id)?.script;
-      return script?.kind === "status" && !script.executionSettled;
-    });
   const beginNextAttempt = (continuing: boolean) => {
     attemptNumber++;
     attemptId = randomUUID();
@@ -1249,10 +1218,6 @@ export async function runNativeProtectedTurn(options: {
         specificToolFailure ||= specific;
       }
     };
-    if (event.name === "script_execute") {
-      // A launch can replace the broker job even when it returns a refusal.
-      currentScriptRows.clear();
-    }
     const research = event.name === "research_topics";
     const automation = event.name.startsWith("automations_");
     const failResearch = (text: string) => {
@@ -1311,17 +1276,6 @@ export async function runNativeProtectedTurn(options: {
         }
       }
       return { type: "reply" as const, text };
-    };
-    const recordScriptFailure = (text: string) => {
-      if (!SCRIPT_TOOL_NAMES.some((name) => name === event.name)) {
-        return undefined;
-      }
-      const activity = visibleTool(event.name, event.callId, "failed");
-      if (activity) {
-        activity.script = { kind: "error", text };
-        hostActivity.set(event.callId, activity);
-      }
-      return text;
     };
     const toolName = readWorkspaceFile ? "file" : event.name;
     const tool = tools.get(toolName);
@@ -1419,11 +1373,7 @@ export async function runNativeProtectedTurn(options: {
             }
           }
         }
-        const text =
-          recordScriptFailure(
-            "Invalid temporary script request. Check the required arguments and limits.",
-          ) ?? "Invalid arguments for this tool.";
-        return { type: "reply", text };
+        return { type: "reply", text: "Invalid arguments for this tool." };
       }
       if (readWorkspaceFile && Value.Check(workspacePublication.parameters, toolInput)) {
         const { filename, attachToChat } = toolInput;
@@ -1539,13 +1489,6 @@ export async function runNativeProtectedTurn(options: {
       }
       if ((event.name === "sessions_history" || event.name === "sessions_send") && refusal) {
         return { type: "reply", text: refusal };
-      }
-      const scriptError =
-        error instanceof ProtectedError
-          ? redactSensitiveText(error.message, { mode: "tools" }).slice(0, 2000)
-          : "The script worker did not confirm the result. Do not repeat a write before its outcome is known.";
-      if (event.name !== "script_publish" && recordScriptFailure(scriptError)) {
-        return { type: "reply", text: scriptError };
       }
       return {
         type: "reply",
@@ -1702,17 +1645,6 @@ export async function runNativeProtectedTurn(options: {
         toolOutcome,
       );
       withActivityFile(activity, projectFileOutcome(toolName, result.details));
-      const script = projectScriptActivity(event.name, result.details);
-      if (script) {
-        activity.script = script;
-        if (script.kind === "status") {
-          currentScriptRows.add(event.callId);
-        }
-        if (script.kind === "error") {
-          noteFailure("error_result");
-          activity.status = "failed";
-        }
-      }
       hostActivity.set(event.callId, activity);
     }
     return { type: "reply", text };
@@ -2232,9 +2164,6 @@ export async function runNativeProtectedTurn(options: {
     };
     if (!sparky) {
       input.prepareContinuation = (current) => {
-        if (hasUnsettledScript()) {
-          return;
-        }
         recordFailure(noResponse);
         if (selected.accountGrantId) {
           turn.checkDelegatedModel?.(
@@ -2484,24 +2413,6 @@ export async function runNativeProtectedTurn(options: {
       turn.markStep("journalCommitStarted");
       const answering = continuation ? selection : selected;
       await publishSources(projectReplySources(answer, missingPages));
-      const pendingScripts = [...currentScriptRows].filter((id) => {
-        const script = journalActivity.get(id)?.script;
-        return script?.kind === "status" && !script.executionSettled;
-      });
-      if (pendingScripts.length && options.scriptSession) {
-        const saved = await options.scriptSession.settleForTranscript();
-        await turn.revalidate();
-        if (saved?.executionSettled) {
-          for (const id of pendingScripts) {
-            const activity = journalActivity.get(id);
-            if (activity) {
-              const settled = { ...activity, script: { ...saved, kind: "status" as const } };
-              journalActivity.set(id, settled);
-              await turn.activity(settled);
-            }
-          }
-        }
-      }
       const activity = [...journalActivity.values()];
       const widgets = [...retainedWidgets].flatMap(([id, widget]) =>
         retainedActivity.get(id)?.failed ? [] : [widget],
@@ -2717,7 +2628,7 @@ export async function runNativeProtectedTurn(options: {
               }
             },
             async prepareContinuation(failure) {
-              if (selection.provider !== "sparky" || hasUnsettledScript()) {
+              if (selection.provider !== "sparky") {
                 return;
               }
               const target = await resolveFallback(failure, true);

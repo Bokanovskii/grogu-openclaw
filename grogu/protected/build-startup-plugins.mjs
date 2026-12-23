@@ -11,13 +11,7 @@ if (process.argv.length !== 3 || !sourceCommit || !/^[a-f0-9]{40}$/u.test(source
   throw new Error("Pass the complete reviewed release source commit to build-startup-plugins.");
 }
 
-const packages = [
-  "attachment-tools",
-  "automations-chat",
-  "alcove-browser",
-  "files",
-  "script-tools",
-];
+const packages = ["attachment-tools", "automations-chat", "alcove-browser", "files"];
 const allowedImports = new Set([
   "@openclaw/gateway-protocol/protected",
   "openclaw/plugin-sdk/plugin-entry",

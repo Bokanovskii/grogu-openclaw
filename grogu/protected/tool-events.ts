@@ -1,11 +1,9 @@
 import { performance } from "node:perf_hooks";
 import {
   ProtectedFileMutationResponseSchema,
-  isProtectedScriptActivity,
   type ProtectedActivity,
   type ProtectedActivityDetail,
   type ProtectedFileReference,
-  type ProtectedScriptActivity,
 } from "@openclaw/gateway-protocol/protected";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -16,7 +14,6 @@ import { formatSingleUnitDuration } from "../../src/infra/format-time/format-dur
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { NativeBrowserFailureSchema, type NativeBrowserFailure } from "./member-worker-contract.js";
-import { SCRIPT_TOOL_NAMES, scriptRefusalText } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
 export type Widget = { id: string; title: string; replaces?: string };
@@ -71,15 +68,6 @@ const toolPresentation: Partial<Record<string, { label: string; tool: string }>>
   next_check: { label: "Choosing the next check", tool: "Schedule" },
   notification_decision: { label: "Deciding whether to notify", tool: "Notification" },
   automation_complete: { label: "Marking the automation complete", tool: "Automations" },
-  temporary_file_read: { label: "Reading a temporary file", tool: "Temporary file" },
-  temporary_file_write: { label: "Writing a temporary file", tool: "Temporary file" },
-  temporary_file_edit: { label: "Editing a temporary file", tool: "Temporary file" },
-  script_input: { label: "Staging an authorized script input", tool: "Script" },
-  script_execute: { label: "Queuing a script", tool: "Script" },
-  script_status: { label: "Checking script status", tool: "Script" },
-  script_output: { label: "Reading script output", tool: "Script" },
-  script_stop: { label: "Stopping a script", tool: "Script" },
-  script_publish: { label: "Publishing a requested file", tool: "Script" },
 };
 
 /** Responses can pair a call ID with a long opaque item ID. Bound only the public ID. */
@@ -88,63 +76,6 @@ export function projectToolCallId(id: unknown): string | undefined {
     return undefined;
   }
   return id.length <= 256 && !id.startsWith("sha256:") ? id : `sha256:${sha256Hex(id)}`;
-}
-
-export function projectScriptActivity(
-  name: unknown,
-  details: unknown,
-  errorContent?: unknown,
-): ProtectedScriptActivity | undefined {
-  if (!SCRIPT_TOOL_NAMES.some((tool) => tool === name)) {
-    return undefined;
-  }
-  const refusal = isRecord(details) ? scriptRefusalText(details.error) : undefined;
-  if (refusal) {
-    return { kind: "error", text: refusal };
-  }
-  if (isProtectedScriptActivity(details) && details.kind === "error" && details.text.trim()) {
-    return {
-      kind: "error",
-      text: redactSensitiveText(details.text, { mode: "tools" }).slice(0, 2000),
-    };
-  }
-  if (errorContent !== undefined) {
-    const text =
-      typeof errorContent === "string"
-        ? errorContent.slice(0, 2000)
-        : Array.isArray(errorContent)
-          ? errorContent
-              .slice(0, 8)
-              .flatMap((block) =>
-                isRecord(block) && block.type === "text" && typeof block.text === "string"
-                  ? [block.text.slice(0, 2000)]
-                  : [],
-              )
-              .join("\n")
-              .slice(0, 2000)
-          : "";
-    return { kind: "error", text: text || "Script tool failed without an error message." };
-  }
-  if (!isRecord(details)) {
-    return undefined;
-  }
-  const value =
-    name === "script_output" ? { kind: "output", ...details } : { kind: "status", ...details };
-  if (!isProtectedScriptActivity(value)) {
-    return undefined;
-  }
-  if (value.kind === "output") {
-    const bytes = Buffer.byteLength(value.text, "utf8");
-    const end = value.offset + bytes;
-    if (
-      bytes > 49152 ||
-      end > value.totalBytes ||
-      (value.nextOffset === undefined ? end !== value.totalBytes : value.nextOffset !== end)
-    ) {
-      return undefined;
-    }
-  }
-  return value;
 }
 
 export function projectActivity(
@@ -682,9 +613,6 @@ export function projectToolResult(
   name: unknown,
   details: unknown,
 ): { sources: Source[]; widgets: Widget[]; files?: ProtectedFileReference[] } {
-  if (name === "script_publish") {
-    return projectToolResult("file", details);
-  }
   const empty: { sources: Source[]; widgets: Widget[]; files?: ProtectedFileReference[] } = {
     sources: [],
     widgets: [],

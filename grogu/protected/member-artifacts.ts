@@ -38,6 +38,7 @@ import {
 } from "./chat-files.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { AlcoveFileError } from "./files/contract.js";
 import { retainedMemberAttachmentPath } from "./member-files.js";
 import { olderReleaseFileBytes } from "./rollback-preparation.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
@@ -292,7 +293,10 @@ export function createProtectedMemberArtifacts(options: {
     }
     if (pending.kind === "move") {
       if (!pending.next || !pending.removeLocation) {
-        throw new Error("Artifact migration journal is incomplete.");
+        throw new AlcoveFileError(
+          "artifact_migration_failed",
+          "Artifact migration journal is incomplete.",
+        );
       }
       const destinationExists = (await lookup(scope, pending.next.location)) !== undefined;
       if (!destinationExists) {
@@ -305,7 +309,10 @@ export function createProtectedMemberArtifacts(options: {
         await scope.files.mkdir(artifactDirectory(row.id));
         await scope.files.move(pending.removeLocation, pending.next.location);
       } else if (await lookup(scope, pending.removeLocation)) {
-        throw new Error("Artifact migration found two authoritative locations.");
+        throw new AlcoveFileError(
+          "artifact_migration_failed",
+          "Artifact migration found two authoritative locations.",
+        );
       }
       // Complete widgets include all assets, not just a copied HTML entrypoint.
       if (pending.next.layout === "widget") {
@@ -577,10 +584,16 @@ export function createProtectedMemberArtifacts(options: {
               ? `${chatWidgetsDirectory(chat.id)}/${item.id}`
               : candidate && `${candidate.directory}/${candidate.name}`;
           if (!from) {
-            throw new Error("Artifact migration lost its source file.");
+            throw new AlcoveFileError(
+              "artifact_migration_failed",
+              "Artifact migration lost its source file.",
+            );
           }
           if (item.kind === "file" && !candidate) {
-            throw new Error("Artifact migration lost its file identity.");
+            throw new AlcoveFileError(
+              "artifact_migration_failed",
+              "Artifact migration lost its file identity.",
+            );
           }
           if (item.kind === "widget") {
             await readCanvasDocumentHtmlSource(item.id, {
@@ -627,7 +640,10 @@ export function createProtectedMemberArtifacts(options: {
               removeLocation: from,
             });
             if (!row) {
-              throw new Error("Artifact migration journal was not saved.");
+              throw new AlcoveFileError(
+                "artifact_migration_failed",
+                "Artifact migration journal was not saved.",
+              );
             }
             await resume(scope, row);
             receipt?.settle();
@@ -725,7 +741,10 @@ export function createProtectedMemberArtifacts(options: {
   ) {
     const bytes = await scope.files.read(record.location);
     if (record.artifact.kind !== "file" || bytes.length !== record.artifact.size) {
-      throw new Error("Saved file size does not match its record.");
+      throw new AlcoveFileError(
+        "artifact_content_inconsistent",
+        "Saved file size does not match its record.",
+      );
     }
     const next: ProtectedArtifactRecord = {
       ...record,
@@ -741,7 +760,10 @@ export function createProtectedMemberArtifacts(options: {
       stagingBytes: next.payloadBytes,
     });
     if (!journal) {
-      throw new Error("File conversion journal was not saved.");
+      throw new AlcoveFileError(
+        "artifact_write_unconfirmed",
+        "File conversion journal was not saved.",
+      );
     }
     await writeChunks(scope, next.location, bytes);
     await scope.revalidate();
@@ -751,7 +773,7 @@ export function createProtectedMemberArtifacts(options: {
       stagingBytes: record.payloadBytes,
     });
     if (!converted) {
-      throw new Error("Converted file was not committed.");
+      throw new AlcoveFileError("artifact_write_unconfirmed", "Converted file was not committed.");
     }
     await resume(scope, converted);
   }
@@ -905,7 +927,10 @@ export function createProtectedMemberArtifacts(options: {
       await scope.revalidate();
       const journal = await commit(scope, row.id, row, null, back);
       if (!journal) {
-        throw new Error("Artifact restore journal was not saved.");
+        throw new AlcoveFileError(
+          "artifact_restore_unconfirmed",
+          "Artifact restore journal was not saved.",
+        );
       }
       await scope.revalidate();
       await scope.files.mkdir(destination.location.slice(0, destination.location.lastIndexOf("/")));
@@ -1027,7 +1052,10 @@ export function createProtectedMemberArtifacts(options: {
         const start = position % chunkBytes;
         const count = Math.min(chunk.length - start, offset + length - position);
         if (count <= 0) {
-          throw new Error("Saved file content is incomplete.");
+          throw new AlcoveFileError(
+            "artifact_content_inconsistent",
+            "Saved file content is incomplete.",
+          );
         }
         parts.push(chunk.subarray(start, start + count));
         position += count;
@@ -1107,7 +1135,10 @@ export function createProtectedMemberArtifacts(options: {
         stagingBytes: record.payloadBytes,
       });
       if (!row) {
-        throw new Error("File write journal was not saved.");
+        throw new AlcoveFileError(
+          "artifact_write_unconfirmed",
+          "File write journal was not saved.",
+        );
       }
       // A pending creation/replacement is rolled back on restart, never published without all bytes.
       await writeChunks(scope, record.location, bytes);
@@ -1126,7 +1157,7 @@ export function createProtectedMemberArtifacts(options: {
           : null,
       );
       if (!row) {
-        throw new Error("Saved file was not committed.");
+        throw new AlcoveFileError("artifact_write_unconfirmed", "Saved file was not committed.");
       }
       if (row.pending) {
         await resume(scope, row);
@@ -1186,7 +1217,10 @@ export function createProtectedMemberArtifacts(options: {
       if (input.action === "delete") {
         const deleting = await commit(scope, row.id, row, null, { kind: "delete", next: record });
         if (!deleting) {
-          throw new Error("Artifact deletion was not recorded.");
+          throw new AlcoveFileError(
+            "artifact_delete_unconfirmed",
+            "Artifact deletion was not recorded.",
+          );
         }
         await resume(scope, deleting);
         options.deleted?.(scope, {

@@ -125,10 +125,10 @@ test("native Research refusals the model can correct are recorded as argument fa
   const storage = new Error("synthetic-private", {
     cause: Object.assign(new Error("synthetic-private"), { code: "ERR_SQLITE_ERROR" }),
   });
-  assert.equal(nativeHostToolFailureReason("research_topics", storage), "exception");
+  assert.equal(nativeHostToolFailureReason("research_topics", storage), "unknown");
   assert.equal(
     nativeHostToolFailureReason("sessions_send", refusal("research-check:revision")),
-    "exception",
+    "unknown",
   );
 });
 
@@ -148,7 +148,7 @@ test("classified result-post refusals keep a specific coarse reason", () => {
   );
   assert.equal(
     nativeHostToolFailureReason("sessions_send", refused, "post_outcome_unconfirmed"),
-    "exception",
+    "unknown",
   );
 });
 
@@ -158,7 +158,7 @@ test("recovered result-post refusals keep a specific coarse reason", () => {
     recoveredPostRefusalFailure("notification_not_requested").reason,
     "invalid_arguments",
   );
-  assert.equal(recoveredPostRefusalFailure("post_outcome_unconfirmed").reason, "exception");
+  assert.equal(recoveredPostRefusalFailure("post_outcome_unconfirmed").reason, "unknown");
 });
 
 test("native Research diagnostics keep the nested SQLite class without its SQL or path", () => {

@@ -194,6 +194,11 @@ async function prepareNativeTurns(
   );
   let messagesReads = 0;
   const invalidToolPrompt = "Check synthetic invalid tool arguments.";
+  const missingFileCallId = "synthetic-missing-file";
+  const missingFileId = `artifact-${randomUUID()}`;
+  let pendingMissingFile:
+    | { jobId: string; turnId: string; phase: "dispatch" | "finish" }
+    | undefined;
   const invalidToolInputs = [
     { name: "recent_messages", arguments: { day: "synthetic bad day" } },
     { name: "recent_messages", arguments: { since: "2999-12-30T12:15:00Z" } },
@@ -746,6 +751,43 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              if (!frame && pendingMissingFile?.jobId === request.jobId) {
+                const { turnId, phase } = pendingMissingFile;
+                pendingMissingFile = undefined;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame:
+                    phase === "dispatch"
+                      ? {
+                          type: "tool",
+                          turnId,
+                          callId: missingFileCallId,
+                          name: "file",
+                          arguments: { action: "read", id: missingFileId },
+                        }
+                      : { type: "complete", turnId, text: "The test tools rejected their input." },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === missingFileCallId) {
+                assert.match(frame.text, /The tool could not confirm success/u);
+                pendingMissingFile = {
+                  jobId: request.jobId,
+                  turnId: frame.turnId,
+                  phase: "finish",
+                };
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "activity",
+                    turnId: frame.turnId,
+                    callId: missingFileCallId,
+                    name: "file",
+                    status: "done",
+                  },
+                };
+              }
               const invalidToolIndex =
                 frame?.type === "turn" && frame.prompt === invalidToolPrompt
                   ? 0
@@ -757,6 +799,13 @@ async function prepareNativeTurns(
                 invalidToolIndex !== undefined
               ) {
                 const next = invalidToolInputs[invalidToolIndex];
+                if (!next) {
+                  pendingMissingFile = {
+                    jobId: request.jobId,
+                    turnId: frame.turnId,
+                    phase: "dispatch",
+                  };
+                }
                 return {
                   ...base,
                   admitted: true,
@@ -768,9 +817,11 @@ async function prepareNativeTurns(
                         ...next,
                       }
                     : {
-                        type: "complete",
+                        type: "activity",
                         turnId: frame.turnId,
-                        text: "The test tools rejected their input.",
+                        callId: missingFileCallId,
+                        name: "file",
+                        status: "running",
                       },
                 };
               }
@@ -4548,6 +4599,14 @@ async function prepareNativeTurns(
     });
     assert.match(await toolValidationTurn.text(), /The test tools rejected their input\./u);
     assert.ifError(failure);
+    const afterFileFailure = await ok(await call("admin", `/chats/${ownerMainId}`, {}));
+    const fileFailureReply = (afterFileFailure.chat.messages as ProtectedMessage[]).findLast(
+      ({ role }) => role === "assistant",
+    );
+    assert.partialDeepStrictEqual(
+      fileFailureReply?.activity?.find(({ id }) => id === missingFileCallId),
+      { status: "failed", detail: { reason: "path_not_found", action: "read" } },
+    );
     const enabledVersion = (await ok(await call("admin", "/research", {}))).version;
     const disabled = await patchResearch(enabledVersion, false);
     await patchResearch(disabled.automation.version, true);
@@ -4573,16 +4632,27 @@ async function prepareNativeTurns(
     const settledToolEvents = readToolEvents.all(settledSparkyRequestId);
     const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
     assert.deepEqual(
-      invalidToolEvents.map(({ facts_json }) => {
-        const facts = JSON.parse(String(facts_json));
-        return [facts.tool, facts.argument_code, facts.argument_field, facts.argument_count];
-      }),
+      invalidToolEvents
+        .filter(({ tool }) => tool !== "file")
+        .map(({ facts_json }) => {
+          const facts = JSON.parse(String(facts_json));
+          return [facts.tool, facts.argument_code, facts.argument_field, facts.argument_count];
+        }),
       [
         ["recent_messages", "pattern", "day", undefined],
         ["recent_messages", "future_window", "since", undefined],
         ["calendar_list_events", "additionalProperties", "unknown_field", 2],
       ],
     );
+    const fileFailureEvent = invalidToolEvents.find(({ tool }) => tool === "file");
+    assert.equal(fileFailureEvent?.reason, "path_not_found");
+    assert.partialDeepStrictEqual(JSON.parse(String(fileFailureEvent?.facts_json)), {
+      operation: "read",
+      status: "failed",
+      failure_stage: "host",
+      host_failure_code: "not_found",
+    });
+    assert.doesNotMatch(JSON.stringify(fileFailureEvent), new RegExp(missingFileId, "u"));
     assert.doesNotMatch(
       JSON.stringify(invalidToolEvents),
       /synthetic bad day|2999-12-30|privateTestField|secondTestField|synthetic private value/u,

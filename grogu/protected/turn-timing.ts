@@ -281,6 +281,12 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     started: number;
     evidence: ProtectedToolCall;
     argumentFailure?: ToolArgumentFacts;
+    hostFailure?: {
+      operation: string;
+      errorClass: NonNullable<ProtectedToolCall["toolFailure"]>["errorClass"];
+      code?: string;
+      sourceFrame?: string;
+    };
   };
   const calls = new Map<string, TimedToolCall>();
   let retainToolTrace = false;
@@ -423,6 +429,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           call.argumentFailure ??= facts;
+        }
+      },
+      noteHostFailure(id: string, failure: NonNullable<TimedToolCall["hostFailure"]>) {
+        const call = calls.get(id);
+        if (call) {
+          call.hostFailure = failure;
+          call.evidence.operation = failure.operation;
         }
       },
       truncate() {
@@ -695,6 +708,12 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
               native_fetch_failure_code: evidence.nativeFetchFailureCode ?? null,
               post_failure_code: evidence.postFailureCode ?? null,
               research_failure_code: evidence.researchFailureCode ?? null,
+              ...(call.hostFailure && {
+                operation: call.hostFailure.operation,
+                host_error_class: call.hostFailure.errorClass,
+                host_failure_code: call.hostFailure.code,
+                host_failure_frame: call.hostFailure.sourceFrame,
+              }),
               ...call.argumentFailure,
               ...(browser && {
                 browser_stage: browser.stage,

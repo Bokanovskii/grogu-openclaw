@@ -6,6 +6,7 @@ import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import type { ProtectedWorkerStartFailure } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { ProtectedError } from "./errors.js";
@@ -30,6 +31,7 @@ import {
   readFields,
   statusFields,
   type MemberWorkerControl,
+  type MemberWorkerExchangeReporting,
   type MemberWorkerWarmControl,
   type MemberWorkerRequest,
   type NativeChatWorkspace,
@@ -109,6 +111,8 @@ type Scope = {
   memoryAdmission?: true;
   warm?: string;
   backgroundRun?: true;
+  /** Set while openNativeWorkspace waits; it reports the wait instead of each refusal. */
+  quietWorkspaceRefusals?: true;
   warmPrepared?: true;
   nativeResidentIdle?: true;
   inputs: Map<string, Buffer>;
@@ -129,6 +133,10 @@ type Scope = {
   job?: Job;
   removeAbort: () => void;
 };
+
+type NativeOpenTurn = { turn: ReturnType<typeof Promise.withResolvers<void>>; background: boolean };
+
+const nativeWorkspaceOpenFailedRetryMs = 15_000;
 
 const emptyStatus = (state: ScriptStatus["state"], settled = false): ScriptStatus => ({
   state,
@@ -293,7 +301,7 @@ export function createProtectedScriptBroker(options: {
   onFence?: (phase: FencePhase, error: unknown) => void;
 }) {
   const scopes = new Set<Scope>();
-  const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
+  const pendingNativeOpens: NativeOpenTurn[] = [];
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
   const pendingFirstChatIds = new Map<string, string>();
@@ -464,6 +472,7 @@ export function createProtectedScriptBroker(options: {
     signal?: AbortSignal,
     onDispatch?: () => void,
     warmLease?: MemberWorkerWarmControl | { backgroundRun: true },
+    reporting?: MemberWorkerExchangeReporting,
   ) {
     if (!options.control) {
       unavailable();
@@ -475,6 +484,7 @@ export function createProtectedScriptBroker(options: {
         signal,
         onDispatch,
         warmLease,
+        reporting,
       );
     } catch (error) {
       if (
@@ -524,6 +534,7 @@ export function createProtectedScriptBroker(options: {
     signal?: AbortSignal,
     onDispatch?: () => void,
     lane?: string | { backgroundRun: true },
+    reporting?: MemberWorkerExchangeReporting,
   ): Promise<Static<TObject<T>>> {
     assertCurrent();
     const value = await exchange(
@@ -532,6 +543,7 @@ export function createProtectedScriptBroker(options: {
       signal,
       onDispatch,
       typeof lane === "string" ? warmControl(lane, true) : lane,
+      reporting,
     );
     assertCurrent();
     return parseMemberWorkerResponse(operation, fields, value);
@@ -635,6 +647,7 @@ export function createProtectedScriptBroker(options: {
           }
         : onDispatch,
       scope.warm ?? (scope.backgroundRun && { backgroundRun: true }),
+      scope.quietWorkspaceRefusals && { quietWorkspaceRefusals: true },
     );
     return track(
       scope,
@@ -775,67 +788,161 @@ export function createProtectedScriptBroker(options: {
     await check(scope);
   }
 
-  async function openNativeWorkspace(scope: Scope, markSetup?: ProtectedTurnTimer["at"]) {
-    const turn = Promise.withResolvers<void>();
-    const deadline = AbortSignal.timeout(15_000);
-    const signal = AbortSignal.any([scope.lifetime.signal, deadline]);
-    if (pendingNativeOpens.length === 0) {
-      turn.resolve();
+  function enqueueNativeOpen(entry: NativeOpenTurn) {
+    // Member Sends go ahead of queued background runs; the head keeps its place.
+    const index = entry.background
+      ? -1
+      : pendingNativeOpens.findIndex((item, position) => position > 0 && item.background);
+    if (index === -1) {
+      pendingNativeOpens.push(entry);
+    } else {
+      pendingNativeOpens.splice(index, 0, entry);
     }
+    if (pendingNativeOpens[0] === entry) {
+      entry.turn.resolve();
+    }
+  }
+
+  function dequeueNativeOpen(entry: NativeOpenTurn) {
+    const index = pendingNativeOpens.indexOf(entry);
+    if (index === -1) {
+      return;
+    }
+    pendingNativeOpens.splice(index, 1);
+    if (index === 0) {
+      pendingNativeOpens[0]?.turn.resolve();
+    }
+  }
+
+  /**
+   * Capacity refusals wait without a time limit: the turn ends only through its lifetime signal
+   * (Stop, access loss, release or shutdown). A guest workspace-open failure is retried for
+   * nativeWorkspaceOpenFailedRetryMs from its first occurrence, then settles with that failure.
+   */
+  async function openNativeWorkspace(scope: Scope, markSetup?: ProtectedTurnTimer["at"]) {
+    const signal = scope.lifetime.signal;
+    let entry: NativeOpenTurn = {
+      turn: Promise.withResolvers<void>(),
+      background: scope.backgroundRun === true,
+    };
     markSetup?.("nativeWorkspaceQueued");
-    pendingNativeOpens.push(turn);
-    let lastRefusal: MemberWorkerFailure | undefined;
+    enqueueNativeOpen(entry);
+    const startedAt = Date.now();
+    let refusals = 0;
+    let openFailedWindow: AbortSignal | undefined;
+    let capacityMarked = false;
+    let last: { reason: string; workspaceOpenDiagnostic?: string } | undefined;
+    let outcome = "opened";
+    const report = (fields: Record<string, unknown>) =>
+      process.stderr.write(
+        `[protected-worker-refusal] ${JSON.stringify({
+          op: "workspace.open",
+          owner: scope.backgroundRun ? "run" : "foreground",
+          ...fields,
+        })}\n`,
+      );
     try {
-      await racePromiseWithAbortSignal(turn.promise, signal);
+      await racePromiseWithAbortSignal(entry.turn.promise, signal);
       markSetup?.("nativeWorkspaceDequeued");
-      let refused = false;
-      await retryNativeWorkerCapacity(
-        async () => {
-          let exchangeAt: number | undefined;
-          let dispatchedAt: number | undefined;
-          try {
-            await open(
-              scope,
-              markSetup && {
-                beforeExchange: () => (exchangeAt = performance.now()),
-                dispatched: () => (dispatchedAt = performance.now()),
-              },
-            );
-          } catch (error) {
-            if (workspaceOpenRefused(error)) {
-              lastRefusal = error;
-            }
-            if (!refused && error instanceof MemberWorkerFailure && error.reason === "capacity") {
-              refused = true;
-              markSetup?.("nativeWorkspaceCapacityRefused");
-            }
+      for (;;) {
+        signal.throwIfAborted();
+        let exchangeAt: number | undefined;
+        let dispatchedAt: number | undefined;
+        try {
+          await open(
+            scope,
+            markSetup && {
+              beforeExchange: () => (exchangeAt = performance.now()),
+              dispatched: () => (dispatchedAt = performance.now()),
+            },
+          );
+        } catch (error) {
+          if (!workspaceOpenRefused(error)) {
             throw error;
           }
-          if (exchangeAt !== undefined && dispatchedAt !== undefined) {
-            markSetup?.("nativeWorkspaceOpenExchangeStarted", exchangeAt);
-            markSetup?.("nativeWorkspaceOpenDispatched", dispatchedAt);
+          const now = Date.now();
+          const openFailed = error.reason === "workspace-open-failed";
+          if (!openFailed && !capacityMarked) {
+            capacityMarked = true;
+            markSetup?.("nativeWorkspaceCapacityRefused");
           }
-        },
-        signal,
-        workspaceOpenRefused,
-      );
-    } catch (error) {
-      scope.lifetime.signal.throwIfAborted();
-      if (
-        deadline.aborted &&
-        (error === deadline.reason || (error instanceof Error && error.cause === deadline.reason))
-      ) {
-        if (lastRefusal?.reason === "workspace-open-failed") {
-          throw lastRefusal;
+          const current = {
+            reason: error.reason,
+            ...(error.workspaceOpenDiagnostic !== undefined && {
+              workspaceOpenDiagnostic: error.workspaceOpenDiagnostic,
+            }),
+          };
+          // The control line records the first refusal; later ones log only a changed cause.
+          if (
+            refusals > 0 &&
+            (current.reason !== last?.reason ||
+              current.workspaceOpenDiagnostic !== last?.workspaceOpenDiagnostic)
+          ) {
+            report({
+              ...current,
+              outcome: "waiting",
+              refusals: refusals + 1,
+              waitedMs: now - startedAt,
+            });
+          }
+          refusals++;
+          last = current;
+          scope.quietWorkspaceRefusals = true;
+          if (openFailed) {
+            openFailedWindow ??= AbortSignal.timeout(nativeWorkspaceOpenFailedRetryMs);
+            if (openFailedWindow.aborted) {
+              throw error;
+            }
+          }
+          if (!(await yieldToSend())) {
+            await pauseBeforeRetry(error);
+            await yieldToSend();
+          }
+          continue;
         }
-        throw new ProtectedError(503, "worker_busy", "The worker is still busy. Try again.");
+        if (exchangeAt !== undefined && dispatchedAt !== undefined) {
+          markSetup?.("nativeWorkspaceOpenExchangeStarted", exchangeAt);
+          markSetup?.("nativeWorkspaceOpenDispatched", dispatchedAt);
+        }
+        return;
       }
+    } catch (error) {
+      outcome = signal.aborted ? "stopped" : "failed";
+      signal.throwIfAborted();
       throw error;
     } finally {
-      const index = pendingNativeOpens.indexOf(turn);
-      pendingNativeOpens.splice(index, 1);
-      if (index === 0) {
-        pendingNativeOpens[0]?.resolve();
+      scope.quietWorkspaceRefusals = undefined;
+      dequeueNativeOpen(entry);
+      if (refusals > 0) {
+        report({ ...last, outcome, refusals, waitedMs: Date.now() - startedAt });
+      }
+    }
+
+    // A refused background run gives the open slot to a waiting member Send.
+    async function yieldToSend() {
+      if (!entry.background || !pendingNativeOpens.some((item) => !item.background)) {
+        return false;
+      }
+      dequeueNativeOpen(entry);
+      entry = { turn: Promise.withResolvers<void>(), background: true };
+      enqueueNativeOpen(entry);
+      await racePromiseWithAbortSignal(entry.turn.promise, signal);
+      return true;
+    }
+
+    async function pauseBeforeRetry(refusal: MemberWorkerFailure) {
+      if (refusal.reason === "workspace-open-failed" && openFailedWindow) {
+        try {
+          await sleepWithAbort(250, AbortSignal.any([signal, openFailedWindow]));
+        } catch (sleepError) {
+          signal.throwIfAborted();
+          if (openFailedWindow.aborted) {
+            throw refusal;
+          }
+          throw sleepError;
+        }
+      } else {
+        await sleepWithAbort(250, signal);
       }
     }
   }

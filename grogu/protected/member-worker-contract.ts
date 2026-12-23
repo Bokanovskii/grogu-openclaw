@@ -1056,6 +1056,9 @@ export type MemberWorkerWarmControl = {
   noteControlWait?(milliseconds: number): void;
 };
 
+/** A caller that reports a workspace.open wait itself skips the per-refusal control line. */
+export type MemberWorkerExchangeReporting = { quietWorkspaceRefusals?: true };
+
 /** Implemented only by the fixed authenticated native transport, never an exec fallback. */
 export type MemberWorkerControl = {
   supportsNetworklessExecution?: (
@@ -1071,6 +1074,7 @@ export type MemberWorkerControl = {
     signal?: AbortSignal,
     onDispatch?: () => void,
     context?: MemberWorkerWarmControl | { healthProbe: true } | { backgroundRun: true },
+    reporting?: MemberWorkerExchangeReporting,
   ) => Promise<unknown>;
 };
 

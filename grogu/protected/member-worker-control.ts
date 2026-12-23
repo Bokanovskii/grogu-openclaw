@@ -375,7 +375,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
     supportsOrchestrationProof: (assertCurrent, signal) =>
       supports("readiness.orchestration", assertCurrent, signal),
     reprioritize: admission.reprioritize,
-    async exchange(request, assertCurrent, signal, onDispatch, context) {
+    async exchange(request, assertCurrent, signal, onDispatch, context, reporting) {
       const responseMilliseconds =
         request.op === "workspace.open"
           ? workspaceOpenResponseMilliseconds
@@ -406,6 +406,13 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         if (request.op === "readiness" && reason === "not-ready") {
           return;
         }
+        if (
+          reporting?.quietWorkspaceRefusals &&
+          request.op === "workspace.open" &&
+          (reason === "capacity" || reason === "workspace-open-failed")
+        ) {
+          return;
+        }
         process.stderr.write(
           `[protected-worker-refusal] ${JSON.stringify({
             op: request.op,
@@ -415,6 +422,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
             reason,
             ...(error instanceof ControlDepthRefusal && { path: error.path }),
             ...(failure && { errorClass: failure.errorClass }),
+            ...(failure &&
+              "workspaceOpenDiagnostic" in failure && {
+                workspaceOpenDiagnostic: failure.workspaceOpenDiagnostic,
+              }),
             ...(reason === "unknown" && { errorKind: memberWorkerErrorKind(error) }),
             ...(failure && "exitCode" in failure && { exitCode: failure.exitCode }),
           })}\n`,

@@ -52,7 +52,46 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
     http_status: 503,
     facts: { duration_ms: 13 },
   } satisfies TelemetryWrite["events"][number];
-  await writer.write({ traces: [trace], spans: [span], events: [event] });
+  const modelReceipt = {
+    ...event,
+    event_id: "valid-model-receipt",
+    span_id: null,
+    type: "model.request",
+    facts: {
+      request_id: "model-request",
+      provider: "sparky",
+      model: "test-model",
+      outcome: "http_error",
+      work_class: null,
+      usage_source: null,
+      duration_ms: 13,
+      queue_ms: null,
+      headers_ms: null,
+      first_byte_ms: null,
+      first_output_ms: null,
+      first_text_ms: null,
+      first_reasoning_ms: null,
+      input_tokens: 10,
+      output_tokens: null,
+      cache_read_tokens: null,
+      cache_write_tokens: null,
+      reasoning_tokens: null,
+      output_limit_stops: null,
+    },
+  } satisfies TelemetryWrite["events"][number];
+  await writer.write({
+    traces: [trace],
+    spans: [span],
+    events: [
+      {
+        ...modelReceipt,
+        event_id: "invalid-model-receipt",
+        facts: { ...modelReceipt.facts, input_tokens: 1.5 },
+      },
+      modelReceipt,
+      event,
+    ],
+  });
   const reader = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
     readOnly: true,
   });
@@ -121,6 +160,13 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         duration: 13,
       },
     );
+    assert.deepEqual(
+      reader
+        .prepare("SELECT event_id FROM events WHERE type = 'model.request'")
+        .all()
+        .map(({ event_id }) => event_id),
+      ["valid-model-receipt"],
+    );
     const invalidTrace = { ...trace, trace_id: "invalid-trace", started_at_ms: -1 };
     const invalidSpan = { ...span, span_id: "invalid-span", outcome: "not-an-outcome" as never };
     const extraFields = {
@@ -181,6 +227,12 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       [
         { record: "batch", issues: [{ code: "invalid_type", path: ["traces"] }] },
         { record: "batch", issues: [{ code: "unrecognized_keys", path: [], keys: ["trace_id"] }] },
+        {
+          record: "event",
+          traceId: "research-run",
+          recordId: "invalid-model-receipt",
+          issues: [{ code: "invalid_type", path: ["facts", "input_tokens"] }],
+        },
         {
           record: "span",
           traceId: "research-run",

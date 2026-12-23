@@ -4198,7 +4198,14 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "missing", "mcp-unavailable", "missing-web-search", "cancelled"]) {
+  for (const mode of [
+    "cold",
+    "missing",
+    "mcp-unavailable",
+    "missing-web-search",
+    "policy-blocked",
+    "cancelled",
+  ]) {
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
@@ -4267,6 +4274,16 @@ test("cold, refused, and cancelled journal opens do not publish warm readiness",
       if (mode === "cancelled") {
         disconnect();
         assert.equal((await observed).frame, undefined);
+      } else if (mode === "policy-blocked") {
+        catalog.resolve({ list: [{ id: opening.model }] });
+        mcp.resolve({
+          servers: [],
+          host: { mcp3pEnabled: false, filteredServers: ["github-mcp-server"] },
+        });
+        assert.equal((await observed).frame?.type, "ready");
+        assert.equal((await observed).frame?.prepareSdk, true);
+        send({ type: "close" });
+        await worker;
       } else if (mode === "mcp-unavailable" || mode === "missing-web-search") {
         catalog.resolve({ list: [{ id: opening.model }] });
         const status = mode === "mcp-unavailable" ? "not_configured" : "connected";
@@ -4336,6 +4353,44 @@ test("foreground GitHub search timeout is reported before SDK shutdown settles",
     assert.ok(Number.isInteger(frame.elapsedMs) && frame.elapsedMs >= 0);
   } finally {
     catalog.resolve({ servers: [] });
+    stopped.resolve();
+    send({ type: "close" });
+    await worker;
+  }
+});
+
+test("foreground GitHub search preparation rejection reports before SDK shutdown settles", async (t) => {
+  const sessionId = randomUUID();
+  const stopped = Promise.withResolvers();
+  const session = new CopilotSession(sessionId, {
+    async sendRequest(method) {
+      switch (method) {
+        case "session.mcp.startServer":
+          return {};
+        case "session.mcp.list":
+          return { servers: [{ name: "github-mcp-server", status: "connected" }] };
+        case "session.tools.initializeAndValidate":
+          throw new Error("Synthetic catalog preparation failed.");
+        default:
+          assert.fail(`Unexpected SDK request: ${method}`);
+      }
+    },
+  });
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => session);
+  t.mock.method(CopilotClient.prototype, "stop", () => stopped.promise);
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  try {
+    send({
+      type: "open",
+      sessionId,
+      model: "gpt-6-luna",
+      github: { kind: "member-oauth", token: "gho_syntheticfixture" },
+      sparky: null,
+      githubSearchStartup: "bounded",
+    });
+    assert.deepEqual(await receive(), { type: "githubToolsUnavailable" });
+  } finally {
     stopped.resolve();
     send({ type: "close" });
     await worker;

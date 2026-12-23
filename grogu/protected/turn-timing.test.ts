@@ -152,8 +152,16 @@ test("native tool exposure records a stable hash and distinguishes unavailable m
         { phase: "first-response", tools: [gmail, browse], promptProfile },
         { phase: "playwright", tools: [browse, gmail] },
       ],
-      [gmail.name, "automation_state"],
+      [gmail.name, browse.name, "automation_state", "web_search"],
+      "github_search_startup_timeout",
     );
+    assert.deepEqual(timing.missingNativeTools(), [
+      { name: "automation_state", reason: "missing_from_sdk_catalog" },
+      { name: "web_search", reason: "github_search_startup_timeout" },
+    ]);
+    // A replacement attempt without catalog evidence must not inherit the notice.
+    timing.nativeToolExposure([], [gmail.name, browse.name, "web_search"]);
+    assert.equal(timing.missingNativeTools(), undefined);
   });
   assert.ok(Array.isArray(record.sdkToolExposure));
   const [dispatch, first, playwright] = record.sdkToolExposure;
@@ -162,10 +170,10 @@ test("native tool exposure records a stable hash and distinguishes unavailable m
   assert.deepEqual(first.promptProfile, promptProfile);
   assert.match(first.sha256, /^[a-f0-9]{64}$/u);
   assert.equal(playwright.sha256, first.sha256);
-  assert.deepEqual(record.nativeToolRegistrationFailure, {
-    reason: "missing_from_sdk_catalog",
-    tools: ["automation_state"],
-  });
+  assert.deepEqual(record.missingTools, [
+    { name: "automation_state", reason: "missing_from_sdk_catalog" },
+    { name: "web_search", reason: "github_search_startup_timeout" },
+  ]);
 });
 
 void test("model totals add up a turn's requests and omit what none of them measured", (t) => {

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import {
+  ProtectedMissingToolsSchema,
   ProtectedTurnIssueSchema,
   protectedWorkerStartFailureSchema,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
@@ -21,7 +22,6 @@ import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js"
 import {
   isNativePromptProfile,
   isNativeRegisteredTools,
-  isNativeToolNames,
   isNativeSdkTiming,
   isNativeSdkTurnOrder,
   isNativeSparkyRequestTools,
@@ -673,23 +673,15 @@ async function main() {
         ) {
           printed.sdkTurnOrder = record.sdkTurnOrder;
         }
+        if (Value.Check(ProtectedMissingToolsSchema, record.missingTools)) {
+          printed.missingTools = record.missingTools;
+        }
         if (Array.isArray(record.sdkToolExposure)) {
           const dispatch = record.sdkToolExposure.find(
             (sample: unknown) => isRecord(sample) && sample.phase === "dispatch",
           );
           if (isRecord(dispatch) && isNativeRegisteredTools(dispatch.tools)) {
             printed.registeredTools = dispatch.tools;
-          }
-          const registrationFailure = record.nativeToolRegistrationFailure;
-          if (
-            isRecord(registrationFailure) &&
-            registrationFailure.reason === "missing_from_sdk_catalog" &&
-            isNativeToolNames(registrationFailure.tools)
-          ) {
-            printed.nativeToolRegistrationFailure = {
-              reason: registrationFailure.reason,
-              tools: registrationFailure.tools,
-            };
           }
           const first = record.sdkToolExposure.find(
             (sample: unknown) => isRecord(sample) && sample.phase === "first-response",

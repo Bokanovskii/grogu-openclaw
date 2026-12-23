@@ -1438,7 +1438,7 @@ export async function runNativeCopilotSocket(
           });
         }
         let openTiming;
-        let githubSearchTimedOut = false;
+        let githubSearchFailureReported = false;
         // Warm and foreground opens share this builder; see "native chat opens use one shared session builder".
         const admit = () =>
           createNativeCopilotSession({
@@ -1455,9 +1455,14 @@ export async function runNativeCopilotSocket(
             runtime,
             prepareSdk: frame.prepareSdk,
             githubSearchStartup: frame.githubSearchStartup,
-            onGithubSearchStartupTimeout(timing) {
-              githubSearchTimedOut = true;
-              writeFrame(socket, { type: "githubSearchStartupTimeout", ...timing });
+            onGithubSearchStartupFailure(timing) {
+              githubSearchFailureReported = true;
+              writeFrame(
+                socket,
+                timing
+                  ? { type: "githubSearchStartupTimeout", ...timing }
+                  : { type: "githubToolsUnavailable" },
+              );
             },
             retainedState,
             historyOnly,
@@ -1470,7 +1475,7 @@ export async function runNativeCopilotSocket(
           if (lifetime.signal.aborted) {
             throw error;
           }
-          if (githubSearchTimedOut) {
+          if (githubSearchFailureReported) {
             admissionFailed = true;
             continue;
           }

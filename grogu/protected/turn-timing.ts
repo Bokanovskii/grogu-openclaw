@@ -8,6 +8,7 @@ import {
   sparkyGuestCloseLimit,
   type NativeSparkyGuestClose,
   type NativeSdkModelCallTiming,
+  type ProtectedMissingTools,
   type ProtectedModelCallTimings,
   type ProtectedTurnIssue,
   type ProtectedWorkerStartFailure,
@@ -266,7 +267,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let remainingTurnOrderEvents = nativeSdkTurnOrderLimit;
   let warmWorkerFailure: ProtectedWorkerStartFailure | undefined;
   let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
-  const missingNativeTools = new Set<string>();
+  let missingNativeTools: ProtectedMissingTools = [];
+  const observedMissingNativeTools = new Map<string, ProtectedMissingTools[number]>();
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   let replyRepeatEvidence: ReplyRepeatEvidence | undefined;
   let sparkyRequestOutcomes: SparkyRequestOutcomes | undefined;
@@ -521,17 +523,33 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         modelCalls.push(call);
       }
     },
-    nativeToolExposure(snapshots: NativeToolExposure, admittedTools: readonly string[]) {
+    missingNativeTools: () => (missingNativeTools.length ? missingNativeTools : undefined),
+    nativeToolExposure(
+      snapshots: NativeToolExposure,
+      admittedTools: readonly string[],
+      searchFailure?: "github_search_startup_timeout" | "github_search_startup_failed",
+    ) {
       const catalog =
         snapshots.find(({ phase }) => phase === "dispatch")?.tools ??
         snapshots.find(({ phase }) => phase === "first-response")?.tools;
-      if (catalog) {
-        const registered = new Set(catalog.map(({ name }) => name));
-        for (const name of admittedTools) {
-          if (!registered.has(name)) {
-            missingNativeTools.add(name);
-          }
-        }
+      const registered = catalog && new Set(catalog.map(({ name }) => name));
+      missingNativeTools = [...new Set(admittedTools)]
+        .toSorted()
+        .flatMap<ProtectedMissingTools[number]>((name) => {
+          const reason =
+            name === "web_search" && searchFailure
+              ? searchFailure
+              : registered && !registered.has(name)
+                ? "missing_from_sdk_catalog"
+                : undefined;
+          return reason ? [{ name, reason }] : [];
+        })
+        .slice(0, 96);
+      for (const tool of missingNativeTools) {
+        observedMissingNativeTools.set(tool.name, tool);
+      }
+      if (!snapshots.length) {
+        return;
       }
       sdkToolExposure = snapshots.map(({ tools, ...sample }) => {
         if (tools === null) {
@@ -807,11 +825,10 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(nativeSdkModel ? { nativeSdkModel } : {}),
           ...(sdkTurnOrder.length > 0 ? { sdkTurnOrder } : {}),
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
-          ...(missingNativeTools.size > 0 && {
-            nativeToolRegistrationFailure: {
-              reason: "missing_from_sdk_catalog",
-              tools: [...missingNativeTools].toSorted(),
-            },
+          ...(observedMissingNativeTools.size > 0 && {
+            missingTools: [...observedMissingNativeTools.values()]
+              .toSorted((a, b) => (a.name < b.name ? -1 : a.name === b.name ? 0 : 1))
+              .slice(0, 96),
           }),
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
           ...(replyRepeatEvidence ? { replyRepeatEvidence } : {}),

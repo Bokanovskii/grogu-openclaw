@@ -760,7 +760,7 @@ def prepare_runtime_base(context, recipe_files):
         "browser-mcp-watchdog.mjs", "browser-mcp-watchdog.test.mjs",
         "browser-process.mjs", "browser-process.test.mjs", "browser-tool-catalog.json",
         "browser-window-manager.py", "copilot-control-proof.mjs",
-        "copilot-assistant-text.mjs", "copilot-journal.test.mjs",
+        "copilot-assistant-text.mjs", "copilot-base-tools.mjs", "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "generate-browser-tool-catalog.mjs", "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",

@@ -205,6 +205,7 @@ type TurnInput = {
   ): void;
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
+    admittedTools: ReadonlySet<string>,
   ): void;
   onSdkTurnOrder?(order: NativeSdkTurnOrder): void;
   onSparkyRequestTools?(names: string[] | null): void;
@@ -747,7 +748,11 @@ export async function openMemberWorkerNativeSession(options: {
         "The SDK could not reopen Main history. No reply was requested or saved.",
       );
     }
-    if (event.type === "githubToolsUnavailable" && opening.github && options.sparky) {
+    if (
+      event.type === "githubToolsUnavailable" &&
+      opening.github &&
+      (options.sparky || opening.githubSearchStartup === "bounded")
+    ) {
       throw new NativeGithubToolsUnavailable();
     }
     if (event.type === "githubSearchStartupTimeout" && opening.githubSearchStartup === "bounded") {
@@ -1367,11 +1372,8 @@ export async function openMemberWorkerNativeSession(options: {
             if ("browserPreparationFailure" in event && event.browserPreparationFailure) {
               input.onBrowserPreparationFailure?.(event.browserPreparationFailure);
             }
-            if (
-              (event.type === "complete" || event.type === "requestFailed") &&
-              event.sdkToolExposure
-            ) {
-              input.onToolExposure?.(event.sdkToolExposure);
+            if (event.type === "complete" || event.type === "requestFailed") {
+              input.onToolExposure?.(event.sdkToolExposure ?? [], tools);
             }
             if (
               (event.type === "complete" || event.type === "requestFailed") &&

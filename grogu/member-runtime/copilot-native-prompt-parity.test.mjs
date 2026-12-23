@@ -6,10 +6,11 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { nativeBaseToolNames } from "./copilot-base-tools.mjs";
 import { runNativeCopilotSocket } from "./copilot-native-session.mjs";
 
 // The pinned SDK selects prompt templates from the model ID, so each ID names a family.
-const families = ["qwen3.8-flash-next", "gpt-6-luna", "claude-haiku-5.5"];
+const families = ["qwen3.8-flash-next", "gpt-5.4", "gpt-6-luna", "claude-haiku-5.5"];
 const expectedSystem = `Alcove is a private agent harness for Grogu, an always-on personal assistant. Answer directly in plain language. Always try to finish the request thoroughly before you respond.
 
 ## Tool guidance
@@ -182,6 +183,9 @@ test("every model family receives one identical Alcove system prompt and host to
     );
     assert.doesNotMatch(JSON.stringify(laterUsers), /<system_reminder>|Loaded plugin skills:/u);
     const names = new Set(body.tools.map(toolName));
+    for (const name of nativeBaseToolNames(model)) {
+      assert.ok(names.has(name), `${model} lacks base tool ${name}.`);
+    }
     for (const request of requests.slice(1)) {
       assert.deepEqual(
         request.body.messages.filter(({ role }) => role === "system"),

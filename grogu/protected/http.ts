@@ -3563,7 +3563,7 @@ export function createProtectedHttp(options: {
       ? {
           runId,
           outcome: diagnostics.outcome,
-          ...(diagnostics.webSearchUnavailable && { webSearchUnavailable: true }),
+          ...(diagnostics.missingTools && { missingTools: diagnostics.missingTools }),
         }
       : { runId, outcome: "complete" };
   const writeTraceTelemetry = async (records: () => TelemetryWrite) => {
@@ -5197,7 +5197,6 @@ export function createProtectedHttp(options: {
           let cleanupFailure: ReturnType<typeof workerCleanupFailure>;
           const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
-          let webSearchUnavailable: true | undefined;
           let browserPreparationFailure: ProtectedTurnDiagnostics["browserPreparationFailure"];
           let diagnostics: ProtectedTurnDiagnostics | undefined;
           let phase: ProtectedTurnIssue["phase"] = "admission";
@@ -5746,9 +5745,6 @@ export function createProtectedHttp(options: {
                     markStep: timing.at,
                     noteTiming: timing.note,
                     noteGithubSearchStartupTimeout: timing.noteGithubSearchStartupTimeout,
-                    noteWebSearchUnavailable: () => {
-                      webSearchUnavailable = true;
-                    },
                     noteBrowserPreparationFailure: (failure) => {
                       browserPreparationFailure = failure;
                     },
@@ -6030,7 +6026,7 @@ export function createProtectedHttp(options: {
               fallbackReason
                 ? providerTurnIssue({ reason: fallbackReason, status: null })
                 : degradedIssue,
-              { webSearchUnavailable, browserPreparationFailure },
+              { missingTools: timing.missingNativeTools(), browserPreparationFailure },
             );
             run.terminal = true;
             // The reply is committed. Close Stop before saving the outcome that done exposes.
@@ -6194,7 +6190,7 @@ export function createProtectedHttp(options: {
               attemptIssues,
               terminal,
               undefined,
-              { browserPreparationFailure },
+              { missingTools: timing.missingNativeTools(), browserPreparationFailure },
             );
             if (!signal.aborted && primary instanceof MemberWorkerTransportFailure) {
               errorDiagnostic = `Native worker transport refusal: ${primary.transportReason} (${primary.operation}).`;
@@ -6237,7 +6233,7 @@ export function createProtectedHttp(options: {
                 attemptIssues,
                 turnErrorIssue(interruption, phase),
                 undefined,
-                { browserPreparationFailure },
+                { missingTools: timing.missingNativeTools(), browserPreparationFailure },
               );
             }
             run.terminal = true;
@@ -6816,7 +6812,7 @@ export function createProtectedHttp(options: {
           reason,
           httpStatus,
           timeoutMs,
-          ...(diagnostics.webSearchUnavailable && { webSearchUnavailable: true }),
+          ...(diagnostics.missingTools && { missingTools: diagnostics.missingTools }),
           ...(diagnostics.browserPreparationFailure && {
             browserPreparationFailure: {
               phase: diagnostics.browserPreparationFailure.phase,
@@ -6925,9 +6921,12 @@ export function createProtectedHttp(options: {
       ) {
         return;
       }
+      const missingTools =
+        previous?.missingTools ??
+        (previous?.webSearchUnavailable ? [{ name: "web_search" }] : undefined);
       const updated = {
         ...diagnostics,
-        ...(previous?.webSearchUnavailable && { webSearchUnavailable: true as const }),
+        ...(missingTools && { missingTools }),
         ...(previous?.browserPreparationFailure && {
           browserPreparationFailure: previous.browserPreparationFailure,
         }),
@@ -15184,6 +15183,9 @@ export function createProtectedHttp(options: {
         const pageRequest = parseChatPageQuery(new URL(request.url).searchParams);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
         const latest = entry.protectedLatestTurn;
+        const missingTools =
+          latest?.missingTools ??
+          (latest?.webSearchUnavailable ? [{ name: "web_search" }] : undefined);
         await revalidate();
         const active = runs.get(id);
         void (proposalModelKey ? warmAutomationModels() : warmOwnCopilotCatalog());
@@ -15191,12 +15193,12 @@ export function createProtectedHttp(options: {
           chat,
           latestTurnIssue:
             latest &&
-            (latest.outcome !== "complete" || latest.webSearchUnavailable) &&
+            (latest.outcome !== "complete" || missingTools) &&
             (!active || latest.runId === active.id)
               ? {
                   runId: latest.runId,
                   outcome: latest.outcome,
-                  ...(latest.webSearchUnavailable && { webSearchUnavailable: true }),
+                  ...(missingTools && { missingTools }),
                 }
               : null,
           ...(page ? { page } : {}),

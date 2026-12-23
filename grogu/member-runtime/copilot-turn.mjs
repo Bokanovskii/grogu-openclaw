@@ -8,6 +8,7 @@ import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
 import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json" };
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
+import { githubSearchToolName, nativeBuiltinToolFilter } from "./copilot-base-tools.mjs";
 import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
@@ -24,7 +25,7 @@ const nativeBrowserNavigationTool = /^(?:alcove_browser-)?browser_navigate(?:_ba
 const nativeImageTool = "image_generation";
 const nativeGithubServer = "github-mcp-server";
 const nativeGithubSearchStartupLimitMs = 8_000;
-const nativeGithubSearchToolset = "web_search";
+const nativeGithubSearchToolset = githubSearchToolName;
 const nativeFetchHttpError =
   /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code ([45]\d\d)\b/u;
 const nativeFetchJavaScriptOnly =
@@ -87,25 +88,10 @@ export function classifyNativeFetchText(text) {
   }
 }
 const nativeAssistantToolFilter = [
-  ...[
-    "bash",
-    "read_bash",
-    "stop_bash",
-    "list_bash",
-    "view",
-    "glob",
-    // The SDK picks each model family's file tools from these.
-    "create",
-    "edit",
-    "grep",
-    "rg",
-    "apply_patch",
-    "skill",
-    "web_fetch",
-  ].map((name) => `builtin:${name}`),
+  ...nativeBuiltinToolFilter,
   "custom:*",
   // The SDK's built-in GitHub MCP web_search.
-  "web_search",
+  githubSearchToolName,
   ...browserToolCatalog.map(({ name }) => `mcp:${nativeBrowserServer}-${name}`),
 ];
 const travelDirectory = new URL("./travel/", import.meta.url);
@@ -929,7 +915,7 @@ export async function createNativeCopilotSession({
   runtime,
   prepareSdk,
   githubSearchStartup,
-  onGithubSearchStartupTimeout,
+  onGithubSearchStartupFailure,
   retainedState,
   historyOnly,
   historyCompaction,
@@ -1253,10 +1239,12 @@ export async function createNativeCopilotSession({
       } catch (error) {
         sessionSignal.throwIfAborted();
         if (deadline.aborted) {
-          onGithubSearchStartupTimeout({
+          onGithubSearchStartupFailure({
             phase,
             elapsedMs: Math.round(performance.now() - started),
           });
+        } else {
+          onGithubSearchStartupFailure();
         }
         throw error;
       } finally {
@@ -1293,11 +1281,15 @@ export async function createNativeCopilotSession({
         const prepareTools = async () => {
           // SDK auth must finish before readiness; see "a warm-claimed ... chat Send does no SDK preparation".
           const reopened = retainedState?.resume;
+          let policyBlocked = false;
           const prepareMcp = () =>
             preparePhase("github-catalog", async () => {
-              const { servers } = await session.rpc.mcp.list();
+              const { servers, host } = await session.rpc.mcp.list();
+              policyBlocked =
+                host?.mcp3pEnabled === false && host.filteredServers?.includes(nativeGithubServer);
               if (
                 reopened &&
+                !policyBlocked &&
                 !servers.some(
                   ({ name, status }) => name === nativeGithubServer && status === "connected",
                 )
@@ -1311,7 +1303,7 @@ export async function createNativeCopilotSession({
           const [githubMcpMs, githubToolsMs] = reopened
             ? await Promise.all([prepareMcp(), validateTools()])
             : [await prepareMcp(), await validateTools()];
-          if (reopened) {
+          if (reopened && !policyBlocked) {
             await preparePhase("github-tools", async () => {
               const { tools } = await session.rpc.tools.getCurrentMetadata();
               if (

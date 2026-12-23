@@ -1,0 +1,18 @@
+const common = ["bash", "read_bash", "stop_bash", "list_bash", "view", "glob", "web_fetch"];
+const traditional = ["create", "edit", "grep"];
+const patch = ["apply_patch", "rg"];
+
+export const githubSearchToolName = "web_search";
+export const nativeBuiltinToolFilter = [...common, ...traditional, ...patch, "skill"].map(
+  (name) => `builtin:${name}`,
+);
+
+export function nativeBaseToolNames(model) {
+  const id = model?.replace(/^sparky\//u, "") ?? "";
+  const fileTools = /^gpt-(?:5|6)(?:[.-]|$)/u.test(id)
+    ? patch
+    : /^(?:claude|qwen)/u.test(id)
+      ? traditional
+      : [];
+  return [...common, ...fileTools, "load_plugin"];
+}

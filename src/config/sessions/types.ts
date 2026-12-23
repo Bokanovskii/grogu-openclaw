@@ -17,6 +17,7 @@ import type {
   ProtectedAutomationReplyRequest,
   ProtectedAutomationStartRequest,
 } from "../../../packages/gateway-protocol/src/protected-conversations.js";
+import type { ProtectedMissingTools } from "../../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type {
   ProtectedChatResponse,
   ProtectedMessage,
@@ -574,6 +575,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedLatestTurn?: {
       runId: string;
       outcome: "complete" | "failed" | "degraded";
+      missingTools?: ProtectedMissingTools;
       webSearchUnavailable?: true;
     };
     /**

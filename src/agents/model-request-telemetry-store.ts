@@ -120,8 +120,5 @@ export function createRequestTelemetryClient(directory: string) {
 }
 
 export function resolveModelTelemetryDirectory() {
-  return path.resolve(
-    process.env.OPENCLAW_MODEL_TELEMETRY_DIRECTORY ||
-      path.join(resolveStateDir(), "logs", "model-requests"),
-  );
+  return path.resolve(resolveStateDir(), "logs", "model-requests");
 }

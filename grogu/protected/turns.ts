@@ -214,6 +214,12 @@ export type ProtectedTurn = {
   ) => void;
   noteGithubSearchStartupTimeout?: ProtectedTurnTimer["noteGithubSearchStartupTimeout"];
   noteSdkIdentityFailure?: (failure: ProtectedSdkIdentityFailure) => void;
+  /** Present only for automation runs that opt into mid-turn journal checkpoints. */
+  runCheckpoint?: {
+    /** Captures run state synchronously; the result encrypts it for one journal generation. */
+    capture(): (generation: string) => string;
+    failed(reason: string, code?: string): void;
+  };
   nativeTurnFailure?: (
     issue: ProtectedTurnIssue,
     failure?: ProtectedProviderFailure,

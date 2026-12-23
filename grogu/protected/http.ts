@@ -519,6 +519,10 @@ import {
   readProtectedResearchTopic,
   readProtectedResearchTopics,
 } from "./research-storage.js";
+import {
+  protectedRunCheckpointContext,
+  type ProtectedRunCheckpointState,
+} from "./run-checkpoint.js";
 import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
 import { protectedStreamProbeHeader, type OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
@@ -943,6 +947,8 @@ export function createProtectedHttp(options: {
   ownerCopilotChat?: string;
   ownerCopilotAllChats?: boolean;
   ownerCopilotScheduled?: boolean;
+  /** Saves automation run journals before tool writes. Off until runs can resume from them. */
+  automationRunCheckpoints?: boolean;
   copilotTestSubject?: string;
   /** The test client whose automations run with the owner's sign-ins (owner test profile). */
   ownerTestStorageSubject?: string;
@@ -3568,6 +3574,8 @@ export function createProtectedHttp(options: {
     telemetryTraceId?: string;
     allowNativeHot?: true;
     onCommittedSdkJournal?: (generation: string) => void;
+    /** Opts an automation run into mid-turn journal checkpoints carrying this run state. */
+    runCheckpointState?: () => ProtectedRunCheckpointState;
     automationOwner?: true;
     personalMcpEligible?: boolean;
     closeScheduledPersonalRead?: () => void;
@@ -4418,6 +4426,32 @@ export function createProtectedHttp(options: {
       context.automationId === managedPersonalConnectionsId(profile.id)
         ? bindPersonalConnectionsSources(rateKey, run.id)
         : undefined;
+    const runCheckpointBinding = (
+      state: () => ProtectedRunCheckpointState,
+      automationId: string,
+      runId: string,
+    ): NonNullable<ProtectedTurn["runCheckpoint"]> => ({
+      capture() {
+        // Serialized now, so later changes to run state cannot reach this checkpoint.
+        const record = JSON.stringify({
+          version: 1,
+          ...state(),
+          sources: personalConnectionsSources?.snapshot() ?? [],
+        });
+        return (generation) =>
+          ownedEncryption
+            .encryptText(
+              record,
+              protectedRunCheckpointContext(profile.id, automationId, runId, generation),
+            )
+            .toString("base64");
+      },
+      failed(reason, code) {
+        process.stderr.write(
+          `[protected-run-checkpoint] ${JSON.stringify({ runId, reason, ...(code && { code }) })}\n`,
+        );
+      },
+    });
     const sessionAccess: ProtectedTurn["sessionAccess"] = {
       creatorProfileId: profile.id,
       transcriptWriteSettlement: {
@@ -5497,6 +5531,15 @@ export function createProtectedHttp(options: {
                     nativeErrorDiagnostic: (diagnostic) => {
                       errorDiagnostic = diagnostic;
                     },
+                    ...(context.runCheckpointState &&
+                      context.automationId &&
+                      context.automationRunId && {
+                        runCheckpoint: runCheckpointBinding(
+                          context.runCheckpointState,
+                          context.automationId,
+                          context.automationRunId,
+                        ),
+                      }),
                     noteSdkIdentityFailure: (failure) => {
                       if (sdkIdentityFailures.length < 2) {
                         sdkIdentityFailures.push(failure);
@@ -6960,115 +7003,139 @@ export function createProtectedHttp(options: {
         ? await readCopilotTestAdmission(options.ownerSubject)
         : undefined;
     onTurnAdmission();
-    const turn = await startProtectedTurn({
-      request,
-      id: chatId,
-      ...authority,
-      timing: createProtectedTurnTiming(performance.now()),
-      ownerCopilot: scheduledCopilot,
-      ...(signInPrincipal && { signInPrincipal: { id: signInPrincipal.profileId } }),
-      automationOwner:
-        member.issuer === options.accessIssuer &&
-        (member.subject === options.ownerSubject || signInPrincipal)
-          ? true
-          : undefined,
-      countOwnerRoute:
-        trigger === "scheduled" &&
-        options.ownerCopilotScheduled === true &&
-        member.issuer === options.accessIssuer &&
-        member.subject === options.ownerSubject
-          ? true
-          : undefined,
-      textLimit,
-      automationId: automation.id,
-      automationRunId: runId,
-      automationName: definition.name,
-      automationState,
-      ...(memberResearch
-        ? {
-            changeResearchTopicFollow: (id: string, follow: boolean) => {
-              if (follow) {
-                if (
-                  !nextTopicIds.has(id) &&
-                  nextTopicIds.size >= protectedAutomationResearchTopicLimit
-                ) {
-                  return false;
+    const settleTurn = async () => {
+      const turn = await startProtectedTurn({
+        request,
+        id: chatId,
+        ...authority,
+        timing: createProtectedTurnTiming(performance.now()),
+        ownerCopilot: scheduledCopilot,
+        ...(signInPrincipal && { signInPrincipal: { id: signInPrincipal.profileId } }),
+        automationOwner:
+          member.issuer === options.accessIssuer &&
+          (member.subject === options.ownerSubject || signInPrincipal)
+            ? true
+            : undefined,
+        countOwnerRoute:
+          trigger === "scheduled" &&
+          options.ownerCopilotScheduled === true &&
+          member.issuer === options.accessIssuer &&
+          member.subject === options.ownerSubject
+            ? true
+            : undefined,
+        textLimit,
+        automationId: automation.id,
+        automationRunId: runId,
+        automationName: definition.name,
+        automationState,
+        ...(options.automationRunCheckpoints && {
+          runCheckpointState: () => ({
+            ...(notify !== undefined && { notify }),
+            completed,
+            markers,
+            ...(!isDeepStrictEqual([...nextTopicIds], topicIds) && {
+              researchTopicIds: [...nextTopicIds],
+            }),
+            ...(proposedDelayMs !== undefined && { proposedDelayMs }),
+          }),
+        }),
+        ...(memberResearch
+          ? {
+              changeResearchTopicFollow: (id: string, follow: boolean) => {
+                if (follow) {
+                  if (
+                    !nextTopicIds.has(id) &&
+                    nextTopicIds.size >= protectedAutomationResearchTopicLimit
+                  ) {
+                    return false;
+                  }
+                  nextTopicIds.add(id);
+                } else {
+                  nextTopicIds.delete(id);
                 }
-                nextTopicIds.add(id);
-              } else {
-                nextTopicIds.delete(id);
-              }
-              return true;
-            },
+                return true;
+              },
+            }
+          : {}),
+        closeScheduledPersonalRead,
+        automationContextAccess: admission.contextAccess,
+        automationTrigger: trigger,
+        fallbackModel: definition.fallbackModel,
+        pendingAutomationReply: (scope) => {
+          if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {
+            return undefined;
           }
-        : {}),
-      closeScheduledPersonalRead,
-      automationContextAccess: admission.contextAccess,
-      automationTrigger: trigger,
-      fallbackModel: definition.fallbackModel,
-      pendingAutomationReply: (scope) => {
-        if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {
+          if (scope === "recovery" && mainPostAdmitted) {
+            // A lost staging receipt is not permission to submit a second post.
+            return mainPostStaged ? undefined : "post_unconfirmed";
+          }
+          if (
+            notify === undefined &&
+            !notificationsDisabled &&
+            (scope !== "recovery" || !completed)
+          ) {
+            return "decide";
+          }
+          if (
+            !mainPostStaged &&
+            ((!notificationsDisabled && notify) || (scope === "recovery" && completed))
+          ) {
+            return mainPostAdmitted ? "post_unconfirmed" : "post";
+          }
           return undefined;
-        }
-        if (scope === "recovery" && mainPostAdmitted) {
-          // A lost staging receipt is not permission to submit a second post.
-          return mainPostStaged ? undefined : "post_unconfirmed";
-        }
-        if (
-          notify === undefined &&
-          !notificationsDisabled &&
-          (scope !== "recovery" || !completed)
-        ) {
-          return "decide";
-        }
-        if (
-          !mainPostStaged &&
-          ((!notificationsDisabled && notify) || (scope === "recovery" && completed))
-        ) {
-          return mainPostAdmitted ? "post_unconfirmed" : "post";
-        }
-        return undefined;
-      },
-      decideNotification: (decision) => {
-        if (!decision && mainPostAdmitted) {
-          throw new ProtectedError(
-            409,
-            "notification_already_staged",
-            "A Main update is already staged; the notification decision cannot be withdrawn.",
-          );
-        }
-        notify = decision;
-      },
-      authorizeAutomationMainPost: (message) => {
-        if ((notificationsDisabled || notify !== true) && !completed) {
-          throw new ProtectedError(
-            409,
-            "notification_not_requested",
-            mainAutomationPostRefusals.notification_not_requested,
-          );
-        }
-        const refusal = mainAlertRefusal(message);
-        if (refusal) {
-          throw new ProtectedError(409, refusal, mainAutomationPostRefusals[refusal]);
-        }
-        // A staged write can settle after a lost reply. Do not reverse its notification intent.
-        mainPostAdmitted = true;
-        return () => {
-          mainPostStaged = true;
-        };
-      },
-      ...(completable ? { completeAutomation } : {}),
-      ...(trigger === "scheduled" && definition.pacing
-        ? {
-            proposeNextCheck: (delayMs: number) => {
-              proposedDelayMs = delayMs;
-            },
+        },
+        decideNotification: (decision) => {
+          if (!decision && mainPostAdmitted) {
+            throw new ProtectedError(
+              409,
+              "notification_already_staged",
+              "A Main update is already staged; the notification decision cannot be withdrawn.",
+            );
           }
-        : {}),
-    });
-    releaseChatCreation?.();
-    await turn.response.body?.cancel();
-    const result = await turn.completion;
+          notify = decision;
+        },
+        authorizeAutomationMainPost: (message) => {
+          if ((notificationsDisabled || notify !== true) && !completed) {
+            throw new ProtectedError(
+              409,
+              "notification_not_requested",
+              mainAutomationPostRefusals.notification_not_requested,
+            );
+          }
+          const refusal = mainAlertRefusal(message);
+          if (refusal) {
+            throw new ProtectedError(409, refusal, mainAutomationPostRefusals[refusal]);
+          }
+          // A staged write can settle after a lost reply. Do not reverse its notification intent.
+          mainPostAdmitted = true;
+          return () => {
+            mainPostStaged = true;
+          };
+        },
+        ...(completable ? { completeAutomation } : {}),
+        ...(trigger === "scheduled" && definition.pacing
+          ? {
+              proposeNextCheck: (delayMs: number) => {
+                proposedDelayMs = delayMs;
+              },
+            }
+          : {}),
+      });
+      releaseChatCreation?.();
+      await turn.response.body?.cancel();
+      return await turn.completion;
+    };
+    let result: Awaited<ReturnType<typeof settleTurn>>;
+    try {
+      result = await settleTurn();
+    } finally {
+      // A run that ends here does not resume, so its checkpointed state is retired.
+      if (options.automationRunCheckpoints) {
+        await chats.clearRunCheckpoint(authority.authority, chatId).catch(() => {
+          process.stderr.write("[protected-run-checkpoint] clear_failed\n");
+        });
+      }
+    }
     if (result.outcome === "complete" && notify === undefined && !alertByDefault && !completed) {
       process.stderr.write(
         "Protected automation completed without a notification decision; no alert sent.\n",

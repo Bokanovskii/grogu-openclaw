@@ -4084,7 +4084,7 @@ async function prepareNativeTurns(
 
     for (const disconnected of [false, true]) {
       disconnectAfterPartialOutput = disconnected;
-      const partialRunId = randomUUID();
+      const partialRequestId = randomUUID();
       const { chat: partialChat } = await ok(
         await call("admin", "/chats", { method: "POST", body: {} }),
       );
@@ -4094,7 +4094,7 @@ async function prepareNativeTurns(
           provider: model.provider,
           model: model.id,
           text: partialFailurePrompt,
-          requestId: partialRunId,
+          requestId: partialRequestId,
         },
       });
       assert.equal(partial.status, 200);
@@ -4102,17 +4102,19 @@ async function prepareNativeTurns(
       failure = undefined;
       assert.match(partialBody, /Synthetic partial response\./u);
       assert.doesNotMatch(partialBody, /private transport detail/u);
-      const partialError = partialBody
+      const partialEvents = partialBody
         .trim()
         .split("\n")
         .filter(Boolean)
-        .map((line) => JSON.parse(line))
-        .find(({ type }) => type === "error");
+        .map((line) => JSON.parse(line));
+      const partialStart = partialEvents.find(({ type }) => type === "start");
+      const partialError = partialEvents.find(({ type }) => type === "error");
       assert.equal(
         partialError.code,
         disconnected ? "script_worker_failed" : "model_fallback_unavailable",
       );
-      assert.equal(partialError.diagnostics.runId, partialRunId);
+      assert.equal(partialError.diagnostics.runId, partialStart.runId);
+      assert.notEqual(partialStart.runId, partialRequestId);
       const expectedIssue = disconnected
         ? { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." }
         : {

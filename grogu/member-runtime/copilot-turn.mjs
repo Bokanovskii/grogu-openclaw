@@ -874,11 +874,11 @@ function nativeGithubCredentialToken(github) {
     : undefined;
 }
 
-function nativeClient(directory, telemetry, mode, journalDirectory, token) {
+function nativeClient(directory, telemetry, mode, journalDirectory) {
   return new CopilotClient({
     mode: mode ?? "coding-agent",
     runtime: RuntimeConnection.forInProcess({ baseDirectory: journalDirectory ?? directory }),
-    github: { useLoggedInUser: false, ...(token && { token }) },
+    github: { useLoggedInUser: false },
     ...(telemetry && { observability: { telemetry } }),
   });
 }

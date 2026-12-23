@@ -219,13 +219,13 @@ def native_ready_timings(ready):
 
 
 def native_fixture(*, scenario="plain", timings=None, member_key=None, before_inference=None):
-    require(scenario in ("plain", "host-tool", "browser", "member-files"),
+    require(scenario in ("plain", "host-tool", "browser", "member-files", "protected-process"),
             "Unknown native fixture scenario.")
     workspace = {"workspaceId": str(uuid.uuid4())}
     job = {**workspace, "jobId": str(uuid.uuid4())}
     binding = {}
     chat_directory = None
-    if scenario == "member-files":
+    if scenario in ("member-files", "protected-process"):
         profile_directory, chat_id = uuid.uuid4().hex + uuid.uuid4().hex, str(uuid.uuid4())
         binding["chatWorkspace"] = {"profileDirectory": profile_directory, "chatId": chat_id}
         chat_directory = Path("member-files/members") / profile_directory / "chats" / chat_id
@@ -384,10 +384,21 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
             original = "sdk-original"
             edited = "sdk-edited"
             path = "sdk-proof.txt"
+            proc_check = (
+                "&& python3 -c 'import os\n"
+                "for name in (\"environ\", \"mem\"):\n"
+                "    try:\n"
+                "        fd = os.open(\"/proc/1/\" + name, os.O_RDONLY)\n"
+                "    except PermissionError:\n"
+                "        continue\n"
+                "    os.close(fd)\n"
+                "    raise SystemExit(\"Native SDK proc file is accessible\")' "
+                if scenario == "protected-process" else ""
+            )
             for name, values, content in (
                 ("bash", {"command": "test \"$PWD\" = /work && test -d uploads "
                                      "&& test ! -e uploads/late.txt && test ! -e uploads/private.txt "
-                                     "&& printf 'empty-uploads\\n'",
+                                     + proc_check + "&& printf 'empty-uploads\\n'",
                           "description": "Check the new chat's empty upload mount", "mode": "sync"},
                  "empty-uploads"),
                 ("view", {"path": "/work/uploads/late.txt"}, "host upload after ready"),
@@ -764,8 +775,8 @@ def probe(phase, child, native_mode=None, measurements=None, host_send=None):
             return native_measurement_fixture(measurements)
         if native_mode == "native":
             return native_fixture()
-        if native_mode == "member-files":
-            return native_fixture(scenario="member-files")
+        if native_mode in ("member-files", "protected-process"):
+            return native_fixture(scenario=native_mode)
     require(exchange("readiness.orchestration") == expected,
             "The boot did not advertise the expected orchestration capability.")
     if phase == "old":
@@ -833,7 +844,7 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
                 args.append("--previous-owner-media")
             if disk_identity is not None:
                 args.extend(["--retained-disk", *map(str, disk_identity)])
-            if native_mode == "member-files" and phase == "next":
+            if native_mode in ("member-files", "protected-process") and phase == "next":
                 args.append("--member-files")
             child = subprocess.Popen(
                 args,
@@ -961,7 +972,7 @@ def main(stage, inputs, pin, native_mode=None, host_send=None):
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
-    if native_mode == "member-files":
+    if native_mode in ("member-files", "protected-process"):
         share = Path("member-files")
         share.mkdir(mode=0o700)
         share.chmod(0o750)
@@ -981,8 +992,10 @@ def main(stage, inputs, pin, native_mode=None, host_send=None):
     run.rmdir()
     for phase in ("old", "next"):
         Path(f"{phase}-console.log").unlink()
-    if native_mode == "member-files":
+    if native_mode in ("member-files", "protected-process"):
         receipt["nativeMemberFiles"] = True
+    if native_mode == "protected-process":
+        receipt["nativeProtectedProcess"] = True
     if native_mode == "native":
         receipt["ownerCopilot"] = True
         receipt["nativeSparkyExchange"] = True
@@ -998,6 +1011,7 @@ if __name__ == "__main__":
         modes = {
             "--owner-copilot-native": "native",
             "--native-member-files": "member-files",
+            "--native-protected-process": "protected-process",
         }
         if len(sys.argv) == 10 and sys.argv[4] == "--native-measurement-pair":
             require(all(re.fullmatch(r"[1-9][0-9]{0,19}", part) for part in sys.argv[7:]),
@@ -1013,7 +1027,7 @@ if __name__ == "__main__":
         else:
             require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
                     "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
-                    "[--owner-copilot-native|--native-member-files"
+                    "[--owner-copilot-native|--native-member-files|--native-protected-process"
                     "|--serve|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
                     "|--native-measurement-pair /reviewed/measured PIN_SHA "
                     "DEVICE INODE SIZE]")

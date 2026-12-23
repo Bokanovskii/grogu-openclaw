@@ -8,8 +8,10 @@ import { fileURLToPath } from "node:url";
 import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import {
+  encodeProtectedClientRejection,
   protectedApiReasonHeader,
   protectedApiResponseReason,
+  protectedClientRejectionHeader,
   readProtectedApiResponses,
 } from "./api-response-outcomes.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
@@ -39,6 +41,15 @@ void test("API Health counts only final non-success responses without identifier
       const requestPath = new URL(request.url).pathname;
       if (request.method === "DELETE") {
         throw new Error("Synthetic private handler error.");
+      }
+      if (requestPath === "/api/protected/v1/client-errors") {
+        const rejection = encodeProtectedClientRejection(await request.json());
+        return new Response(null, {
+          status: rejection ? 204 : 400,
+          headers: rejection
+            ? { [protectedClientRejectionHeader]: rejection }
+            : { [protectedApiReasonHeader]: "invalid_request" },
+        });
       }
       if (requestPath.endsWith("/me")) {
         return new Response(null, {
@@ -80,6 +91,27 @@ void test("API Health counts only final non-success responses without identifier
     assert.equal(response.headers.has(protectedApiReasonHeader), false);
     await response.body?.cancel();
   }
+  const report = {
+    method: "GET",
+    path: "/api/protected/v1/chats/private-chat-id?secret=private-query",
+    status: 200,
+    schemaPath: "/chat/activity/3/details/private-key/reason",
+    error: "Expected union value \u2014 tool_reported_error",
+    build: "f2bae188ea5a",
+  };
+  for (const [input, status] of [
+    [report, 204],
+    [{ ...report, build: "private build" }, 400],
+  ] as const) {
+    const response = await fetch(`${entryUrl}/api/protected/v1/client-errors`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.has(protectedClientRejectionHeader), false);
+    await response.body?.cancel();
+  }
   front.stop();
   const refused = await fetch(`${entryUrl}/api/protected/v1/chats/another-private-id`, {
     method: "DELETE",
@@ -99,7 +131,7 @@ void test("API Health counts only final non-success responses without identifier
   assert.ok(
     groups.every(({ maxLatencyMs }) => Number.isSafeInteger(maxLatencyMs) && maxLatencyMs >= 0),
   );
-  assert.equal(groups.length, 4);
+  assert.equal(groups.length, 6);
   assert.partialDeepStrictEqual(groups, [
     {
       method: "DELETE",
@@ -123,6 +155,21 @@ void test("API Health counts only final non-success responses without identifier
       count: 1,
     },
     {
+      method: "GET",
+      route: "/api/protected/v1/chats/:chat",
+      status: 200,
+      reason: "client_response_rejected",
+      schemaPath: "/chat/activity/:n/details/:key/reason",
+      count: 1,
+    },
+    {
+      method: "POST",
+      route: "/api/protected/v1/client-errors",
+      status: 400,
+      reason: "invalid_request",
+      count: 1,
+    },
+    {
       method: "DELETE",
       route: "/api/protected/v1/chats/:chat",
       status: 503,
@@ -130,6 +177,10 @@ void test("API Health counts only final non-success responses without identifier
       count: 1,
     },
   ]);
+  assert.match(
+    await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"),
+    /"error":"Expected union value \? tool_reported_error","build":"f2bae188ea5a"/u,
+  );
 });
 
 void test("response settlement covers bodyless replies, handler errors, and disconnected requests", async (t) => {

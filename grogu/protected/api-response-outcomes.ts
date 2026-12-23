@@ -7,6 +7,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 
 export const protectedApiReasonHeader = "x-alcove-private-api-reason";
+/** Runtime-to-entry handoff so the single outcome-log writer records client rejections. */
+export const protectedClientRejectionHeader = "x-alcove-private-client-rejection";
+const clientRejectionReason = "client_response_rejected";
 const protectedBase = "/api/protected/v1";
 const accessBase = "/request-access/api";
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
@@ -238,6 +241,7 @@ const protectedTemplates = [
   "/automations/public/:automation/runs",
   "/automations/public/:automation/runs/:run",
   "/automations/start",
+  "/client-errors",
   "/automations/start/:request",
   "/automations/:automation",
   "/automations/:automation/delete-preview",
@@ -357,14 +361,12 @@ const safeRoutes = new Set(
   ]),
 );
 
+function isHttpStatus(status: unknown): status is number {
+  return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599;
+}
+
 function isNonSuccessStatus(status: unknown): status is number {
-  return (
-    typeof status === "number" &&
-    Number.isInteger(status) &&
-    status >= 100 &&
-    status <= 599 &&
-    (status < 200 || status >= 300)
-  );
+  return isHttpStatus(status) && (status < 200 || status >= 300);
 }
 
 export function protectedApiResponseReason(value: unknown): string | undefined {
@@ -379,6 +381,66 @@ function routeTemplate(pathname: string) {
     }
   }
   return undefined;
+}
+
+type ClientRejection = {
+  method: string;
+  route: string;
+  status: number;
+  schemaPath: string;
+  error: string;
+  build: string;
+};
+
+const buildPattern = /^(?:[0-9a-f]{7,40}|dev)$/u;
+const schemaSegment = /^[a-z][A-Za-z]{0,39}$/u;
+
+// Instance paths may carry record keys or array positions; keep only schema field names.
+function schemaPathTemplate(value: string) {
+  const segments = value.split("/").slice(1, 13);
+  return segments.length === 0
+    ? ""
+    : `/${segments.map((part) => (schemaSegment.test(part) || part === ":n" ? part : /^\d+$/u.test(part) ? ":n" : ":key")).join("/")}`;
+}
+
+function clientRejection(input: unknown): ClientRejection | undefined {
+  if (!isRecord(input)) {
+    return undefined;
+  }
+  const { method, path: rejectedPath, status, schemaPath, error, build } = input;
+  if (
+    typeof method !== "string" ||
+    !methods.has(method) ||
+    typeof rejectedPath !== "string" ||
+    rejectedPath.length > 2048 ||
+    !isHttpStatus(status) ||
+    typeof schemaPath !== "string" ||
+    (!schemaPath.startsWith("/") && schemaPath !== "") ||
+    schemaPath.length > 512 ||
+    typeof error !== "string" ||
+    typeof build !== "string" ||
+    !buildPattern.test(build)
+  ) {
+    return undefined;
+  }
+  const route = routeTemplate(URL.parse(rejectedPath, "http://alcove.invalid")?.pathname ?? "");
+  if (!route || !safeRoutes.has(route)) {
+    return undefined;
+  }
+  return {
+    method,
+    route,
+    status,
+    schemaPath: schemaPathTemplate(schemaPath),
+    error: error.replace(/[^\x20-\x7e]/gu, "?").slice(0, 200),
+    build,
+  };
+}
+
+/** Validates an Alcove report and returns the bounded, identifier-free header value, if valid. */
+export function encodeProtectedClientRejection(input: unknown) {
+  const rejection = clientRejection(input);
+  return rejection && Buffer.from(JSON.stringify(rejection)).toString("base64url");
 }
 
 const logName = "api-response-outcomes.log";
@@ -415,6 +477,25 @@ export function recordProtectedApiResponse(
   });
 }
 
+export function recordProtectedClientRejection(stateDir: string, encoded: string) {
+  const value = safeParseJson(Buffer.from(encoded, "base64url").toString("utf8"));
+  const rejection = isRecord(value) ? clientRejection({ ...value, path: value.route }) : undefined;
+  if (!rejection) {
+    return;
+  }
+  fileLogTransport.enqueue({
+    file: outcomeLog(stateDir),
+    hostname: "grogu",
+    maxFileBytes: maxLogBytes,
+    payload: `${JSON.stringify({
+      at: Date.now(),
+      ...rejection,
+      reason: clientRejectionReason,
+      latencyMs: 0,
+    })}\n`,
+  });
+}
+
 export async function readProtectedApiResponses(stateDir: string, from: number, to: number) {
   const file = await open(
     outcomeLog(stateDir),
@@ -431,6 +512,7 @@ export async function readProtectedApiResponses(stateDir: string, from: number, 
       route: string;
       status: number;
       reason: string;
+      schemaPath?: string;
       count: number;
       maxLatencyMs: number;
     }
@@ -460,6 +542,9 @@ export async function readProtectedApiResponses(stateDir: string, from: number, 
           continue;
         }
         const { at, latencyMs, method, route, status, reason } = row;
+        const client =
+          reason === clientRejectionReason ? clientRejection({ ...row, path: route }) : undefined;
+        const statusCode = client ? client.status : isNonSuccessStatus(status) ? status : undefined;
         if (
           typeof at !== "number" ||
           !Number.isSafeInteger(at) ||
@@ -470,9 +555,9 @@ export async function readProtectedApiResponses(stateDir: string, from: number, 
           (method !== "OTHER" && !methods.has(method)) ||
           typeof route !== "string" ||
           !safeRoutes.has(route) ||
-          !isNonSuccessStatus(status) ||
+          statusCode === undefined ||
           typeof reason !== "string" ||
-          (reason !== "http_status" && !reasons.has(reason))
+          (client ? client.route !== route : reason !== "http_status" && !reasons.has(reason))
         ) {
           dropped = true;
           continue;
@@ -481,12 +566,13 @@ export async function readProtectedApiResponses(stateDir: string, from: number, 
         if (at < from || at > to) {
           continue;
         }
-        const key = JSON.stringify([method, route, status, reason]);
+        const key = JSON.stringify([method, route, statusCode, reason, client?.schemaPath]);
         const group = groups.get(key) ?? {
           method,
           route,
-          status,
+          status: statusCode,
           reason,
+          ...(client && { schemaPath: client.schemaPath }),
           count: 0,
           maxLatencyMs: 0,
         };

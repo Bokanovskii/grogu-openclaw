@@ -8,7 +8,8 @@ import {
   nativeAttachmentImageBytes,
 } from "../member-runtime/attachment-image-limits.mjs";
 import { nativeAttachmentImageMimeTypes, protectedAttachmentPolicy } from "./attachments.js";
-import { ProtectedError } from "./errors.js";
+import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
+import { ProtectedError, publicError } from "./errors.js";
 import {
   decodeMemberWorkerChunk,
   MEMBER_WORKER_CHUNK_BYTES,
@@ -21,6 +22,7 @@ import {
   MemberWorkerNativeAdmissionDisconnected,
   MemberWorkerNativeAdmissionRefusal,
   MemberWorkerNativeAdmissionTimeout,
+  MemberWorkerNativeFrameFailure,
   MemberWorkerRetirementError,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   guestNativeClaimRefusalSchema,
@@ -667,7 +669,7 @@ export async function openMemberWorkerNativeSession(options: {
       for (;;) {
         const { admitted, frame } = await exchange(null, authority, startSignal, null);
         if (frame) {
-          throw unexpected();
+          throw new MemberWorkerNativeFrameFailure("invalid-request");
         }
         if (admitted) {
           break;
@@ -682,12 +684,7 @@ export async function openMemberWorkerNativeSession(options: {
         throw new MemberWorkerNativeAdmissionTimeout(error.controlPhase);
       }
       if (error instanceof MemberWorkerFailure) {
-        throw new MemberWorkerNativeAdmissionRefusal(
-          error.reason,
-          "native.exchange",
-          undefined,
-          error.admissionTermination,
-        );
+        throw new MemberWorkerNativeAdmissionRefusal(error);
       }
       if (error instanceof MemberWorkerConnectionLost) {
         throw new MemberWorkerNativeAdmissionDisconnected(error.message, { cause: error });
@@ -1100,6 +1097,16 @@ export async function openMemberWorkerNativeSession(options: {
       const handled = new Set<string>();
       let sawSdkTool = false;
       const deferred: NativeSessionEvent[] = [];
+      const rejectEvent = (
+        event: NativeSessionEvent,
+        completeGuard?: MemberWorkerNativeFrameFailure["frameDetails"]["completeGuard"],
+        publicIssue?: ProtectedError,
+      ) =>
+        new MemberWorkerNativeFrameFailure(
+          "invalid-request",
+          { eventType: event.type, completeGuard },
+          publicIssue,
+        );
       const readWorkspaceFile =
         (callId: string): WorkspaceFileRead =>
         async (offset) => {
@@ -1121,7 +1128,7 @@ export async function openMemberWorkerNativeSession(options: {
             request = null;
             if (frame?.type === "workspaceFileChunk") {
               if (frame.callId !== callId || frame.offset !== offset) {
-                throw unexpected();
+                throw rejectEvent(frame);
               }
               if ("refusal" in frame) {
                 throw new ProtectedError(
@@ -1131,9 +1138,14 @@ export async function openMemberWorkerNativeSession(options: {
                 );
               }
               const { totalBytes } = frame;
-              const bytes = decodeMemberWorkerChunk(frame.data, MEMBER_WORKER_CHUNK_BYTES);
+              let bytes: ReturnType<typeof decodeMemberWorkerChunk>;
+              try {
+                bytes = decodeMemberWorkerChunk(frame.data, MEMBER_WORKER_CHUNK_BYTES);
+              } catch (error) {
+                throw rejectEvent(frame, undefined, publicError(error));
+              }
               if (bytes.length !== Math.min(MEMBER_WORKER_CHUNK_BYTES, totalBytes - offset)) {
-                throw unexpected();
+                throw rejectEvent(frame);
               }
               return { bytes, totalBytes };
             }
@@ -1144,7 +1156,7 @@ export async function openMemberWorkerNativeSession(options: {
               frame.type === "requestFailed" ||
               deferred.length >= 64
             ) {
-              throw unexpected();
+              throw rejectEvent(frame);
             } else {
               deferred.push(frame);
             }
@@ -1408,7 +1420,7 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             case "firstMessageSaved":
               if (!firstMessagePending || !input.commitFirstMessage || outbound) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               await input.commitFirstMessage(await readSealedJournal(current), event.messageId);
               await current.revalidate();
@@ -1421,15 +1433,26 @@ export async function openMemberWorkerNativeSession(options: {
               firstMessagePending = false;
               break;
             case "complete":
-              if (
-                firstMessagePending ||
-                seatsOutput ||
-                seatsPending.length ||
-                Boolean(event.continuationReplyEventId) !== Boolean(continuing)
-              ) {
-                throw unexpected();
+              if (firstMessagePending) {
+                throw rejectEvent(event, "first-message-pending");
               }
-              continuing?.assertComplete?.();
+              if (seatsOutput) {
+                throw rejectEvent(event, "seats-output-pending");
+              }
+              if (seatsPending.length) {
+                throw rejectEvent(event, "seats-request-pending");
+              }
+              if (Boolean(event.continuationReplyEventId) !== Boolean(continuing)) {
+                throw rejectEvent(event, "continuation-binding-mismatch");
+              }
+              try {
+                continuing?.assertComplete?.();
+              } catch (error) {
+                if (error instanceof AutomationNotificationIncomplete) {
+                  throw rejectEvent(event, "notification-incomplete", error);
+                }
+                throw error;
+              }
               if (sparkyInput || sparkyOutput) {
                 // The guest has finished the turn. Do not send it any more provider frames.
                 sparkyExchange?.abort.abort();
@@ -1469,7 +1492,7 @@ export async function openMemberWorkerNativeSession(options: {
                 seatsPending.length ||
                 continuationOffered
               ) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               continuationOffered = true;
               continuing = input.prepareContinuation
@@ -1524,7 +1547,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "activity":
             case "sources":
               if (event.type === "reasoning" && ((!summary && !streamReasoning) || !event.text)) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               if (event.type === "delta" && !event.text) {
                 break;
@@ -1539,7 +1562,7 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             case "modelCall":
               if (!input.turn.recordModelCalls) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               await onEvent(event);
               break;
@@ -1555,7 +1578,7 @@ export async function openMemberWorkerNativeSession(options: {
                       : span.stage !== undefined,
                   ))
               ) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               timingReceived = true;
               await onEvent(event);
@@ -1563,7 +1586,7 @@ export async function openMemberWorkerNativeSession(options: {
             }
             case "sparkyRequest": {
               if (firstMessagePending || continuationOffered) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               if (
                 !sparky ||
@@ -1573,15 +1596,22 @@ export async function openMemberWorkerNativeSession(options: {
                 (sparkyInput && sparkyInput.id !== event.requestId) ||
                 sparkyRequests.has(event.requestId)
               ) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               sparkyInput ??= { id: event.requestId, chunks: [], bytes: 0 };
-              appendNativeSparkyRequest(sparkyInput, event.data);
-              if (event.last) {
+              let body: string | undefined;
+              try {
+                appendNativeSparkyRequest(sparkyInput, event.data);
+                if (event.last) {
+                  body = new TextDecoder("utf-8", { fatal: true }).decode(
+                    Buffer.concat(sparkyInput.chunks, sparkyInput.bytes),
+                  );
+                }
+              } catch (error) {
+                throw rejectEvent(event, undefined, publicError(error));
+              }
+              if (body !== undefined) {
                 sparkyRequests.add(event.requestId);
-                const body = new TextDecoder("utf-8", { fatal: true }).decode(
-                  Buffer.concat(sparkyInput.chunks, sparkyInput.bytes),
-                );
                 sparkyInput = undefined;
                 const abort = new AbortController();
                 sparkyExchange = { id: event.requestId, abort };
@@ -1608,7 +1638,7 @@ export async function openMemberWorkerNativeSession(options: {
             }
             case "sparkyCancel": {
               if (!sparkyRequests.has(event.requestId)) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               if (sparkyExchange?.id !== event.requestId) {
                 break; // The host already sent the terminal frame.
@@ -1629,7 +1659,7 @@ export async function openMemberWorkerNativeSession(options: {
             }
             case "pluginLoad":
               if (continuationOffered && !continuing?.selection.resumeAutomation) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               await input.onPluginLoad?.(event);
               break;
@@ -1643,7 +1673,7 @@ export async function openMemberWorkerNativeSession(options: {
                 seatsPending.some(({ requestId }) => requestId === event.requestId) ||
                 seatsPending.length >= 8
               ) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               seatsRequests.add(event.requestId);
               seatsPending.push(event);
@@ -1652,17 +1682,25 @@ export async function openMemberWorkerNativeSession(options: {
             case "tool": {
               replaySafe = false;
               if (!tools.has(event.name)) {
-                throw new ProtectedError(
-                  502,
-                  "native_tool_not_admitted",
-                  "The private worker requested a tool that was not available for this turn.",
+                throw rejectEvent(
+                  event,
+                  undefined,
+                  new ProtectedError(
+                    502,
+                    "native_tool_not_admitted",
+                    "The private worker requested a tool that was not available for this turn.",
+                  ),
                 );
               }
               if (handled.has(event.callId)) {
-                throw new ProtectedError(
-                  502,
-                  "native_tool_duplicate",
-                  "The private worker repeated a tool call ID. The call was not executed again.",
+                throw rejectEvent(
+                  event,
+                  undefined,
+                  new ProtectedError(
+                    502,
+                    "native_tool_duplicate",
+                    "The private worker repeated a tool call ID. The call was not executed again.",
+                  ),
                 );
               }
               handled.add(event.callId);
@@ -1679,7 +1717,7 @@ export async function openMemberWorkerNativeSession(options: {
               attempt.assertCurrent();
               const plan = continuationOffered ? continuing?.planTool?.(event) : "execute";
               if (!plan) {
-                throw unexpected();
+                throw rejectEvent(event);
               }
               const result =
                 plan === "execute"
@@ -1722,7 +1760,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "githubSearchStartupTimeout":
             case "prepareFailed":
             case "workspaceFileChunk":
-              throw unexpected();
+              throw rejectEvent(event);
           }
         }
       } catch (error) {

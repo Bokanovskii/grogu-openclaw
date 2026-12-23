@@ -18,6 +18,10 @@ import {
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
 import { messagesWindowFailureFields } from "./main-connector-tools/contract.js";
 import {
+  nativeWorkerFailureCodesSchema,
+  type NativeWorkerFailureCodes,
+} from "./member-worker-contract.js";
+import {
   journalPublishReasons,
   sdkFailureClasses,
   sdkFailureCodes,
@@ -187,6 +191,9 @@ const turnDiagnosticFacts = z.strictObject({
     .custom<WorkerStartCodes>((value) => Value.Check(workerStartCodes, value))
     .optional(),
   worker_cleanup: z.enum(workerCleanupFailureCodes).optional(),
+  native_worker_failure: z
+    .custom<NativeWorkerFailureCodes>((value) => Value.Check(nativeWorkerFailureCodesSchema, value))
+    .optional(),
   sdk_failure: z
     .strictObject({
       code: sdkFailureCode,

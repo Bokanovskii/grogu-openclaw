@@ -13,6 +13,7 @@ import {
   MEMBER_WORKER_VERSION,
   MemberWorkerFailure,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
+  nativeWorkerFailureCodes,
   type MemberWorkerControl,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
@@ -5309,6 +5310,13 @@ test("native reply recovery settles stale notification calls without repeating w
         await assert.rejects(result, { reason: "invalid-request" });
       } else if (scenario === "unconfirmed") {
         await assert.rejects(result, (error: unknown) => {
+          assert.deepEqual(nativeWorkerFailureCodes(error), {
+            operation: "native.exchange",
+            refusalReason: "invalid-request",
+            source: "host-frame-validation",
+            eventType: "complete",
+            completeGuard: "notification-incomplete",
+          });
           const issue = publicError(error);
           assert.equal(issue.code, "automation_notification_incomplete");
           assert.deepEqual(turnErrorIssue(issue, "stream", error), {

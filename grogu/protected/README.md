@@ -2386,8 +2386,11 @@ If a turn has additional failure evidence, `turn.diagnostics` links to its
 timing event. It keeps fixed worker, SDK, journal, and run error codes, plus
 HTTP status where known. `unlisted_code` means a code was present but not
 approved for storage; `reason_unavailable` means there was no usable code.
-It does not copy messages, stacks, or journal
-contents. A reply saved with a delivery issue can add a degraded observation
+It does not copy messages, stacks, or journal contents. `native_worker_failure`
+names the operation, refusal code, and source. A host rejection names the known
+frame type and, for `complete`, the guard that rejected it. A relay refusal
+without exit evidence is not reported as a worker exit.
+A reply saved with a delivery issue can add a degraded observation
 without changing the trace outcome; automation delivery keeps its own events.
 Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores

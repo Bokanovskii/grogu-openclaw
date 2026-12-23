@@ -27,6 +27,7 @@ import {
   MemberWorkerConnectionLost,
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
+  MemberWorkerNativeFrameFailure,
   MemberWorkerRetirementError,
 } from "./member-worker-contract.js";
 import {
@@ -326,12 +327,15 @@ export function turnErrorIssue(
       summary: "The private worker did not report native readiness (not-ready).",
     };
   }
-  if (error instanceof AutomationNotificationIncomplete) {
+  const notificationIssue =
+    error instanceof MemberWorkerNativeFrameFailure ? error.publicIssue : error;
+  if (notificationIssue instanceof AutomationNotificationIncomplete) {
     return {
       phase: "tool",
       reason: "delivery_failed",
-      toolName: error.pending === "decide" ? NOTIFICATION_DECISION_TOOL_NAME : "sessions_send",
-      summary: error.message,
+      toolName:
+        notificationIssue.pending === "decide" ? NOTIFICATION_DECISION_TOOL_NAME : "sessions_send",
+      summary: notificationIssue.message,
     };
   }
   switch (error.code) {

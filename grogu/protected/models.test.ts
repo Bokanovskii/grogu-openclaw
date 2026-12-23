@@ -5,7 +5,7 @@ import { CopilotRuntimeAuthError } from "../../extensions/github-copilot/runtime
 import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { LiveModelCatalogHttpError } from "../../src/plugin-sdk/provider-catalog-live-runtime.js";
 import { ProtectedError } from "./errors.js";
-import { createProtectedCopilotModelLookup } from "./models.js";
+import { createProtectedCopilotModelLookup, ProtectedCopilotLookupError } from "./models.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
 
 const individual = "https://api.individual.githubcopilot.com";
@@ -151,6 +151,33 @@ void test("a Copilot account timeout names the lookup and its cause in the turn 
     });
     return true;
   });
+});
+
+void test("every Copilot lookup stage and failure kind keeps a specific turn reason", () => {
+  const issues = (
+    [
+      [{ stage: "account", errorClass: "timeout" }, "timeout", undefined],
+      [{ stage: "catalog", errorClass: "network" }, "server_error", undefined],
+      [{ stage: "account", errorClass: "http", status: 401 }, "auth", 401],
+      [{ stage: "catalog", errorClass: "http", status: 429 }, "rate_limit", 429],
+      [{ stage: "catalog", errorClass: "http", status: 503 }, "server_error", 503],
+      [{ stage: "account", errorClass: "http", status: 404 }, "http_error", 404],
+      [{ stage: "account", errorClass: "other" }, "server_error", undefined],
+      [{ stage: "catalog", errorClass: "http" }, "server_error", undefined],
+    ] as const
+  ).map(([failure, reason, httpStatus]) => {
+    const issue = turnErrorIssue(new ProtectedCopilotLookupError(failure), "admission");
+    assert.equal(issue.phase, "provider_request");
+    assert.equal(issue.reason, reason);
+    assert.equal(issue.httpStatus, httpStatus);
+    return issue.summary;
+  });
+  for (const summary of issues) {
+    assert.match(
+      summary,
+      /^GitHub Copilot .+ while (checking the Copilot account|loading the model list)\./u,
+    );
+  }
 });
 
 void test("a later lookup overlaps both live checks and keeps no stale model or grant", async (t) => {

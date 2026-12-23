@@ -85,7 +85,10 @@ function describeCopilotLookupFailure({ stage, errorClass, status }: CopilotLook
         },
       };
   }
-  return { message: "The model list could not be loaded." };
+  return {
+    message: `GitHub Copilot failed ${during}. Send again, or choose another model.`,
+    refusal: { reason: "server_error", status: null },
+  };
 }
 
 export class ProtectedCopilotLookupError extends ProtectedError {
@@ -532,7 +535,12 @@ export function createProtectedCopilotModelLookup(
       if (lookupFailure) {
         throw new ProtectedCopilotLookupError(lookupFailure);
       }
-      throw new ProtectedError(502, "provider_failed", "The model list could not be loaded.");
+      throw new ProtectedError(
+        502,
+        "provider_failed",
+        "GitHub Copilot failed while loading the model list. Send again, or choose another model.",
+        { reason: "server_error", status: null },
+      );
     } finally {
       probe.abort();
     }

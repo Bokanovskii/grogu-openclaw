@@ -392,7 +392,6 @@ import {
 } from "./gmail-foreground-http.js";
 import type { GmailReadProof } from "./gmail-foreground-read.js";
 import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
-import { buildHealthDetail, readHealthSelection, summarizeHealth } from "./health.js";
 import {
   iconImageMime,
   iconPreference,
@@ -566,6 +565,7 @@ import {
   getProtectedTopicOutcome,
   listProtectedTopicOutcomes,
 } from "./topic-outcomes-store.js";
+import { createTraceHealthReader, readTraceHealthSelection } from "./trace-health.js";
 import type { createProtectedTravelOAuth } from "./travel-oauth.js";
 import {
   providerTurnIssue,
@@ -1027,6 +1027,7 @@ export function createProtectedHttp(options: {
   }
   const encryption = options.encryption ?? ownedEncryption;
   let protectedTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
+  let traceHealth: ReturnType<typeof createTraceHealthReader> | undefined;
   let ownerPushTestPending = false;
   let nextOwnerPushTestAt = 0;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
@@ -1564,6 +1565,8 @@ export function createProtectedHttp(options: {
   }
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  const memberStop = new DOMException("The member stopped the turn.", "AbortError");
+  const accessLost = new DOMException("The turn lost access.", "AbortError");
   const sparkyHealth = createSparkyHealth();
   let fallbackSettings: Pick<ProtectedChatModelFallbackStatus, "enabled" | "replacementModel"> =
     defaultChatModelFallback;
@@ -3777,7 +3780,10 @@ export function createProtectedHttp(options: {
             trigger: "send",
             started_at_ms: startedAtMs,
             ended_at_ms: endedAtMs,
-            outcome: turnTiming.ending,
+            outcome:
+              turnTiming.ending === "stopped" && turnTiming.interruption_reason !== "member_stop"
+                ? "interrupted"
+                : turnTiming.ending,
           },
         ],
         spans,
@@ -4505,7 +4511,7 @@ export function createProtectedHttp(options: {
         const finishTiming = timing.accessValidation();
         validation = track(checkGrant(assertRun))
           .catch((error: unknown) => {
-            run.controller.abort();
+            run.controller.abort(accessLost);
             throw error;
           })
           .finally(() => {
@@ -5001,7 +5007,7 @@ export function createProtectedHttp(options: {
       }
     };
     const liveCheck = setInterval(() => {
-      void checkRun().catch(() => run.controller.abort());
+      void checkRun().catch(() => run.controller.abort(accessLost));
     }, 5000);
     liveCheck.unref();
     const personalMcpScope =
@@ -6349,10 +6355,26 @@ export function createProtectedHttp(options: {
                 automationRun: context.automationRunId !== undefined,
                 requestId: run.requestId,
                 isSideChat: Boolean(sessionEntry.protectedSideParentId),
-                turnTiming: timing.turnTiming(
-                  outcome === "interrupted" ? "stopped" : outcome,
-                  context.automationRunId === undefined,
-                ),
+                turnTiming: {
+                  ...timing.turnTiming(
+                    outcome === "interrupted" ? "stopped" : outcome,
+                    context.automationRunId === undefined,
+                  ),
+                  ...(outcome === "interrupted" && {
+                    interruption_reason:
+                      signal.reason === memberStop
+                        ? "member_stop"
+                        : signal.reason === releaseInterruption
+                          ? "release_interrupted"
+                          : shutdown.signal.aborted && signal.reason === shutdown.signal.reason
+                            ? releaseAutomations.signal.aborted
+                              ? "release_interrupted"
+                              : "runtime_shutdown"
+                            : signal.reason === accessLost
+                              ? "access_lost"
+                              : "unknown",
+                  }),
+                },
                 timingEventId,
                 runErrorCode: errorCode ?? undefined,
                 degradedIssue: diagnostics?.outcome === "degraded" ? diagnostics.issue : undefined,
@@ -9924,45 +9946,36 @@ export function createProtectedHttp(options: {
         }
         return current;
       };
-      const readHealth = async (ownerProfileId: string, checkAccess: () => Promise<void>) => {
-        const selection = readHealthSelection(new URL(request.url).searchParams, Date.now());
+      const readHealth = async (
+        surface: Parameters<typeof readTraceHealthSelection>[0],
+        checkAccess: () => Promise<void>,
+        runId?: string,
+      ) => {
+        const selection = readTraceHealthSelection(
+          surface,
+          new URL(request.url).searchParams,
+          Date.now(),
+          runId,
+        );
         if (!selection) {
           return invalid();
         }
-        const read = () =>
-          readProtectedOwnerReportTelemetry(options.stateDir, {
-            ownerProfileId,
-            health: true,
-            ...selection,
-          });
-        const initial = await read();
         await checkAccess();
-        const held = new Set<string>();
-        for (const { personId, chatId } of initial.runs) {
-          const key = JSON.stringify([personId, chatId]);
-          if (chatId && !held.has(key)) {
-            await registerChatDisclosure({ ownerProfileId: personId, chatId });
-            held.add(key);
-          }
-        }
-        const current = await read();
+        traceHealth ??= createTraceHealthReader(options.stateDir);
+        const result = await traceHealth.read(selection);
         await checkAccess();
-        if (
-          current.lifecycle?.some(
-            ({ personId }) => deniedProfiles.has(personId) || retiringProfiles.has(personId),
-          ) ||
-          current.runs.some(
-            ({ personId, chatId }) =>
-              deniedProfiles.has(personId) ||
-              retiringProfiles.has(personId) ||
-              (chatId !== null && !held.has(JSON.stringify([personId, chatId]))),
-          )
-        ) {
-          unavailable("Health evidence changed while it was being read. Try again.");
+        if (result.kind === "missing") {
+          return notFound();
         }
-        if (selection.runId !== undefined) {
-          const detail = buildHealthDetail(current, selection.runId);
-          return detail ?? notFound();
+        if (result.kind === "ambiguous") {
+          throw new ProtectedError(
+            409,
+            "request_id_ambiguous",
+            `This request ID matched several runs. Look up one of these run IDs: ${result.runIds.join(", ")}.`,
+          );
+        }
+        if (selection.kind !== "overview") {
+          return result.data;
         }
         const apiResponses = await readProtectedApiResponses(
           options.stateDir,
@@ -9976,13 +9989,19 @@ export function createProtectedHttp(options: {
         });
         await checkAccess();
         return {
-          ...selection,
+          ...result.data,
           sparkyHealth: sparkyHealth.status(),
           apiResponses,
-          ...summarizeHealth(current, selection),
         };
       };
-      if (pathname === "/admin/health" && method === "GET") {
+      const healthRunId = /^\/admin\/health\/runs\/([^/]+)$/u.exec(pathname)?.[1];
+      if (
+        method === "GET" &&
+        (pathname === "/admin/health" ||
+          pathname === "/admin/health/breakdown" ||
+          pathname === "/admin/health/runs" ||
+          healthRunId !== undefined)
+      ) {
         if (
           !isOwner ||
           identity.kind !== "human" ||
@@ -9990,7 +10009,14 @@ export function createProtectedHttp(options: {
         ) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
         }
-        const data = await readHealth(profile.id, revalidate);
+        const surface = healthRunId
+          ? "detail"
+          : pathname === "/admin/health/breakdown"
+            ? "breakdown"
+            : pathname === "/admin/health/runs"
+              ? "runs"
+              : "overview";
+        const data = await readHealth(surface, revalidate, healthRunId);
         return new Response(redactReportReaderResponse(data), {
           headers: { ...commonHeaders, "content-type": "application/json" },
         });
@@ -10016,7 +10042,7 @@ export function createProtectedHttp(options: {
         const to = query.has("to") ? Number(query.get("to")) : undefined;
         const status = query.get("status");
         const allowed = reportHealthRoute
-          ? ["requestId", "from", "to"]
+          ? ["requestId", "runId", "from", "to"]
           : reportTelemetryRoute
             ? ["chatId", "runId", "from", "to", "cursor"]
             : listing
@@ -10108,7 +10134,7 @@ export function createProtectedHttp(options: {
               headers: { ...commonHeaders, "content-type": "application/json" },
             });
           if (reportHealthRoute) {
-            const data = await readHealth(ownerProfileId, revalidateReport);
+            const data = await readHealth("operator", revalidateReport);
             reports.audit("read");
             return reply(data);
           }
@@ -16452,7 +16478,7 @@ export function createProtectedHttp(options: {
         if (runs.get(id) !== run || run.terminal) {
           return notFound();
         }
-        run.controller.abort();
+        run.controller.abort(memberStop);
         return json({ stopped: true });
       }
       if (control[2] === "steer" && !control[3] && method === "POST") {
@@ -17624,7 +17650,7 @@ export function createProtectedHttp(options: {
         await researchStorage?.close();
       } finally {
         try {
-          await protectedTelemetry?.close();
+          await Promise.all([protectedTelemetry?.close(), traceHealth?.close()]);
         } finally {
           ownerRouteCounts.flush();
           ownerGmail?.close();

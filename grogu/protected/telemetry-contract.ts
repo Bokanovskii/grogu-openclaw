@@ -119,6 +119,9 @@ export const automationDeliveryReason = z.enum([
 ]);
 const turnTimingFacts = z.strictObject({
   ending: z.enum(["complete", "failed", "stopped", "refused"]),
+  interruption_reason: z
+    .enum(["member_stop", "release_interrupted", "runtime_shutdown", "access_lost", "unknown"])
+    .optional(),
   admission_ms: time.nullable(),
   provider_start_host_ms: time.nullable(),
   first_model_output_ms: time.nullable(),

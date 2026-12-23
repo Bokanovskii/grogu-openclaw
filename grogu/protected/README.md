@@ -2214,38 +2214,34 @@ The human owner can read `/api/protected/v1/admin/health`. An authenticated
 owner test grant can use this same GET route with `X-Grogu-Owner-Storage: owner`
 for summaries and request details. The isolated test profile is denied, and
 this Health permission does not authorize admin mutations. The owner-bound
-report-reader grant uses `/api/protected/v1/report-reader/health`. Without
-parameters, Health summarizes the last 24 hours. Set `from` and `to` in Unix
-milliseconds for a window of up to seven days, or set `requestId` to a retained
-request or run UUID for one record. Summaries report the newest 250 visible
-runs and flag larger windows as truncated. Choose a narrower window for complete
-counts. Sparky status reflects the current inference health, not the time window.
-Summaries also list `models`, one entry per provider and model in the sampled
-runs, with request, failure, timeout, fallback, latency, first-output, and
-failure-reason counts, plus 24 equal time buckets across the window.
-`outputLimits` counts provider requests that stopped at their output token cap
-(finish reason `length`). Requests stored before this count existed count as 0.
-Open examples by their canonical run ID. Reused request IDs return `409` with up
-to three matching run IDs instead of choosing a run silently.
+report-reader grant uses `/api/protected/v1/report-reader/health`.
+The overview reads the last 24 hours of traces from `telemetry.sqlite`.
+Set `from` and `to` in Unix milliseconds for a window of up to seven days.
+The start is included and the end is excluded. `historyStartsAtMs` marks
+the oldest retained run, not a promise of complete coverage.
+`apiResponses` keeps the separate API outcome log and its existing time filter.
+`sparkyHealth` reflects current inference health, not the time window.
 
-The view uses existing run retention and includes every chat. Across
-members it returns only operational metadata, including ordered model requests
-and tool names, status, duration, and measured byte counts. Diagnostic text and
-Health returns 404 for usage-only rows without a linked chat or retained
-diagnostics. Use `--run-id RUN_ID` to look for retained usage separately.
+Use `/admin/health/breakdown?modelKey=` or `?area=` for hourly counts and
+causes. Each run counts once, under its initial model and current outcome.
+Failed model attempts and tool calls in a completed run have separate counts.
+Model request totals use host attempt summaries, not duplicate guest observations.
+`warmWorkers` counts warm worker outcomes recorded by the turn timer.
+Missing measurements stay unknown.
 
-Usage totals do not indicate that detailed Health evidence is still available. Diagnostic text and
-detailed receipts are limited to the owner's own runs. Numeric marks and tool
-start offsets are measured from request start; provider start, first output,
-first visible, and completion keep their existing admission-relative clock.
-If a normal automation finished without a retained turn record, Health uses its
-retained lifecycle status, error code, and queue-relative timings instead. It
-does not infer details that were never stored.
-For a saved automation result whose delivery fails, the run stays complete.
-Health reports `delivery_failed` with a `stage:reason` error code, such as
-`inbox_write:storage_full`, without storing the exception message.
-Older rows may not have request aliases or detailed landmarks; Health does not
-guess missing timings or read transcripts or operator logs.
+Use `/admin/health/runs` with exactly one of `causeKey` and `recoveredCauseKey`
+for a page of runs, newest first. Keep the same filters and window when you pass
+`nextCursor` back as `cursor`. Use `/admin/health/runs/{runId}` for one run and its
+recorded events and spans. Set `requestId` on `/admin/health` to look up a client
+alias. Reused aliases return `409` when several admitted runs match.
+The operator can use `--request` for the alias or `--run-id` for the exact run.
+
+Health does not use legacy usage or report rows to fill missing traces.
+If a trace is missing, a run lookup returns `404`. The route cannot tell if an
+unknown trace expired. Saved reports and `/report-reader/telemetry` keep their
+existing evidence and access rules. The trace response does not return chat text,
+tool arguments, private targets, or account IDs. A saved automation result stays
+complete if delivery fails. Look for an `automation.delivery` event on that run.
 
 New failed or degraded turns can include `diagnostics`: the failure phase and
 reason, a plain error summary, elapsed time, and the model attempts in order.
@@ -7025,9 +7021,9 @@ node grogu/deploy/candidate-proof-lane.mjs --host FULL_LIVE_HOST_SHA \
 ```
 
 Keep the new evidence file outside disposable state, in an operator-private
-directory. The proof appends and flushes exact-run Health evidence before
-deleting a fixture. It records unavailable evidence explicitly instead of
-claiming the run was unobserved. It omits request content, raw errors, and
+directory. The proof waits for terminal Health evidence and flushes a receipt
+before deleting a fixture. If the evidence does not arrive by the deadline,
+the proof records that and keeps the fixture. It omits request content, raw errors, and
 model IDs. If evidence export fails, reconcile the reported disposable state
 before running another proof.
 

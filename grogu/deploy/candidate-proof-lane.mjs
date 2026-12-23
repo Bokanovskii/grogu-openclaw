@@ -114,10 +114,14 @@ const searchPrompt =
   "Use web_search to find a Seattle Kraken news article, then use web_fetch on that article. " +
   "Reply in two sentences with the source URL.";
 
-async function recordRun(surface, requestId, result) {
+/** @param {{ deadlineMs?: number; expectedOutcome?: string }} [healthOptions] */
+async function recordRun(surface, requestId, result, healthOptions) {
   let health;
   try {
-    health = await ownerEvidence.runEvidence(requestId);
+    health = await ownerEvidence.runEvidence(requestId, {
+      expectedOutcome: result.outcome === "done" ? "completed" : undefined,
+      ...healthOptions,
+    });
   } catch (error) {
     await evidence.record({ surface, requestId, passed: false, telemetry: "health-read-failed" });
     throw error;
@@ -246,10 +250,18 @@ async function automationProof() {
         ({ automationRun }) => automationRun?.automationId === automation.id,
       );
       const messages = runChat ? (await client.chat(runChat.id)).messages : [];
-      const passed = await recordRun("automation", runId, {
-        outcome: run.status === "succeeded" ? "done" : run.status,
-        tools: messages.flatMap(({ activity }) => activity ?? []),
-      });
+      const passed = await recordRun(
+        "automation",
+        runId,
+        {
+          outcome: run.status === "succeeded" ? "done" : run.status,
+          tools: messages.flatMap(({ activity }) => activity ?? []),
+        },
+        {
+          deadlineMs: deadline,
+          expectedOutcome: run.status === "succeeded" ? "completed" : run.status,
+        },
+      );
       await client.deleteAutomation(automation.id);
       if (runChat) {
         await assert.rejects(client.chat(runChat.id), /HTTP 404/u);

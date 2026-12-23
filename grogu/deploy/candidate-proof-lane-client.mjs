@@ -5,6 +5,71 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 const browserProfileName = "Candidate WebKit proof";
+const terminalHealthOutcomes = new Set(["completed", "failed", "refused", "stopped", "skipped"]);
+
+/** @param {ReturnType<typeof import("../protected/trace-health-view.js").traceHealthDetail>} evidence */
+function candidateHealthReceipt({ run, events, spans }) {
+  return {
+    run: {
+      runId: run.runId,
+      requestId: run.requestId,
+      area: run.area,
+      outcome: run.outcome,
+      causeKey: run.causeKey,
+      startedAtMs: run.startedAtMs,
+      endedAtMs: run.endedAtMs,
+      durationMs: run.durationMs,
+      provider: run.model?.provider,
+    },
+    events: events.map(({ id, spanId, atMs, type, phase, reason, httpStatus, facts }) => {
+      const event = { id, spanId, atMs, type, phase, reason, httpStatus };
+      switch (type) {
+        case "model.attempt":
+          if (!("report_status" in facts)) {
+            return event;
+          }
+          return {
+            ...event,
+            facts: {
+              provider: facts.provider,
+              kind: facts.kind,
+              report_status: facts.report_status,
+              outcome: facts.outcome,
+            },
+          };
+        case "model.request":
+          if (!("first_output_ms" in facts)) {
+            return event;
+          }
+          return {
+            ...event,
+            facts: {
+              attempt_id: facts.attempt_id,
+              observation: facts.observation,
+              provider: facts.provider,
+              outcome: facts.outcome,
+              duration_ms: facts.duration_ms,
+              first_output_ms: facts.first_output_ms,
+            },
+          };
+        case "tool.call":
+        case "turn.timing":
+          return { ...event, facts };
+        default:
+          return event;
+      }
+    }),
+    spans: spans.map(({ id, parentId, kind, startedAtMs, endedAtMs, outcome, provider }) => ({
+      id,
+      parentId,
+      kind,
+      startedAtMs,
+      endedAtMs,
+      outcome,
+      provider,
+    })),
+  };
+}
 
 /** @param {import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedTurnIssue} issue */
 function candidateIssue({ phase, reason, httpStatus, toolName }) {
@@ -162,91 +227,51 @@ export function createCandidateLaneClient({
     async automationRunHistory(id) {
       return (await json(`/automations/${id}/run-history`)).runs;
     },
-    /** Bounded production telemetry from the isolated proof's existing owner grant. @param {string} requestId */
-    async runEvidence(requestId) {
+    /** Bounded production telemetry from the isolated proof's existing owner grant.
+     * @param {string} requestId
+     * @param {{ deadlineMs?: number; expectedOutcome?: string }} [options] */
+    async runEvidence(requestId, { deadlineMs = clock.now() + 10_000, expectedOutcome } = {}) {
       const route = `/admin/health?requestId=${encodeURIComponent(requestId)}`;
-      let evidence;
-      try {
-        evidence = await json(route, { signal: AbortSignal.timeout(10_000) });
-      } catch (error) {
-        if (error instanceof Error && error.message === "GET /admin/health -> HTTP 404") {
-          return { requestId, telemetry: "unavailable" };
+      for (
+        let remaining = deadlineMs - clock.now();
+        remaining > 0;
+        remaining = deadlineMs - clock.now()
+      ) {
+        const signal = AbortSignal.timeout(Math.min(10_000, remaining));
+        let evidence;
+        try {
+          evidence = await json(route, { signal });
+        } catch (error) {
+          if (signal.aborted && clock.now() >= deadlineMs) {
+            break;
+          }
+          if (!(error instanceof Error && error.message === "GET /admin/health -> HTTP 404")) {
+            throw error;
+          }
         }
-        throw error;
+        if (evidence !== undefined) {
+          if (
+            !evidence?.run ||
+            (evidence.run.requestId !== requestId && evidence.run.runId !== requestId) ||
+            !Array.isArray(evidence.events) ||
+            !Array.isArray(evidence.spans)
+          ) {
+            throw new Error("Candidate Health evidence does not match its request.");
+          }
+          if (
+            clock.now() < deadlineMs &&
+            terminalHealthOutcomes.has(evidence.run.outcome) &&
+            (expectedOutcome === undefined || evidence.run.outcome === expectedOutcome)
+          ) {
+            return { requestId, ...candidateHealthReceipt(evidence) };
+          }
+        }
+        const wait = deadlineMs - clock.now();
+        if (wait > 0) {
+          await clock.sleep(Math.min(250, wait));
+        }
       }
-      const { runId, at, feature, status, errorCode, phase, reason, diagnostics, landmarks } =
-        evidence;
-      if (evidence.requestId !== requestId && runId !== requestId) {
-        throw new Error("Candidate Health evidence does not match its request.");
-      }
-      return {
-        requestId,
-        runId,
-        at,
-        feature,
-        status,
-        errorCode,
-        phase,
-        reason,
-        httpStatus: diagnostics?.issue?.httpStatus,
-        landmarks,
-        modelChain: evidence.modelChain.map(({ provider, outcome, wallDurationMs }) => ({
-          provider,
-          outcome,
-          wallDurationMs,
-        })),
-        ...(evidence.tools && {
-          tools: evidence.tools.map((entry) => ({
-            tool: entry.tool,
-            status: entry.status,
-            durationMs: entry.durationMs,
-            httpStatus: entry.httpStatus,
-            reason: entry.reason,
-          })),
-        }),
-        ...(evidence.toolReceipts && {
-          toolReceipts: {
-            truncated: evidence.toolReceipts.truncated,
-            calls: evidence.toolReceipts.calls.map(
-              ({
-                tool,
-                operation,
-                status: outcome,
-                durationMs,
-                startedAtMs,
-                inputBytes,
-                outputBytes,
-                httpStatus,
-                fetchOutcome,
-                failure,
-                requestedLimit,
-                returnedCount,
-                toolFailure,
-              }) => ({
-                tool,
-                operation,
-                status: outcome,
-                durationMs,
-                startedAtMs,
-                inputBytes,
-                outputBytes,
-                httpStatus,
-                fetchOutcome,
-                failure,
-                requestedLimit,
-                returnedCount,
-                toolFailure: toolFailure
-                  ? {
-                      stage: toolFailure.stage,
-                      errorClass: toolFailure.errorClass,
-                      reason: toolFailure.reason,
-                    }
-                  : undefined,
-              }),
-            ),
-          },
-        }),
-      };
+      return { requestId, telemetry: "unavailable" };
     },
     /** @param {string} id @param {number} deadlineMs Absolute deadline after reserving cleanup time. */
     async observeScheduledResearch(id, deadlineMs) {

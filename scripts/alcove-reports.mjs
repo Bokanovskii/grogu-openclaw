@@ -32,9 +32,9 @@ async function main() {
     process.stdout.write(
       `${usage}\n` +
         "Lists open reports across members. Use --all to include reviewed reports.\n" +
-        "Use REPORT_ID for saved evidence. Use --run-id, --chat-id, or --from and --to for telemetry.\n" +
-        "Use --health for recent failures or --request ID for one run or request.\n" +
-        "Health can omit runs that still have usage totals. Use --run-id RUN_ID to look up retained usage separately.\n" +
+        "Use REPORT_ID for saved evidence. Use --chat-id or --from and --to for activity.\n" +
+        "Use --health for recent failures, --request ID for a request alias, or --run-id RUN_ID for an exact trace.\n" +
+        "Usage totals can outlast trace evidence.\n" +
         "Use --resolve REPORT_ID to mark a report as reviewed.\n" +
         "Times are Unix milliseconds, including --from and excluding --to. Keep the output private.\n",
     );
@@ -47,8 +47,8 @@ async function main() {
   const runId = values["run-id"];
   const requestId = values.request;
   const windowRequested = values.from !== undefined || values.to !== undefined;
-  const health = values.health || requestId !== undefined;
-  const telemetry = chatId !== undefined || runId !== undefined || (!health && windowRequested);
+  const health = values.health || requestId !== undefined || runId !== undefined;
+  const telemetry = chatId !== undefined || (!health && windowRequested);
   const from = values.from === undefined ? undefined : Number(values.from);
   const to = values.to === undefined ? undefined : Number(values.to);
   if (
@@ -59,7 +59,8 @@ async function main() {
     (id !== undefined &&
       (!uuid.test(id) || values.all || telemetry || values.cursor !== undefined)) ||
     (chatId !== undefined && !uuid.test(chatId)) ||
-    (runId !== undefined && !uuid.test(runId)) ||
+    (runId !== undefined &&
+      (!uuid.test(runId) || requestId !== undefined || values.health || windowRequested)) ||
     (telemetry && values.all) ||
     (health && (id !== undefined || values.all || telemetry || values.cursor !== undefined)) ||
     (requestId !== undefined && (!uuid.test(requestId) || values.health || windowRequested)) ||
@@ -118,10 +119,10 @@ async function main() {
     signal: AbortSignal.timeout(id || telemetry || health ? 60_000 : 15_000),
   });
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
-    if (requestId !== undefined && response.status === 404) {
+    if ((requestId !== undefined || runId !== undefined) && response.status === 404) {
       process.stderr.write(
         "Alcove exact health is unavailable (HTTP 404). " +
-          "If your grant is current, use --run-id RUN_ID to look for retained usage separately.\n",
+          "The grant or the trace may be unavailable.\n",
       );
     } else {
       process.stderr.write(

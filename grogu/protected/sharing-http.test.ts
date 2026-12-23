@@ -65,7 +65,10 @@ import {
   listProtectedAdmissions,
   removeProtectedAdmission,
 } from "./admission-store.js";
-import { recordProtectedApiResponse } from "./api-response-outcomes.js";
+import {
+  recordProtectedApiResponse,
+  recordProtectedClientFailure,
+} from "./api-response-outcomes.js";
 import {
   listProtectedMainPosts,
   publishProtectedMainPost,
@@ -208,9 +211,12 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
   assert.equal((await duplicate.json()).error.code, "turn_already_admitted");
   assert.equal((await receipt(first.id)).runId, firstRun);
   assert.equal(
-    (await ok(await call("admin", `/admin/health?requestId=${requestId}`))).runId,
+    (await ok(await call("admin", `/admin/health?requestId=${requestId}`))).run.runId,
     firstRun,
   );
+  const exactHealthPath = `/admin/health/runs/${firstRun}`;
+  assert.equal((await ok(await call("admin", exactHealthPath))).run.requestId, requestId);
+  assert.equal((await call("owner", exactHealthPath)).status, 403);
 
   const secondRun = await settle(second.id);
   assert.notEqual(firstRun, secondRun);
@@ -238,11 +244,25 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
   while (!(await reader.read()).done) {
     // Drain settlement before restarting the fixture.
   }
+  const memberStop = await ok(await call("admin", `/admin/health?requestId=${heldAlias}`));
+  assert.equal(memberStop.run.runId, start.runId);
+  assert.equal(memberStop.run.outcome, "stopped");
+  assert.equal(memberStop.run.causeKey, null);
+  const shutdownAlias = randomUUID();
+  const shutdownTurn = await send(second.id, "Hold for Stop", shutdownAlias);
+  assert.equal(shutdownTurn.status, 200);
+  const shutdownReader = shutdownTurn.body!.getReader();
   assert.equal(
-    (await ok(await call("admin", `/admin/health?requestId=${heldAlias}`))).runId,
-    start.runId,
+    JSON.parse(new TextDecoder().decode((await shutdownReader.read()).value)).type,
+    "start",
   );
   await restart();
+  while (!(await shutdownReader.read()).done) {
+    // Let the buffered terminal event settle.
+  }
+  const shutdownStop = await ok(await call("admin", `/admin/health?requestId=${shutdownAlias}`));
+  assert.equal(shutdownStop.run.outcome, "interrupted");
+  assert.equal(shutdownStop.run.causeKey, "lifecycle:runtime_shutdown");
   assert.equal((await receipt(first.id)).runId, firstRun);
   assert.equal((await receipt(second.id)).runId, secondRun);
   const missingSignInAlias = randomUUID();
@@ -295,7 +315,7 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
         return [trace_id, JSON.parse(facts_json)];
       }),
     );
-    assert.equal(timingRows.length, 7);
+    assert.ok(turnTimings.has(shutdownStop.run.runId));
     assert.equal(turnTimings.size, timingRows.length);
     const readError = traces.prepare(`
       SELECT t.outcome, d.facts_json
@@ -2122,7 +2142,18 @@ void test("a scheduled identity refusal recovers before inference and stays visi
   assert.notEqual(sessionIds[0], sessionIds[1]);
   assert.equal(canonical.completedRequests, 1);
   const health = await ok(await call("admin", `/admin/health?requestId=${run.id}`));
-  assert.deepEqual(health.sdkFailure?.identity, [identityFailure]);
+  assert.deepEqual(
+    health.events
+      .filter((event: { type: string }) => event.type === "turn.diagnostics")
+      .flatMap((event: { facts: { sdk_identity?: unknown[] } }) => event.facts.sdk_identity ?? []),
+    [
+      {
+        kind: identityFailure.kind,
+        httpStatus: identityFailure.httpStatus,
+        bodyCode: identityFailure.bodyCode,
+      },
+    ],
+  );
 });
 
 void test("a failed scheduled turn records its normal failure with a source write still pending", async (t) => {
@@ -2340,10 +2371,12 @@ void test("a failed scheduled turn records its normal failure with a source writ
     assert.equal(saved.diagnostics?.outcome, "degraded");
     assert.equal(saved.diagnostics?.issue?.reason, "delivery_failed");
     const savedHealth = await ok(await call("admin", `/admin/health?requestId=${saved.id}`));
-    assert.equal(savedHealth.status, "complete");
-    assert.equal(savedHealth.phase, "persistence");
-    assert.equal(savedHealth.reason, "delivery_failed");
-    assert.equal(savedHealth.errorCode, "inbox_write:storage_full");
+    assert.equal(savedHealth.run.outcome, "completed");
+    const deliveryEvent = savedHealth.events.find(
+      (event: { type: string }) => event.type === "automation.delivery",
+    );
+    assert.equal(deliveryEvent?.reason, "storage_full");
+    assert.equal(deliveryEvent?.facts.stage, "inbox_write");
     assert.doesNotMatch(JSON.stringify(savedHealth), /Synthetic inbox write rejected/u);
 
     const now = Date.now();
@@ -8898,18 +8931,13 @@ void test("admin feedback reads only the journal prefix attached by the member",
 void test("the reports grant returns only the member chat prefix they attached", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
-  const { call, ok, chats, id, stateDir, databasePath } = await createSharingFixture(
-    t,
-    undefined,
-    undefined,
-    {
-      reportReader: createProtectedReportReader({
-        digest,
-        ownerSubject: subjects.admin,
-        testClientId,
-      }),
-    },
-  );
+  const { call, ok, chats, id, stateDir } = await createSharingFixture(t, undefined, undefined, {
+    reportReader: createProtectedReportReader({
+      digest,
+      ownerSubject: subjects.admin,
+      testClientId,
+    }),
+  });
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const chatId: string = chat.id;
   const profileId = id("owner");
@@ -9058,24 +9086,12 @@ void test("the reports grant returns only the member chat prefix they attached",
   );
   assert.equal(exact.runs[0].toolCalls, undefined);
   assert.equal(detail.telemetry.runs[0].toolCalls, undefined);
-  const health = (runOrRequestId: string) =>
-    call("development", `/report-reader/health?requestId=${runOrRequestId}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }).then(ok);
-  const requestHealth = await health(healthRequestId);
-  assert.equal(requestHealth.runId, runId);
-  assert.equal(requestHealth.phase, "tool");
-  assert.equal(requestHealth.reason, "tool_error");
-  assert.equal(requestHealth.landmarks.nativeHotClaimed, 6);
-  assert.equal(requestHealth.landmarks.journalPublishSettled, 12);
-  assert.deepEqual(requestHealth.tools, [
-    { tool: "web_search", status: "done", durationMs: 4, inputBytes: 23, outputBytes: 45 },
-    { tool: "recent_messages", status: "failed", durationMs: 2, reason: "invalid_arguments" },
-  ]);
-  assert.equal(requestHealth.diagnostics, undefined);
-  assert.equal(requestHealth.toolReceipts, undefined);
-  assert.doesNotMatch(JSON.stringify(requestHealth), /Seats\.aero|Synthetic member/u);
-  assert.deepEqual(await health(runId), requestHealth);
+  const reader = { headers: { Authorization: `Bearer ${token}` } };
+  await ok(
+    await call("development", `/report-reader/health?requestId=${healthRequestId}`, reader),
+    404,
+  );
+  await ok(await call("development", `/report-reader/health?runId=${runId}`, reader), 404);
   assert.equal((await call("owner", "/admin/health")).status, 403);
   const isolatedHeaders = { "x-test-login": "owner-test" };
   const ownerStorageHeaders = { ...isolatedHeaders, "x-grogu-owner-storage": "owner" };
@@ -9094,18 +9110,22 @@ void test("the reports grant returns only the member chat prefix they attached",
     "operation_failed",
     9,
   );
+  recordProtectedClientFailure(
+    stateDir,
+    Buffer.from(
+      JSON.stringify({
+        kind: "connection",
+        reason: "timeout",
+        error: "TimeoutError",
+        build: "dev",
+        method: "GET",
+        route: "/api/protected/v1/chats",
+      }),
+    ).toString("base64url"),
+  );
   await fileLogTransport.flush();
   const ownerHealth = await ok(
     await call("admin", "/admin/health", { headers: ownerStorageHeaders }),
-  );
-  assert.ok(Array.isArray(ownerHealth.groups));
-  assert.ok(
-    ownerHealth.groups.some(
-      (group: { tool?: string; reason?: string; failed: number }) =>
-        group.tool === "recent_messages" &&
-        group.reason === "invalid_arguments" &&
-        group.failed === 1,
-    ),
   );
   assert.deepEqual(ownerHealth.apiResponses.groups, [
     {
@@ -9117,127 +9137,35 @@ void test("the reports grant returns only the member chat prefix they attached",
       maxLatencyMs: 9,
     },
   ]);
+  assert.deepEqual(
+    ownerHealth.apiResponses.clientFailures.map(({ lastAt, ...failure }: { lastAt: number }) => {
+      assert.equal(typeof lastAt, "number");
+      return failure;
+    }),
+    [
+      {
+        kind: "connection",
+        reason: "timeout",
+        error: "TimeoutError",
+        build: "dev",
+        method: "GET",
+        route: "/api/protected/v1/chats",
+        count: 1,
+      },
+    ],
+  );
   const reportHealth = await ok(
     await call("development", "/report-reader/health", {
       headers: { Authorization: `Bearer ${token}` },
     }),
   );
   assert.deepEqual(reportHealth.apiResponses, ownerHealth.apiResponses);
-  assert.deepEqual(
-    await ok(
-      await call("admin", `/admin/health?requestId=${healthRequestId}`, {
-        headers: ownerStorageHeaders,
-      }),
-    ),
-    requestHealth,
-  );
-  const automationRunId = randomUUID();
-  const privateRunId = randomUUID();
-  const db = new DatabaseSync(databasePath);
-  try {
-    const insertOutcome = db.prepare(
-      `INSERT INTO protected_automation_run_lifecycle
-       (id, automation_id, profile_id, definition_revision, trigger, scheduled_at_ms,
-        queued_at_ms, status, started_at_ms, finished_at_ms, error_code, charged_bytes,
-        disclosure_class, private_target_json)
-       VALUES (?, ?, ?, 1, 'scheduled', ?, ?, 'failed', ?, ?, 'turn_failed', 0, ?, ?)`,
-    );
-    for (const [lifecycleRunId, disclosure] of [
-      [automationRunId, "normal"],
-      [privateRunId, "owner-private"],
-      [runId, "normal"],
-    ] as const) {
-      const privateTarget =
-        disclosure === "owner-private"
-          ? JSON.stringify({
-              chatId: randomUUID(),
-              sessionKey: "synthetic",
-              lifecycleRevision: "1",
-              phase: "confirmed",
-            })
-          : null;
-      insertOutcome.run(
-        lifecycleRunId,
-        randomUUID(),
-        profileId,
-        now,
-        now,
-        now + 5,
-        now + 40,
-        disclosure,
-        privateTarget,
-      );
-    }
-  } finally {
-    db.close();
-  }
-  const automation = await health(automationRunId);
-  assert.equal(automation.phase, "lifecycle");
-  assert.equal(automation.errorCode, "turn_failed");
-  assert.equal(automation.landmarks.queuedToFinishMs, 40);
-  assert.equal((await call("admin", `/admin/health?requestId=${privateRunId}`)).status, 404);
+  assert.equal(reportHealth.sparkyHealth, ownerHealth.sparkyHealth);
   const summary = await ok(await call("admin", `/admin/health?from=${now}&to=${now + 1}`));
-  assert.equal(summary.sampledRuns, 2);
-  assert.deepEqual(
-    summary.models.map(
-      (entry: { provider: string; model: string; requests: number; outputLimits: number }) => [
-        entry.provider,
-        entry.model,
-        entry.requests,
-        entry.outputLimits,
-      ],
-    ),
-    [["sparky", "synthetic", 1, 1]],
-  );
-  assert.ok(
-    summary.groups.some(
-      (group: { feature: string; reason?: string; failed: number }) =>
-        group.feature === "automation" && group.reason === "turn_failed" && group.failed === 1,
-    ),
-  );
-  assert.ok(
-    summary.groups.some(
-      (group: {
-        feature: string;
-        reason: string;
-        failureRate: number;
-        examples: { runId: string; requestId: string }[];
-      }) =>
-        group.feature === "chat" &&
-        group.reason === "tool_error" &&
-        group.failureRate === 1 &&
-        group.examples.some(
-          (example) => example.runId === runId && example.requestId === healthRequestId,
-        ),
-    ),
-  );
+  assert.equal(summary.counts.runs, 0);
   assert.deepEqual(await ok(await call("owner", `/chats/${chatId}/turn-diagnostics`)), {
     diagnostics: [diagnostics],
   });
-  const retryRunId = randomUUID();
-  await recordProtectedUsage(stateDir, {
-    ...healthFixture,
-    runId: retryRunId,
-    now: now + 1,
-    telemetry: {
-      ...healthFixture.telemetry,
-      id: retryRunId,
-      createdAt: now + 1,
-      diagnostics: undefined,
-      requests: [],
-    },
-  });
-  const collision = await call(
-    "development",
-    `/report-reader/health?requestId=${healthRequestId}`,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-    },
-  );
-  assert.equal(collision.status, 409);
-  const collisionBody = await collision.text();
-  assert.ok(collisionBody.includes(runId) && collisionBody.includes(retryRunId));
-  assert.deepEqual(await health(runId), requestHealth);
   assert.equal((await call("recipient", `/chats/${chatId}/turn-diagnostics`)).status, 404);
 });
 void test("owner chat activity appears in reports, telemetry, Health, and Usage", async (t) => {
@@ -9355,8 +9283,7 @@ void test("owner chat activity appears in reports, telemetry, Health, and Usage"
     granted.runs.map((row: { personId: string }) => row.personId).toSorted(),
     [id("owner"), id("recipient")].toSorted(),
   );
-  const health = await ok(await call("admin", `/admin/health?requestId=${ownerRunId}`));
-  assert.equal(health.runId, ownerRunId);
+  await ok(await call("admin", `/admin/health?requestId=${ownerRunId}`), 404);
 
   const reply = await call("owner", `/chats/${chatId}/turns`, {
     method: "POST",

@@ -22,6 +22,7 @@ import {
   type TelemetryWrite,
   type TelemetryWriteResult,
 } from "./telemetry-contract.js";
+import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
 
 type WriteDiagnostic =
   | {
@@ -55,29 +56,11 @@ type TelemetryDatabase = {
 };
 
 function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
-  if (create) {
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const filename = resolveProtectedTelemetryDatabase(directory, create);
+  if (!filename) {
+    throw new Error("Protected telemetry database disappeared before opening");
   }
-  const owner = process.getuid?.();
-  const directoryStat = fs.lstatSync(directory);
-  if (
-    !directoryStat.isDirectory() ||
-    (directoryStat.mode & 0o077) !== 0 ||
-    directoryStat.uid !== owner
-  ) {
-    throw new Error("Protected telemetry requires an owner-only directory");
-  }
-  const filename = path.join(directory, telemetryDatabaseName);
   prepareSqliteDatabaseDirectory(filename);
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const stat = fs.lstatSync(filename + suffix, { throwIfNoEntry: false });
-    if (
-      stat &&
-      (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 || stat.uid !== owner)
-    ) {
-      throw new Error("Protected telemetry requires owner-only regular SQLite files");
-    }
-  }
   fs.closeSync(
     fs.openSync(
       filename,

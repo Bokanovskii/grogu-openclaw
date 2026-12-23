@@ -1611,7 +1611,6 @@ export async function createNativeCopilotSession({
                 ? {
                     model: `sparky/${sparkyAutomationSummaryModel}`,
                     prompt: automationCompactionPrompt,
-                    reasoningEffort: "low",
                   }
                 : {},
             ),

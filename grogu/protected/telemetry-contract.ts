@@ -41,7 +41,7 @@ const eventIdentity = {
   recorded_at_ms: time,
   source: id,
 };
-const modelFailed = z.strictObject({
+export const telemetryEvent = z.strictObject({
   ...eventIdentity,
   type: z.literal("model.failed"),
   schema_version: z.literal(1),
@@ -53,9 +53,50 @@ const modelFailed = z.strictObject({
   }),
 });
 
-export const telemetryWrite = z.strictObject({
+export const telemetryWriteEnvelope = z.strictObject({
   traces: z.array(trace),
   spans: z.array(span),
-  events: z.array(modelFailed),
+  events: z.array(z.unknown()),
 });
-export type TelemetryWrite = z.infer<typeof telemetryWrite>;
+export type TelemetryWrite = Omit<z.infer<typeof telemetryWriteEnvelope>, "events"> & {
+  events: z.infer<typeof telemetryEvent>[];
+};
+
+export const telemetryReplay = z.strictObject({
+  reason: z.enum(["admission", "write"]),
+  atMs: time,
+  version: id,
+});
+export const telemetryWorkerWrite = z.strictObject({
+  id: z.uuid(),
+  records: z.unknown(),
+  replay: telemetryReplay.optional(),
+});
+export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
+
+export type TelemetryWriteResult = "committed" | "rejected";
+
+export function telemetryRecordsForRecovery(input: TelemetryWrite): unknown {
+  const parsed = telemetryWriteEnvelope.safeParse(input);
+  if (!parsed.success) {
+    return null;
+  }
+  return {
+    ...parsed.data,
+    events: parsed.data.events.map((event) => {
+      const validated = telemetryEvent.safeParse(event);
+      if (validated.success) {
+        return validated.data;
+      }
+      if (
+        event &&
+        typeof event === "object" &&
+        "trace_id" in event &&
+        z.uuid().safeParse(event.trace_id).success
+      ) {
+        return { trace_id: event.trace_id };
+      }
+      return null;
+    }),
+  };
+}

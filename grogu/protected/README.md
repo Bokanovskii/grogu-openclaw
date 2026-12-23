@@ -2275,14 +2275,32 @@ at query time; they are not a drain for an existing-chat privacy transition.
 The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
 state directory on first use. One worker commits traces, spans, and events
 together using SQLite's write-ahead log (WAL). A write succeeds only after
-commit. If a batch links evidence to the wrong run, none of it is saved.
+commit. An invalid trace or span prevents the batch from committing.
 The listener does not use this writer yet. Health and existing stores are
 unchanged.
 
-Each event type has a version and a fixed set of fields. The writer rejects
-unknown fields before it saves anything. A test reads the database as an
-operator would and makes sure that the documented columns, types, and keys
-do not change by accident.
+Each event type has a version and a fixed set of fields. If an event fails
+validation or points to a missing span, the worker stores a
+`telemetry.event_rejected` event instead. It keeps valid events in the same
+batch and does not store unrecognized values. It links the rejection to the
+original trace when that trace exists. A read-only test pins the database columns,
+types, and keys.
+
+If the worker cannot accept a batch or SQLite cannot write it, the writer saves
+the evidence in the private `telemetry/failed-writes.jsonl` file. It records
+the time, code version, and failure category. The writer retries the file at
+startup and before it takes another batch, so it saves older spans first.
+Shutdown waits for pending writes. SQLite stores a batch receipt with the
+evidence, so an exit between the commit and file removal does not create duplicates.
+Do not delete that file while it holds pending evidence.
+
+If an interrupted append leaves an unreadable line, the writer saves it to
+`telemetry/failed-writes-unreadable.jsonl` before it removes the live file.
+Readable entries still commit, and the next batch can write to SQLite.
+
+An invalid batch gets a `telemetry.write_failed` event instead. If both SQLite
+and the failure file are unavailable, the writer reports the loss to the host
+log. It does not report the batch as saved.
 
 ### Import the owner's personal Research topics
 

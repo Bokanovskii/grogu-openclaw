@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, mock as suiteMock, test as nodeTest, type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -135,6 +134,7 @@ import {
   mockSyntheticWebPush,
   publishSyntheticReply,
   subjects,
+  waitForTelemetry,
   type Member,
 } from "./sharing-fixture.test-support.js";
 import {
@@ -147,7 +147,6 @@ import {
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
-import { hasProtectedTelemetryDatabase } from "./telemetry-store.js";
 import { parseTestShard, shardTests } from "./test-shard.test-support.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 import type { ProtectedTurn } from "./turns.js";
@@ -168,35 +167,6 @@ async function sendSyntheticChatTurn(
   const stream = await response.text();
   assert.equal(response.status, 200, stream);
   assert.match(stream, /"type":"done"/u);
-}
-
-// Send and automation settlement do not await the telemetry writer.
-async function waitForTelemetry(
-  stateDir: string,
-  runId: string,
-  event?: "turn.diagnostics" | "automation.delivery",
-) {
-  const deadline = performance.now() + 10_000;
-  const filename = path.join(stateDir, "telemetry", "telemetry.sqlite");
-  do {
-    if (await hasProtectedTelemetryDatabase(stateDir)) {
-      using db = new DatabaseSync(filename, { readOnly: true, timeout: 1_000 });
-      if (
-        db.prepare("PRAGMA user_version").get()?.user_version === 1 &&
-        db
-          .prepare("SELECT 1 FROM traces WHERE trace_id = ? AND ended_at_ms IS NOT NULL")
-          .get(runId) &&
-        (!event ||
-          db
-            .prepare("SELECT 1 FROM events WHERE trace_id = ? AND type = ? LIMIT 1")
-            .get(runId, event))
-      ) {
-        return;
-      }
-    }
-    await delay(20);
-  } while (performance.now() < deadline);
-  assert.fail(`Telemetry did not commit ${event ?? "the completed trace"} for ${runId}`);
 }
 
 void test("Health returns usable model and cause keys for a failed run", async (t) => {

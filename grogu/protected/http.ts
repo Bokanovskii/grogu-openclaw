@@ -461,8 +461,10 @@ import {
   MemberWorkerTransportFailure,
   NATIVE_FRESH_WARM_BUDGET_MS,
   memberWorkerAdmissionCode,
+  nativeWorkerFailureCodes,
   nativeWorkerStartFailure,
   nativeSessionCredential,
+  type NativeWorkerFailureCodes,
 } from "./member-worker-contract.js";
 import { startProtectedWorkerHealth } from "./member-worker-health.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
@@ -5207,6 +5209,7 @@ export function createProtectedHttp(options: {
             }
           };
           let workerStartFailure: ProtectedWorkerStartFailure | undefined;
+          let nativeWorkerFailure: NativeWorkerFailureCodes | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
           let nativeModelSelected = false;
@@ -6108,6 +6111,9 @@ export function createProtectedHttp(options: {
           } catch (error) {
             recordWriteFailure(error);
             outcome = signal.aborted ? "interrupted" : "failed";
+            if (outcome === "failed") {
+              nativeWorkerFailure = nativeWorkerFailureCodes(error);
+            }
             let failure = error;
             try {
               activeModelAccount?.assertCurrent();
@@ -6407,6 +6413,7 @@ export function createProtectedHttp(options: {
                 degradedIssue: diagnostics?.outcome === "degraded" ? diagnostics.issue : undefined,
                 diagnosticFacts: {
                   ...(workerStartFailure && { worker_start: workerStartCodes(workerStartFailure) }),
+                  ...(nativeWorkerFailure && { native_worker_failure: nativeWorkerFailure }),
                   ...(timingMetrics.warmWorkerFailure && {
                     warm_worker_start: workerStartCodes(timingMetrics.warmWorkerFailure),
                   }),

@@ -866,9 +866,19 @@ const nativeEvent = Type.Union([
 ]);
 export type NativeSessionEvent = Static<typeof nativeEvent>;
 
-const nativeEventKinds = new Set<string>(
+const nativeEventKindSchema = Type.Enum(
   nativeEvent.anyOf.map(({ properties }) => properties.type.const),
 );
+const nativeEventKinds = new Set<string>(nativeEventKindSchema.enum);
+
+function rejectNativeEvent(rawFrame: unknown) {
+  const kind =
+    rawFrame && typeof rawFrame === "object" && "type" in rawFrame ? rawFrame.type : undefined;
+  return new MemberWorkerNativeFrameFailure(
+    "invalid-native-reply",
+    Value.Check(nativeEventKindSchema, kind) ? { eventType: kind } : {},
+  );
+}
 
 export function parseNativeSessionExchange(
   operation: Extract<MemberWorkerRequest, { op: "native.exchange" }>,
@@ -916,7 +926,7 @@ export function parseNativeSessionExchange(
       ? rawFrame
       : Value.Clean(nativeEvent, rawFrame);
   if (frame !== null && !Value.Check(nativeEvent, frame)) {
-    throw new MemberWorkerFailure("invalid-native-reply", operation.op);
+    throw rejectNativeEvent(rawFrame);
   }
   if (
     (!admitted && (operation.frame !== null || frame !== null)) ||
@@ -940,7 +950,7 @@ export function parseNativeSessionExchange(
         frame.sdkTurnOrder.at(-1)?.events.at(-1)?.kind !==
           (frame.type === "complete" ? "final" : "no-final")))
   ) {
-    throw new MemberWorkerFailure("invalid-native-reply", operation.op);
+    throw rejectNativeEvent(rawFrame);
   }
   return { admitted, frame };
 }
@@ -1055,22 +1065,129 @@ export class MemberWorkerFailure extends ProtectedError {
     readonly termination?: Static<typeof ProtectedWorkerTerminationSchema>,
     readonly admissionTermination?: Static<typeof ProtectedWorkerAdmissionTerminationSchema>,
     readonly workspaceOpenDiagnostic?: string,
+    publicIssue?: ProtectedError,
   ) {
     super(
-      503,
-      "script_worker_failed",
-      reason === "workspace-missing"
-        ? "This run's scratch workspace is gone. Start a new run to recreate its temporary files."
-        : reason === "workspace-scratch-retained"
-          ? "The worker stopped this run but could not remove its temporary workspace."
-          : reason === "workspace-close-unconfirmed"
-            ? "The worker has not confirmed cleanup of this run's temporary workspace."
-            : `Script worker: ${reason}.`,
+      publicIssue?.status ?? 503,
+      publicIssue?.code ?? "script_worker_failed",
+      publicIssue?.message ??
+        (reason === "workspace-missing"
+          ? "This run's scratch workspace is gone. Start a new run to recreate its temporary files."
+          : reason === "workspace-scratch-retained"
+            ? "The worker stopped this run but could not remove its temporary workspace."
+            : reason === "workspace-close-unconfirmed"
+              ? "The worker has not confirmed cleanup of this run's temporary workspace."
+              : `Script worker: ${reason}.`),
     );
   }
 }
 
-export class MemberWorkerNativeAdmissionRefusal extends MemberWorkerFailure {}
+export class MemberWorkerNativeAdmissionRefusal extends MemberWorkerFailure {
+  constructor(readonly refusal: MemberWorkerFailure) {
+    super(refusal.reason, "native.exchange", undefined, refusal.admissionTermination);
+  }
+}
+class MemberWorkerRelayRefusal extends MemberWorkerFailure {}
+
+const nativeCompleteGuardSchema = Type.Union([
+  Type.Literal("first-message-pending"),
+  Type.Literal("seats-output-pending"),
+  Type.Literal("seats-request-pending"),
+  Type.Literal("continuation-binding-mismatch"),
+  Type.Literal("notification-incomplete"),
+]);
+
+export class MemberWorkerNativeFrameFailure extends MemberWorkerFailure {
+  constructor(
+    reason: "invalid-request" | "invalid-native-reply",
+    readonly frameDetails: {
+      eventType?: NativeSessionEvent["type"];
+      completeGuard?: Static<typeof nativeCompleteGuardSchema>;
+    } = {},
+    readonly publicIssue?: ProtectedError,
+  ) {
+    super(reason, "native.exchange", undefined, undefined, undefined, publicIssue);
+  }
+}
+
+const nativeRelayRefusalSchema = Type.Union([
+  ProtectedWorkerRefusalSchema,
+  Type.Literal("invalid-native-reply"),
+]);
+export const nativeWorkerFailureCodesSchema = Type.Union([
+  Type.Object(
+    {
+      operation: Type.Literal("native.exchange"),
+      refusalReason: Type.Union([
+        Type.Literal("invalid-request"),
+        Type.Literal("invalid-native-reply"),
+      ]),
+      source: Type.Literal("host-frame-validation"),
+      eventType: Type.Optional(nativeEventKindSchema),
+      completeGuard: Type.Optional(nativeCompleteGuardSchema),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      operation: Type.Literal("native.exchange"),
+      refusalReason: nativeRelayRefusalSchema,
+      source: Type.Literal("relay-refusal"),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      operation: Type.Union([Type.Literal("native.start"), Type.Literal("native.exchange")]),
+      refusalReason: Type.Literal("execution-failed"),
+      source: Type.Literal("worker-exit"),
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type NativeWorkerFailureCodes = Static<typeof nativeWorkerFailureCodesSchema>;
+
+export function nativeWorkerFailureCodes(cause: unknown): NativeWorkerFailureCodes | undefined {
+  const primary = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
+  const error = primary instanceof MemberWorkerNativeAdmissionRefusal ? primary.refusal : primary;
+  if (!(error instanceof MemberWorkerFailure)) {
+    return undefined;
+  }
+  const operation = error.operation;
+  if (
+    error.reason === "execution-failed" &&
+    ((operation === "native.start" && error.termination) ||
+      (operation === "native.exchange" &&
+        error.admissionTermination?.stage === "early-exit" &&
+        (error.admissionTermination.exitCode !== undefined ||
+          error.admissionTermination.signal !== undefined)))
+  ) {
+    return { operation, refusalReason: error.reason, source: "worker-exit" };
+  }
+  if (operation !== "native.exchange") {
+    return undefined;
+  }
+  const refusalReason = error.reason;
+  if (
+    error instanceof MemberWorkerNativeFrameFailure &&
+    (refusalReason === "invalid-request" || refusalReason === "invalid-native-reply")
+  ) {
+    return {
+      operation,
+      refusalReason,
+      source: "host-frame-validation",
+      ...(error.frameDetails.eventType && { eventType: error.frameDetails.eventType }),
+      ...(error.frameDetails.completeGuard && { completeGuard: error.frameDetails.completeGuard }),
+    };
+  }
+  if (
+    error instanceof MemberWorkerRelayRefusal &&
+    Value.Check(nativeRelayRefusalSchema, refusalReason)
+  ) {
+    return { operation, refusalReason, source: "relay-refusal" };
+  }
+  return undefined;
+}
 
 export class MemberWorkerAdmissionFailure extends Error {
   constructor(
@@ -1315,7 +1432,7 @@ export function parseMemberWorkerResponse<T extends TProperties>(
   );
   if (!Value.Check(envelope, value)) {
     if (operation.op === "native.exchange") {
-      throw new MemberWorkerFailure("invalid-native-reply", operation.op);
+      throw new MemberWorkerNativeFrameFailure("invalid-native-reply");
     }
     throw new Error("The script worker response did not match the request.");
   }
@@ -1371,7 +1488,7 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     )
       ? result.admissionTermination
       : undefined;
-    throw new MemberWorkerFailure(
+    throw new MemberWorkerRelayRefusal(
       result.error,
       operation.op,
       termination,

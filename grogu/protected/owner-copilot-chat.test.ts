@@ -52,9 +52,39 @@ import {
   protectedOpenClawConfig,
   sparkyRef,
 } from "./settings.js";
-import { createSharingFixture } from "./sharing-fixture.test-support.js";
+import { createSharingFixture, waitForTelemetry } from "./sharing-fixture.test-support.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
+
+type NativeWorkerFailureCase =
+  | "complete-guard"
+  | "sparky-cancel"
+  | "admission-frame"
+  | "relay-refusal"
+  | "worker-exit";
+
+describe("native worker failure receipts", () => {
+  const cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => mock.reset());
+  let exercise: Awaited<ReturnType<typeof prepareNativeTurns>>;
+  beforeSuite(async () => {
+    exercise = await prepareNativeTurns(
+      { mock, after: (callback) => cleanup.defer(callback) },
+      false,
+    );
+  });
+  after(() => cleanup.disposeAsync());
+  test("owner Health records rejected turn frames and the complete guard code", async () => {
+    await exercise(false, "sparky-cancel");
+    await exercise(false, "complete-guard");
+  });
+  test("owner Health preserves host frame validation provenance during admission", () =>
+    exercise(false, "admission-frame"));
+  test("owner Health records a relay refusal without claiming a worker exit", () =>
+    exercise(false, "relay-refusal"));
+  test("owner Health records a worker exit when the relay reports exit evidence", () =>
+    exercise(false, "worker-exit"));
+});
 
 for (const [suite, name, warmOnly, workspaceFailureOnly] of [
   [
@@ -194,6 +224,7 @@ async function prepareNativeTurns(
     "ready",
   );
   let messagesReads = 0;
+  let nativeWorkerFailureCase: NativeWorkerFailureCase | undefined;
   const invalidToolPrompt = "Check synthetic invalid tool arguments.";
   const missingFileCallId = "synthetic-missing-file";
   const missingFileId = `artifact-${randomUUID()}`;
@@ -697,6 +728,18 @@ async function prepareNativeTurns(
             const job = journalJobs.get(request.jobId);
             assert.ok(job);
             const received = request.frame;
+            if (received === null && nativeWorkerFailureCase === "worker-exit") {
+              nativeWorkerFailureCase = undefined;
+              return {
+                ...base,
+                error: "execution-failed",
+                admissionTermination: { stage: "early-exit", exitCode: 1 },
+              };
+            }
+            if (received === null && nativeWorkerFailureCase === "admission-frame") {
+              nativeWorkerFailureCase = undefined;
+              return { ...base, admitted: true, frame: { type: "delta", text: 42 } };
+            }
             if (received?.type === "close") {
               job.closed = true;
               return { ...base, admitted: true, frame: null };
@@ -781,6 +824,31 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              if (frame?.type === "turn" && nativeWorkerFailureCase === "complete-guard") {
+                nativeWorkerFailureCase = undefined;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: "Synthetic answer that must not be published.",
+                    continuationReplyEventId: randomUUID(),
+                  },
+                };
+              }
+              if (frame?.type === "turn" && nativeWorkerFailureCase === "sparky-cancel") {
+                nativeWorkerFailureCase = undefined;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "sparkyCancel", turnId: frame.turnId, requestId: randomUUID() },
+                };
+              }
+              if (frame?.type === "turn" && nativeWorkerFailureCase === "relay-refusal") {
+                nativeWorkerFailureCase = undefined;
+                return { ...base, error: "execution-failed" };
+              }
               if (!frame && pendingMissingFile?.jobId === request.jobId) {
                 const { turnId, phase } = pendingMissingFile;
                 pendingMissingFile = undefined;
@@ -2463,7 +2531,7 @@ async function prepareNativeTurns(
               return { ...base, admitted: true, frame: null };
             };
             const result = await infer(admittedFrame);
-            const event = result.frame;
+            const event = "frame" in result ? result.frame : null;
             if (
               (event?.type === "complete" && !("continuationReplyEventId" in event)) ||
               event?.type === "reasoning"
@@ -2679,7 +2747,65 @@ async function prepareNativeTurns(
       },
     }),
   });
-  return async function exercise(workspaceFailureOnly = false) {
+  return async function exercise(
+    workspaceFailureOnly = false,
+    failureCase?: NativeWorkerFailureCase,
+  ) {
+    if (failureCase) {
+      const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+      const requestId = randomUUID();
+      nativeWorkerFailureCase = failureCase;
+      try {
+        const response = await call("admin", `/chats/${chat.id}/turns`, {
+          method: "POST",
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            account: "server",
+            text: "Exercise the native worker failure receipt.",
+            requestId,
+          },
+        });
+        assert.equal(response.status, 200);
+        assert.match(await response.text(), /"code":"script_worker_failed"/u);
+        await waitForTelemetry(stateDir, { requestId }, "turn.diagnostics");
+        const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
+        assert.deepEqual(
+          health.events
+            .filter((event: { type: string }) => event.type === "turn.diagnostics")
+            .map(
+              (event: { facts: { native_worker_failure?: unknown } }) =>
+                event.facts.native_worker_failure,
+            ),
+          [
+            {
+              operation: "native.exchange",
+              refusalReason:
+                failureCase === "complete-guard" || failureCase === "sparky-cancel"
+                  ? "invalid-request"
+                  : failureCase === "admission-frame"
+                    ? "invalid-native-reply"
+                    : "execution-failed",
+              source:
+                failureCase === "complete-guard" ||
+                failureCase === "sparky-cancel" ||
+                failureCase === "admission-frame"
+                  ? "host-frame-validation"
+                  : failureCase,
+              ...(failureCase === "complete-guard" && {
+                eventType: "complete",
+                completeGuard: "continuation-binding-mismatch",
+              }),
+              ...(failureCase === "sparky-cancel" && { eventType: "sparkyCancel" }),
+              ...(failureCase === "admission-frame" && { eventType: "delta" }),
+            },
+          ],
+        );
+      } finally {
+        nativeWorkerFailureCase = undefined;
+      }
+      return;
+    }
     if (workspaceFailureOnly) {
       const headers = {
         "x-test-login": "owner-test",

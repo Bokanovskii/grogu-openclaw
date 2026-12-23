@@ -141,7 +141,6 @@ import {
 } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
-import { protectedTurnTelemetryRunEntry } from "../../src/state/protected-feedback-telemetry-write.js";
 import { protectedRatingStorageEntry } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import {
@@ -521,12 +520,6 @@ import {
   readProtectedResearchTopic,
   readProtectedResearchTopics,
 } from "./research-storage.js";
-import {
-  parseProtectedRunCheckpoint,
-  protectedRunCheckpointContext,
-  type ProtectedRunCheckpointState,
-} from "./run-checkpoint.js";
-import { buildRunResumeFacts } from "./run-resume-facts.js";
 import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
 import { protectedStreamProbeHeader, type OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
@@ -2048,9 +2041,6 @@ export function createProtectedHttp(options: {
     "release",
     "Stopped by an Alcove update before the automation could finish.",
   );
-  const stoppedByRelease = (error: unknown) =>
-    error === releaseInterruption ||
-    (error instanceof ProtectedTurnAdmissionError && error.original === releaseInterruption);
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
@@ -3819,12 +3809,6 @@ export function createProtectedHttp(options: {
     runId: string;
     allowNativeHot?: true;
     onCommittedSdkJournal?: (generation: string) => void;
-    /** Run state saved with each mid-turn journal checkpoint and, as `final`, with the reply. */
-    runCheckpointState?: (final?: true) => ProtectedRunCheckpointState;
-    /** Continues an interrupted run from its committed journal, without a new message. */
-    automationResume?: { sources: readonly (readonly [string, string])[] };
-    /** The resume mark of a resumed run's attempt, which keys its usage and telemetry once. */
-    automationResumedFrom?: string;
     automationOwner?: true;
     personalMcpEligible?: boolean;
     closeScheduledPersonalRead?: () => void;
@@ -4276,7 +4260,6 @@ export function createProtectedHttp(options: {
         }
         if (
           !context.first &&
-          !context.automationResume &&
           data.requestId &&
           (await chats.read(authority, id)).messages.some(
             (message) => message.requestId === data.requestId,
@@ -4703,35 +4686,6 @@ export function createProtectedHttp(options: {
             return readDeliveryTopic(researchTopics.ledger, topicId, assertRun);
           })
         : undefined;
-    if (context.automationResume?.sources.length) {
-      personalConnectionsSources?.restore(context.automationResume.sources);
-    }
-    const runCheckpointBinding = (
-      state: (final?: true) => ProtectedRunCheckpointState,
-      automationId: string,
-      runId: string,
-    ): NonNullable<ProtectedTurn["runCheckpoint"]> => ({
-      capture(final) {
-        // Serialized now, so later changes to run state cannot reach this checkpoint.
-        const record = JSON.stringify({
-          version: 1,
-          ...state(final),
-          sources: personalConnectionsSources?.snapshot() ?? [],
-        });
-        return (generation) =>
-          ownedEncryption
-            .encryptText(
-              record,
-              protectedRunCheckpointContext(profile.id, automationId, runId, generation),
-            )
-            .toString("base64");
-      },
-      failed(reason, code) {
-        process.stderr.write(
-          `[protected-run-checkpoint] ${JSON.stringify({ runId, reason, ...(code && { code }) })}\n`,
-        );
-      },
-    });
     const sessionAccess: ProtectedTurn["sessionAccess"] = {
       creatorProfileId: profile.id,
       transcriptWriteSettlement: {
@@ -5038,16 +4992,6 @@ export function createProtectedHttp(options: {
     // The client shows "Writing" from the last reply text until done arrives.
     let lastDeltaAt: number | undefined;
     const timingEventId = randomUUID();
-    // A resumed run keeps one usage and telemetry record; each attempt is counted once.
-    const automationAttempt =
-      context.automationRunId === undefined
-        ? undefined
-        : {
-            startedAtMs: Date.now(),
-            ...(context.automationResumedFrom !== undefined && {
-              resumedFrom: context.automationResumedFrom,
-            }),
-          };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const encoder = new TextEncoder();
@@ -5402,8 +5346,7 @@ export function createProtectedHttp(options: {
             const journalGeneration = sessionEntry.protectedSdkJournal?.generation ?? null;
             let journalContextTokens = 0;
             const before = await (async () => {
-              // A resumed run's committed messages are the turn itself, not history before it.
-              if (context.first || journalGeneration === null || context.automationResume) {
+              if (context.first || journalGeneration === null) {
                 return { messages: [], modelHistory: [] };
               }
               const { chat, journalMessages, usage } = await chats.readWithUsage(runAuthority, id);
@@ -5589,8 +5532,6 @@ export function createProtectedHttp(options: {
                       }),
                     prepareMainJournal: {
                       generation: journalGeneration,
-                      ...(context.automationResume &&
-                        journalGeneration !== null && { resumeGeneration: journalGeneration }),
                       ...(firstJournalAdmission && {
                         async onFirstMessage() {
                           recordNativeFirstChat();
@@ -5614,7 +5555,7 @@ export function createProtectedHttp(options: {
                           "artifact",
                           await storageLimit(assertRun),
                         );
-                        const prepared = await chats.prepareSdkJournalTurn({
+                        return chats.prepareSdkJournalTurn({
                           ...fence,
                           authority: { ...runAuthority, revalidate: checkRun },
                           chatId: id,
@@ -5629,43 +5570,6 @@ export function createProtectedHttp(options: {
                             );
                           },
                         });
-                        const { interruptedToolCalls, ...journal } = prepared;
-                        const automationId = context.automationId;
-                        const runId = context.automationRunId;
-                        if (!interruptedToolCalls || !automationId || !runId) {
-                          return journal;
-                        }
-                        // Custody now holds the journal, and the old attempt's host is gone,
-                        // so neither can change what the owners report here.
-                        const resumeContext = await buildRunResumeFacts(
-                          interruptedToolCalls,
-                          { automationId, runId },
-                          {
-                            publications() {
-                              if (!researchOwner) {
-                                throw new Error("Research storage is unavailable.");
-                              }
-                              return researchOwner.publications(researchAuthority, researchLane, {
-                                automationId,
-                                runId,
-                              });
-                            },
-                            async topicRevision(topicId) {
-                              if (!researchTopics) {
-                                throw new Error("Research storage is unavailable.");
-                              }
-                              await checkRun();
-                              const { topic } = await researchTopics.ledger.run(
-                                (scope) =>
-                                  scope.execute({ type: "memberTopic", input: { id: topicId } }),
-                                assertRun,
-                                false,
-                              );
-                              return topic?.revision ?? null;
-                            },
-                          },
-                        );
-                        return { ...journal, resumeContext };
                       },
                     },
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
@@ -5930,15 +5834,6 @@ export function createProtectedHttp(options: {
                     nativeErrorDiagnostic: (diagnostic) => {
                       errorDiagnostic = diagnostic;
                     },
-                    ...(context.runCheckpointState &&
-                      context.automationId &&
-                      context.automationRunId && {
-                        runCheckpoint: runCheckpointBinding(
-                          context.runCheckpointState,
-                          context.automationId,
-                          context.automationRunId,
-                        ),
-                      }),
                     noteSdkIdentityFailure: (failure) => {
                       if (sdkIdentityFailures.length < 2) {
                         sdkIdentityFailures.push(failure);
@@ -6546,7 +6441,6 @@ export function createProtectedHttp(options: {
                   sparkyGuestCloses: timingMetrics.sparkyGuestCloses,
                 }),
                 ...(contextTokens !== undefined && { contextTokens }),
-                ...(automationAttempt && { attempt: automationAttempt }),
                 ...(sdkIdentityFailures.length && { sdkIdentityFailures }),
                 ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
                 ...(outcome === "failed" &&
@@ -6612,42 +6506,10 @@ export function createProtectedHttp(options: {
             let telemetryReservation:
               | ReturnType<NonNullable<typeof storage>["reserveStoredData"]>
               | undefined;
-            // A resumed attempt replaces the run row an earlier attempt stored.
-            let runReplacement:
-              | {
-                  previous: StoredDataEntry;
-                  current: StoredDataEntry;
-                  reservation: ReturnType<
-                    NonNullable<typeof storage>["reserveStoredDataReplacement"]
-                  >;
-                }
-              | undefined;
             if (storage) {
               try {
-                const stored = automationAttempt?.resumedFrom
-                  ? (
-                      await readProtectedStoredTurnDiagnostics(options.stateDir, {
-                        profileId: profile.id,
-                        runId: run.id,
-                        overheadBytes: storageEntryOverheadBytes,
-                      })
-                    )?.entry
-                  : undefined;
-                if (stored) {
-                  const current = protectedTurnTelemetryRunEntry(telemetry);
-                  runReplacement = {
-                    previous: stored,
-                    current,
-                    reservation: storage.reserveStoredDataReplacement({
-                      previous: stored,
-                      current,
-                    }),
-                  };
-                }
                 telemetryReservation = storage.reserveStoredData(telemetryBytes);
               } catch {
-                runReplacement?.reservation.release(runReplacement.previous);
-                runReplacement = undefined;
                 recordTelemetry = false;
                 telemetryMayBeMissing = true;
                 process.stderr.write(
@@ -6664,37 +6526,16 @@ export function createProtectedHttp(options: {
                 tokens,
                 failed,
                 now: telemetry.createdAt,
-                ...(automationAttempt && { attempt: automationAttempt }),
                 ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
                 ...(recordTelemetry ? { telemetry } : {}),
               });
-              const replacedRun = runReplacement
-                ? storedEntries.find((entry) => entry.id === runReplacement?.current.id)
-                : undefined;
-              if (runReplacement) {
-                if (replacedRun) {
-                  runReplacement.reservation.settle(replacedRun);
-                } else {
-                  runReplacement.reservation.release(runReplacement.previous);
-                }
-              }
-              const createdEntries = storedEntries.filter((entry) => entry !== replacedRun);
               telemetryReservation?.settle({
-                created: createdEntries.length > 0,
-                entries: createdEntries,
+                created: storedEntries.length > 0,
+                entries: storedEntries,
               });
             } catch (error) {
               telemetryMayBeMissing = true;
-              if (runReplacement) {
-                if (hasSqliteWorkerOutcomeUnknown(error)) {
-                  process.stderr.write(
-                    "Protected telemetry write outcome is unknown; its storage reservation remains held.\n",
-                  );
-                } else {
-                  runReplacement.reservation.release(runReplacement.previous);
-                  telemetryReservation?.release();
-                }
-              } else if (telemetryReservation) {
+              if (telemetryReservation) {
                 try {
                   const expected = new Set([
                     `run:${run.id}`,
@@ -7077,12 +6918,10 @@ export function createProtectedHttp(options: {
       const previous = existing.diagnostics;
       const recordDeliveryCode =
         context.automationId !== undefined && diagnostics.issue.reason === "delivery_failed";
-      // A run that will not resume replaces its release-time record with the reason it stopped.
       if (
-        errorCode !== "not_resumed" &&
-        ((previous?.issue?.reason === diagnostics.issue.reason &&
+        (previous?.issue?.reason === diagnostics.issue.reason &&
           (!recordDeliveryCode || existing.errorCode === errorCode)) ||
-          (diagnostics.issue.reason === "interrupted" && previous?.outcome === "failed"))
+        (diagnostics.issue.reason === "interrupted" && previous?.outcome === "failed")
       ) {
         return;
       }
@@ -7249,8 +7088,6 @@ export function createProtectedHttp(options: {
     onTurnAdmission: () => void,
     closeScheduledPersonalRead?: () => void,
     coverage: string[] = [],
-    // A recovered run: null reruns its first turn, a generation continues that saved journal.
-    resume?: { generation: string | null },
   ) => {
     const definition = {
       ...automation.definition,
@@ -7481,16 +7318,6 @@ export function createProtectedHttp(options: {
     } else if (stateFallback.length <= textLimit - prompt.length) {
       prompt += stateFallback;
     }
-    if (resume?.generation != null) {
-      // A resumed run continues its stored first message. A rebuilt prompt differs from it, for
-      // example in its saved markers and the random boundaries around external content.
-      await authority.revalidate();
-      const [first] = (await chats.readWithUsage(authority.authority, chatId)).chat.messages;
-      if (first?.role !== "user") {
-        throw new ProtectedError(500, "result_failed", "The run's first message was not found.");
-      }
-      prompt = first.text;
-    }
     const request = new Request(`${options.origin}${base}/chats/${chatId}/turns`, {
       method: "POST",
       signal: releaseAutomations.signal,
@@ -7511,49 +7338,6 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
-    let finishedAtMs: number | undefined;
-    let resumedSources: readonly (readonly [string, string])[] = [];
-    const resumeGeneration = resume?.generation ?? undefined;
-    if (resumeGeneration !== undefined) {
-      // The resumed turn continues the saved journal, so run state comes from the checkpoint
-      // saved with that generation, and staged Main posts from the ledger that holds them.
-      const record = openRunCheckpoint(
-        member.profileId,
-        automation.id,
-        runId,
-        (await chats.readEntry(authority.authority, chatId)).protectedRunCheckpoint,
-        resumeGeneration,
-      );
-      if (record) {
-        notify = record.notify;
-        completed = record.completed;
-        markers = record.markers;
-        proposedDelayMs = record.proposedDelayMs;
-        finishedAtMs = record.finishedAtMs;
-        if (record.researchTopicIds) {
-          nextTopicIds.clear();
-          for (const id of record.researchTopicIds) {
-            nextTopicIds.add(id);
-          }
-        }
-        resumedSources = record.sources;
-      }
-    }
-    // Any recovered attempt may already have staged its Main post, even without a checkpoint.
-    if (resume && researchStorage) {
-      const { lifecycle } = createAutomationPublicationAuthority(automationAuthority(member));
-      for (const lane of ["member", "isolated"] as const) {
-        for await (const publication of researchStorage.publications(lifecycle, lane, {
-          automationId: automation.id,
-          runId,
-          recoveryOnly: true,
-        })) {
-          if (publication.kind === "main") {
-            mainPostAdmitted = mainPostStaged = true;
-          }
-        }
-      }
-    }
     const eligibleScheduledCopilot =
       trigger === "scheduled" &&
       (admission.contextAccess === "isolated" || options.ownerCopilotScheduled) &&
@@ -7581,172 +7365,116 @@ export function createProtectedHttp(options: {
       !definition.model.accountGrantId
         ? await readCopilotTestAdmission(options.ownerSubject)
         : undefined;
-    // The record saved with the reply means the turn finished before the host stopped, so the run
-    // finishes from that reply and its saved state without another model turn.
-    let savedReplyId: string | undefined;
-    if (finishedAtMs !== undefined) {
-      await authority.revalidate();
-      const reply = (await chats.readWithUsage(authority.authority, chatId)).chat.messages.at(-1);
-      if (reply?.role !== "assistant" || reply.status !== "complete") {
-        throw new ProtectedError(500, "result_failed", "The saved reply was not found.");
-      }
-      savedReplyId = reply.id;
-    } else if (resume) {
-      // A crash after this point without new saved progress stops the run instead of looping.
-      await chats.markRunResumed(authority.authority, chatId, resume.generation ?? "none");
-    }
     onTurnAdmission();
-    const settleTurn = async () => {
-      const turn = await startProtectedTurn({
-        request,
-        id: chatId,
-        ...authority,
-        timing: createProtectedTurnTiming(performance.now()),
-        ownerCopilot: scheduledCopilot,
-        ...(signInPrincipal && { signInPrincipal: { id: signInPrincipal.profileId } }),
-        automationOwner:
-          member.issuer === options.accessIssuer &&
-          (member.subject === options.ownerSubject || signInPrincipal)
-            ? true
-            : undefined,
-        countOwnerRoute:
-          trigger === "scheduled" &&
-          options.ownerCopilotScheduled === true &&
-          member.issuer === options.accessIssuer &&
-          member.subject === options.ownerSubject
-            ? true
-            : undefined,
-        textLimit,
-        automationId: automation.id,
-        automationRunId: runId,
-        automationName: definition.name,
-        automationState,
-        ...(resumeGeneration !== undefined && { automationResume: { sources: resumedSources } }),
-        ...(resume && { automationResumedFrom: resume.generation ?? "none" }),
-        runCheckpointState: (final) => ({
-          ...(final && { finishedAtMs: (finishedAtMs = Date.now()) }),
-          ...(notify !== undefined && { notify }),
-          completed,
-          markers,
-          ...(!isDeepStrictEqual([...nextTopicIds], topicIds) && {
-            researchTopicIds: [...nextTopicIds],
-          }),
-          ...(proposedDelayMs !== undefined && { proposedDelayMs }),
-        }),
-        ...(memberResearch
-          ? {
-              changeResearchTopicFollow: (id: string, follow: boolean) => {
-                if (follow) {
-                  if (
-                    !nextTopicIds.has(id) &&
-                    nextTopicIds.size >= protectedAutomationResearchTopicLimit
-                  ) {
-                    return false;
-                  }
-                  nextTopicIds.add(id);
-                } else {
-                  nextTopicIds.delete(id);
+    const turn = await startProtectedTurn({
+      request,
+      id: chatId,
+      ...authority,
+      timing: createProtectedTurnTiming(performance.now()),
+      ownerCopilot: scheduledCopilot,
+      ...(signInPrincipal && { signInPrincipal: { id: signInPrincipal.profileId } }),
+      automationOwner:
+        member.issuer === options.accessIssuer &&
+        (member.subject === options.ownerSubject || signInPrincipal)
+          ? true
+          : undefined,
+      countOwnerRoute:
+        trigger === "scheduled" &&
+        options.ownerCopilotScheduled === true &&
+        member.issuer === options.accessIssuer &&
+        member.subject === options.ownerSubject
+          ? true
+          : undefined,
+      textLimit,
+      automationId: automation.id,
+      automationRunId: runId,
+      automationName: definition.name,
+      automationState,
+      ...(memberResearch
+        ? {
+            changeResearchTopicFollow: (id: string, follow: boolean) => {
+              if (follow) {
+                if (
+                  !nextTopicIds.has(id) &&
+                  nextTopicIds.size >= protectedAutomationResearchTopicLimit
+                ) {
+                  return false;
                 }
-                return true;
-              },
-            }
-          : {}),
-        closeScheduledPersonalRead,
-        automationContextAccess: admission.contextAccess,
-        automationTrigger: trigger,
-        fallbackModel: definition.fallbackModel,
-        pendingAutomationReply: (scope) => {
-          if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {
-            return undefined;
+                nextTopicIds.add(id);
+              } else {
+                nextTopicIds.delete(id);
+              }
+              return true;
+            },
           }
-          if (scope === "recovery" && mainPostAdmitted) {
-            // A lost staging receipt is not permission to submit a second post.
-            return mainPostStaged ? undefined : "post_unconfirmed";
-          }
-          if (
-            notify === undefined &&
-            !notificationsDisabled &&
-            (scope !== "recovery" || !completed)
-          ) {
-            return "decide";
-          }
-          if (
-            !mainPostStaged &&
-            ((!notificationsDisabled && notify) || (scope === "recovery" && completed))
-          ) {
-            return mainPostAdmitted ? "post_unconfirmed" : "post";
-          }
+        : {}),
+      closeScheduledPersonalRead,
+      automationContextAccess: admission.contextAccess,
+      automationTrigger: trigger,
+      fallbackModel: definition.fallbackModel,
+      pendingAutomationReply: (scope) => {
+        if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {
           return undefined;
-        },
-        decideNotification: (decision) => {
-          if (!decision && mainPostAdmitted) {
-            throw new ProtectedError(
-              409,
-              "notification_already_staged",
-              "A Main update is already staged; the notification decision cannot be withdrawn.",
-            );
-          }
-          notify = decision;
-        },
-        authorizeAutomationMainPost: (message) => {
-          if ((notificationsDisabled || notify !== true) && !completed) {
-            throw new ProtectedError(
-              409,
-              "notification_not_requested",
-              mainAutomationPostRefusals.notification_not_requested,
-            );
-          }
-          const refusal = mainAlertRefusal(message);
-          if (refusal) {
-            throw new ProtectedError(409, refusal, mainAutomationPostRefusals[refusal]);
-          }
-          // A staged write can settle after a lost reply. Do not reverse its notification intent.
-          mainPostAdmitted = true;
-          return () => {
-            mainPostStaged = true;
-          };
-        },
-        ...(completable ? { completeAutomation } : {}),
-        ...(trigger === "scheduled" && definition.pacing
-          ? {
-              proposeNextCheck: (delayMs: number) => {
-                proposedDelayMs = delayMs;
-              },
-            }
-          : {}),
-      });
-      releaseChatCreation?.();
-      await turn.response.body?.cancel();
-      return await turn.completion;
-    };
-    let result: Awaited<ReturnType<typeof settleTurn>>;
-    if (savedReplyId !== undefined) {
-      result = { runId, outcome: "complete", errorCode: null, responseId: savedReplyId };
-    } else {
-      let releaseStopped = false;
-      let turnFinished = false;
-      try {
-        result = await settleTurn();
-        releaseStopped = result.errorCode === releaseInterruption.code;
-        turnFinished = result.outcome === "complete";
-      } catch (error) {
-        releaseStopped = stoppedByRelease(error);
-        throw error;
-      } finally {
-        // A run that ends here does not resume, so its checkpointed state is retired. A release
-        // stop resumes from it after the restart; being a clean stop, it does not spend a resume.
-        // A finished turn keeps the reply's record until the run's finish commits.
-        if (!turnFinished) {
-          await (
-            releaseStopped
-              ? chats.clearRunResumed(authority.authority, chatId)
-              : chats.clearRunCheckpoint(authority.authority, chatId)
-          ).catch(() => {
-            process.stderr.write("[protected-run-checkpoint] clear_failed\n");
-          });
         }
-      }
-    }
+        if (scope === "recovery" && mainPostAdmitted) {
+          // A lost staging receipt is not permission to submit a second post.
+          return mainPostStaged ? undefined : "post_unconfirmed";
+        }
+        if (
+          notify === undefined &&
+          !notificationsDisabled &&
+          (scope !== "recovery" || !completed)
+        ) {
+          return "decide";
+        }
+        if (
+          !mainPostStaged &&
+          ((!notificationsDisabled && notify) || (scope === "recovery" && completed))
+        ) {
+          return mainPostAdmitted ? "post_unconfirmed" : "post";
+        }
+        return undefined;
+      },
+      decideNotification: (decision) => {
+        if (!decision && mainPostAdmitted) {
+          throw new ProtectedError(
+            409,
+            "notification_already_staged",
+            "A Main update is already staged; the notification decision cannot be withdrawn.",
+          );
+        }
+        notify = decision;
+      },
+      authorizeAutomationMainPost: (message) => {
+        if ((notificationsDisabled || notify !== true) && !completed) {
+          throw new ProtectedError(
+            409,
+            "notification_not_requested",
+            mainAutomationPostRefusals.notification_not_requested,
+          );
+        }
+        const refusal = mainAlertRefusal(message);
+        if (refusal) {
+          throw new ProtectedError(409, refusal, mainAutomationPostRefusals[refusal]);
+        }
+        // A staged write can settle after a lost reply. Do not reverse its notification intent.
+        mainPostAdmitted = true;
+        return () => {
+          mainPostStaged = true;
+        };
+      },
+      ...(completable ? { completeAutomation } : {}),
+      ...(trigger === "scheduled" && definition.pacing
+        ? {
+            proposeNextCheck: (delayMs: number) => {
+              proposedDelayMs = delayMs;
+            },
+          }
+        : {}),
+    });
+    releaseChatCreation?.();
+    await turn.response.body?.cancel();
+    const result = await turn.completion;
     if (result.outcome === "complete" && notify === undefined && !alertByDefault && !completed) {
       process.stderr.write(
         "Protected automation completed without a notification decision; no alert sent.\n",
@@ -7765,7 +7493,6 @@ export function createProtectedHttp(options: {
           ? ownedEncryption.encryptText(JSON.stringify(markers), stateContext).toString("base64")
           : undefined,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
-      finishedAtMs: result.outcome === "complete" ? finishedAtMs : undefined,
     };
   };
   type AutomationMember = Parameters<typeof automationAuthority>[0];
@@ -7797,8 +7524,6 @@ export function createProtectedHttp(options: {
   }
   const orphanedAutomationRuns = new Map<string, { profileId: string; runId: string }>();
   const recoveringAutomationRuns = new Map<string, Promise<void>>();
-  // Interrupted runs that stay open until their member starts; their schedule waits for them.
-  const resumingAutomations = new Set<string>();
   let automationOperator: AutomationMember | undefined;
   const automationOwnerAuthority = (
     profileId: string,
@@ -7958,7 +7683,6 @@ export function createProtectedHttp(options: {
     automationId: string,
     run: NonNullable<Awaited<ReturnType<typeof readProtectedAutomationInterruptedRunForOwner>>>,
     profileId: string,
-    notResumed?: string,
   ) => {
     if (run.kind !== undefined) {
       return;
@@ -7981,11 +7705,11 @@ export function createProtectedHttp(options: {
         issue: {
           phase: run.startedAtMs === null ? "admission" : "worker",
           reason: "interrupted",
-          summary: notResumed ?? "The automation was interrupted before it could finish.",
+          summary: "The automation was interrupted before it could finish.",
         },
         attempts: [],
       },
-      notResumed === undefined ? "interrupted" : "not_resumed",
+      "interrupted",
     );
   };
   const recordRecoveredAutomationInterruption = (
@@ -8005,160 +7729,6 @@ export function createProtectedHttp(options: {
       "interrupted",
     );
   };
-  /**
-   * Decides whether an interrupted run continues after startup. It continues with the same run ID
-   * and chat unless its member lost access, its scheduled run's automation was paused, its definition
-   * changed, or its resumed turn already began from the same journal generation and then stopped
-   * uncleanly. Returns the reason when it does not.
-   * Only the resumed turn itself spends the generation, so a stop before that turn still resumes.
-   */
-  const openRunCheckpoint = (
-    profileId: string,
-    automationId: string,
-    runId: string,
-    stored: { generation: string; ciphertext: string } | undefined,
-    generation: string,
-  ) =>
-    stored?.generation === generation
-      ? parseProtectedRunCheckpoint(
-          ownedEncryption.decryptText(
-            Buffer.from(stored.ciphertext, "base64"),
-            protectedRunCheckpointContext(profileId, automationId, runId, generation),
-          ),
-        )
-      : undefined;
-  const planAutomationRunResume = async (
-    member: AutomationMember | undefined,
-    automation: NonNullable<Awaited<ReturnType<typeof readOwnedProtectedAutomationStorageRecord>>>,
-    run: {
-      runId: string;
-      trigger: "scheduled" | "manual";
-      definitionRevision: number;
-      scheduledAtMs: number;
-      queuedAtMs: number;
-      startedAtMs: number | null;
-      chatId: string | null;
-    },
-  ): Promise<ProtectedAutomationRunResume | string> => {
-    if (!member) {
-      return "The member no longer has access, so the interrupted run did not resume.";
-    }
-    // Run now is allowed while paused, so only a paused schedule stops its run.
-    const paused = run.trigger === "scheduled" && !automation.enabled;
-    const stale =
-      "The automation was paused or edited after the interruption, so the run did not resume.";
-    if (
-      (paused && run.chatId === null) ||
-      automation.definitionRevision !== run.definitionRevision
-    ) {
-      return stale;
-    }
-    const isolated = automation.definition.contextAccess === "isolated";
-    if (isolated && isManagedResearchAutomation(member.profileId, automation.id)) {
-      return "The interrupted Research pass did not resume; Research checks again at its next wake.";
-    }
-    const resume = {
-      runId: run.runId,
-      scheduledAtMs: run.scheduledAtMs,
-      queuedAtMs: run.queuedAtMs,
-      definitionRevision: run.definitionRevision,
-      chatId: run.chatId,
-      startedAtMs: run.startedAtMs,
-      generation: null,
-    };
-    if (run.chatId === null) {
-      return resume;
-    }
-    const runAuthority = automationAuthority(member, {
-      automationId: automation.id,
-      runId: run.runId,
-      version: run.definitionRevision,
-      trigger: run.trigger,
-      // No run is active yet at startup, so the isolated active-run grant cannot apply here.
-      isolated: false,
-    });
-    await runAuthority.revalidate();
-    const entry = await chats.readEntry(runAuthority.authority, run.chatId);
-    const generation = entry.protectedSdkJournal?.generation ?? null;
-    // A turn that saved its final reply only finishes, even if completing it paused the automation.
-    if (
-      generation !== null &&
-      openRunCheckpoint(
-        member.profileId,
-        automation.id,
-        run.runId,
-        entry.protectedRunCheckpoint,
-        generation,
-      )?.finishedAtMs !== undefined
-    ) {
-      return { ...resume, generation, finished: true };
-    }
-    if (paused) {
-      return stale;
-    }
-    const from = generation ?? "none";
-    // Each resume needs new saved progress, so a run that keeps crashing stops instead of looping.
-    if (entry.protectedRunResumedFrom === from) {
-      return "The run was interrupted again before it saved new progress, so it did not resume.";
-    }
-    return { ...resume, generation };
-  };
-  /** Records why an admitted resume could not start, so the run never stays open. */
-  const settleUnresumedAutomationRun = async (
-    member: AutomationMember,
-    automationId: string,
-    resume: ProtectedAutomationRunResume,
-    error: unknown,
-  ) => {
-    const code = publicError(error).code;
-    try {
-      // Resumes launch after startup reopens publication, so this settles as a publication write.
-      const maintenance = automationOwnerAuthority(member.profileId, false);
-      const run = await readProtectedAutomationInterruptedRunForOwner(
-        options.stateDir,
-        automationId,
-        maintenance,
-      );
-      if (!run || "kind" in run || run.runId !== resume.runId) {
-        return;
-      }
-      await recordInterruptedAutomationDiagnostics(
-        automationId,
-        run,
-        member.profileId,
-        code === "definition_changed" || code === "automation_disabled"
-          ? "The automation was paused or edited after the interruption, so the run did not resume."
-          : `The interrupted run could not resume (${code}).`,
-      );
-      const result = await settleProtectedAutomationInterruptedRunForOwner(
-        options.stateDir,
-        automationId,
-        run,
-        maintenance,
-      );
-      if (result.status === "committed") {
-        recordRecoveredAutomationInterruption(automationId, member.profileId, run);
-      }
-      if (run.chatId) {
-        const runAuthority = automationAuthority(member, {
-          automationId,
-          runId: run.runId,
-          version: run.definitionRevision,
-          trigger: run.trigger,
-          isolated: false,
-        });
-        await chats.clearRunCheckpoint(runAuthority.authority, run.chatId);
-      }
-    } catch (settleError) {
-      process.stderr.write(
-        `${JSON.stringify({
-          event: "protected-automation-resume-settle-failed",
-          code,
-          settleCode: publicError(settleError).code,
-        })}\n`,
-      );
-    }
-  };
   const automationSourcePrecheck =
     options.readAutomationSourceCursor &&
     createProtectedAutomationSourcePrecheck({
@@ -8166,7 +7736,7 @@ export function createProtectedHttp(options: {
       recordSkip: (input) => recordProtectedAutomationPrecheckSkip(options.stateDir, input),
     });
   const automationScheduler = createProtectedAutomationScheduler(async (scheduled, due) => {
-    if (releaseMaintenance.active || resumingAutomations.has(scheduled.id)) {
+    if (releaseMaintenance.active) {
       return undefined;
     }
     const member = automationMembers.get(scheduled.id);
@@ -8798,27 +8368,12 @@ export function createProtectedHttp(options: {
       })(),
     );
   }
-  type ProtectedAutomationRunResume = {
-    runId: string;
-    /** The run's own slot; its result is accepted only for this scheduled time. */
-    scheduledAtMs: number;
-    queuedAtMs: number;
-    definitionRevision: number;
-    chatId: string | null;
-    startedAtMs: number | null;
-    /** The committed journal generation to continue; null reruns the first turn. */
-    generation: string | null;
-    /** The turn finished and saved its reply, so the run only finishes from it. */
-    finished?: true;
-  };
   async function queueProtectedAutomationRun(
     member: AutomationMember,
     scheduled: ProtectedScheduledAutomation,
     trigger: "scheduled" | "manual",
     scheduledAtMs: number,
     sourcePrecheck?: ProtectedAutomationSourcePrecheck,
-    // An interrupted run continues with its own ID; with a chat it skips creation and start.
-    resume?: ProtectedAutomationRunResume,
   ) {
     const assertAdmission = () => {
       if (releaseMaintenance.active) {
@@ -8830,12 +8385,12 @@ export function createProtectedHttp(options: {
       }
     };
     const managed = isManagedResearchAutomation(member.profileId, scheduled.id);
-    const runId = resume?.runId ?? randomUUID();
+    const runId = randomUUID();
     const trace: AutomationRunTrace = {
       runId,
       feature: managed ? "research" : "automation",
       trigger,
-      queuedAtMs: resume?.queuedAtMs ?? Date.now(),
+      queuedAtMs: Date.now(),
     };
     const record = (
       outcome: AutomationTransition["facts"]["outcome"],
@@ -8874,8 +8429,7 @@ export function createProtectedHttp(options: {
             memberAuthority.authority,
           );
       coverage = owned ? managedResearchCoverage(scheduled.id, owned) : [];
-      // A finished run may have paused its own automation as it completed.
-      if (!selected || (trigger === "scheduled" && !selected.enabled && !resume?.finished)) {
+      if (!selected || (trigger === "scheduled" && !selected.enabled)) {
         throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
       }
       automation = selected;
@@ -8886,185 +8440,157 @@ export function createProtectedHttp(options: {
           "Reload the automation before running.",
         );
       }
-      if (resume) {
-        // The run keeps its admitted revision, so an edited automation does not resume it.
-        if (automation.definitionRevision !== resume.definitionRevision) {
-          throw new ProtectedError(412, "definition_changed", "The automation changed.");
+      await recoverOrphanedAutomationRun(scheduled.id);
+      if (managed && automation.definition.contextAccess === "isolated") {
+        // Don't queue an old revision. A busy definition is retried at the next wake.
+        await managedResearch?.reconcile(member.profileId);
+        if (trigger === "manual") {
+          throw new ProtectedError(412, "definition_changed", "Reload Research before running.");
         }
-        // A resume writes no queue row, so this is its last admission check before the turn.
-        assertAdmission();
-        shutdown.signal.throwIfAborted();
-        publication = createAutomationPublicationAuthority(memberAuthority);
-        queuedAtMs = resume.queuedAtMs;
-        admission = {
-          definitionRevision: automation.definitionRevision,
-          contextAccess: automation.definition.contextAccess ?? "member",
-        };
-      } else {
-        await recoverOrphanedAutomationRun(scheduled.id);
-        if (managed && automation.definition.contextAccess === "isolated") {
-          // Don't queue an old revision. A busy definition is retried at the next wake.
-          await managedResearch?.reconcile(member.profileId);
-          if (trigger === "manual") {
-            throw new ProtectedError(412, "definition_changed", "Reload Research before running.");
-          }
-          record("skipped", "definition_changed");
-          return { runId: null, completion: Promise.resolve(undefined) };
+        record("skipped", "definition_changed");
+        return { runId: null, completion: Promise.resolve(undefined) };
+      }
+      const deliveryPending = await retryProtectedAutomationInbox(member, scheduled.id);
+      if (deliveryPending && managed) {
+        throw new ProtectedError(
+          409,
+          "delivery_pending",
+          "Research must reconcile its previous native result before starting another pass.",
+        );
+      }
+      if (managed && trigger === "scheduled") {
+        if (!researchStorage) {
+          throw new ProtectedError(503, "research_unavailable", "Research storage is unavailable.");
         }
-        const deliveryPending = await retryProtectedAutomationInbox(member, scheduled.id);
-        if (deliveryPending && managed) {
-          throw new ProtectedError(
-            409,
-            "delivery_pending",
-            "Research must reconcile its previous native result before starting another pass.",
-          );
-        }
-        if (managed && trigger === "scheduled") {
-          if (!researchStorage) {
-            throw new ProtectedError(
-              503,
-              "research_unavailable",
-              "Research storage is unavailable.",
-            );
-          }
-          const hasDueTopics = await researchStorage.hasDueMemberTopics({
-            ...memberAuthority.authority,
-            revalidate: memberAuthority.revalidate,
-          });
-          if (!hasDueTopics) {
-            const definition = automation.definition;
-            let nextCheck: ProtectedAutomationCheckDecision | undefined;
-            if (definition.pacing && definition.schedule.kind === "every") {
-              const { lifecycle } = createAutomationPublicationAuthority(memberAuthority);
-              const skipped = await writeProtectedAutomationLifecycle(
-                options.stateDir,
-                {
-                  kind: "skip-empty-check",
-                  profileId: member.profileId,
-                  automationId: automation.id,
-                  definitionRevision: automation.definitionRevision,
-                  scheduledAtMs,
-                  now: Math.max(scheduledAtMs, Date.now()),
-                },
-                {
-                  ...lifecycle,
-                  assertCurrent: () => {
-                    assertAdmission();
-                    lifecycle.assertCurrent();
-                  },
-                },
-              ).finally(reconcileUncertainAutomationStorage);
-              if (skipped.status !== "committed" || !skipped.check) {
-                throw new Error(
-                  `Protected Research empty check could not advance (${skipped.status}).`,
-                );
-              }
-              nextCheck = skipped.check;
-            }
-            process.stderr.write("Protected Research skipped an empty eligible queue.\n");
-            record("skipped", "no_due_topics");
-            return { runId: null, completion: Promise.resolve(nextCheck) };
-          }
-        }
-        // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
-        const checkedSource =
-          sourcePrecheck && trigger === "scheduled" && !deliveryPending
-            ? await sourcePrecheck.check({ profileId: member.profileId, automation: scheduled })
-            : undefined;
-        if (checkedSource?.skip) {
-          record("skipped", "source_unchanged");
-          return { runId: null, completion: Promise.resolve(undefined) };
-        }
-        precheck = checkedSource;
-        publication = createAutomationPublicationAuthority(memberAuthority);
-        const { lifecycle } = publication;
-        queuedAtMs = Date.now();
-        trace.queuedAtMs = queuedAtMs;
-        let queued;
-        try {
-          if (trigger === "manual") {
-            const provisioned = await writeProtectedAutomationLifecycle(
+        const hasDueTopics = await researchStorage.hasDueMemberTopics({
+          ...memberAuthority.authority,
+          revalidate: memberAuthority.revalidate,
+        });
+        if (!hasDueTopics) {
+          const definition = automation.definition;
+          let nextCheck: ProtectedAutomationCheckDecision | undefined;
+          if (definition.pacing && definition.schedule.kind === "every") {
+            const { lifecycle } = createAutomationPublicationAuthority(memberAuthority);
+            const skipped = await writeProtectedAutomationLifecycle(
               options.stateDir,
-              { kind: "provision", profileId: member.profileId, automationId: automation.id },
-              lifecycle,
-            );
-            if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
-              throw new ProtectedError(
-                503,
-                "storage_unavailable",
-                "Automation storage is not ready.",
+              {
+                kind: "skip-empty-check",
+                profileId: member.profileId,
+                automationId: automation.id,
+                definitionRevision: automation.definitionRevision,
+                scheduledAtMs,
+                now: Math.max(scheduledAtMs, Date.now()),
+              },
+              {
+                ...lifecycle,
+                assertCurrent: () => {
+                  assertAdmission();
+                  lifecycle.assertCurrent();
+                },
+              },
+            ).finally(reconcileUncertainAutomationStorage);
+            if (skipped.status !== "committed" || !skipped.check) {
+              throw new Error(
+                `Protected Research empty check could not advance (${skipped.status}).`,
               );
             }
+            nextCheck = skipped.check;
           }
-          queueMayHaveCommitted = true;
-          queued = await writeProtectedAutomationLifecycle(
-            options.stateDir,
-            {
-              kind: "queue",
-              profileId: member.profileId,
-              automationId: automation.id,
-              definitionRevision: automation.definitionRevision,
-              contextAccess: automation.definition.contextAccess ?? "member",
-              trigger,
-              scheduledAtMs,
-              runId,
-              now: queuedAtMs,
-            },
-            {
-              ...lifecycle,
-              assertCurrent: () => {
-                assertAdmission();
-                lifecycle.assertCurrent();
-              },
-            },
-            {
-              observeCommit: () => {
-                queueCommitted = true;
-              },
-            },
-          );
-          queueMayHaveCommitted = queued.status === "committed";
-        } finally {
-          reconcileUncertainAutomationStorage();
+          process.stderr.write("Protected Research skipped an empty eligible queue.\n");
+          record("skipped", "no_due_topics");
+          return { runId: null, completion: Promise.resolve(nextCheck) };
         }
-        if (queued.status !== "committed") {
-          if (queued.status === "disabled") {
-            throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
-          }
-          if (queued.status === "definition-changed") {
-            throw new ProtectedError(
-              412,
-              "definition_changed",
-              "Reload the automation before running.",
-            );
-          }
-          if (queued.status === "not-provisioned") {
+      }
+      // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
+      const checkedSource =
+        sourcePrecheck && trigger === "scheduled" && !deliveryPending
+          ? await sourcePrecheck.check({ profileId: member.profileId, automation: scheduled })
+          : undefined;
+      if (checkedSource?.skip) {
+        record("skipped", "source_unchanged");
+        return { runId: null, completion: Promise.resolve(undefined) };
+      }
+      precheck = checkedSource;
+      publication = createAutomationPublicationAuthority(memberAuthority);
+      const { lifecycle } = publication;
+      queuedAtMs = Date.now();
+      trace.queuedAtMs = queuedAtMs;
+      let queued;
+      try {
+        if (trigger === "manual") {
+          const provisioned = await writeProtectedAutomationLifecycle(
+            options.stateDir,
+            { kind: "provision", profileId: member.profileId, automationId: automation.id },
+            lifecycle,
+          );
+          if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
             throw new ProtectedError(
               503,
               "storage_unavailable",
               "Automation storage is not ready.",
             );
           }
+        }
+        queueMayHaveCommitted = true;
+        queued = await writeProtectedAutomationLifecycle(
+          options.stateDir,
+          {
+            kind: "queue",
+            profileId: member.profileId,
+            automationId: automation.id,
+            definitionRevision: automation.definitionRevision,
+            contextAccess: automation.definition.contextAccess ?? "member",
+            trigger,
+            scheduledAtMs,
+            runId,
+            now: queuedAtMs,
+          },
+          {
+            ...lifecycle,
+            assertCurrent: () => {
+              assertAdmission();
+              lifecycle.assertCurrent();
+            },
+          },
+          {
+            observeCommit: () => {
+              queueCommitted = true;
+            },
+          },
+        );
+        queueMayHaveCommitted = queued.status === "committed";
+      } finally {
+        reconcileUncertainAutomationStorage();
+      }
+      if (queued.status !== "committed") {
+        if (queued.status === "disabled") {
+          throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
+        }
+        if (queued.status === "definition-changed") {
           throw new ProtectedError(
-            409,
-            "automation_busy",
-            "This automation cannot start another run.",
+            412,
+            "definition_changed",
+            "Reload the automation before running.",
           );
         }
-        if (!queued.admission) {
-          throw new Error("Protected automation queue did not return its admitted definition.");
+        if (queued.status === "not-provisioned") {
+          throw new ProtectedError(503, "storage_unavailable", "Automation storage is not ready.");
         }
-        record("pending", null, queuedAtMs);
-        admission = queued.admission;
+        throw new ProtectedError(
+          409,
+          "automation_busy",
+          "This automation cannot start another run.",
+        );
       }
+      if (!queued.admission) {
+        throw new Error("Protected automation queue did not return its admitted definition.");
+      }
+      record("pending", null, queuedAtMs);
+      admission = queued.admission;
       if (retiringProfiles.has(member.profileId)) {
         throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
       }
     } catch (error) {
-      if (resume) {
-        // The caller settles the interrupted run and records why it did not resume.
-        throw error;
-      }
       const { code, status } = publicError(error);
       const reason = automationLifecycleReason.safeParse(code).data ?? "reason_unavailable";
       // Unknown native outcomes use their own error code. A bare member refusal
@@ -9105,21 +8631,17 @@ export function createProtectedHttp(options: {
           "result_publication";
         let deliveryFailure: string | undefined;
         let committedCheck: ProtectedAutomationCheckDecision | undefined;
-        // Set once the turn finishes; its reply's record stays until the run will not resume.
-        let retireRunCheckpoint: (() => Promise<void>) | undefined;
         let chatCreation: StorageAdmission | undefined;
         let finishCreation: (() => void) | undefined;
         const scheduledReadLifetime =
-          scheduledPersonalRead && trigger === "scheduled" && !resume
-            ? new AbortController()
-            : undefined;
+          scheduledPersonalRead && trigger === "scheduled" ? new AbortController() : undefined;
         const closeScheduledPersonalRead = scheduledReadLifetime
           ? () => scheduledReadLifetime.abort()
           : undefined;
         const startDeadline = new AbortController();
         const startTimer = setTimeout(
           () => startDeadline.abort(),
-          Math.max(0, (resume ? Date.now() : queuedAtMs) + automationStartTimeoutMs - Date.now()),
+          Math.max(0, queuedAtMs + automationStartTimeoutMs - Date.now()),
         );
         const startSignal = AbortSignal.any([
           shutdown.signal,
@@ -9150,137 +8672,125 @@ export function createProtectedHttp(options: {
           if (!admitStorage) {
             throw new ProtectedError(503, "unavailable", "Conversation storage is unavailable.");
           }
-          let chatId: string;
-          let startedAtMs: number;
-          let runScheduledRead: unknown;
-          if (resume?.chatId) {
-            // The run already started in this chat; it continues from its saved journal.
-            clearTimeout(startTimer);
-            chatId = runChatId = resume.chatId;
-            startedAtMs = resume.startedAtMs ?? Date.now();
-            started = true;
-            record("running", "resumed");
-          } else {
-            for (;;) {
-              startSignal.throwIfAborted();
-              const current = creating.get(member.profileId);
-              if (!current) {
-                finishCreation = beginChatCreation(member.profileId);
-                break;
-              }
-              await racePromiseWithAbortSignal(() => current.promise, startSignal);
+          for (;;) {
+            startSignal.throwIfAborted();
+            const current = creating.get(member.profileId);
+            if (!current) {
+              finishCreation = beginChatCreation(member.profileId);
+              break;
             }
-            await runAuthority.revalidate();
-            const assertCreation = () => {
-              startSignal.throwIfAborted();
-              runAuthority.assertCurrent();
-            };
-            chatCreation = await admitStorage(
-              member.profileId,
-              assertCreation,
-              "create",
-              await runAuthority.storageLimit(assertCreation),
-            );
-            chatId = randomUUID();
-            assertCreation();
-            const createdRunChat = await chats.create(
-              { ...runAuthority.authority, assertCurrent: assertCreation },
-              automation.definition.name,
-              protectedAutomationAgentId,
-              undefined,
-              { chatId, automationId: automation.id },
-            );
-            chatCreation.recordCreatedChat(
+            await racePromiseWithAbortSignal(() => current.promise, startSignal);
+          }
+          await runAuthority.revalidate();
+          const assertCreation = () => {
+            startSignal.throwIfAborted();
+            runAuthority.assertCurrent();
+          };
+          chatCreation = await admitStorage(
+            member.profileId,
+            assertCreation,
+            "create",
+            await runAuthority.storageLimit(assertCreation),
+          );
+          const chatId = randomUUID();
+          assertCreation();
+          const createdRunChat = await chats.create(
+            { ...runAuthority.authority, assertCurrent: assertCreation },
+            automation.definition.name,
+            protectedAutomationAgentId,
+            undefined,
+            { chatId, automationId: automation.id },
+          );
+          chatCreation.recordCreatedChat(
+            chatId,
+            chats.scope(runAuthority.authority, chatId).sessionKey,
+          );
+          runChatId = chatId;
+          const startedAtMs = Date.now();
+          const start = await writeProtectedAutomationLifecycle(
+            options.stateDir,
+            {
+              kind: "start",
+              profileId: member.profileId,
+              automationId: automation.id,
+              runId,
               chatId,
-              chats.scope(runAuthority.authority, chatId).sessionKey,
-            );
-            runChatId = chatId;
-            startedAtMs = Date.now();
-            const start = await writeProtectedAutomationLifecycle(
-              options.stateDir,
-              {
-                kind: "start",
-                profileId: member.profileId,
-                automationId: automation.id,
-                runId,
-                chatId,
-                now: startedAtMs,
-              },
-              lifecycle,
-              scheduledPersonalRead && scheduledReadLifetime
-                ? {
-                    startSignal,
-                    scheduledRead: {
-                      owner: scheduledPersonalRead,
-                      member,
-                      signal: AbortSignal.any([shutdown.signal, scheduledReadLifetime.signal]),
-                      assertCurrent: () => {
-                        runAuthority.assertCurrent();
-                        const active = activeAutomations.get(automation.id);
-                        const turn = runs.get(chatId);
-                        if (
-                          (localScheduledCalendarRead &&
-                            !isDeepStrictEqual(automationOperator, member)) ||
-                          active?.profileId !== member.profileId ||
-                          active.runId !== runId ||
-                          active.version !== admission.definitionRevision ||
-                          (turn && (turn.id !== runId || turn.controller.signal.aborted))
-                        ) {
-                          throw new ProtectedError(
-                            409,
-                            "automation_unavailable",
-                            "This automation run has ended.",
-                          );
-                        }
-                      },
+              now: startedAtMs,
+            },
+            lifecycle,
+            scheduledPersonalRead && scheduledReadLifetime
+              ? {
+                  startSignal,
+                  scheduledRead: {
+                    owner: scheduledPersonalRead,
+                    member,
+                    signal: AbortSignal.any([shutdown.signal, scheduledReadLifetime.signal]),
+                    assertCurrent: () => {
+                      runAuthority.assertCurrent();
+                      const active = activeAutomations.get(automation.id);
+                      const turn = runs.get(chatId);
+                      if (
+                        (localScheduledCalendarRead &&
+                          !isDeepStrictEqual(automationOperator, member)) ||
+                        active?.profileId !== member.profileId ||
+                        active.runId !== runId ||
+                        active.version !== admission.definitionRevision ||
+                        (turn && (turn.id !== runId || turn.controller.signal.aborted))
+                      ) {
+                        throw new ProtectedError(
+                          409,
+                          "automation_unavailable",
+                          "This automation run has ended.",
+                        );
+                      }
                     },
-                  }
-                : { startSignal },
-            );
-            clearTimeout(startTimer);
-            if (start.status !== "committed") {
-              // An unchanged start already owns this chat; only roll back a refused start.
-              if (start.status !== "unchanged") {
-                await chats.delete(
-                  memberAuthority.authority,
-                  chatId,
-                  createdRunChat.version,
-                  async () => {},
-                  undefined,
-                  undefined,
-                  (id) => admitStorage.deletedChat(member.profileId, id),
-                );
-                runChatId = null;
-              }
-              if (start.status === "disabled" || start.status === "definition-changed") {
-                throw new ProtectedError(
-                  409,
-                  start.status === "disabled" ? "automation_disabled" : "definition_changed",
-                  "This automation changed.",
-                );
-              }
-              throw new ProtectedError(409, "automation_unavailable", "This automation changed.");
+                  },
+                }
+              : { startSignal },
+          );
+          clearTimeout(startTimer);
+          if (start.status !== "committed") {
+            // An unchanged start already owns this chat; only roll back a refused start.
+            if (start.status !== "unchanged") {
+              await chats.delete(
+                memberAuthority.authority,
+                chatId,
+                createdRunChat.version,
+                async () => {},
+                undefined,
+                undefined,
+                (id) => admitStorage.deletedChat(member.profileId, id),
+              );
+              runChatId = null;
             }
-            started = true;
-            record("running", null, startedAtMs);
-            finishCreation();
-            finishCreation = undefined;
-            runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
-            if (typeof runScheduledRead === "function") {
-              if (isDeepStrictEqual(automationOperator, member)) {
-                const outcome = await runScheduledRead();
-                if (outcome === "private-consumed") {
-                  throw new Error("Private scheduled Calendar publication is not available.");
-                }
-                if (outcome) {
-                  await runAuthority.revalidate();
-                  outcome.assertCurrent();
-                  scheduledReadFailure = outcome;
-                  throw new Error("The scheduled personal read could not run.");
-                }
-              } else if (localScheduledCalendarRead) {
-                throw new Error("The scheduled Calendar owner changed.");
+            if (start.status === "disabled" || start.status === "definition-changed") {
+              throw new ProtectedError(
+                409,
+                start.status === "disabled" ? "automation_disabled" : "definition_changed",
+                "This automation changed.",
+              );
+            }
+            throw new ProtectedError(409, "automation_unavailable", "This automation changed.");
+          }
+          started = true;
+          record("running", null, startedAtMs);
+          finishCreation();
+          finishCreation = undefined;
+          const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
+          if (typeof runScheduledRead === "function") {
+            if (isDeepStrictEqual(automationOperator, member)) {
+              const outcome = await runScheduledRead();
+              if (outcome === "private-consumed") {
+                throw new Error("Private scheduled Calendar publication is not available.");
               }
+              if (outcome) {
+                await runAuthority.revalidate();
+                outcome.assertCurrent();
+                scheduledReadFailure = outcome;
+                throw new Error("The scheduled personal read could not run.");
+              }
+            } else if (localScheduledCalendarRead) {
+              throw new Error("The scheduled Calendar owner changed.");
             }
           }
           const turn = await executeProtectedAutomationTurn(
@@ -9296,7 +8806,6 @@ export function createProtectedHttp(options: {
             () => (invokedTurn = true),
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
             coverage,
-            resume?.chatId ? { generation: resume.generation } : undefined,
           );
           if (turn.outcome !== "complete" || !turn.responseId) {
             if (turn.errorCode === releaseInterruption.code) {
@@ -9307,10 +8816,6 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
           completedTurn = true;
-          retireRunCheckpoint = () =>
-            chats.clearRunCheckpoint(runAuthority.authority, chatId).catch(() => {
-              process.stderr.write("[protected-run-checkpoint] clear_failed\n");
-            });
           await runAuthority.revalidate();
           const { chat } = await chats.readWithUsage(runAuthority.authority, chatId);
           const reply = chat.messages.find((message) => message.id === turn.responseId);
@@ -9326,8 +8831,7 @@ export function createProtectedHttp(options: {
               jobId: automation.id,
               runAtMs: scheduledAtMs,
               runId,
-              // The reply's saved time, so finishing again after a stop matches this result.
-              completedAtMs: turn.finishedAtMs ?? Date.now(),
+              completedAtMs: Date.now(),
               automationName: automation.definition.name,
               privateFinalText: reply.text,
               notify:
@@ -9391,7 +8895,6 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(500, "result_failed", "The run result could not be recorded.");
           }
           succeeded = true;
-          await retireRunCheckpoint?.();
           record("complete", null, completedAtMs);
           committedCheck = completed.check;
           if (researchStorage) {
@@ -9485,8 +8988,6 @@ export function createProtectedHttp(options: {
           if (!scheduledReadFailure) {
             closeScheduledPersonalRead?.();
           }
-          const stoppedForRelease =
-            stoppedByRelease(error) || (!started && startSignal.reason === releaseInterruption);
           if (succeeded) {
             await recordAutomationDeliveryFailure(
               {
@@ -9500,8 +9001,7 @@ export function createProtectedHttp(options: {
               deliveryStage,
               deliveryFailure ?? publicError(error).code,
             );
-          } else if (completedTurn && !stoppedForRelease) {
-            // A release stop after the turn finishes the run from its saved reply on resume.
+          } else if (completedTurn) {
             await recordLateTurnDiagnostics(
               {
                 ...memberAuthority,
@@ -9529,13 +9029,12 @@ export function createProtectedHttp(options: {
             }
             throw new Error("Protected automation inbox delivery failed.", { cause: error });
           }
-          if (stoppedForRelease) {
-            // The run stays open; startup recovery continues it with the same ID.
-            record("interrupted", "interrupted");
-            return undefined;
-          }
-          await retireRunCheckpoint?.();
-          const issue = publicError(error);
+          const stoppedForRelease =
+            error === releaseInterruption ||
+            (error instanceof ProtectedTurnAdmissionError &&
+              error.original === releaseInterruption) ||
+            (!started && startSignal.reason === releaseInterruption);
+          const issue = stoppedForRelease ? releaseInterruption : publicError(error);
           const skipped =
             issue.code === "member_inactive" ||
             (!completedTurn &&
@@ -9559,7 +9058,7 @@ export function createProtectedHttp(options: {
               ? "provider_busy"
               : providerError.find((code) => code === issue.code);
           const errorCode: ProtectedAutomationRunError =
-            scheduledReadFailure?.code ??
+            (stoppedForRelease ? "interrupted" : scheduledReadFailure?.code) ??
             (skipped
               ? issue.code === "member_inactive"
                 ? "member_inactive"
@@ -9574,14 +9073,15 @@ export function createProtectedHttp(options: {
                   ? (providerErrorCode ?? "turn_failed")
                   : "interrupted");
           const retry =
-            !skipped &&
-            !completedTurn &&
-            !scheduledReadFailure &&
-            trigger === "scheduled" &&
-            managed &&
-            (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
-              "worker_unavailable"
-              ? ("minimum" as const)
+            !skipped && !completedTurn && !scheduledReadFailure
+              ? stoppedForRelease
+                ? ("after-release" as const)
+                : trigger === "scheduled" &&
+                    managed &&
+                    (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
+                      "worker_unavailable"
+                  ? ("minimum" as const)
+                  : undefined
               : undefined;
           const command = {
             kind: "finish" as const,
@@ -9608,14 +9108,16 @@ export function createProtectedHttp(options: {
               runId,
               durationMs: Math.max(0, Date.now() - queuedAtMs),
               outcome: "failed",
-              issue: startDeadline.signal.aborted
-                ? {
-                    phase: "admission",
-                    reason: "timeout",
-                    summary: "The automation took too long to start.",
-                    timeoutMs: automationStartTimeoutMs,
-                  }
-                : turnErrorIssue(issue, "admission", error),
+              issue: stoppedForRelease
+                ? turnErrorIssue(issue, "admission")
+                : startDeadline.signal.aborted
+                  ? {
+                      phase: "admission",
+                      reason: "timeout",
+                      summary: "The automation took too long to start.",
+                      timeoutMs: automationStartTimeoutMs,
+                    }
+                  : turnErrorIssue(issue, "admission", error),
               attempts: [],
             };
             try {
@@ -9666,7 +9168,11 @@ export function createProtectedHttp(options: {
             });
           }
           if (finished.status === "committed") {
-            record(skipped ? "skipped" : "failed", errorCode, command.now);
+            record(
+              stoppedForRelease ? "interrupted" : skipped ? "skipped" : "failed",
+              errorCode,
+              command.now,
+            );
           }
           return finished.status === "committed" ? finished.check : undefined;
         } finally {
@@ -17305,17 +16811,6 @@ export function createProtectedHttp(options: {
         const profiles = new Set(
           admissions.flatMap((member) => (member.profileId ? [member.profileId] : [])),
         );
-        // Interrupted runs that continue once their member has started, like Run now.
-        const resumableRuns = new Map<
-          string,
-          {
-            automation: NonNullable<
-              Awaited<ReturnType<typeof readOwnedProtectedAutomationStorageRecord>>
-            >;
-            resume: ProtectedAutomationRunResume;
-            trigger: "scheduled" | "manual";
-          }[]
-        >();
         for (const profileId of profiles) {
           const member = members.get(profileId);
           if (!member && !automationOperator) {
@@ -17356,42 +16851,7 @@ export function createProtectedHttp(options: {
                 process.stderr.write("Protected scheduled custody awaits native reconciliation.\n");
                 continue;
               }
-              const normalRun = "kind" in interrupted ? undefined : interrupted;
-              const plan = !normalRun
-                ? undefined
-                : await planAutomationRunResume(member, automation, normalRun).catch(
-                    (error: unknown) => {
-                      console.warn("[protected-run-resume]", publicError(error).code);
-                      return "The run's saved progress could not be read, so it did not resume.";
-                    },
-                  );
-              if (normalRun && plan && typeof plan !== "string") {
-                const waiting = resumableRuns.get(profileId) ?? [];
-                waiting.push({ automation, resume: plan, trigger: normalRun.trigger });
-                resumableRuns.set(profileId, waiting);
-                resumingAutomations.add(automation.id);
-                // The same run waits to continue: back to pending, not finished.
-                recordAutomationTransition(
-                  {
-                    runId: normalRun.runId,
-                    feature: isManagedResearchAutomation(profileId, automation.id)
-                      ? "research"
-                      : "automation",
-                    trigger: normalRun.trigger,
-                    queuedAtMs: normalRun.queuedAtMs,
-                  },
-                  "pending",
-                  Date.now(),
-                  "interrupted",
-                );
-                continue;
-              }
-              await recordInterruptedAutomationDiagnostics(
-                automation.id,
-                interrupted,
-                profileId,
-                typeof plan === "string" ? plan : undefined,
-              );
+              await recordInterruptedAutomationDiagnostics(automation.id, interrupted, profileId);
               const result = await settleProtectedAutomationInterruptedRunForOwner(
                 options.stateDir,
                 automation.id,
@@ -17403,20 +16863,6 @@ export function createProtectedHttp(options: {
               }
               if (result.status === "committed") {
                 recordRecoveredAutomationInterruption(automation.id, profileId, interrupted);
-              }
-              if (member && !("kind" in interrupted) && interrupted.chatId) {
-                const runAuthority = automationAuthority(member, {
-                  automationId: automation.id,
-                  runId: interrupted.runId,
-                  version: interrupted.definitionRevision,
-                  trigger: interrupted.trigger,
-                  isolated: false,
-                });
-                await chats
-                  .clearRunCheckpoint(runAuthority.authority, interrupted.chatId)
-                  .catch(() => {
-                    process.stderr.write("[protected-run-checkpoint] clear_failed\n");
-                  });
               }
             }
           }
@@ -17512,6 +16958,7 @@ export function createProtectedHttp(options: {
           }
           assertHostCurrent();
           const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
+          const releaseRetries: ProtectedScheduledAutomation[] = [];
           const authority = automationAuthority(member);
           const publications = { member: 0, isolated: 0 };
           const countPublication = (lane: ProtectedTopicOutcomeLane) => publications[lane]++;
@@ -17584,6 +17031,20 @@ export function createProtectedHttp(options: {
                     scheduled.push(entry);
                   }),
                 );
+              } else {
+                const last = await readProtectedAutomationLastScheduledAttempt(
+                  options.stateDir,
+                  automation.id,
+                  { ...authority.authority, revalidate: authority.revalidate },
+                );
+                if (last?.releaseRetry) {
+                  releaseRetries.push({
+                    id: automation.id,
+                    version: String(automation.definitionRevision),
+                    schedule: automation.definition.schedule,
+                    updatedAt: automation.updatedAt,
+                  });
+                }
               }
             } catch (error) {
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
@@ -17607,12 +17068,12 @@ export function createProtectedHttp(options: {
             publications,
             mainItems,
           });
+          return releaseRetries;
         };
         const startAndReleaseMember = async (member: AutomationMember) => {
-          let ready = false;
+          let releaseRetries: ProtectedScheduledAutomation[] | undefined;
           try {
-            await startMember(member);
-            ready = true;
+            releaseRetries = await startMember(member);
           } catch (error) {
             if (!(error instanceof ProtectedError) || error.code !== "member_inactive") {
               throw error;
@@ -17623,57 +17084,17 @@ export function createProtectedHttp(options: {
             startingAutomationMembers.delete(member.profileId);
           }
           started?.resolve();
-          // Continue interrupted runs after the member is ready, like Run now.
-          for (const { automation, resume, trigger } of resumableRuns.get(member.profileId) ?? []) {
-            if (releaseMaintenance.active || shutdown.signal.aborted) {
-              // The run stays interrupted and resumes after the next start.
-              resumingAutomations.delete(automation.id);
-              continue;
-            }
-            const scheduled = {
-              id: automation.id,
-              version: String(automation.definitionRevision),
-              schedule: automation.definition.schedule,
-              updatedAt: automation.updatedAt,
-            };
-            const launched =
-              ready && !releaseMaintenance.active
-                ? queueProtectedAutomationRun(
-                    member,
-                    scheduled,
-                    trigger,
-                    resume.scheduledAtMs,
-                    undefined,
-                    resume,
-                  )
-                : Promise.reject(new ProtectedError(403, "member_inactive", "Member unavailable."));
-            // A drain waits for the resume's admission, so storage never closes under it.
-            const admitting = releaseMaintenance.trackUser();
-            void track(
-              launched
-                .finally(() => resumingAutomations.delete(automation.id))
-                .then(
-                  async ({ completion }) => {
-                    admitting();
-                    // The run records its own outcome; the schedule then rereads its stored next check.
-                    await completion.catch(() => undefined);
-                    if (!releaseMaintenance.active && !shutdown.signal.aborted) {
-                      await refreshProtectedAutomation(member, automation.id);
-                    }
-                  },
-                  async (error: unknown) => {
-                    // A release or shutdown during admission leaves the run to resume after the
-                    // next start.
-                    if (releaseMaintenance.active || shutdown.signal.aborted) {
-                      return;
-                    }
-                    await settleUnresumedAutomationRun(member, automation.id, resume, error);
-                  },
-                )
-                .catch((error: unknown) => {
-                  console.warn("[protected-run-resume]", publicError(error).code);
-                })
-                .finally(admitting),
+          // Queue after the member is ready, like Run now; the queue consumes the retry.
+          for (const automation of releaseRetries ?? []) {
+            void queueProtectedAutomationRun(member, automation, "manual", Date.now()).catch(
+              (error: unknown) => {
+                process.stderr.write(
+                  `${JSON.stringify({
+                    event: "protected-automation-release-retry-failed",
+                    code: publicError(error).code,
+                  })}\n`,
+                );
+              },
             );
           }
         };
@@ -17715,7 +17136,6 @@ export function createProtectedHttp(options: {
         return releaseMaintenance.active ? undefined : { members: members.size, memberWorkloads };
       } catch (error) {
         automationSchedulerStarted = false;
-        resumingAutomations.clear();
         workerHealth?.stop();
         workerHealth = undefined;
         automationScheduler.beginClose();

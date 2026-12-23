@@ -560,10 +560,6 @@ type SessionEntryCore = SessionRestartRecoveryState &
       chunkBytes?: number;
       importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
     };
-    /** Encrypted run state committed with a mid-turn journal generation; cleared by any other commit. */
-    protectedRunCheckpoint?: { generation: string; ciphertext: string };
-    /** Journal generation an interrupted automation run last resumed from, or "none" before its first. */
-    protectedRunResumedFrom?: string;
     /** Protected side chat: the owner's main chat it was forked from; one level only. */
     protectedSideParentId?: string;
     /**

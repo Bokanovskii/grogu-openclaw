@@ -11,9 +11,9 @@ import {
   ensureProtectedDelegatedModelUsageSchema,
   type ProtectedDelegatedModelUsage,
 } from "./protected-delegated-model-usage.js";
-import { insertProtectedTurnTelemetry } from "./protected-feedback-telemetry-write.js";
 import {
   ensureProtectedFeedbackSchema,
+  insertProtectedTurnTelemetry,
   type ProtectedStoredDataEntry,
   type ProtectedTurnTelemetryInput,
 } from "./protected-feedback.js";
@@ -64,8 +64,6 @@ export function recordProtectedUsage(
     tokens: number | null;
     failed: boolean;
     now: number;
-    /** The automation attempt; each resumed attempt counts once, keyed by its start. */
-    attempt?: { startedAtMs: number; resumedFrom?: string };
     telemetry?: ProtectedTurnTelemetryInput;
     delegated?: readonly ProtectedDelegatedModelUsage[];
   },
@@ -74,8 +72,6 @@ export function recordProtectedUsage(
     !input.runId ||
     !input.profileId ||
     !input.model ||
-    (input.attempt !== undefined &&
-      (!Number.isSafeInteger(input.attempt.startedAtMs) || input.attempt.resumedFrom === "")) ||
     (input.messages !== null && (!Number.isSafeInteger(input.messages) || input.messages < 0)) ||
     (input.tokens !== null && (!Number.isSafeInteger(input.tokens) || input.tokens < 0)) ||
     !Number.isSafeInteger(input.now)
@@ -87,12 +83,7 @@ export function recordProtectedUsage(
     ensureProtectedDelegatedModelUsageSchema(database);
   }
   if (input.telemetry) {
-    if (
-      input.telemetry.id !== input.runId ||
-      input.telemetry.profileId !== input.profileId ||
-      input.telemetry.runDetails?.attempt?.startedAtMs !== input.attempt?.startedAtMs ||
-      input.telemetry.runDetails?.attempt?.resumedFrom !== input.attempt?.resumedFrom
-    ) {
+    if (input.telemetry.id !== input.runId || input.telemetry.profileId !== input.profileId) {
       throw new Error("Protected usage telemetry does not match its run.");
     }
     ensureProtectedFeedbackSchema(database);
@@ -105,13 +96,7 @@ export function recordProtectedUsage(
         db,
         queries
           .insertInto("protected_usage_runs")
-          // Each resumed attempt counts once, in addition to the attempts before it.
-          .values({
-            run_id: input.attempt?.resumedFrom
-              ? `${input.runId}:${input.attempt.startedAtMs}`
-              : input.runId,
-            day,
-          })
+          .values({ run_id: input.runId, day })
           .onConflict((conflict) => conflict.column("run_id").doNothing()),
       );
       if (Number(inserted.numAffectedRows ?? 0) === 0) {

@@ -14,7 +14,50 @@ import {
   exchangeNativeSparkyResponse,
   prepareNativeSparkyRelay,
 } from "./member-worker-native-sparky.js";
-import { readSparkyRequestOutcomes } from "./reply-repeat-evidence.js";
+import {
+  appendSparkyRequestOutcome,
+  readSparkyRequestOutcomes,
+  type SparkyRequestOutcomes,
+} from "./reply-repeat-evidence.js";
+
+void test("Sparky diagnostics keep all early failures and cancellations after later requests", () => {
+  const evidence: SparkyRequestOutcomes = { requests: [], truncated: false };
+  appendSparkyRequestOutcome(evidence, { openedMs: 0, finishReason: "stop" });
+  appendSparkyRequestOutcome(evidence, {
+    openedMs: 1,
+    sentMs: 2,
+    closedMs: 30_546,
+    termination: "upstream_fetch_failed",
+    transportErrorCode: "UND_ERR_HEADERS_TIMEOUT",
+  });
+  appendSparkyRequestOutcome(evidence, {
+    openedMs: 3,
+    sentMs: 4,
+    headersMs: 5,
+    termination: "sdk_cancelled",
+  });
+  appendSparkyRequestOutcome(evidence, { openedMs: 6, httpStatus: 503 });
+  const furtherFailures = Array.from({ length: 17 }, (_, index) => 10 + index);
+  for (const openedMs of furtherFailures) {
+    appendSparkyRequestOutcome(evidence, { openedMs, termination: "host_cancelled" });
+  }
+  const recent = Array.from({ length: 16 }, (_, index) => 30 + index);
+  for (const openedMs of recent) {
+    appendSparkyRequestOutcome(evidence, { openedMs, finishReason: "stop" });
+  }
+  const retained = readSparkyRequestOutcomes(structuredClone(evidence));
+  assert.equal(retained?.truncated, true);
+  assert.deepEqual(
+    retained.requests.map(({ openedMs }) => openedMs),
+    [1, 3, 6, ...furtherFailures, ...recent],
+  );
+  assert.equal(retained.requests[0]?.sentMs, 2);
+  assert.equal(retained.requests[0]?.headersMs, undefined);
+  assert.equal(retained.requests[0]?.transportErrorCode, "UND_ERR_HEADERS_TIMEOUT");
+  assert.equal(retained.requests[1]?.headersMs, 5);
+  assert.equal(retained.requests[1]?.termination, "sdk_cancelled");
+  assert.equal(retained.requests[2]?.httpStatus, 503);
+});
 
 for (const status of [undefined, 400, 530] as const) {
   void test(`Sparky retains ${status === undefined ? "a failed fetch" : `upstream HTTP ${status}`}`, async (t) => {

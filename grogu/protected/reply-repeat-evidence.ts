@@ -50,7 +50,7 @@ const sparkyTerminations = [
   "upstream_stream_disconnected",
   "upstream_stream_closed_without_finish",
 ] as const;
-const maxSparkyRequests = 16;
+const recentSparkyRequests = 16;
 export type SparkyRequestOutcome = {
   openedMs?: number;
   sentMs?: number;
@@ -82,20 +82,17 @@ export function appendSparkyRequestOutcome(
   evidence: SparkyRequestOutcomes,
   outcome: SparkyRequestOutcome,
 ) {
-  if (evidence.requests.length >= maxSparkyRequests) {
-    evidence.requests.shift();
+  evidence.requests.push(outcome);
+  const index = evidence.requests.length - recentSparkyRequests - 1;
+  const aged = evidence.requests[index];
+  if (aged && !aged.termination && !aged.transportErrorCode && aged.httpStatus === undefined) {
+    evidence.requests.splice(index, 1);
     evidence.truncated = true;
   }
-  evidence.requests.push(outcome);
 }
 
 export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes | undefined {
-  if (
-    !isRecord(value) ||
-    typeof value.truncated !== "boolean" ||
-    !Array.isArray(value.requests) ||
-    value.requests.length > maxSparkyRequests
-  ) {
+  if (!isRecord(value) || typeof value.truncated !== "boolean" || !Array.isArray(value.requests)) {
     return undefined;
   }
   const requests: SparkyRequestOutcome[] = [];

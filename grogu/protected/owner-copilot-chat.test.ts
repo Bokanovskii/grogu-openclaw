@@ -4747,8 +4747,14 @@ async function prepareNativeTurns(
     assert.match(await toolValidationTurn.text(), /The test tools rejected their input\./u);
     assert.ifError(failure);
     const afterFileFailure = await ok(await call("admin", `/chats/${ownerMainId}`, {}));
-    const fileFailureReply = (afterFileFailure.chat.messages as ProtectedMessage[]).findLast(
-      ({ role }) => role === "assistant",
+    // Main also receives automation alerts, so select the reply by this turn's run.
+    const mainMessages = afterFileFailure.chat.messages as ProtectedMessage[];
+    const toolValidationRunId = mainMessages.find(
+      ({ requestId }) => requestId === toolValidationRequestId,
+    )?.runId;
+    assert.ok(toolValidationRunId);
+    const fileFailureReply = mainMessages.find(
+      ({ role, runId }) => role === "assistant" && runId === toolValidationRunId,
     );
     assert.partialDeepStrictEqual(
       fileFailureReply?.activity?.find(({ id }) => id === missingFileCallId),

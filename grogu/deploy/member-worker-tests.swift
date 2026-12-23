@@ -1074,6 +1074,13 @@ expectRefusal {
     "frame": checkpointFrame.filter { $0.key != "messageId" },
   ]) { _, new in new }))
 }
+for frame: [String: Any] in [
+  ["type": "checkpointSaved", "turnId": jobID, "checkpointId": requestID],
+  ["type": "checkpointSaved", "turnId": jobID, "checkpointId": requestID, "unsealed": true],
+  ["type": "checkpointFailed", "turnId": jobID, "reason": "save_failed", "message": "Disk full."],
+] {
+  try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging(["frame": frame]) { _, new in new }))
+}
 let admissionAccepted = try nativeAdmissionPoll.validateResponse(json(startupRefusal))
 let finishSelection: [String: Any] = [
   "model": "gpt-6-luna",
@@ -1265,6 +1272,38 @@ quotedTurn["displayPrompt"] = "Interpret this update."
 _ = try nativeExchange(quotedTurn)
 quotedTurn.removeValue(forKey: "clientTurnId")
 expectRefusal { _ = try nativeExchange(quotedTurn) }
+var resumedTurn = nativeTurn
+resumedTurn["clientTurnId"] = requestID
+resumedTurn["resumeFirstMessage"] = true
+resumedTurn["checkpoints"] = true
+_ = try nativeExchange(resumedTurn)
+resumedTurn["resumeContext"] = "This automation run resumed after an interruption."
+_ = try nativeExchange(resumedTurn)
+_ = try nativeExchange(resumedTurn.merging(["resumeContext": String(repeating: "é", count: 32 * 1024)]) { _, new in new })
+for (field, value): (String, Any) in [
+  ("checkpoints", false), ("checkpoints", 1), ("checkpoints", NSNull()),
+  ("resumeContext", ""), ("resumeContext", 1), ("resumeContext", NSNull()),
+  ("resumeContext", String(repeating: "é", count: 32 * 1024) + "a"),
+] {
+  expectRefusal { _ = try nativeExchange(resumedTurn.merging([field: value]) { _, new in new }) }
+}
+expectRefusal {
+  _ = try nativeExchange(nativeTurn.merging(["resumeContext": "Resumed."]) { _, new in new })
+}
+let checkpointSettled: [String: Any] = [
+  "type": "checkpointSettled", "turnId": requestID, "checkpointId": jobID, "committed": true,
+]
+_ = try nativeExchange(checkpointSettled)
+_ = try nativeExchange(checkpointSettled.merging(["committed": false]) { _, new in new })
+for (field, value): (String, Any) in [
+  ("committed", "true"), ("committed", NSNull()), ("checkpointId", "bad id"), ("turnId", "bad id"),
+  ("eventId", requestID),
+] {
+  expectRefusal { _ = try nativeExchange(checkpointSettled.merging([field: value]) { _, new in new }) }
+}
+expectRefusal {
+  _ = try nativeExchange(checkpointSettled.filter { $0.key != "committed" })
+}
 for tier in ["default", "long_context"] {
   var copilotTurn = nativeTurn
   copilotTurn["model"] = "claude-haiku-5.5"

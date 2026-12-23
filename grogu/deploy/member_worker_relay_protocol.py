@@ -238,7 +238,7 @@ def validate_request(value):
                          "imageCount", "traceWarmSdk", "recordModelCalls", "compactAutomation", "clientTurnId",
                          "promptContext", "preloadSkill",
                          "seatsAero", "loadedPlugins", "commitFirstMessage",
-                         "resumeFirstMessage", "displayPrompt", "github", "checkpoints"}
+                         "resumeFirstMessage", "resumeContext", "displayPrompt", "github", "checkpoints"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "historyFork":
                 optional.add("eventId")
@@ -404,6 +404,11 @@ def validate_request(value):
             if "resumeFirstMessage" in frame and (
                 frame["resumeFirstMessage"] is not True or "clientTurnId" not in frame
                 or "commitFirstMessage" in frame or "imageCount" in frame
+            ):
+                raise Refused("invalid-request")
+            if "resumeContext" in frame and (
+                frame.get("resumeFirstMessage") is not True or not isinstance(frame["resumeContext"], str)
+                or not 0 < len(frame["resumeContext"].encode()) <= 64 * 1024
             ):
                 raise Refused("invalid-request")
             if "promptContext" in frame and (

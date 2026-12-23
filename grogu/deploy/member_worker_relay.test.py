@@ -335,6 +335,22 @@ class FramingTest(unittest.TestCase):
                 self.assertEqual(send(None)["error"], "not-ready")
             self.assertIsNone(job.checkpoint_pending)
 
+    def test_resumed_turn_frame_bounds_resume_context(self):
+        turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "sparky/fixture", "prompt": "fixture",
+                "tools": [], "clientTurnId": REQUEST_ID, "resumeFirstMessage": True, "checkpoints": True}
+        scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
+        for frame in (turn, {**turn, "resumeContext": "Resumed."},
+                      {**turn, "resumeContext": "é" * (32 * 1024)}):
+            exchange = request("native.exchange", **scope, frame=frame)
+            self.assertEqual(protocol.validate_request(exchange), exchange)
+        resumed = {**turn, "resumeContext": "Resumed."}
+        for invalid in ({**turn, "resumeContext": ""}, {**turn, "resumeContext": 1},
+                        {**turn, "resumeContext": "é" * (32 * 1024) + "a"},
+                        {k: v for k, v in resumed.items() if k != "resumeFirstMessage"}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(protocol.Refused):
+                    protocol.validate_request(request("native.exchange", **scope, frame=invalid))
+
     def test_journal_requests_bind_exact_names_and_aligned_ranges(self):
         context = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID, "leaseId": TRANSFER_ID}
         read = request("native.journal.read", **context, name="events.jsonl",

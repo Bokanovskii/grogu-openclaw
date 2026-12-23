@@ -578,6 +578,7 @@ struct ControlRequest {
             "historyFork": ["turnId"],
             "historyTruncate": ["turnId", "eventId"],
             "firstMessageCommitted": ["turnId", "messageId"],
+            "checkpointSettled": ["turnId", "checkpointId", "committed"],
             "continueSettledTurn": ["turnId", "selection"],
             "park": ["turnId"],
             "close": [],
@@ -653,6 +654,16 @@ struct ControlRequest {
             try require(try canonicalUUID(frame["clientTurnId"]) && boolean(resumeFirstMessage)
               && frame["commitFirstMessage"] == nil && frame["imageCount"] == nil,
               "Invalid committed first-message continuation.")
+          }
+          if let resumeContext = frame["resumeContext"] {
+            keys.insert("resumeContext")
+            try require(try boolean(frame["resumeFirstMessage"])
+              && (resumeContext as? String).map { !$0.isEmpty && $0.utf8.count <= 64 * 1024 } == true,
+              "Invalid resumed automation context.")
+          }
+          if let checkpoints = frame["checkpoints"] {
+            keys.insert("checkpoints")
+            try require(try boolean(checkpoints), "Invalid native turn checkpoint flag.")
           }
           if let tier = frame["contextTier"] {
             keys.insert("contextTier")
@@ -766,6 +777,11 @@ struct ControlRequest {
         if type == "firstMessageCommitted" {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["messageId"]),
             "Invalid native first-message publication binding.")
+        }
+        if type == "checkpointSettled" {
+          _ = try boolean(frame["committed"])
+          try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["checkpointId"]),
+            "Invalid native checkpoint settlement binding.")
         }
         if type == "continueSettledTurn" {
           try require(canonicalUUID(frame["turnId"]), "Invalid native reply continuation binding.")

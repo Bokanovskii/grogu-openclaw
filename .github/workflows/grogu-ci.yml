@@ -67,7 +67,8 @@ jobs:
             --test-name-pattern="run checkpoint" grogu/protected/chats.test.ts \
             grogu/protected/personal-connections-source.test.ts
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
-            --test-concurrency=1 --test-timeout=90000 grogu/protected/run-resume-facts.test.ts
+            --test-concurrency=1 --test-timeout=90000 grogu/protected/run-resume-facts.test.ts \
+            grogu/protected/native-frame-validators.test.ts
           python3 -B grogu/deploy/member_worker_relay.test.py
       - name: Run protected streaming authority guards
         run: |

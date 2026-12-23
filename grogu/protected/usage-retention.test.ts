@@ -204,7 +204,21 @@ void test("usage survives the report evidence deadline and still counts each run
   timing.modelCall(overlappingCall);
   timing.modelCall(failedCall);
   timing.modelCall(firstCall);
-  const { modelCalls } = timing.finish("complete");
+  const guestClose = {
+    stage: "queued",
+    closer: "sdk_peer",
+    closedAtMs: start + 40,
+    waitMs: 30_500,
+    bodyBytes: 0,
+    declaredBytes: 480_000,
+    connectionRequest: 1,
+    activeCount: 1,
+    queuedCount: 0,
+  } as const;
+  for (let index = 0; index < 65; index++) {
+    timing.noteSparkyGuestClose({ ...guestClose, closedAtMs: guestClose.closedAtMs + index });
+  }
+  const { modelCalls, sparkyGuestCloses } = timing.finish("complete");
   const input = {
     runId,
     profileId,
@@ -221,6 +235,7 @@ void test("usage survives the report evidence deadline and still counts each run
       origin: "automation" as const,
       runDetails: {
         modelCalls,
+        sparkyGuestCloses,
         contextTokens: 64_175,
         // Production Haiku Main Send beb63a4a: cold worker after a capacity miss.
         landmarks: {
@@ -304,6 +319,13 @@ void test("usage survives the report evidence deadline and still counts each run
     truncated: false,
   };
   assert.deepEqual(receipts.modelCalls, expectedModelCalls);
+  assert.deepEqual(receipts.sparkyGuestCloses, {
+    requests: Array.from({ length: 64 }, (_, index) => ({
+      ...guestClose,
+      closedAtMs: guestClose.closedAtMs + index + 1,
+    })),
+    dropped: 1,
+  });
   assert.equal(receipts.workerCleanupFailure, "workspace_close_unconfirmed");
   // Peak prompt stays separate from summed input so the sum is not read as prompt size.
   assert.deepEqual(
@@ -320,6 +342,7 @@ void test("usage survives the report evidence deadline and still counts each run
     },
   );
   assert.equal(otherMemberHealth.runs[0]?.health?.modelCalls, undefined);
+  assert.equal(otherMemberHealth.runs[0]?.health?.sparkyGuestCloses, undefined);
   assert.equal(otherMemberHealth.runs[0]?.health?.workerCleanupFailure, undefined);
   assert.deepEqual(
     parseProtectedRunDetails(JSON.stringify({ modelCalls, futureOptionalField: "not exported" })),

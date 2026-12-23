@@ -55,6 +55,20 @@ export const ProtectedModelCallTimingsSchema = node({
 });
 export type ProtectedModelCallTimings = Static<typeof ProtectedModelCallTimingsSchema>;
 
+export const NativeSparkyGuestCloseSchema = node({
+  stage: Type.Enum(["queued", "reading_body", "publishing", "waiting_for_headers"]),
+  closer: Type.Enum(["sdk_peer", "guest", "host"]),
+  closedAtMs: modelCallTimingValue,
+  waitMs: modelCallTimingValue,
+  bodyBytes: modelCallTimingValue,
+  declaredBytes: Type.Union([modelCallTimingValue, Type.Null()]),
+  connectionRequest: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  activeCount: Type.Integer({ minimum: 0, maximum: 1 }),
+  queuedCount: Type.Integer({ minimum: 0, maximum: 8 }),
+});
+export type NativeSparkyGuestClose = Static<typeof NativeSparkyGuestCloseSchema>;
+export const sparkyGuestCloseLimit = 64;
+
 // Why a tool call failed, as recorded on its receipt and its activity row.
 export const ProtectedToolFailureReasonSchema = Type.Enum([
   "invalid_arguments",

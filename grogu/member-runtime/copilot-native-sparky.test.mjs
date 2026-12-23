@@ -179,10 +179,12 @@ test(
     const lifetime = new AbortController();
     const turn = { id: "turn" };
     const published = [];
+    const receipts = [];
     const endpoint = await openNativeSparkyEndpoint({
       getTurn: () => turn,
       signal: lifetime.signal,
       publish: (frame) => published.push(frame),
+      onRequestClose: (turnId, receipt) => receipts.push({ turnId, receipt }),
     });
     t.after(() => endpoint.close());
     const incoming = channel("http.server.request.start");
@@ -193,6 +195,12 @@ test(
         observed.arrived.resolve();
         request.once("end", observed.read.resolve);
         response.once("close", observed.closed.resolve);
+        if (
+          request.headers["x-fixture"] === "still-uploading" ||
+          request.headers["x-fixture"] === "queued-1"
+        ) {
+          request.once("data", () => setImmediate(observed.partial.resolve));
+        }
       }
     };
     incoming.subscribe(watch);
@@ -202,9 +210,11 @@ test(
         arrived: Promise.withResolvers(),
         read: Promise.withResolvers(),
         closed: Promise.withResolvers(),
+        partial: Promise.withResolvers(),
       };
       observations.set(id, observed);
       const client = httpRequest(`${endpoint.baseUrl}/chat/completions`, {
+        agent: false,
         method: "POST",
         headers: {
           authorization: `Bearer ${key}`,
@@ -227,7 +237,8 @@ test(
     assert.equal(await upload("unauthorized", 2, "wrong-key").status, 403);
     assert.equal(await upload("oversize", sparkyMaxRequestBytes + 1).status, 413);
     const active = upload("still-uploading");
-    await active.arrived.promise;
+    active.client.write("{");
+    await active.partial.promise;
     const chunked = upload("chunked-oversize", null);
     chunked.client.end(Buffer.alloc(sparkyMaxRequestBytes + 1));
     assert.equal(await chunked.status, 413);
@@ -239,13 +250,48 @@ test(
     assert.equal(await upload("full").status, 503);
     cancelled.client.destroy();
     await cancelled.closed.promise;
+    assert.partialDeepStrictEqual(receipts, [
+      {
+        turnId: turn.id,
+        receipt: {
+          stage: "queued",
+          closer: "sdk_peer",
+          bodyBytes: 2,
+          declaredBytes: 2,
+          connectionRequest: 1,
+          activeCount: 1,
+          queuedCount: 7,
+        },
+      },
+    ]);
     const replacement = upload("replacement");
     replacement.client.end("{}");
     await replacement.read.promise;
+    const partial = queued[1];
+    partial.client.write("{");
+    await partial.partial.promise;
+    partial.client.destroy();
+    await partial.closed.promise;
+    assert.partialDeepStrictEqual(receipts[1], {
+      turnId: turn.id,
+      receipt: { stage: "reading_body", closer: "sdk_peer", bodyBytes: 1, activeCount: 1 },
+    });
     lifetime.abort();
     await Promise.all([active, replacement, ...queued].map(({ closed }) => closed.promise));
     await endpoint.waitForEnd("turn");
     assert.deepEqual(published, []);
+    assert.equal(receipts.length, 10);
+    assert.partialDeepStrictEqual(receipts[2], {
+      turnId: turn.id,
+      receipt: {
+        stage: "reading_body",
+        closer: "guest",
+        bodyBytes: 1,
+        activeCount: 0,
+        queuedCount: 7,
+      },
+    });
+    assert.ok(receipts.slice(2).every(({ receipt }) => receipt.closer === "guest"));
   },
 );
 

@@ -1,8 +1,10 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
+  NativeSparkyGuestCloseSchema,
   ProtectedModelCallTimingsSchema,
   ProtectedSdkIdentityFailureSchema,
+  sparkyGuestCloseLimit,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 
 export const protectedHealthRunLimit = 250;
@@ -73,6 +75,18 @@ export const protectedRunDetailsSchema = Type.Object(
       Type.Array(ProtectedSdkIdentityFailureSchema, { minItems: 1, maxItems: 2 }),
     ),
     modelCalls: Type.Optional(ProtectedModelCallTimingsSchema),
+    sparkyGuestCloses: Type.Optional(
+      Type.Object(
+        {
+          requests: Type.Array(NativeSparkyGuestCloseSchema, {
+            minItems: 1,
+            maxItems: sparkyGuestCloseLimit,
+          }),
+          dropped: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     // Last model call's prompt; summed run input tokens count every call.
     contextTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
     workerCleanupFailure: Type.Optional(

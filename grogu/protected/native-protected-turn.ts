@@ -1889,6 +1889,7 @@ export async function runNativeProtectedTurn(options: {
           dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
       },
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
+      onSparkyGuestClose: turn.noteSparkyGuestClose,
       onSdkTurnOrder: turn.noteNativeSdkTurnOrder,
       onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
       onSparkyRequestOutcome(outcome, openedAt, sentAt, headersAt) {

@@ -219,6 +219,10 @@ export function readProtectedOwnerReportTelemetry(
             landmarks: details?.landmarks,
             ...(ownsRun && details?.modelCalls && { modelCalls: details.modelCalls }),
             ...(ownsRun &&
+              details?.sparkyGuestCloses && {
+                sparkyGuestCloses: details.sparkyGuestCloses,
+              }),
+            ...(ownsRun &&
               details?.workerCleanupFailure && {
                 workerCleanupFailure: details.workerCleanupFailure,
               }),

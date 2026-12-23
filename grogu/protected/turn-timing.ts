@@ -5,6 +5,8 @@ import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { Value } from "typebox/value";
 import {
   protectedModelCallTimingLimit,
+  sparkyGuestCloseLimit,
+  type NativeSparkyGuestClose,
   type NativeSdkModelCallTiming,
   type ProtectedModelCallTimings,
   type ProtectedTurnIssue,
@@ -301,6 +303,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   let replyRepeatEvidence: ReplyRepeatEvidence | undefined;
   let sparkyRequestOutcomes: SparkyRequestOutcomes | undefined;
+  let sparkyGuestCloses: { requests: NativeSparkyGuestClose[]; dropped: number } | undefined;
+  let finished = false;
   let firstSparkySentAt: number | undefined;
   let sparkyWatchdogExchangeInFlight: boolean | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
@@ -360,6 +364,18 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     noteSparkyWatchdog(exchangeInFlight: boolean) {
       sparkyWatchdogExchangeInFlight = exchangeInFlight;
+    },
+    noteSparkyGuestClose(receipt: NativeSparkyGuestClose) {
+      if (finished) {
+        return false;
+      }
+      sparkyGuestCloses ??= { requests: [], dropped: 0 };
+      if (sparkyGuestCloses.requests.length === sparkyGuestCloseLimit) {
+        sparkyGuestCloses.requests.shift();
+        sparkyGuestCloses.dropped += 1;
+      }
+      sparkyGuestCloses.requests.push(receipt);
+      return true;
     },
     noteReplyRepeat(facts: ReplyRepeatEvidence) {
       const provider = replyRepeatEvidence?.provider;
@@ -702,6 +718,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       evidenceRunId?: string,
       sdkFailure?: RetainedSdkFailure,
     ) {
+      finished = true;
       const result = {
         ...phases,
         completionMs: Math.round(performance.now() - (admittedAt ?? startedAt)),
@@ -787,6 +804,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       return {
         ...result,
         modelCalls: modelCallTimings,
+        sparkyGuestCloses,
         landmarks: {
           ...Object.fromEntries(Object.entries(marks).filter(([, elapsed]) => elapsed >= 0)),
           ...Object.fromEntries(

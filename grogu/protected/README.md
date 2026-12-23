@@ -4621,6 +4621,21 @@ uses the relay. It still sends requests in arrival order. If the first request
 in the queue is still uploading, ready requests behind it wait. Up to eight
 waiting requests can hold 14 MiB each, for up to 112 MiB of queued body data.
 This excludes the active request, its temporary copies, and socket buffers.
+
+The run's private Health detail can include `sparkyGuestCloses`. It keeps the
+latest 64 requests that closed at the guest before it sent response headers.
+The `dropped` count records older receipts that no longer fit. Each receipt
+records the first observed closer, stage, wait, body bytes read, declared byte
+count if known, and request number on the SDK connection. The active and queued
+counts exclude the closing request. `sdk_peer` means the request socket closed
+on the SDK side. It does not show why. `waiting_for_headers` means the guest was
+waiting for the host's provider status.
+
+These receipts contain no request content and do not determine the run outcome.
+If the host receives a receipt after the run closes, it logs the fixed fields
+instead. The host cannot recover a receipt if the control connection closes
+before delivery. Deploy the host first or deploy the matching host and guest.
+
 The exact `turn-timings REQUEST_ID` output can include `sdkTurnOrder`: the
 ordered, elapsed event types for each
 native attempt, with turn-local tool ordinals and a final or no-final

@@ -2566,8 +2566,28 @@ export async function runNativeCopilotSocket(
   }
 }
 
+async function disableNativeProcessDumping() {
+  const { dlopen } = await import("node:ffi");
+  using libc = dlopen("libc.so.6", {
+    prctl: { arguments: ["int32", "uint64", "uint64", "uint64", "uint64"], return: "int32" },
+  });
+  const PR_GET_DUMPABLE = 3;
+  const PR_SET_DUMPABLE = 4;
+  const { prctl } = libc.functions;
+  if (
+    prctl(PR_SET_DUMPABLE, 0n, 0n, 0n, 0n) !== 0 ||
+    prctl(PR_GET_DUMPABLE, 0n, 0n, 0n, 0n) !== 0
+  ) {
+    throw new Error("Linux did not disable native SDK process dumping.");
+  }
+}
+
 if (import.meta.main) {
+  let protectedProcess = false;
   try {
+    // The pinned SDK runs in this process. Protect it before accepting a credential from the relay.
+    await disableNativeProcessDumping();
+    protectedProcess = true;
     const cacheMode = process.env.GROGU_NATIVE_SDK_CACHE;
     const journalMode = process.env.GROGU_NATIVE_SDK_JOURNAL;
     const mode = journalMode ?? cacheMode;
@@ -2591,7 +2611,11 @@ if (import.meta.main) {
       timingScratch: "/run/grogu-sdk-timing",
     });
   } catch {
-    process.stderr.write("Native Copilot session did not settle normally.\n");
+    process.stderr.write(
+      protectedProcess
+        ? "Native Copilot session did not settle normally.\n"
+        : "Native Copilot could not disable process dumping; relay was not opened.\n",
+    );
     process.exitCode = 1;
   }
 }

@@ -173,6 +173,14 @@ When the SDK cannot convert a page to Markdown, it keeps the original HTML.
 Alcove tells the model that the HTML is not a rendered page and to use
 Playwright if the requested information is missing.
 
+At process start, the native worker disables Linux process dumping before it
+opens the relay socket. It refuses to open the relay if that protection fails.
+The pinned SDK runs in that process, and the worker passes GitHub credentials
+as session options, not CLI arguments or environment variables. This protection
+does not make the SDK journal read-only to tools in the same container.
+The disposable retained worker proof has a `--native-protected-process` mode.
+It checks that built-in Bash cannot open the SDK's environment or memory files
+and still supports writable scratch and read-only uploads.
 The worker connects to the native socket before loading or starting the SDK.
 The relay still authenticates the exact container process at that socket.
 It creates the model session only after the host sends the bound open frame.

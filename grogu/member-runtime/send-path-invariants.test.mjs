@@ -1,9 +1,11 @@
 // Send-path invariants for the native member worker. A fake SDK transport drives the real worker
 // socket; injected clock costs model the SDK work that must finish before a warm Send.
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +19,111 @@ import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 test(
   "base tools and connectors load eagerly in chats, Main, side chats and automations",
   verifyNativeToolCatalog,
+);
+
+test(
+  "native SDK entrypoint protects its process before opening the relay",
+  { skip: process.platform !== "linux", timeout: 10_000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "native-process-"));
+    const path = join(directory, "relay");
+    const preload = join(directory, "relay.mjs");
+    await writeFile(
+      preload,
+      `import net from "node:net";
+import { syncBuiltinESMExports } from "node:module";
+const connect = net.createConnection;
+net.createConnection = (path, ...args) => {
+  if (path === "/run/grogu-copilot-session.sock") {
+    process.stderr.write("fixture relay attempted\\n");
+    return connect(process.env.FIXTURE_RELAY, ...args);
+  }
+  return connect(path, ...args);
+};
+syncBuiltinESMExports();`,
+    );
+    const sockets = new Set();
+    const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    server.listen(path);
+    await once(server, "listening");
+    t.after(async () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    const entry = fileURLToPath(new URL("./copilot-native-session.mjs", import.meta.url));
+    const env = { ...process.env, FIXTURE_RELAY: path };
+    const start = (args, stdio) => {
+      const child = spawn(process.execPath, args, { env, stdio });
+      t.after(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill();
+        }
+      });
+      return child;
+    };
+    const refused = start(
+      ["--no-experimental-ffi", "--import", preload, entry],
+      ["ignore", "ignore", "pipe"],
+    );
+    let diagnostic = "";
+    refused.stderr.setEncoding("utf8").on("data", (chunk) => {
+      diagnostic += chunk;
+    });
+    const [exitCode] = await Promise.race([
+      once(refused, "close", { signal: t.signal }),
+      once(server, "connection", { signal: t.signal }).then(() => {
+        assert.fail("Unprotected native worker connected to the relay.");
+      }),
+    ]);
+    assert.equal(exitCode, 1);
+    assert.match(diagnostic, /relay was not opened/);
+    assert.doesNotMatch(diagnostic, /fixture relay attempted/);
+    assert.equal(sockets.size, 0);
+
+    const connected = once(server, "connection", { signal: t.signal });
+    const worker = start(["--import", preload, entry], "ignore");
+    await Promise.race([
+      connected,
+      once(worker, "exit", { signal: t.signal }).then(([code, signal]) => {
+        throw new Error(`Native worker exited before opening its relay (${code ?? signal}).`);
+      }),
+    ]);
+    const control = start(["-e", "process.stdin.resume()"], ["pipe", "ignore", "ignore"]);
+    const inspect = (pid) =>
+      execFileSync(
+        process.execPath,
+        [
+          "-e",
+          `const { openSync, closeSync } = require("node:fs");
+try {
+  closeSync(openSync("/proc/" + process.argv[1] + "/environ", "r"));
+  process.stdout.write("allowed");
+} catch (error) {
+  if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
+  process.stdout.write("denied");
+}`,
+          String(pid),
+        ],
+        { encoding: "utf8" },
+      );
+    assert.equal(inspect(control.pid), "allowed", "same-UID dumpable control");
+    assert.equal(inspect(worker.pid), "denied", "protected native SDK");
+    const stat = readFileSync(`/proc/${worker.pid}/stat`, "utf8");
+    assert.match(
+      stat.slice(stat.lastIndexOf(")") + 2),
+      /^[RSDTtIP] /,
+      "native worker was still alive after the proc probe",
+    );
+  },
 );
 
 test("native chat opens use one shared session builder", async () => {

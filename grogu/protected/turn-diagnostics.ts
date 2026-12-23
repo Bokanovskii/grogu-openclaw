@@ -513,25 +513,28 @@ const toolHttpExplanations = new Map([
   [429, "was rate limited"],
   [504, "timed out"],
 ]);
-const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reason"], string>> = {
-  invalid_arguments: "rejected the request details",
-  unavailable: "was not available",
-  permission_denied: "was refused permission",
-  timeout: "timed out",
-  interrupted: "was interrupted",
-  result_too_large: "returned more data than could be shown",
-  shell_session_gone: "could not find the shell session",
-  path_not_found: "could not find the requested path",
-  mcp_connection_closed: "lost its connection to the tool server",
-  mcp_internal_error: "received an internal error from the tool server",
-  rate_limited: "was rate limited",
-  tool_reported_error: "was turned down by the tool server, which explained why",
-  sdk_error_without_cause: "failed without a cause the SDK could identify",
-  sdk_error_not_reported: "failed without error details from the SDK",
-  error_result: "returned an error",
-  http_error: "received an error",
-  exception: "failed with an internal error",
-};
+// Activity reasons are open codes, so unknown or inherited keys must not match.
+const toolFailureExplanations = new Map<string, string>(
+  Object.entries({
+    invalid_arguments: "rejected the request details",
+    unavailable: "was not available",
+    permission_denied: "was refused permission",
+    timeout: "timed out",
+    interrupted: "was interrupted",
+    result_too_large: "returned more data than could be shown",
+    shell_session_gone: "could not find the shell session",
+    path_not_found: "could not find the requested path",
+    mcp_connection_closed: "lost its connection to the tool server",
+    mcp_internal_error: "received an internal error from the tool server",
+    rate_limited: "was rate limited",
+    tool_reported_error: "was turned down by the tool server, which explained why",
+    sdk_error_without_cause: "failed without a cause the SDK could identify",
+    sdk_error_not_reported: "failed without error details from the SDK",
+    error_result: "returned an error",
+    http_error: "received an error",
+    exception: "failed with an internal error",
+  } satisfies Partial<Record<ProtectedToolFailureEvidence["reason"], string>>),
+);
 
 type NativeFetchFailureCode = Static<typeof NativeFetchFailureCodeSchema>;
 
@@ -557,7 +560,7 @@ export function toolTurnIssue(
   tool: string,
   status?: number,
   browserFailure?: Issue["browserFailure"],
-  failureReason?: ProtectedToolFailureEvidence["reason"],
+  failureReason?: string,
   fetchFailure?: string,
 ): Issue {
   const toolName = /^[A-Za-z0-9_.:-]{1,128}$/u.test(tool) ? tool : undefined;
@@ -569,7 +572,7 @@ export function toolTurnIssue(
   const explanation =
     (httpStatus ? (toolHttpExplanations.get(httpStatus) ?? "received an error") : undefined) ??
     (fetchFailure && fetchFailureExplanations.get(fetchFailure)) ??
-    (failureReason && toolFailureExplanations[failureReason]) ??
+    (failureReason && toolFailureExplanations.get(failureReason)) ??
     "failed without a specific error";
   return {
     phase: "tool",

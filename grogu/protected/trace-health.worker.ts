@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread, workerData } from "node:worker_threads";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../src/infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../src/infra/node-sqlite.js";
@@ -35,24 +36,30 @@ if (isMainThread || typeof workerData !== "string" || !path.isAbsolute(workerDat
 const directory: string = workerData;
 let db: DatabaseSync | undefined;
 
-function decodeEvent({ facts_json, ...row }: StoredEvent): HealthEvent[] {
-  if (row.source === "telemetry" && row.type.startsWith("telemetry.")) {
-    return [];
-  }
-  const facts: unknown = JSON.parse(facts_json);
-  if (row.type === "turn.timing" && isRecord(facts)) {
-    const { turn_ordinal, ...original } = facts;
-    const event = telemetryEvent.parse({ ...row, facts: original });
-    if (event.type === "turn.timing") {
-      return [
-        {
-          ...event,
-          facts: { ...event.facts, ...(typeof turn_ordinal === "number" && { turn_ordinal }) },
-        },
-      ];
+function decodeEvents(rows: StoredEvent[]) {
+  const events: HealthEvent[] = [];
+  let undecodedEvents = 0;
+  for (const { facts_json, ...row } of rows) {
+    if (row.source === "telemetry" && row.type.startsWith("telemetry.")) {
+      continue;
+    }
+    let facts = safeParseJson(facts_json);
+    let turnOrdinal: unknown;
+    if (row.type === "turn.timing" && isRecord(facts)) {
+      const { turn_ordinal, ...original } = facts;
+      turnOrdinal = turn_ordinal;
+      facts = original;
+    }
+    const parsed = telemetryEvent.safeParse({ ...row, facts });
+    if (!parsed.success) {
+      undecodedEvents++;
+    } else if (parsed.data.type === "turn.timing" && typeof turnOrdinal === "number") {
+      events.push({ ...parsed.data, facts: { ...parsed.data.facts, turn_ordinal: turnOrdinal } });
+    } else {
+      events.push(parsed.data);
     }
   }
-  return [telemetryEvent.parse({ ...row, facts })];
+  return { events, undecodedEvents };
 }
 
 function read(database: DatabaseSync, selection: TraceHealthSelection): TraceHealthReply {
@@ -89,10 +96,9 @@ function read(database: DatabaseSync, selection: TraceHealthSelection): TraceHea
     if (!trace) {
       return { kind: "missing" };
     }
-    const events = executeSqliteQuerySync(
-      database,
-      timeline.where("trace_id", "=", trace.trace_id),
-    ).rows.flatMap(decodeEvent);
+    const { events, undecodedEvents } = decodeEvents(
+      executeSqliteQuerySync(database, timeline.where("trace_id", "=", trace.trace_id)).rows,
+    );
     const spans = executeSqliteQuerySync(
       database,
       queries
@@ -102,7 +108,10 @@ function read(database: DatabaseSync, selection: TraceHealthSelection): TraceHea
         .orderBy("started_at_ms")
         .orderBy("span_id"),
     );
-    return { kind: "ok", data: traceHealthDetail(traceStart, trace, events, spans.rows) };
+    return {
+      kind: "ok",
+      data: { ...traceHealthDetail(traceStart, trace, events, spans.rows), undecodedEvents },
+    };
   }
   const window = traces
     .where("started_at_ms", ">=", selection.from)
@@ -112,20 +121,24 @@ function read(database: DatabaseSync, selection: TraceHealthSelection): TraceHea
     database,
     queries.selectFrom("spans").select("trace_id").distinct().where("trace_id", "in", ids),
   );
+  const { events, undecodedEvents } = decodeEvents(
+    executeSqliteQuerySync(database, timeline.where("trace_id", "in", ids)).rows,
+  );
   return {
     kind: "ok",
-    data: traceHealthWindow(
-      selection,
-      traceStart,
-      executeSqliteQuerySync(
-        database,
-        window.selectAll().orderBy("started_at_ms", "desc").orderBy("trace_id", "desc"),
-      ).rows,
-      executeSqliteQuerySync(database, timeline.where("trace_id", "in", ids)).rows.flatMap(
-        decodeEvent,
+    data: {
+      ...traceHealthWindow(
+        selection,
+        traceStart,
+        executeSqliteQuerySync(
+          database,
+          window.selectAll().orderBy("started_at_ms", "desc").orderBy("trace_id", "desc"),
+        ).rows,
+        events,
+        new Set(spanIds.rows.map(({ trace_id }) => trace_id)),
       ),
-      new Set(spanIds.rows.map(({ trace_id }) => trace_id)),
-    ),
+      undecodedEvents,
+    },
   };
 }
 
@@ -137,7 +150,13 @@ serveOwnedWorkerTasks<TraceHealthReply>(
       if (!filename) {
         return selection.kind === "run" || selection.kind === "request"
           ? { kind: "missing" }
-          : { kind: "ok", data: traceHealthWindow(selection, null, [], [], new Set()) };
+          : {
+              kind: "ok",
+              data: {
+                ...traceHealthWindow(selection, null, [], [], new Set()),
+                undecodedEvents: 0,
+              },
+            };
       }
       const opened = openNodeSqliteDatabase(filename, { readOnly: true, timeout: 1_000 });
       try {

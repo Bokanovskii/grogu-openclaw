@@ -7023,7 +7023,8 @@ node grogu/deploy/candidate-proof-lane.mjs --host FULL_LIVE_HOST_SHA \
 Keep the new evidence file outside disposable state, in an operator-private
 directory. The proof waits for terminal Health evidence and flushes a receipt
 before deleting a fixture. If the evidence does not arrive by the deadline,
-the proof records that and keeps the fixture. It omits request content, raw errors, and
+the proof records the last evidence it saw, or that none was available, and
+keeps the fixture. It omits request content, raw errors, and
 model IDs. If evidence export fails, reconcile the reported disposable state
 before running another proof.
 

@@ -58,6 +58,18 @@ test("candidate evidence waits for the matching terminal trace and omits model I
   assert.equal(receipt.spans[0].provider, provider);
   assert.doesNotMatch(JSON.stringify(receipt), /private-model/u);
   settle = false;
+  response.run.outcome = "interrupted";
+  const lastReceipt = await client.runEvidence(requestId, {
+    deadlineMs: 500,
+    expectedOutcome: "completed",
+  });
+  assert.equal(now, 500);
+  assert.equal(lastReceipt.run.outcome, "interrupted");
+  assert.equal(
+    (await client.runEvidence(requestId, { deadlineMs: 750 })).run.outcome,
+    "interrupted",
+  );
+  assert.equal(now, 500);
   assert.deepEqual(await client.runEvidence(requestId, { deadlineMs: 500 }), {
     requestId,
     telemetry: "unavailable",

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { TelemetryWrite } from "./telemetry-contract.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
@@ -162,6 +163,7 @@ test("Health reads one current outcome per run and pages recovered evidence sepa
   };
   const window = `from=${from}&to=${to}`;
   assert.equal((await read("overview", window)).historyStartsAtMs, null);
+  assert.equal((await read("overview", window)).undecodedEvents, 0);
   assert.deepEqual(await readdir(stateDir), []);
   const resumedId = randomUUID();
   const expiredId = randomUUID();
@@ -283,4 +285,16 @@ test("Health reads one current outcome per run and pages recovered evidence sepa
     undefined,
   );
   assert.equal(readTraceHealthSelection("runs", new URLSearchParams(window), to), undefined);
+
+  // Simulate an event persisted by a writer with a different schema.
+  using db = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"));
+  db.prepare("UPDATE events SET facts_json = '{}' WHERE event_id = ?").run(primary.event_id);
+  const updatedOverview = await read("overview", window);
+  assert.equal(updatedOverview.undecodedEvents, 1);
+  assert.equal(updatedOverview.counts.completed, 1);
+  const updatedDetail = await read("operator", `runId=${resumedId}`);
+  assert.equal(updatedDetail.undecodedEvents, 1);
+  assert.equal(updatedDetail.run.outcome, "completed");
+  assert.ok(updatedDetail.events.some(({ id }: { id: string }) => id === fallback.event_id));
+  assert.ok(updatedDetail.events.every(({ id }: { id: string }) => id !== primary.event_id));
 });

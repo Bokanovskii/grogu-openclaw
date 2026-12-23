@@ -5,7 +5,20 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 const browserProfileName = "Candidate WebKit proof";
-const terminalHealthOutcomes = new Set(["completed", "failed", "refused", "stopped", "skipped"]);
+const terminalHealthOutcomes = new Set([
+  "completed",
+  "failed",
+  "refused",
+  "stopped",
+  "skipped",
+  "interrupted",
+  "unknown",
+]);
+
+/** @param {string} outcome @param {string | undefined} expected */
+export function matchesCandidateHealthOutcome(outcome, expected) {
+  return terminalHealthOutcomes.has(outcome) && (expected === undefined || outcome === expected);
+}
 
 /** @param {ReturnType<typeof import("../protected/trace-health-view.js").traceHealthDetail>} evidence */
 function candidateHealthReceipt({ run, events, spans }) {
@@ -232,6 +245,7 @@ export function createCandidateLaneClient({
      * @param {{ deadlineMs?: number; expectedOutcome?: string }} [options] */
     async runEvidence(requestId, { deadlineMs = clock.now() + 10_000, expectedOutcome } = {}) {
       const route = `/admin/health?requestId=${encodeURIComponent(requestId)}`;
+      let last;
       for (
         let remaining = deadlineMs - clock.now();
         remaining > 0;
@@ -258,12 +272,12 @@ export function createCandidateLaneClient({
           ) {
             throw new Error("Candidate Health evidence does not match its request.");
           }
+          last = { requestId, ...candidateHealthReceipt(evidence) };
           if (
             clock.now() < deadlineMs &&
-            terminalHealthOutcomes.has(evidence.run.outcome) &&
-            (expectedOutcome === undefined || evidence.run.outcome === expectedOutcome)
+            matchesCandidateHealthOutcome(evidence.run.outcome, expectedOutcome)
           ) {
-            return { requestId, ...candidateHealthReceipt(evidence) };
+            return last;
           }
         }
         const wait = deadlineMs - clock.now();
@@ -271,7 +285,7 @@ export function createCandidateLaneClient({
           await clock.sleep(Math.min(250, wait));
         }
       }
-      return { requestId, telemetry: "unavailable" };
+      return last ?? { requestId, telemetry: "unavailable" };
     },
     /** @param {string} id @param {number} deadlineMs Absolute deadline after reserving cleanup time. */
     async observeScheduledResearch(id, deadlineMs) {

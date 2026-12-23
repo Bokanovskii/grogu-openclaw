@@ -11,7 +11,10 @@ import {
   runAlcoveProofTransport,
 } from "../../scripts/lib/alcove-proof-transport.mjs";
 import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
-import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
+import {
+  createCandidateLaneClient,
+  matchesCandidateHealthOutcome,
+} from "./candidate-proof-lane-client.mjs";
 
 const origin = "https://chat.bokanovski.com";
 const base = `${origin}/api/protected/v1`;
@@ -116,28 +119,29 @@ const searchPrompt =
 
 /** @param {{ deadlineMs?: number; expectedOutcome?: string }} [healthOptions] */
 async function recordRun(surface, requestId, result, healthOptions) {
+  const expectedOutcome =
+    healthOptions?.expectedOutcome ?? (result.outcome === "done" ? "completed" : undefined);
   let health;
   try {
     health = await ownerEvidence.runEvidence(requestId, {
-      expectedOutcome: result.outcome === "done" ? "completed" : undefined,
-      ...healthOptions,
+      deadlineMs: healthOptions?.deadlineMs,
+      expectedOutcome,
     });
   } catch (error) {
     await evidence.record({ surface, requestId, passed: false, telemetry: "health-read-failed" });
     throw error;
   }
   const tools = result.tools ?? [];
+  const recorded =
+    !("telemetry" in health) && matchesCandidateHealthOutcome(health.run.outcome, expectedOutcome);
   const passed =
-    !("telemetry" in health) &&
+    recorded &&
     result.outcome === "done" &&
     tools.some((tool) => tool.kind === "search" && tool.status === "done") &&
     tools.some((tool) => tool.kind === "fetch" && tool.status === "done") &&
     !tools.some((tool) => tool.tool === "tool_search_tool");
   await evidence.record({ surface, requestId, passed, firstDeltaMs: result.firstDeltaMs, health });
-  assert(
-    !("telemetry" in health),
-    "Exact Health evidence was unavailable; keep the proof fixture.",
-  );
+  assert(recorded, "Expected terminal Health evidence was not recorded; keep the proof fixture.");
   return passed;
 }
 

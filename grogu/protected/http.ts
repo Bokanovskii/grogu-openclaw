@@ -1567,6 +1567,11 @@ export function createProtectedHttp(options: {
   const shutdown = new AbortController();
   const memberStop = new DOMException("The member stopped the turn.", "AbortError");
   const accessLost = new DOMException("The turn lost access.", "AbortError");
+  const accessCheckFailed = new DOMException("The turn could not check access.", "AbortError");
+  const accessCheckAbort = (error: unknown) =>
+    error instanceof ProtectedError && (error.status === 401 || error.status === 403)
+      ? accessLost
+      : accessCheckFailed;
   const sparkyHealth = createSparkyHealth();
   let fallbackSettings: Pick<ProtectedChatModelFallbackStatus, "enabled" | "replacementModel"> =
     defaultChatModelFallback;
@@ -2066,7 +2071,7 @@ export function createProtectedHttp(options: {
     }
     for (const work of runs.values()) {
       if (matches(work)) {
-        work.controller.abort();
+        work.controller.abort(accessLost);
       }
     }
   };
@@ -4511,7 +4516,7 @@ export function createProtectedHttp(options: {
         const finishTiming = timing.accessValidation();
         validation = track(checkGrant(assertRun))
           .catch((error: unknown) => {
-            run.controller.abort(accessLost);
+            run.controller.abort(accessCheckAbort(error));
             throw error;
           })
           .finally(() => {
@@ -5007,7 +5012,7 @@ export function createProtectedHttp(options: {
       }
     };
     const liveCheck = setInterval(() => {
-      void checkRun().catch(() => run.controller.abort(accessLost));
+      void checkRun().catch((error: unknown) => run.controller.abort(accessCheckAbort(error)));
     }, 5000);
     liveCheck.unref();
     const personalMcpScope =
@@ -6372,7 +6377,9 @@ export function createProtectedHttp(options: {
                               : "runtime_shutdown"
                             : signal.reason === accessLost
                               ? "access_lost"
-                              : "unknown",
+                              : signal.reason === accessCheckFailed
+                                ? "access_check_failed"
+                                : "unknown",
                   }),
                 },
                 timingEventId,

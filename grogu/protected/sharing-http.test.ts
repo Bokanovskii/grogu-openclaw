@@ -263,6 +263,33 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
   const shutdownStop = await ok(await call("admin", `/admin/health?requestId=${shutdownAlias}`));
   assert.equal(shutdownStop.run.outcome, "interrupted");
   assert.equal(shutdownStop.run.causeKey, "lifecycle:runtime_shutdown");
+  const { chat: memberChat } = await ok(
+    await call("owner", "/chats", { method: "POST", body: {} }),
+  );
+  const logoutAlias = randomUUID();
+  const logoutTurn = await call("owner", `/chats/${memberChat.id}/turns`, {
+    method: "POST",
+    body: {
+      provider: "sparky",
+      model: "synthetic",
+      text: "Hold for Stop",
+      requestId: logoutAlias,
+    },
+  });
+  assert.equal(logoutTurn.status, 200);
+  const logoutReader = logoutTurn.body!.getReader();
+  assert.equal(
+    JSON.parse(new TextDecoder().decode((await logoutReader.read()).value)).type,
+    "start",
+  );
+  assert.equal((await call("owner", "/logout", { method: "POST" })).status, 204);
+  while (!(await logoutReader.read()).done) {
+    // The revoked stream closes before the turn necessarily finishes.
+  }
+  await restart();
+  const logoutStop = await ok(await call("admin", `/admin/health?requestId=${logoutAlias}`));
+  assert.equal(logoutStop.run.outcome, "interrupted");
+  assert.equal(logoutStop.run.causeKey, "lifecycle:access_lost");
   assert.equal((await receipt(first.id)).runId, firstRun);
   assert.equal((await receipt(second.id)).runId, secondRun);
   const missingSignInAlias = randomUUID();

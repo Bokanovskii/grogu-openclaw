@@ -4,15 +4,19 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread, workerData } from "node:worker_threads";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../src/infra/kysely-sync.js";
-import { openNodeSqliteDatabase } from "../../src/infra/node-sqlite.js";
+import {
+  openNodeSqliteDatabase,
+  resolveExistingSqliteFileUri,
+} from "../../src/infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
 import { prepareSqliteDatabaseDirectory } from "../../src/infra/sqlite-wal-filesystem.js";
 import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
 import {
   preparedTelemetryWrite,
   prepareTelemetryWrite,
+  telemetryDatabaseName,
   telemetryRejection,
-  telemetryWorkerWrite,
+  telemetryWorkerCommand,
   type TelemetryRejection,
   type TelemetryWorkerWrite,
   type TelemetryWrite,
@@ -50,8 +54,10 @@ type TelemetryDatabase = {
       });
 };
 
-function openTelemetryDatabase(directory: string): DatabaseSync {
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
+  if (create) {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  }
   const owner = process.getuid?.();
   const directoryStat = fs.lstatSync(directory);
   if (
@@ -61,7 +67,7 @@ function openTelemetryDatabase(directory: string): DatabaseSync {
   ) {
     throw new Error("Protected telemetry requires an owner-only directory");
   }
-  const filename = path.join(directory, "telemetry.sqlite");
+  const filename = path.join(directory, telemetryDatabaseName);
   prepareSqliteDatabaseDirectory(filename);
   for (const suffix of ["", "-wal", "-shm"]) {
     const stat = fs.lstatSync(filename + suffix, { throwIfNoEntry: false });
@@ -75,11 +81,11 @@ function openTelemetryDatabase(directory: string): DatabaseSync {
   fs.closeSync(
     fs.openSync(
       filename,
-      fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_RDWR,
+      (create ? fs.constants.O_CREAT : 0) | fs.constants.O_NOFOLLOW | fs.constants.O_RDWR,
       0o600,
     ),
   );
-  const db = openNodeSqliteDatabase(filename);
+  const db = openNodeSqliteDatabase(create ? filename : resolveExistingSqliteFileUri(filename));
   try {
     db.exec("PRAGMA busy_timeout=1000; PRAGMA synchronous=FULL;");
     if (db.prepare("PRAGMA journal_mode=WAL").get()?.journal_mode !== "wal") {
@@ -382,9 +388,38 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
   return rejected ? "rejected" : "committed";
 }
 
+const retentionBatchSize = 500;
+
 serveOwnedWorkerTasks<TelemetryWriteResult>(
-  (input) =>
-    writeBatch((db ??= openTelemetryDatabase(directory)), telemetryWorkerWrite.parse(input)),
+  (input) => {
+    const command = telemetryWorkerCommand.parse(input);
+    if (!("pruneBeforeMs" in command)) {
+      return writeBatch((db ??= openTelemetryDatabase(directory)), command);
+    }
+    if (!db) {
+      if (!fs.lstatSync(path.join(directory, telemetryDatabaseName), { throwIfNoEntry: false })) {
+        return "committed";
+      }
+      db = openTelemetryDatabase(directory, false);
+    }
+    const queries = getNodeSqliteKysely<TelemetryDatabase>(db);
+    executeSqliteQuerySync(
+      db,
+      queries
+        .deleteFrom("traces")
+        .where(
+          "trace_id",
+          "in",
+          queries
+            .selectFrom("traces")
+            .select("trace_id")
+            .where("started_at_ms", "<", command.pruneBeforeMs)
+            .orderBy("started_at_ms")
+            .limit(retentionBatchSize),
+        ),
+    );
+    return "committed";
+  },
   {
     closeResource() {
       db?.close();

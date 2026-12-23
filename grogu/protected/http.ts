@@ -542,9 +542,13 @@ import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage
 import {
   automationDeliveryReason,
   automationLifecycleReason,
+  protectedTelemetryRetentionMs,
   type TelemetryWrite,
 } from "./telemetry-contract.js";
-import { createProtectedTelemetryWriter } from "./telemetry-store.js";
+import {
+  createProtectedTelemetryWriter,
+  hasProtectedTelemetryDatabase,
+} from "./telemetry-store.js";
 import {
   activityForOwner,
   activityFileId,
@@ -9960,6 +9964,10 @@ export function createProtectedHttp(options: {
               : retained
                 ? { chat: retained.chat, usage: retained.usage, transcript: retained.events }
                 : {};
+          const metrics = current.metrics;
+          const traceAt =
+            run?.queuedAtMs ??
+            (metrics && metrics.id === (exactRunId ?? current.runId) ? metrics.at : undefined);
           return reply({
             report: {
               ...data.report,
@@ -9968,7 +9976,13 @@ export function createProtectedHttp(options: {
               ...(automation ? { automation } : {}),
             },
             ...chatEvidence,
-            telemetry,
+            telemetry: {
+              ...telemetry,
+              ...(traceAt !== undefined &&
+                traceAt < Date.now() - protectedTelemetryRetentionMs && {
+                  traceStatus: "expired",
+                }),
+            },
             ...(automation
               ? { automationRun: { run: run ?? null, ...(own ? { result } : {}) } }
               : {}),
@@ -16363,13 +16377,27 @@ export function createProtectedHttp(options: {
       }
       await admitStorage.initializeMeasurement();
     },
-    async expireFeedbackEvidence(now: number) {
-      const retired = await expireProtectedReportEvidence(
-        options.stateDir,
-        now,
-        storageEntryOverheadBytes,
-      );
-      admitStorage?.retiredStoredData(retired);
+    async expireRetainedEvidence(now: number) {
+      const pruneTelemetry = async () => {
+        if (protectedTelemetry || (await hasProtectedTelemetryDatabase(options.stateDir))) {
+          assertStorageHostCurrent?.();
+          protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+          await protectedTelemetry.prune(now, assertStorageHostCurrent);
+        }
+      };
+      const pruning = pruneTelemetry().catch((error: unknown) => {
+        console.warn("[protected-telemetry] retention failed:", publicError(error).code);
+      });
+      try {
+        const retired = await expireProtectedReportEvidence(
+          options.stateDir,
+          now,
+          storageEntryOverheadBytes,
+        );
+        admitStorage?.retiredStoredData(retired);
+      } finally {
+        await pruning;
+      }
     },
     chatDisclosures: {
       hasActive: chatDisclosures.hasActive,

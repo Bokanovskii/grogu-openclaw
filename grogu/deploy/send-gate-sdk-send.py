@@ -12,6 +12,9 @@ from pathlib import Path
 
 
 METRIC = "Send → nativeSdk.sdkSendStartMs"
+EGRESS_METRIC = "Send → provider request sent"
+HTTP_PHASE = "session.timing.model_http_to_response_headers"
+TURN_TIMING = re.compile(r"^\d+ \[protected-turn-timing\] (.+)$")
 ROUNDING_MS = 3
 MAX_SDK_INCREASE_MS = 150
 MAX_TRANSIT_INCREASE_MS = 150
@@ -88,7 +91,29 @@ def transit_bounds(logs, request_ids):
     return bounds
 
 
-def collect(rows, database, worker_logs):
+def provider_egress(row, timing, trace, rpc, dispatch):
+    sdk = timing.get("nativeSdk", {})
+    if timing.get("outcome") != "complete" or timing.get("nativeSdkModel") != {
+        "provider": "github-copilot", "model": row["model"],
+    } or sdk.get("status") != "recorded":
+        return None
+    boundary = sdk.get("sdkSendStartMs")
+    if not milliseconds(boundary) or rpc is None or not dispatch:
+        return None
+    if (dispatch["provider"], dispatch["model"]) != ("github-copilot", row["model"]):
+        return None
+    starts = [span["startMs"] for span in sdk["spans"]
+              if span["phase"] == HTTP_PHASE and span.get("stage") != "warm"
+              and milliseconds(span["startMs"]) and span["startMs"] >= boundary]
+    elapsed = rpc + dispatch["duration_ms"]
+    if (starts and abs(dispatch["duration_ms"] - (min(starts) - boundary)) <= 1
+            and elapsed <= trace["duration_ms"]
+            and elapsed <= row["firstTokenMs"] + ROUNDING_MS):
+        return elapsed
+    return None
+
+
+def collect(rows, database, worker_logs, host_timings=None):
     starts = [row for row in rows if row.get("start") is True]
     if len(starts) != 1 or sum(row.get("done") is True for row in rows) != 1 or any(
         "failure" in row or "cleanupFailed" in row for row in rows
@@ -134,6 +159,8 @@ def collect(rows, database, worker_logs):
                     spans[span["kind"]] = span
         failure, score = sdk_send(row, traces[0], spans) if traces else ("missing-request-receipt", None)
         dispatch = spans.get("sdk_rpc_to_provider_dispatch")
+        egress = (provider_egress(row, host_timings.get(row["requestId"], {}), traces[0], score, dispatch)
+                  if host_timings is not None and traces else None)
         boot, transit = transit_by_request.get(row["requestId"], (None, None))
         output.append({
             **{name: row.get(name) for name in (
@@ -142,6 +169,7 @@ def collect(rows, database, worker_logs):
             )},
             "sdkSendStartProxyMs": score,
             "sdkSendStartToHttpDispatchMs": dispatch["duration_ms"] if dispatch else None,
+            **({"providerRequestSentMs": egress} if host_timings is not None else {}),
             "hostToGuestTransitMs": sum(transit) / 2 if transit else None,
             "hostToGuestTransitBoundsMs": transit,
             "workerBootId": boot,
@@ -154,9 +182,9 @@ def collect(rows, database, worker_logs):
         if not row["warmup"]:
             cells.setdefault(f'{row["model"]}/{row["group"]}', []).append(row)
     summary = {}
+    score_key = "providerRequestSentMs" if host_timings is not None else "sdkSendStartProxyMs"
     for cell, measured in sorted(cells.items()):
-        scores = sorted(row["sdkSendStartProxyMs"] for row in measured
-                        if row["sdkSendStartProxyMs"] is not None)
+        scores = sorted(row[score_key] for row in measured if row[score_key] is not None)
         http = sorted(row["sdkSendStartToHttpDispatchMs"] for row in measured
                       if row["sdkSendStartToHttpDispatchMs"] is not None)
         transit = sorted(row["hostToGuestTransitMs"] for row in measured
@@ -179,10 +207,11 @@ def collect(rows, database, worker_logs):
             },
         }
     boots = sorted({row["workerBootId"] for row in output if row["workerBootId"]})
-    return {"metric": METRIC, "summary": summary, "rows": output, "workerBootIds": boots}
+    return {"metric": EGRESS_METRIC if host_timings is not None else METRIC,
+            "summary": summary, "rows": output, "workerBootIds": boots}
 
 
-def read_arm(rows, database, sdk_package, worker_log, lane_evidence):
+def read_arm(rows, database, sdk_package, worker_log, lane_evidence, paired=None):
     package = json.loads(sdk_package.read_text())
     version = package.get("version")
     if package.get("name") != "@microsoft/copilot-sdk" or not isinstance(version, str) or not version:
@@ -197,12 +226,29 @@ def read_arm(rows, database, sdk_package, worker_log, lane_evidence):
             or {step["name"] for step in receipt["stopped"]} != {"host", "worker", "maintain"}
             or any(step["code"] != 0 for step in receipt["stopped"])):
         raise ValueError(f"{lane_evidence}: warm lane media or cleanup was not confirmed")
+    host_timings = None
+    if paired is not None:
+        expected_seal, timing_path = paired
+        if media_seal != expected_seal:
+            raise ValueError(f"{lane_evidence}: warm lane used a different seal from its reviewed media")
+        host_timings = {}
+        with Path(timing_path).open() as lines:
+            for line in lines:
+                match = TURN_TIMING.match(line)
+                if not match:
+                    continue
+                timing = json.loads(match[1])
+                if request := timing.get("requestId"):
+                    if request in host_timings:
+                        raise ValueError(f"{timing_path}: duplicate timing receipt for {request}")
+                    host_timings[request] = timing
     with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         return collect(
             list(read_json_lines(rows)),
             db,
             read_json_lines(worker_log),
+            host_timings,
         ) | {"sdkVersion": version, "mediaSeal": media_seal}
 
 
@@ -221,13 +267,16 @@ def compare(baseline, candidate):
     if {row["requestId"] for row in baseline["rows"]} & {row["requestId"] for row in candidate["rows"]}:
         raise ValueError("Candidate repeats baseline Send identities.")
     failures = []
+    paired = baseline["metric"] == EGRESS_METRIC
+    score_key = "providerRequestSentMs" if paired else "sdkSendStartProxyMs"
+    boundary = "provider request sent" if paired else "SDK Send"
     if baseline["sdkVersion"] != candidate["sdkVersion"]:
         failures.append("Baseline and candidate used different Copilot SDK versions.")
-    if baseline["mediaSeal"] != candidate["mediaSeal"]:
+    if not paired and baseline["mediaSeal"] != candidate["mediaSeal"]:
         failures.append("Baseline and candidate used different worker media seals.")
     for label, arm in (("Baseline", baseline), ("Candidate", candidate)):
-        if any(row["warmup"] and row["sdkSendStartProxyMs"] is None for row in arm["rows"]):
-            failures.append(f"{label} warmup lacks a valid SDK Send boundary.")
+        if any(row["warmup"] and row[score_key] is None for row in arm["rows"]):
+            failures.append(f"{label} warmup lacks a valid {boundary} boundary.")
         if any(row["warmup"] and row["hostToGuestTransitMs"] is None for row in arm["rows"]):
             failures.append(f"{label} warmup lacks a valid host-to-guest transit receipt.")
         if len(arm["workerBootIds"]) > 1:
@@ -237,9 +286,9 @@ def compare(baseline, candidate):
     for cell, before in baseline["summary"].items():
         after = candidate["summary"][cell]
         if before["missing"] or after["missing"]:
-            failures.append(f"{cell}: missing SDK Send boundary")
+            failures.append(f"{cell}: missing {boundary} boundary")
         elif after["p95Ms"] - before["p95Ms"] > MAX_SDK_INCREASE_MS:
-            failures.append(f"{cell}: SDK Send p95 increased by more than 150 ms")
+            failures.append(f"{cell}: {boundary} p95 increased by more than 150 ms")
         before_transit = before["hostToGuestTransit"]
         after_transit = after["hostToGuestTransit"]
         if before_transit["missing"] or after_transit["missing"]:
@@ -263,12 +312,19 @@ def main():
     parser.add_argument("--candidate-worker-log", type=Path, required=True)
     parser.add_argument("--baseline-lane-evidence", type=Path, required=True)
     parser.add_argument("--candidate-lane-evidence", type=Path, required=True)
+    for label in ("baseline", "candidate"):
+        parser.add_argument(f"--{label}-paired-release", nargs=2, metavar=("SEAL", "HOST_TIMING"),
+                            help="Reviewed media seal and request-bound host timing log.")
     args = parser.parse_args()
+    if bool(args.baseline_paired_release) != bool(args.candidate_paired_release):
+        parser.error("Supply paired-release evidence for both arms or neither.")
     try:
         baseline = read_arm(args.baseline_rows, args.baseline_db, args.baseline_sdk_package,
-                            args.baseline_worker_log, args.baseline_lane_evidence)
+                            args.baseline_worker_log, args.baseline_lane_evidence,
+                            args.baseline_paired_release)
         candidate = read_arm(args.candidate_rows, args.candidate_db, args.candidate_sdk_package,
-                             args.candidate_worker_log, args.candidate_lane_evidence)
+                             args.candidate_worker_log, args.candidate_lane_evidence,
+                             args.candidate_paired_release)
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
         parser.exit(1, f"Warm Send gate rejected: {error}\n")
     failures = compare(baseline, candidate)

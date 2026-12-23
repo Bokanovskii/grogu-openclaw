@@ -20,13 +20,15 @@ REQUESTS = {
 
 def arm(root, label, rpc=1552, transit=20, dispatch=None, sdk_version="2.0.4",
         boot=None, guest_boot=None, repeat_receipt=False, missing_cycle=False,
-        media_seal="a" * 64):
+        media_seal="a" * 64, expected_seal=None, truncated=False):
     boot = boot or (BOOT if label == "baseline" else NEXT_BOOT)
     row_path = root / f"{label}.jsonl"
     db_path = root / f"{label}.sqlite"
     sdk_package = root / f"{label}-sdk.json"
     worker_log = root / f"{label}-worker.jsonl"
     lane_evidence = root / f"{label}-lane.jsonl"
+    host_timing = root / f"{label}-host.log"
+    timings = []
     sdk_package.write_text(json.dumps({"name": "@microsoft/copilot-sdk", "version": sdk_version}))
     lane_evidence.write_text(json.dumps({
         "kind": "warm-lane", "mediaSeal": media_seal, "diskRemoved": True,
@@ -56,11 +58,29 @@ def arm(root, label, rpc=1552, transit=20, dispatch=None, sdk_version="2.0.4",
                 "warmHttp": 204, "sendHttp": 200,
             })
             db.execute("INSERT INTO traces VALUES (?, ?, 'complete', 0, 2200)", (index, request_id))
+            http_delay = dispatch if changed else None
+            if expected_seal is not None:
+                http_delay = 20 if http_delay is None else http_delay
+                timings.append({
+                    "requestId": request_id,
+                    "outcome": "complete",
+                    "nativeSdkModel": {"provider": "github-copilot", "model": model},
+                    "nativeSdk": {
+                        "status": "truncated" if changed and truncated else "recorded",
+                        "sdkSendStartMs": 50,
+                        "spans": [
+                            {"phase": "session.timing.model_http_to_response_headers",
+                             "stage": "warm", "startMs": 51},
+                            {"phase": "session.timing.model_http_to_response_headers",
+                             "startMs": 50 + http_delay},
+                        ],
+                    },
+                })
             db.executemany(
                 "INSERT INTO spans VALUES (?, ?, 'github-copilot', ?, 'complete', 0, ?)",
                 [(index, kind, model, duration) for kind, duration in (
                     ("send_to_sdk_rpc", rpc if changed else 1552),
-                    ("sdk_rpc_to_provider_dispatch", dispatch if changed else None),
+                    ("sdk_rpc_to_provider_dispatch", http_delay),
                 ) if duration is not None],
             )
             receipts.append(f"GROGU_SEND_TRANSIT_HOST:{boot}:{exchange}:{request_id}:10000000:4000000")
@@ -75,17 +95,23 @@ def arm(root, label, rpc=1552, transit=20, dispatch=None, sdk_version="2.0.4",
     rows.append({"done": True})
     row_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     worker_log.write_text("".join(json.dumps({"eventMessage": receipt}) + "\n" for receipt in receipts))
+    host_timing.write_text("".join(
+        f"1800000000000 [protected-turn-timing] {json.dumps(timing)}\n" for timing in timings
+    ))
+    paired = (f"--{label}-paired-release", expected_seal, host_timing) if expected_seal else ()
     return (row_path, db_path, f"--{label}-sdk-package", sdk_package,
-            f"--{label}-worker-log", worker_log, f"--{label}-lane-evidence", lane_evidence)
+            f"--{label}-worker-log", worker_log, f"--{label}-lane-evidence", lane_evidence, *paired)
 
 
 class SdkSendGateTest(unittest.TestCase):
     def run_probe(self, **candidate):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            baseline = {"expected_seal": "a" * 64} if "expected_seal" in candidate else {}
             run = subprocess.run(
                 [sys.executable, "-B", str(COLLECTOR),
-                 *map(str, arm(root, "baseline")), *map(str, arm(root, "candidate", **candidate))],
+                 *map(str, arm(root, "baseline", **baseline)),
+                 *map(str, arm(root, "candidate", **candidate))],
                 check=False, capture_output=True, text=True,
             )
         return run
@@ -121,6 +147,25 @@ class SdkSendGateTest(unittest.TestCase):
         code, result = self.run_gate(media_seal="b" * 64)
         self.assertEqual(code, 1)
         self.assertEqual(result["failures"], ["Baseline and candidate used different worker media seals."])
+
+    def test_paired_release_requires_each_seal_and_scores_outbound_request_not_sdk_proxy(self):
+        paired = {"media_seal": "b" * 64, "expected_seal": "b" * 64}
+        code, result = self.run_gate(**paired, dispatch=170)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["candidate"]["summary"]["gpt-6-luna/reopened"]["p95Ms"], 1722)
+
+        for kwargs, error in (
+            ({"dispatch": 171}, "provider request sent p95 increased by more than 150 ms"),
+            ({"truncated": True}, "missing provider request sent boundary"),
+        ):
+            with self.subTest(error=error):
+                code, result = self.run_gate(**paired, **kwargs)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["failures"], [f"gpt-6-luna/reopened: {error}"])
+
+        run = self.run_probe(**(paired | {"expected_seal": "a" * 64}))
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("different seal from its reviewed media", run.stderr)
 
     def test_equal_timings_cannot_pass_with_a_missing_cycle(self):
         run = self.run_probe(missing_cycle=True)

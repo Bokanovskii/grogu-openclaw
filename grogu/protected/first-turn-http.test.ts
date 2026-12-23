@@ -374,18 +374,21 @@ void test("first turn admission at the member storage limit", async (t) => {
   const workspaceRoot = await openProtectedMemberFilesRoot(stateDir);
   // Revoke before the other failures use quota to store their admission diagnostics.
   const memberChats = path.join(workspaceRoot.rootReal, memberDirectory, "chats");
-  const beforeUpload = existsSync(memberChats) ? await readdir(memberChats) : [];
-  expireAfterUpload = async () => {
-    if (!existsSync(memberChats)) {
-      return false;
-    }
-    for (const id of await readdir(memberChats)) {
-      if (!beforeUpload.includes(id) && (await readdir(path.join(memberChats, id))).length) {
-        return true;
+  const onNewUpload = async (directory: string, onStored: () => boolean) => {
+    const before = existsSync(directory) ? await readdir(directory) : [];
+    expireAfterUpload = async () => {
+      if (!existsSync(directory)) {
+        return false;
       }
-    }
-    return false;
+      for (const id of await readdir(directory)) {
+        if (!before.includes(id) && (await readdir(path.join(directory, id))).length) {
+          return onStored();
+        }
+      }
+      return false;
+    };
   };
+  await onNewUpload(memberChats, () => true);
   const revoked = await call("alice", "/first-turns", alice, draft);
   expireAfterUpload = undefined;
   assert.equal(revoked.status, 401, await revoked.clone().text());
@@ -797,6 +800,41 @@ void test("first turn admission at the member storage limit", async (t) => {
     );
   }
   assert.equal(reopened.messages.at(-1)?.text, "Both photos received");
+
+  const sideRequestId = randomUUID();
+  const refusal = new ProtectedError(422, "attachment_invalid", "Synthetic refusal after storage.");
+  let rejectedStoredSide = false;
+  await onNewUpload(
+    path.join(workspaceRoot.rootReal, authorizedUserFilesDirectory(bob), "chats"),
+    () => {
+      if (rejectedStoredSide) {
+        return false;
+      }
+      rejectedStoredSide = true;
+      throw refusal;
+    },
+  );
+  const refusedSide = await call(
+    "bob",
+    "/first-turns",
+    bob,
+    upload(
+      {
+        provider: "sparky",
+        text: "Side upload rejected after storage",
+        sideParentId: photoChat.id,
+        requestId: sideRequestId,
+      },
+      file,
+    ),
+  );
+  expireAfterUpload = undefined;
+  assert.ok(rejectedStoredSide);
+  assert.equal(refusedSide.status, refusal.status, await refusedSide.clone().text());
+  const { code, message } = (await refusedSide.json()).error;
+  assert.equal(code, refusal.code);
+  assert.equal(message, refusal.message);
+  assert.equal((await call("bob", `/first-turns/${sideRequestId}`, bob)).status, 404);
 
   const legacy = { ...request, requestId: randomUUID(), text: "Before cutover" };
   const legacyId = legacyFirstTurnChatId(authorizedUserFilesDirectory(bob), legacy.requestId);

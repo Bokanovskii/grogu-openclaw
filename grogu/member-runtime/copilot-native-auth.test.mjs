@@ -1745,50 +1745,36 @@ test("a journal worker restores imported Main history and truncates only the sel
         ({ type, data }) => type === "user.message" && data.content === trailingText,
       );
       assert.ok(boundary);
-      const editor = await resume();
-      editor.send(resumeOpen);
-      assert.equal((await editor.receive()).retainedState, true);
-      editor.send({ type: "historyFork", turnId, eventId: boundary.id });
-      const fork = await editor.receive();
-      assert.equal(fork.type, "historyForked");
-      assert.notEqual(fork.sdkSessionId, compactionSessionId);
-      editor.send({ type: "close" });
-      await editor.worker;
-      const child = await readEvents(fork.sdkSessionId);
-      assert.equal(child.find(({ id }) => id === compacted.id)?.data.summaryContent, summary);
-      assert.ok(!child.some(({ id }) => id === boundary.id));
-
-      const restored = join(compactionRoot, "restored");
-      const relativeJournal = join("session-state", fork.sdkSessionId);
-      await mkdir(join(restored, relativeJournal), { recursive: true });
-      for (const name of ["events.jsonl", "workspace.yaml"]) {
-        await writeFile(
-          join(restored, relativeJournal, name),
-          await readFile(join(compactionRoot, relativeJournal, name)),
-        );
-      }
-      const resumed = await nativeSocketFixture(compactionTest, {
-        retainedState: { directory: restored, resume: true, journal: true },
-      });
+      const resumed = await resume();
       resumed.send({
         type: "open",
-        sessionId: fork.sdkSessionId,
+        sessionId: compactionSessionId,
         model: "sparky/fixture",
         github: null,
         sparky: { model: "fixture" },
         prepareSdk: true,
+        fork: { eventId: boundary.id },
       });
       const ready = await resumed.receive();
       assert.equal(ready.type, "ready");
       assert.equal(ready.prepareSdk, true);
+      assert.match(ready.forkedSessionId, /^[0-9a-f-]{36}$/u);
+      assert.notEqual(ready.forkedSessionId, compactionSessionId);
       resumed.send({
         type: "turn",
         turnId,
         clientTurnId: randomUUID(),
+        commitFirstMessage: true,
         model: "sparky/fixture",
         prompt: "Continue the compacted side chat.",
         tools: [],
       });
+      const checkpoint = await resumed.receive();
+      assert.equal(checkpoint.type, "firstMessageSaved");
+      const child = await readEvents(ready.forkedSessionId);
+      assert.equal(child.find(({ id }) => id === compacted.id)?.data.summaryContent, summary);
+      assert.ok(!child.some(({ id }) => id === boundary.id));
+      resumed.send({ ...checkpoint, type: "firstMessageCommitted" });
       const requestChunks = [];
       let forkRequest;
       do {
@@ -1829,13 +1815,14 @@ test("a journal worker restores imported Main history and truncates only the sel
       await resumed.worker;
     },
   );
-  const write = async (directory, resume, mutate) => {
+  const write = async (directory, resume, mutate, fork) => {
     const { send, receive, worker } = await nativeSocketFixture(t, {
       retainedState: { directory, resume, journal: true },
     });
-    send(open);
-    assert.equal((await receive()).retainedState, true);
-    await mutate(send, receive);
+    send({ ...open, ...(fork && { fork }) });
+    const ready = await receive();
+    assert.equal(ready.retainedState, true);
+    await mutate(send, receive, ready);
     send({ type: "close" });
     await worker;
   };
@@ -2046,14 +2033,16 @@ test("a journal worker restores imported Main history and truncates only the sel
   );
   const parentEvents = await read(second);
   let forkedSessionId;
-  await write(second, true, async (sendEdit, receiveEdit) => {
-    sendEdit({ type: "historyFork", turnId: operationId, eventId: user.id });
-    const fork = await receiveEdit();
-    assert.equal(fork.type, "historyForked");
-    assert.equal(fork.turnId, operationId);
-    assert.notEqual(fork.sdkSessionId, sessionId);
-    forkedSessionId = fork.sdkSessionId;
-  });
+  await write(
+    second,
+    true,
+    async (_sendEdit, _receiveEdit, ready) => {
+      assert.match(ready.forkedSessionId, /^[0-9a-f-]{36}$/u);
+      assert.notEqual(ready.forkedSessionId, sessionId);
+      forkedSessionId = ready.forkedSessionId;
+    },
+    { eventId: user.id },
+  );
   const forkPath = join(second, "session-state", forkedSessionId);
   assert.ok((await readFile(join(forkPath, "workspace.yaml"))).length);
   const forkedEvents = (await readFile(join(forkPath, "events.jsonl"), "utf8"))
@@ -2542,7 +2531,7 @@ test("native image-only turns ask the Copilot provider to describe the attached 
   }
 });
 
-test("a near-limit image turn compacts history before the image reaches Copilot", async (t) => {
+test("near-limit image turns compact before inference and after first-message admission", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-image-compact-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const model = "gpt-6-luna";
@@ -2590,57 +2579,57 @@ test("a near-limit image turn compacts history before the image reaches Copilot"
   assert.equal(ready.type, "ready", JSON.stringify(ready));
   let lastTiming;
   const compactionFrames = [];
-  for (const withImage of [false, true]) {
+  for (const first of [true, false]) {
     const turnId = randomUUID();
-    if (withImage) {
-      send({ type: "imageChunk", turnId, mimeType: "image/png", last: true, data: image });
-    }
+    send({ type: "imageChunk", turnId, mimeType: "image/png", last: true, data: image });
     send({
       type: "turn",
       turnId,
       clientTurnId: randomUUID(),
       model,
-      prompt: withImage ? "" : "Tell me about Stevens Pass.",
-      ...(withImage && { imageCount: 1 }),
-      ...(!withImage && { commitFirstMessage: true }),
+      prompt: "",
+      imageCount: 1,
+      ...(first && { commitFirstMessage: true }),
       tools: [],
     });
     for (;;) {
       const event = await receive();
       if (event.type === "firstMessageSaved") {
+        assert.deepEqual(compactions, [], "Image compaction must wait for durable admission.");
+        assert.equal(requests.length, 0);
         send({ type: "firstMessageCommitted", turnId, messageId: event.messageId });
       }
       if (event.type === "sdkTiming") {
         lastTiming = event.report;
       }
       if (event.type === "compaction") {
-        compactionFrames.push([withImage, event.status]);
+        compactionFrames.push([first, event.status]);
       }
       assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
       if (event.type === "complete") {
         break;
       }
     }
-    if (!withImage) {
-      assert.deepEqual(compactions, [], "A text turn must not compact early.");
-    }
+    assert.ok(
+      requests
+        .at(-1)
+        .input.findLast(({ role }) => role === "user")
+        .content.some(
+          ({ type, image_url }) =>
+            type === "input_image" && image_url === `data:image/png;base64,${image}`,
+        ),
+      "The image must reach Copilot after compaction.",
+    );
   }
   send({ type: "close" });
   await worker;
-  const textRequests = 1;
-  assert.deepEqual(compactions, [textRequests]);
+  assert.deepEqual(compactions, [0, 1]);
   assert.deepEqual(compactionFrames, [
     [true, "running"],
     [true, "done"],
+    [false, "running"],
+    [false, "done"],
   ]);
-  const user = requests.at(-1).input.findLast(({ role }) => role === "user");
-  assert.ok(
-    user.content.some(
-      ({ type, image_url }) =>
-        type === "input_image" && image_url === `data:image/png;base64,${image}`,
-    ),
-    "The image must reach Copilot after compaction.",
-  );
   assert.ok(
     lastTiming.imageCompactionStartedMs <= lastTiming.imageCompactionSettledMs,
     JSON.stringify(lastTiming),

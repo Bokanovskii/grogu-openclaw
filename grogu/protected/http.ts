@@ -604,6 +604,15 @@ const preparedAutomationModelsTtlMs = 60_000;
 const chatWarmPath = "/chat-warm";
 const chatWarmBinding = (sessionHash: string, accountId: string | null, grantId?: string) =>
   JSON.stringify([sessionHash, accountId, grantId]);
+const sideDraftChatId = (profileId: string, parentId: string, requestId: string) =>
+  protectedConversationId(profileId, JSON.stringify(["side-draft", parentId, requestId]));
+const sideDraftWarmGeneration = (
+  parentId: string,
+  generation: string,
+  requestId: string,
+  provider: string,
+  model: string,
+) => JSON.stringify([parentId, generation, requestId, provider, model]);
 const ownCopilotSpareBinding = (accountId: string) => JSON.stringify([accountId]);
 
 function assertRunChatWritable(
@@ -1544,13 +1553,15 @@ export function createProtectedHttp(options: {
   const retiringProfiles = new Set<string>();
   const retiringAdmissions = new Set<string>();
   const creating = new Map<string, PromiseWithResolvers<void>>();
+  const sideCreationKey = (profileId: string, requestId: string) =>
+    JSON.stringify([profileId, requestId]);
   // Only one first-turn upload can hold parsed files while waiting for chat creation.
   const firstTurnUploads = createPermitPool(1);
-  const beginChatCreation = (profileId: string) => {
+  const beginChatCreation = (creationKey: string) => {
     const settled = Promise.withResolvers<void>();
-    creating.set(profileId, settled);
+    creating.set(creationKey, settled);
     return () => {
-      creating.delete(profileId);
+      creating.delete(creationKey);
       settled.resolve();
     };
   };
@@ -3795,6 +3806,7 @@ export function createProtectedHttp(options: {
       input: ProtectedFirstTurnRequest;
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
       attachments: readonly File[];
+      creationKey: string;
       workspace?: ReturnType<typeof holdFirstWorkspace>;
     };
     profile: { id: string; displayName?: string | null };
@@ -4316,7 +4328,8 @@ export function createProtectedHttp(options: {
         let nativeChatWorkspace:
           | Awaited<ReturnType<typeof prepareProtectedChatWorkspace>>
           | undefined;
-        if (context.first) {
+        const first = context.first;
+        if (first) {
           const assertAdmission = () => {
             context.assertCurrent();
             profileAuthority.assertCurrent();
@@ -4327,7 +4340,7 @@ export function createProtectedHttp(options: {
             assertStorageHostCurrent?.();
             if (
               (!mutations.has(id) && runs.get(id)?.profileId !== profile.id) ||
-              !creating.has(profile.id)
+              !creating.has(first.creationKey)
             ) {
               throw new Error("First-turn storage no longer owns admission.");
             }
@@ -4339,7 +4352,7 @@ export function createProtectedHttp(options: {
               new AbortController().signal,
             );
           try {
-            nativeChatWorkspace = await context.first.workspace?.prepare();
+            nativeChatWorkspace = await first.workspace?.prepare();
             if (attachments) {
               firstAbsent = false;
               await files(async (owned) => {
@@ -4373,7 +4386,7 @@ export function createProtectedHttp(options: {
                 }
                 saved = false;
               }
-              if (attachments && !context.first.workspace) {
+              if (attachments && !first.workspace) {
                 await settleFiles(saved);
               }
               firstAbsent = !saved;
@@ -5437,10 +5450,6 @@ export function createProtectedHttp(options: {
                     );
                   })()
                 : undefined;
-            const availableAttachments = [
-              ...before.modelHistory.flatMap((message) => message.attachments ?? []),
-              ...(input.attachments ?? []).map(({ metadata }) => metadata),
-            ];
             timing.at("historyRead");
             // Returned side replies point at another chat's widgets; they never join this chat's chain.
             const widgetChain = createWidgetChain(
@@ -5450,6 +5459,32 @@ export function createProtectedHttp(options: {
             );
             await files(
               async (owned) => {
+                const storageFiles = storage?.files(owned);
+                await using sideFork =
+                  context.first && sessionEntry.protectedSideParentId
+                    ? await chats.prepareSideFork({
+                        authority: { ...runAuthority, revalidate: checkRun },
+                        parent: await chats.resolveSideParent(
+                          runAuthority,
+                          sessionEntry.protectedSideParentId,
+                        ),
+                        files: storageFiles ?? owned,
+                      })
+                    : undefined;
+                if (sideFork) {
+                  sessionEntry.protectedSideForkedAt = sideFork.boundary;
+                  if (serverAccount?.grant || fallbackServerAccount?.grant) {
+                    journalContextTokens = Math.ceil(
+                      sideFork.prefix.reduce((size, message) => size + message.text.length, 0) / 4,
+                    );
+                  }
+                }
+                const availableAttachments = [
+                  ...(sideFork?.prefix ?? before.modelHistory).flatMap(
+                    (message) => message.attachments ?? [],
+                  ),
+                  ...(input.attachments ?? []).map(({ metadata }) => metadata),
+                ];
                 let nativeChatWorkspace = firstNativeChatWorkspace;
                 if (
                   !context.first &&
@@ -5486,7 +5521,6 @@ export function createProtectedHttp(options: {
                   options.maxFileBytes,
                 );
                 timing.at("artifactsListed");
-                const storageFiles = storage?.files(owned);
                 let journalStorage: StorageAdmission | undefined;
                 const requestedFiles = new Map<string, ProtectedProducedFile>();
                 if (!context.first) {
@@ -5582,6 +5616,16 @@ export function createProtectedHttp(options: {
                       }),
                     prepareMainJournal: {
                       generation: journalGeneration,
+                      ...(sideFork && {
+                        sideDraftWarmGeneration: sideDraftWarmGeneration(
+                          sessionEntry.protectedSideParentId!,
+                          sideFork.generation,
+                          input.requestId ?? run.id,
+                          input.provider,
+                          input.model,
+                        ),
+                        onWorkerOpened: sideFork.release,
+                      }),
                       ...(firstJournalAdmission && {
                         async onFirstMessage() {
                           recordNativeFirstChat();
@@ -5613,6 +5657,7 @@ export function createProtectedHttp(options: {
                           ...(resumedFirstGeneration
                             ? { resumeFirstRequestId: input.requestId ?? run.id }
                             : firstJournalAdmission && { firstEntry: sessionEntry }),
+                          ...(!resumedFirstGeneration && sideFork && { sideFork }),
                           files: journalStorage.files(owned),
                           retainForRecovery() {
                             process.stderr.write(
@@ -14258,12 +14303,28 @@ export function createProtectedHttp(options: {
         if (!model) {
           return invalid();
         }
-        const entry = "chatId" in input ? await chats.readEntry(authority, input.chatId) : null;
+        const sideDraft =
+          "draftRequestId" in input && input.sideParentId
+            ? {
+                requestId: input.draftRequestId,
+                parent: await chats.resolveSideParent(authority, input.sideParentId),
+              }
+            : undefined;
+        const entry =
+          "chatId" in input ? await chats.readEntry(authority, input.chatId) : sideDraft?.parent;
         if (entry && (entry.archivedAt !== undefined || entry.protectedAutomationRunId)) {
           return notFound();
         }
-        const id = "chatId" in input ? input.chatId : undefined;
+        const id =
+          "chatId" in input
+            ? input.chatId
+            : sideDraft
+              ? sideDraftChatId(profile.id, sideDraft.parent.sessionId, sideDraft.requestId)
+              : undefined;
         const journalGeneration = entry?.protectedSdkJournal?.generation;
+        if (sideDraft && !journalGeneration) {
+          return noContent();
+        }
         await Promise.all([
           warmChatStorage(
             profile.id,
@@ -14276,6 +14337,8 @@ export function createProtectedHttp(options: {
             id,
             model,
             journalGeneration,
+            undefined,
+            sideDraft,
           ),
         ]);
         return noContent();
@@ -14344,6 +14407,10 @@ export function createProtectedHttp(options: {
         model: string,
         journalGeneration?: string,
         prime?: true | "idle",
+        sideDraft?: {
+          requestId: string;
+          parent: Awaited<ReturnType<typeof chats.resolveSideParent>>;
+        },
       ) {
         const warm = options.turns.requestNativeChatWarm;
         if (!warm) {
@@ -14410,8 +14477,10 @@ export function createProtectedHttp(options: {
           turnCatalogRefresh.track(warmCopilotAccount(account, revalidateWarm));
         }
         const active = id ? runs.get(id) : undefined;
+        const prepareChatWorkspace = await warmMemberFiles(profile.id, assertWarmCurrent);
         if (
           !releaseMaintenance.active &&
+          (!sideDraft || !creating.has(sideCreationKey(profile.id, sideDraft.requestId))) &&
           (!id || !mutations.has(id)) &&
           (!active || (prime === "idle" && active.terminal))
         ) {
@@ -14423,7 +14492,7 @@ export function createProtectedHttp(options: {
               assertCurrent: assertWarmCurrent,
               revalidate: revalidateWarm,
               shutdownSignal: shutdown.signal,
-              prepareChatWorkspace: await warmMemberFiles(profile.id, assertWarmCurrent),
+              prepareChatWorkspace,
             },
             chatWarmBinding(session.sessionHash, authProfileId ?? null, input.accountGrantId),
             model,
@@ -14432,19 +14501,58 @@ export function createProtectedHttp(options: {
             input.provider,
             id && journalGeneration
               ? {
-                  generation: journalGeneration,
+                  generation: sideDraft
+                    ? sideDraftWarmGeneration(
+                        sideDraft.parent.sessionId,
+                        journalGeneration,
+                        sideDraft.requestId,
+                        input.provider,
+                        model,
+                      )
+                    : journalGeneration,
+                  ...(sideDraft && { sideDraft: true as const }),
                   withRestore: (open, signal) =>
                     files(
-                      (owned) =>
-                        open((worker) =>
+                      async (owned) => {
+                        const journalAuthority = { ...authority, assertCurrent: assertWarmCurrent };
+                        if (sideDraft && admitStorage) {
+                          const admission = await admitStorage(
+                            profile.id,
+                            assertWarmCurrent,
+                            "artifact",
+                            await storageLimit(assertWarmCurrent),
+                          );
+                          try {
+                            await using fork = await chats.prepareSideFork({
+                              authority: { ...journalAuthority, revalidate: revalidateWarm },
+                              parent: sideDraft.parent,
+                              files: admission.files(owned),
+                            });
+                            if (fork.generation !== journalGeneration) {
+                              throw new ProtectedError(
+                                409,
+                                "chat_history_changed",
+                                "The parent changed before the draft could be prepared.",
+                              );
+                            }
+                            return await open(async () => ({
+                              leaseId: randomUUID(),
+                              ...fork.opening,
+                            }));
+                          } finally {
+                            admission.release();
+                          }
+                        }
+                        return await open((worker) =>
                           chats.prepareSdkJournalWarm({
-                            authority: { ...authority, assertCurrent: assertWarmCurrent },
+                            authority: journalAuthority,
                             chatId: id,
                             expectedGeneration: journalGeneration,
                             worker,
                             files: owned,
                           }),
-                        ),
+                        );
+                      },
                       assertWarmCurrent,
                       signal,
                     ),
@@ -14623,19 +14731,22 @@ export function createProtectedHttp(options: {
         const firstInput = firstTurn && isProtectedFirstTurnRequest(data) ? data : undefined;
         const selection =
           firstInput ?? (!firstTurn && isProtectedCreateChat(data) ? data : undefined);
-        if (!selection) {
+        if (!selection || (firstInput?.sideParentId && firstInput.setup)) {
           return invalid();
         }
-        let currentCreation = creating.get(profile.id);
+        const creationKey = firstInput?.sideParentId
+          ? sideCreationKey(profile.id, firstInput.requestId)
+          : profile.id;
+        let currentCreation = creating.get(creationKey);
         while (currentCreation) {
           await racePromiseWithAbortSignal(currentCreation.promise, signal, interrupted);
           if (releaseMaintenance.active) {
             return protectedMaintenanceResponse();
           }
           assertCurrent();
-          currentCreation = creating.get(profile.id);
+          currentCreation = creating.get(creationKey);
         }
-        const finishCreation = beginChatCreation(profile.id);
+        const finishCreation = beginChatCreation(creationKey);
         let storage;
         let reservedChatId: string | undefined;
         let firstWorkspace: ReturnType<typeof holdFirstWorkspace> | undefined;
@@ -14647,6 +14758,9 @@ export function createProtectedHttp(options: {
           await revalidate();
           const title = selection.title === undefined ? undefined : text(selection.title, 160);
           if (firstInput) {
+            const parent = firstInput.sideParentId
+              ? await chats.resolveSideParent(authority, firstInput.sideParentId)
+              : undefined;
             const permissions = await getMemberFilesShare();
             const starter = (firstInput.text.trim() || attachments[0]?.name || "New chat")
               .slice(0, CONVERSATION_TITLE_MAX_CHARS)
@@ -14662,8 +14776,12 @@ export function createProtectedHttp(options: {
                 firstTitle,
                 selectedAgentId,
                 () => {
-                  reservedChatId = options.turns.takeNativeFirstChatId?.(profile.id);
-                  const chatId = reservedChatId ?? randomUUID();
+                  if (!parent) {
+                    reservedChatId = options.turns.takeNativeFirstChatId?.(profile.id);
+                  }
+                  const chatId = parent
+                    ? sideDraftChatId(profile.id, parent.sessionId, firstInput.requestId)
+                    : (reservedChatId ?? randomUUID());
                   if (permissions) {
                     firstWorkspace = holdFirstWorkspace(profile.id, chatId, permissions);
                   }
@@ -14671,10 +14789,15 @@ export function createProtectedHttp(options: {
                 },
               ),
             );
+            if (parent) {
+              entry.protectedSideParentId = parent.sessionId;
+              entry.protectedSideRequestId = firstInput.requestId;
+            }
             return await postTurn(entry.sessionId, {
               input: firstInput,
               entry,
               attachments,
+              creationKey,
               workspace: firstWorkspace,
             });
           }
@@ -15146,7 +15269,10 @@ export function createProtectedHttp(options: {
       let chatPath = pathname;
       if (recoveryRequest) {
         requireProfile();
-        if (creating.has(profile.id)) {
+        if (
+          creating.has(profile.id) ||
+          creating.has(sideCreationKey(profile.id, recoveryRequest))
+        ) {
           throw new ProtectedError(
             409,
             "busy",
@@ -15892,44 +16018,49 @@ export function createProtectedHttp(options: {
         if (runs.has(id) || mutations.has(id)) {
           throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
         }
-        return await chats.withTrackedChatWrite(authority, chatEntry, async () => {
-          // Locking the parent first stops a concurrent side chat creation from missing the cascade.
-          const locked = [id];
-          mutations.add(id);
-          try {
-            const sideChats = await chats.sideChatsOf(authority, id);
-            for (const sideChat of sideChats) {
-              if (runs.has(sideChat.id) || mutations.has(sideChat.id)) {
-                throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
+        return await chats.withSideParentWrite(authority, id, () =>
+          chats.withTrackedChatWrite(authority, chatEntry, async () => {
+            if (runs.has(id) || mutations.has(id)) {
+              throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
+            }
+            // Locking the parent first stops a concurrent side chat creation from missing the cascade.
+            const locked = [id];
+            mutations.add(id);
+            try {
+              const sideChats = await chats.sideChatsOf(authority, id);
+              for (const sideChat of sideChats) {
+                if (runs.has(sideChat.id) || mutations.has(sideChat.id)) {
+                  throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
+                }
+                mutations.add(sideChat.id);
+                locked.push(sideChat.id);
               }
-              mutations.add(sideChat.id);
-              locked.push(sideChat.id);
+              const retirement = await deleteChat(
+                id,
+                version,
+                sideChats.map((side) => side.id),
+                {
+                  chats: [
+                    { id, version },
+                    ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
+                  ],
+                  retention: deleteInput.artifactRetention,
+                  expectedPreviewVersion: deleteInput.expectedPreviewVersion,
+                },
+              );
+              const deletedSideChats = sideChats.map((chat) => chat.id);
+              return json({
+                deletedChatIds: [id, ...deletedSideChats],
+                artifactRetention: deleteInput.artifactRetention,
+                ...retirement,
+              });
+            } finally {
+              for (const chatId of locked) {
+                mutations.delete(chatId);
+              }
             }
-            const retirement = await deleteChat(
-              id,
-              version,
-              sideChats.map((side) => side.id),
-              {
-                chats: [
-                  { id, version },
-                  ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
-                ],
-                retention: deleteInput.artifactRetention,
-                expectedPreviewVersion: deleteInput.expectedPreviewVersion,
-              },
-            );
-            const deletedSideChats = sideChats.map((chat) => chat.id);
-            return json({
-              deletedChatIds: [id, ...deletedSideChats],
-              artifactRetention: deleteInput.artifactRetention,
-              ...retirement,
-            });
-          } finally {
-            for (const chatId of locked) {
-              mutations.delete(chatId);
-            }
-          }
-        });
+          }),
+        );
       }
       if (rest === "delete-preview" && method === "GET") {
         requireProfile();
@@ -16044,15 +16175,11 @@ export function createProtectedHttp(options: {
         if (!isProtectedCreateSideChat(data)) {
           return invalid();
         }
-        const parentId = chatEntry.protectedSideParentId ?? id;
-        if (creating.has(profile.id)) {
+        const creationKey = sideCreationKey(profile.id, data.requestId);
+        if (creating.has(creationKey)) {
           throw new ProtectedError(409, "busy", "Another chat is being created.");
         }
-        if (mutations.has(parentId)) {
-          throw new ProtectedError(409, "busy", "Try the side chat again in a moment.");
-        }
-        const finishCreation = beginChatCreation(profile.id);
-        mutations.add(parentId);
+        const finishCreation = beginChatCreation(creationKey);
         let storage: StorageAdmission | undefined;
         try {
           await revalidate();
@@ -16098,7 +16225,6 @@ export function createProtectedHttp(options: {
           return json(response, 201);
         } finally {
           storage?.release();
-          mutations.delete(parentId);
           finishCreation();
         }
       }

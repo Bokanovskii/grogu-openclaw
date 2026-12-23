@@ -491,6 +491,9 @@ async function prepareNativeTurns(
   const firstPreparedRestore = Promise.withResolvers<void>();
   const sharedPreparedOpen = Promise.withResolvers<void>();
   const sharedPreparedRestore = Promise.withResolvers<void>();
+  let beforeSideCheckpoint: (() => Promise<void>) | undefined;
+  let afterSideCheckpoint: (() => void) | undefined;
+  let beforeDraftReady: (() => Promise<void>) | undefined;
   const journalJobs = new Map<
     string,
     {
@@ -579,7 +582,7 @@ async function prepareNativeTurns(
           case "native.journal.manifest":
           case "native.journal.read": {
             const job = journalJobs.get(request.jobId);
-            assert.ok(job?.input || job?.closed);
+            assert.ok(job?.input || job?.closed || job?.forkSessionId);
             assert.equal(request.leaseId, job.journal.leaseId);
             if (request.op === "native.journal.manifest") {
               const sdkSessionId = job.forkSessionId ?? job.journal.sessionId;
@@ -689,24 +692,15 @@ async function prepareNativeTurns(
                 frame: { type: "historyImported", turnId: received.turnId },
               };
             }
-            if (received?.type === "historyFork") {
+            if (received?.type === "open" && received.fork) {
               assert.ok(job.journal.restore);
-              if (received.eventId) {
+              if (received.fork.eventId) {
                 const rows = job.files["events.jsonl"].toString("utf8").trimEnd().split("\n");
-                const cut = rows.findIndex((row) => JSON.parse(row).id === received.eventId);
+                const cut = rows.findIndex((row) => JSON.parse(row).id === received.fork?.eventId);
                 assert.ok(cut > 0);
                 job.files["events.jsonl"] = Buffer.from(`${rows.slice(0, cut).join("\n")}\n`);
               }
               job.forkSessionId = randomUUID();
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "historyForked",
-                  turnId: received.turnId,
-                  sdkSessionId: job.forkSessionId,
-                },
-              };
             }
             let admittedFrame = received;
             if (received?.type === "turn") {
@@ -735,6 +729,9 @@ async function prepareNativeTurns(
                 ]);
               }
               if (received.commitFirstMessage) {
+                if (job.forkSessionId) {
+                  await beforeSideCheckpoint?.();
+                }
                 return {
                   ...base,
                   admitted: true,
@@ -745,6 +742,9 @@ async function prepareNativeTurns(
               assert.ok(job.input);
               assert.equal(received.turnId, job.input.frame.turnId);
               assert.equal(received.messageId, job.input.messageId);
+              if (job.forkSessionId) {
+                afterSideCheckpoint?.();
+              }
               admittedFrame = job.input.frame;
             }
             if (admittedFrame?.type === "turn") {
@@ -1206,6 +1206,9 @@ async function prepareNativeTurns(
                   });
                 }
                 if (frame.prepareSdk) {
+                  if (frame.fork) {
+                    await beforeDraftReady?.();
+                  }
                   if (frame.sparky?.model === model.id) {
                     warmSparkyJobs.add(request.jobId);
                   }
@@ -1231,6 +1234,7 @@ async function prepareNativeTurns(
                   admitted: true,
                   frame: {
                     type: "ready",
+                    ...(job.forkSessionId && { forkedSessionId: job.forkSessionId }),
                     ...(frame.prepareSdk && { prepareSdk: true }),
                     reasoningSummaries: true,
                     streamReasoning: true,
@@ -2472,6 +2476,17 @@ async function prepareNativeTurns(
   const warm = turns.requestNativeChatWarm;
   assert.ok(warm);
   let warmRequests = 0;
+  let draftPreparation: PromiseWithResolvers<{ done: Promise<void> }> | undefined;
+  const requestHot = scripts.requestHot;
+  t.mock.method(scripts, "requestHot", (...args: Parameters<typeof requestHot>) => {
+    const preparation = requestHot(...args);
+    if (preparation && args[6]?.generation && args[6].sideDraft) {
+      draftPreparation?.resolve({ done: preparation });
+    }
+    return preparation;
+  });
+  let draftJoined: { requestId: string; resolve(): void } | undefined;
+  const measuredSideSteps = new Map<string, Map<string, number>>();
   const assertFirstSendWorkspace = (stream: string, requestId: string) => {
     const events = stream
       .trim()
@@ -2536,6 +2551,12 @@ async function prepareNativeTurns(
           markStep(step) {
             if (step === "nativeHotLookupPending" && turn.input.requestId) {
               joinedRequests.add(turn.input.requestId);
+              if (draftJoined?.requestId === turn.input.requestId) {
+                draftJoined.resolve();
+              }
+            }
+            if (turn.input.requestId) {
+              measuredSideSteps.get(turn.input.requestId)?.set(step, performance.now());
             }
             if (step === "nativeHotClaimed") {
               assert.equal(turn.automationContextAccess, undefined);
@@ -2777,6 +2798,227 @@ async function prepareNativeTurns(
         }
       }
 
+      const sideFirstId = randomUUID();
+      let admittingReceipt: { status: number; code: string } | undefined;
+      const parentTextDuringFork = "New parent reply after the fork begins.";
+      // These requests come from separate clients, not the side worker's Gateway scope.
+      const requestScope = AsyncLocalStorage.snapshot();
+      beforeSideCheckpoint = () =>
+        requestScope(async () => {
+          const receipt = await call("admin", `/first-turns/${sideFirstId}`, {});
+          admittingReceipt = { status: receipt.status, code: (await receipt.json()).error.code };
+          const parentTurn = await call("admin", `/chats/${chatId}/turns`, {
+            method: "POST",
+            body: {
+              provider: "github-copilot",
+              model: copilotModel,
+              account: "server",
+              requestId: randomUUID(),
+              text: parentTextDuringFork,
+            },
+          });
+          const parentEvents = await parentTurn.text();
+          assert.ifError(failure);
+          assert.equal(parentTurn.status, 200, parentEvents);
+          assert.match(parentEvents, /"type":"done"/u);
+          const sibling = await call("admin", `/chats/${chatId}/side`, {
+            method: "POST",
+            body: { requestId: randomUUID() },
+          });
+          assert.equal(sibling.status, 201, await sibling.text());
+        });
+      const sideFile = "Synthetic side upload contents.";
+      const sideForm = new FormData();
+      sideForm.set(
+        "turn",
+        JSON.stringify({
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          sideParentId: chatId,
+          requestId: sideFirstId,
+          text: "Check warm settings: first side turn.",
+        }),
+      );
+      sideForm.append("file", new File([sideFile], "side-note.txt", { type: "text/plain" }));
+      const sideFirst = await call("admin", "/first-turns", {
+        method: "POST",
+        body: sideForm,
+      });
+      beforeSideCheckpoint = undefined;
+      const sideStream = await sideFirst.text();
+      assert.ifError(failure);
+      assert.deepEqual(
+        {
+          admittingReceipt,
+          status: sideFirst.status,
+          completed: /"type":"done"/u.test(sideStream),
+        },
+        { admittingReceipt: { status: 409, code: "busy" }, status: 200, completed: true },
+        sideStream,
+      );
+      const sideJobs = [...journalJobs.values()].filter(
+        ({ input }) => input?.frame.clientTurnId === sideFirstId,
+      );
+      assert.equal(sideJobs.length, 1);
+      assert.ok(sideJobs[0]?.forkSessionId, "The SDK job that forked the journal must send.");
+      assert.doesNotMatch(
+        sideJobs[0].files["events.jsonl"].toString("utf8"),
+        /New parent reply after the fork begins/u,
+      );
+      const sideCreated = sideStream
+        .split("\n")
+        .map((line) => line && JSON.parse(line))
+        .find((event) => event && event.type === "start");
+      assert.ok(sideCreated?.chatId);
+      const { chat: sentSide }: ProtectedChatResponse = await ok(
+        await call("admin", `/chats/${sideCreated.chatId}`, {}),
+      );
+      assert.equal(sentSide.side?.parentId, chatId);
+      assert.deepEqual(
+        sentSide.messages.map(({ role }) => role),
+        ["user", "assistant"],
+      );
+      const uploaded = sentSide.messages[0]?.attachments?.find(
+        ({ name }) => name === "side-note.txt",
+      );
+      assert.ok(uploaded, "The side upload is visible after the first turn settles.");
+      const download = await call("admin", `/files/${encodeURIComponent(uploaded.id)}`);
+      assert.equal(download.status, 200);
+      assert.equal(await download.text(), sideFile);
+
+      const hintSide = async (requestId: string) => {
+        const prepared = Promise.withResolvers<{ done: Promise<void> }>();
+        draftPreparation = prepared;
+        const hinted = await call("admin", "/chat-warm", {
+          method: "POST",
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            sideParentId: chatId,
+            draftRequestId: requestId,
+          },
+        });
+        assert.equal(hinted.status, 204, await hinted.text());
+        return await prepared.promise;
+      };
+      const sendSide = (requestId: string, changedModel = false) =>
+        call("admin", "/first-turns", {
+          method: "POST",
+          body: {
+            provider: "github-copilot",
+            model: changedModel ? otherCopilotModel : copilotModel,
+            account: "server",
+            sideParentId: chatId,
+            requestId,
+            text: "Send from a prepared side draft.",
+          },
+        });
+      for (const stage of [
+        "ready",
+        "joining",
+        "model changed",
+        "parent changed",
+        "abandoned",
+        "interrupted before publish",
+        "interrupted after publish",
+      ] as const) {
+        const requestId = randomUUID();
+        const warmingReady = Promise.withResolvers<void>();
+        const releaseReady = Promise.withResolvers<void>();
+        if (stage === "joining") {
+          beforeDraftReady = async () => {
+            warmingReady.resolve();
+            await releaseReady.promise;
+          };
+          draftJoined = { requestId, resolve: releaseReady.resolve };
+        }
+        try {
+          const warming = await hintSide(requestId);
+          await (stage === "joining" ? warmingReady.promise : warming.done);
+          assert.equal((await call("admin", `/first-turns/${requestId}`, {})).status, 404);
+          if (stage === "abandoned") {
+            continue;
+          }
+          if (stage === "parent changed") {
+            const parentTurn = await call("admin", `/chats/${chatId}/turns`, {
+              method: "POST",
+              body: {
+                provider: "github-copilot",
+                model: copilotModel,
+                account: "server",
+                requestId: randomUUID(),
+                text: "A newer parent reply before draft Send.",
+              },
+            });
+            assert.match(await parentTurn.text(), /"type":"done"/u);
+          }
+          const workerLoss = new Error("Synthetic side worker loss");
+          if (stage === "interrupted before publish") {
+            beforeSideCheckpoint = async () => {
+              throw workerLoss;
+            };
+          }
+          if (stage === "interrupted after publish") {
+            afterSideCheckpoint = () => {
+              throw workerLoss;
+            };
+          }
+          const marks = new Map<string, number>();
+          measuredSideSteps.set(requestId, marks);
+          const response = await sendSide(requestId, stage === "model changed");
+          const stream = await response.text();
+          assert.equal(response.status, 200, stream);
+          if (stage.startsWith("interrupted")) {
+            assert.equal(failure, workerLoss);
+            failure = undefined;
+            assert.match(stream, /"type":"error"/u);
+            assert.equal(
+              (await call("admin", `/first-turns/${requestId}`, {})).status,
+              stage === "interrupted before publish" ? 404 : 200,
+            );
+            continue;
+          }
+          assert.ifError(failure);
+          assert.match(stream, /"type":"done"/u);
+          assert.equal(
+            claimedRequests.has(requestId),
+            stage !== "model changed" && stage !== "parent changed",
+          );
+          assert.equal(joinedRequests.has(requestId), stage === "joining");
+          assert.equal(
+            [...journalJobs.values()].filter(({ input }) => input?.frame.clientTurnId === requestId)
+              .length,
+            1,
+          );
+          const delta = (from: string, to: string) => {
+            const start = marks.get(from);
+            const end = marks.get(to);
+            assert.ok(start !== undefined && end !== undefined && end >= start);
+            return Number((end - start).toFixed(1));
+          };
+          console.log(
+            JSON.stringify({
+              sideDraft: stage,
+              prefixMs: delta(
+                "nativeSideForkPrefixVerificationStarted",
+                "nativeSideForkPrefixVerified",
+              ),
+              publishMs: delta(
+                "nativeFirstMessageJournalPublishStarted",
+                "nativeFirstMessageJournalPublishSettled",
+              ),
+            }),
+          );
+        } finally {
+          releaseReady.resolve();
+          beforeDraftReady = undefined;
+          draftJoined = undefined;
+          beforeSideCheckpoint = undefined;
+          afterSideCheckpoint = undefined;
+        }
+      }
+
       const traceHeaders = {
         "x-test-login": "owner-test",
         "x-grogu-profile": fixture.id("development"),
@@ -2947,6 +3189,36 @@ async function prepareNativeTurns(
       const timing = health.events.find((event: { type: string }) => event.type === "turn.timing");
       assert.equal(timing?.facts.warm_outcome, "miss");
       assert.equal(timing?.facts.warm_miss_reason, "nativeHotMissClaimPreempted");
+
+      const { chat: parentBeforeDelete }: ProtectedChatResponse = await ok(
+        await call("admin", `/chats/${chatId}`, {}),
+      );
+      beforeSideCheckpoint = async () => {
+        await ok(
+          await call("admin", `/chats/${chatId}`, {
+            method: "DELETE",
+            headers: { "if-match": parentBeforeDelete.version },
+          }),
+        );
+      };
+      const deletedParentSideRequest = randomUUID();
+      const deletedParentSide = await call("admin", "/first-turns", {
+        method: "POST",
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          sideParentId: chatId,
+          requestId: deletedParentSideRequest,
+          text: "Do not publish this side chat.",
+        },
+      });
+      beforeSideCheckpoint = undefined;
+      assert.match(await deletedParentSide.text(), /side_unavailable/u);
+      assert.equal(
+        (await call("admin", `/first-turns/${deletedParentSideRequest}`, {})).status,
+        404,
+      );
       return;
     }
     assert.equal(heartbeatSignal?.aborted, false);

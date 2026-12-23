@@ -1610,6 +1610,12 @@ If `/me` returns
 with the current `X-Grogu-Profile`. Use the usual turn fields, a required
 UUID v4 `requestId`, and optional `title` and `selectedAgentId`.
 
+To send the first message in a side chat, include `sideParentId` in this
+request. The server forks the parent's last completed turn and sends on the
+same worker. It saves the side chat and its first message together before
+inference. An explicit `POST /chats/:id/side` still creates a side chat without
+sending a message.
+
 Browser clients can include `timeZone` from
 `Intl.DateTimeFormat().resolvedOptions().timeZone` on first turns and on
 `POST /chats/:id/turns`, including side chats and authoring turns. The server
@@ -2943,7 +2949,9 @@ entry each. The tables store only profile, chat, and link ids, and no chat text.
 `/me` reports
 `capabilities.sideChats: true`.
 
-`POST /api/protected/v1/chats/:parentId/side` requires `x-grogu-profile` and a
+Alcove starts a side chat with `POST /api/protected/v1/first-turns` and
+`sideParentId`. The release proof tools still create an empty fork and send to
+it separately. Their create-only route, `POST /api/protected/v1/chats/:parentId/side`, requires `x-grogu-profile` and a
 body of `{requestId, title?, selectedAgentId?}`. It reads the parent through the
 normal chat read authority, so another member's or a missing chat returns the
 same 404. It returns 201 `{chat}`, where `chat.side` is
@@ -2966,8 +2974,7 @@ They do not read later parent messages. When images exceed the replay budget, th
 `GET /chats/:sideId` returns just the side chat's own messages;
 the client shows the shared prefix from the parent. Feedback reports that include
 a side chat attach only its own transcript events, never the parent's. Isolated
-automation runs never carry this history, because only chats created through
-this route reference a parent.
+automation runs never carry this history, because they do not have a side-chat parent.
 
 `DELETE /chats/:parentId` also deletes its side chats and returns 409 `busy`
 while the parent or any side chat has a run. It returns 200 with
@@ -4625,6 +4632,12 @@ host clock, `nativeFirstMessageCommitStarted` and
 `nativeFirstMessageCommitSettled` bracket the journal read and durable commit.
 `nativeFirstMessageJournalPublishStarted` and
 `nativeFirstMessageJournalPublishSettled` isolate durable journal publication.
+For a new side chat, `nativeSideForkPrefixVerificationStarted` and
+`nativeSideForkPrefixVerified` bracket the host's comparison with the parent
+snapshot. A `/chat-warm` request with `draftRequestId` and `sideParentId` can
+prepare that fork in the saved-chat warm slot without saving a child. The first
+Send claims only the matching draft, parent journal generation, model and
+account. A newer parent generation or changed selection gets a current fork.
 The worker continues only after the host acknowledges the saved message.
 The host reads the checkpoint back and admits the final journal write when
 the reply is ready, not before inference.

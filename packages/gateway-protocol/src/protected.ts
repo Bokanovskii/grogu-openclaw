@@ -567,6 +567,7 @@ export const ProtectedFirstTurnRequestSchema = node({
   ...ProtectedCreateChatSchema.properties,
   requestId: ProtectedAutomationIdSchema,
   setup: Type.Optional(Type.Literal("automation")),
+  sideParentId: Type.Optional(id),
 });
 export type ProtectedFirstTurnRequest = Static<typeof ProtectedFirstTurnRequestSchema>;
 export const isProtectedFirstTurnRequest = (value: unknown): value is ProtectedFirstTurnRequest =>

@@ -72,7 +72,7 @@ async function captureRequests(t, model) {
       clientTurnId: randomUUID(),
       model: `sparky/${model}`,
       prompt: `Synthetic parity question ${index + 1}.`,
-      promptContext: "## Current agent: Synthetic (synthetic)\n\nSynthetic per-turn context.",
+      promptContext: `Synthetic per-turn context ${index + 1}.`,
       tools: hostTools,
     });
     const chunks = [];
@@ -167,8 +167,17 @@ test("every model family receives one identical Alcove system prompt and host to
     assert.doesNotMatch(content, sdkTemplateMarkers, `${model} received SDK template text.`);
     assert.doesNotMatch(content, /Synthetic per-turn context/u);
     assert.equal(content.match(/\bYou are\b/gu), null, "Agent identity belongs to the agent role.");
-    const trailing = JSON.stringify(body.messages.slice(1));
-    assert.equal(trailing.split("Synthetic per-turn context.").length, 2);
+    const firstUser = body.messages.find(({ role }) => role === "user");
+    assert.match(
+      firstUser.content,
+      /Synthetic parity question 1\.\n\n<system_reminder>\nSynthetic per-turn context 1\.\n<\/system_reminder>$/u,
+    );
+    const laterUsers = requests.at(-1).body.messages.filter(({ role }) => role === "user");
+    assert.equal(laterUsers[0].content, firstUser.content, "The SDK replays prior reminder bytes.");
+    assert.match(
+      laterUsers.at(-1).content,
+      /Synthetic parity question 2\.\n\n<system_reminder>\nSynthetic per-turn context 2\./u,
+    );
     const names = new Set(body.tools.map(toolName));
     for (const request of requests.slice(1)) {
       assert.equal(request.body.messages[0].content, content, `${model} prompt drifted.`);

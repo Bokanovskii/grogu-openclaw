@@ -2902,13 +2902,10 @@ void test("member automation checks its followed Research topic on Run now", asy
       assert.ok(state);
       assert.match(turn.input.text, /Save findings in Research topics, not automation state/u);
       assert.match(turn.input.text, /Run started at .+ \(\d+ Unix milliseconds\)/u);
+      assert.doesNotMatch(turn.input.text, /Process each connector page before reading the next/u);
       if (turn.automationContextAccess === "isolated") {
         assert.equal(turn.researchTopics, undefined);
         assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
-        assert.doesNotMatch(
-          turn.input.text,
-          /Process each connector page before reading the next page/u,
-        );
         assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
           status: "ok",
           markers: {},
@@ -2972,15 +2969,6 @@ void test("member automation checks its followed Research topic on Run now", asy
       assert.match(
         turn.input.text,
         /First call research_topics lookup with automationId "[^"]+" and status active/u,
-      );
-      assert.match(
-        turn.input.text,
-        /Process each connector page before reading the next page\. For each page, call research_topics lookup once with status active and one query per email or message/u,
-      );
-      assert.match(turn.input.text, /give each email its own query/u);
-      assert.match(
-        turn.input.text,
-        /Do not advance a source's progress marker past any item whose lookup did not finish/u,
       );
       assert.match(
         turn.input.text,
@@ -3524,10 +3512,18 @@ void test("scheduled Personal Connections keeps its notification decision and st
   }
   assert.deepEqual(pending, ["decide", undefined, "decide", "post", undefined]);
   assert.equal(prompts.length, 2);
+  const batchInstruction = /Process each connector page before reading the next/gu;
+  assert.equal([...current.instructions.matchAll(batchInstruction)].length, 1);
   for (const prompt of prompts) {
     assert.ok(prompt.includes(current.instructions));
     assert.ok(prompt.includes(`Notification intent: ${current.whenToNotify}`));
     assert.doesNotMatch(prompt, /Stale/u);
+    assert.equal([...prompt.matchAll(batchInstruction)].length, 1);
+    assert.match(prompt, /one query per email or message/u);
+    assert.match(
+      prompt,
+      /Do not advance a source's progress marker past an item whose lookup did not finish/u,
+    );
     assert.match(
       prompt,
       /A lookup match is only a lead.*same subject and, when relevant, the same event, location, and dates.*If they do not match, do not update or close the topic or notify about it/u,

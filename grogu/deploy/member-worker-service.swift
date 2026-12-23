@@ -72,11 +72,8 @@ func noExtendedACL(_ fd: Int32) throws {
     try require(errno == ENOENT, "Cannot inspect native permissions.")
     return
   }
-  defer { acl_free(UnsafeMutableRawPointer(acl)) }
-  var entry: acl_entry_t?
-  try require(
-    acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == 0,
-    "Extended ACLs are not admitted.")
+  acl_free(UnsafeMutableRawPointer(acl))
+  throw WorkerError.refused("Extended ACLs are not admitted.")
 }
 
 func inspectResource(_ fd: Int32, owner: uid_t, group: gid_t?, mode: mode_t, directory: Bool) throws

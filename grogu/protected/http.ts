@@ -2813,10 +2813,18 @@ export function createProtectedHttp(options: {
   };
   let memberFilesRoot: ReturnType<typeof openProtectedMemberFilesRoot> | undefined;
   const getMemberFilesRoot = () =>
-    (memberFilesRoot ??= openProtectedMemberFilesRoot(options.stateDir));
+    (memberFilesRoot ??= openProtectedMemberFilesRoot(options.stateDir).catch((error: unknown) => {
+      memberFilesRoot = undefined;
+      throw error;
+    }));
   let memberFilesShare: ReturnType<typeof protectedMemberFilesShare> | undefined;
   const getMemberFilesShare = () =>
-    (memberFilesShare ??= getMemberFilesRoot().then(protectedMemberFilesShare));
+    (memberFilesShare ??= getMemberFilesRoot()
+      .then(protectedMemberFilesShare)
+      .catch((error: unknown) => {
+        memberFilesShare = undefined;
+        throw error;
+      }));
   const withProtectedFiles = async <T>(
     profileId: string,
     use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,

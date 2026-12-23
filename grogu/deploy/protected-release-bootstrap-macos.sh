@@ -43,8 +43,15 @@ for target in runtime control maintain; do
   [ -f "$installed" ] && [ ! -L "$installed" ] &&
     [ "$(stat -f '%u:%g:%Lp:%l' "$installed")" = 0:0:755:1 ] || exit 77
 done
-[ "$(stat -f '%u:%Lp' "$home")" = "$service_uid:700" ] &&
-  [ ! -L "$home" ] && [ ! -L "$archive" ] &&
+[ -d "$home" ] && [ ! -L "$home" ] || exit 77
+home_custody="$(stat -f '%u:%g:%Lp' "$home")"
+if [[ ! "$home_custody" =~ ^$service_uid:[0-9]+:700$ ]]; then
+  # Entry upgrades also run after the worker installer grants search-only access.
+  [ "$upgrade" -eq 1 ] && [[ "$home_custody" =~ ^$service_uid:(4[0-9][0-9]):710$ ]] || exit 77
+  member_files_gid="${BASH_REMATCH[1]}"
+  [ "$(dscl . -read /Groups/groguMemberFiles PrimaryGroupID)" = "PrimaryGroupID: $member_files_gid" ] || exit 77
+fi
+[ ! -L "$archive" ] &&
   [ "$(stat -f '%u:%Lp:%l' "$archive")" = "$operator_uid:600:1" ] || exit 77
 printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c - >/dev/null
 if [ "$upgrade" -eq 0 ]; then

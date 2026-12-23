@@ -285,7 +285,17 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal(aliceMe.capabilities.firstTurn, true);
   const alice = aliceMe.user.id;
   const bob = (await (await call("bob", "/me")).json()).user.id;
-  assert.deepEqual((await (await call("alice", "/artifacts", alice)).json()).artifacts, []);
+  const sharePath = path.dirname(memberFiles.rootReal);
+  await chmod(sharePath, 0o751);
+  try {
+    const unavailable = await call("alice", "/artifacts", alice);
+    assert.equal(unavailable.status, 500);
+  } finally {
+    await chmod(sharePath, 0o750);
+  }
+  const recoveredFiles = await call("alice", "/artifacts", alice);
+  assert.equal(recoveredFiles.status, 200, await recoveredFiles.clone().text());
+  assert.deepEqual((await recoveredFiles.json()).artifacts, []);
   const bobsChatId = (await (await call("bob", "/chats", bob, { title: "Bob's chat" })).json()).chat
     .id;
   const readBobsChat = async () =>

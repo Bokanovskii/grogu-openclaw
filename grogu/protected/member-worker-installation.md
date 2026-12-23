@@ -1045,6 +1045,23 @@ retained stage. Use the same admitted installer to run `resume-paired-release-me
 This command requires the exact promoted host and the exact retained guest media.
 It completes the guest switch without starting the worker or the protected runtime.
 
+For the first paired release with read-only chat uploads, run
+`preflight-member-files` with the reviewed installer as root **while both
+services are live**. It checks the fixed directories, their siblings, the
+member-files tree, and the dedicated group without changing anything. Fix any
+refusal before entering maintenance.
+
+Stop both services using the paired release steps above. Install the new
+worker and guest media with `activate-paired-release`, leaving both services
+stopped. Run `prepare-member-files` with the same installer before starting
+either service. It repeats preflight, makes the service's `Library` private,
+and grants the worker group read access to `member-files` and search-only
+access through its parents. The root-owned `entry` code stays readable. The
+worker refuses to start if the group exists but the folders are not prepared.
+If preparation is interrupted, keep maintenance and rerun it before starting
+the new pair. This first activation is fix-forward; an older worker does not
+support the dedicated group.
+
 For a predecessor with a known shutdown stall, stage the inputs **before**
 entering maintenance using the helper from the exact reviewed release:
 

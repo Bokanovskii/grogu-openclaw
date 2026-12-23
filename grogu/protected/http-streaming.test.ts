@@ -305,7 +305,7 @@ void test("protected chunks publish without remote access work and stop at local
     assert.ok(Number.isInteger(timing[note]) && Number(timing[note]) >= 0);
   }
   // Admission and the saved reply write to SQLite through the process's writer.
-  assert.ok(Number(timing.sqliteWrites) >= 1);
+  assert.ok(Number(timing.sqliteBrokerRequests) >= 1);
   // Model requests and tool calls report totals; a tool kind that never ran has no total.
   assert.deepEqual(
     [

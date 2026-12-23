@@ -241,7 +241,7 @@ void test("a turn counts the worker requests the process finished while it ran",
   await waitForDiagnosticEventsDrained();
   timing.finish("complete");
   const record = JSON.parse(String(lines[0])) as Record<string, unknown>;
-  assert.equal(record.sqliteWrites, 1);
+  assert.equal(record.sqliteBrokerRequests, 1);
   assert.equal(record.workerTasks, 1);
   assert.equal(record.transcriptTasks, 0);
   for (const name of processLoadNotes) {

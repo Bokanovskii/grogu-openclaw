@@ -832,7 +832,7 @@ def stop_boot(child):
 
 
 def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_identity=None,
-             host_send=None):
+             host_send=None, mount_member_files=False):
     qualification.require_isolated_operator()
     qualification.require_live_health()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -844,7 +844,7 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
                 args.append("--previous-owner-media")
             if disk_identity is not None:
                 args.extend(["--retained-disk", *map(str, disk_identity)])
-            if native_mode in ("member-files", "protected-process") and phase == "next":
+            if mount_member_files and phase == "next":
                 args.append("--member-files")
             child = subprocess.Popen(
                 args,
@@ -965,25 +965,29 @@ def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pi
     print(json.dumps({"nativeMeasurement": evidence}))
 
 
-def main(stage, inputs, pin, native_mode=None, host_send=None):
+def main(stage, inputs, pin, native_mode=None, host_send=None, serve_member_files=False):
     admit_stage(stage)
     launcher, _ = admit(inputs, pin, sealed_worker_media=host_send is not None,
                         serve=host_send == SERVE)
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
-    if native_mode in ("member-files", "protected-process"):
+    mount_member_files = serve_member_files or native_mode in ("member-files", "protected-process")
+    if mount_member_files:
         share = Path("member-files")
         share.mkdir(mode=0o700)
         share.chmod(0o750)
     run_boot(stage, launcher, "old", native_mode, host_send=host_send)
     old = disk_identity(disk)
-    result = run_boot(stage, launcher, "next", native_mode, host_send=host_send)
+    result = run_boot(stage, launcher, "next", native_mode, host_send=host_send,
+                      mount_member_files=mount_member_files)
     require(disk_identity(disk) == old,
             "The replacement did not boot on the original disposable disk.")
     receipt = {"oldBoot": True, "sameDisk": True, "diskRemoved": True}
     if host_send == SERVE:
         receipt["candidateServe"] = {**result, "workerMediaSeal": pin}
+        if serve_member_files:
+            receipt["candidateServe"]["memberFiles"] = True
     else:
         receipt.update({"events": result} if host_send is None else {
             "nativeHostSend": {**result, "workerMediaSeal": pin},
@@ -1018,8 +1022,9 @@ if __name__ == "__main__":
                     "Pass the reviewed device, inode and size of the retained disk.")
             native_measurement_pair(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                                     Path(sys.argv[5]), sys.argv[6], tuple(map(int, sys.argv[7:])))
-        elif len(sys.argv) == 5 and sys.argv[4] == "--serve":
-            main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], host_send=SERVE)
+        elif sys.argv[4:] in (["--serve"], ["--serve", "--member-files"]):
+            main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], host_send=SERVE,
+                 serve_member_files=len(sys.argv) == 6)
         elif len(sys.argv) == 10 and sys.argv[4] == "--native-host-send":
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                  host_send=(Path(sys.argv[5]), Path(sys.argv[6]), sys.argv[7],
@@ -1028,7 +1033,7 @@ if __name__ == "__main__":
             require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
                     "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
                     "[--owner-copilot-native|--native-member-files|--native-protected-process"
-                    "|--serve|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
+                    "|--serve [--member-files]|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
                     "|--native-measurement-pair /reviewed/measured PIN_SHA "
                     "DEVICE INODE SIZE]")
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],

@@ -1219,6 +1219,10 @@ receipt with `diskRemoved: true`. Real-account
 the public origin after cutover, not through this socket.
 
 Use `member-worker-warm-lane.mjs` for each pre-cutover timing arm on Grogubot.
+Pass `--member-files` only on arms that ship the read-only chat upload mount.
+The lane boots the replacement VM with the host's disposable member-files share
+and checks a warm first Send using Bash before exposing the lane token. The
+receipt `warmUpload.passed` confirms the mount, Bash result, and warm claim.
 Run it as `groguQualification` in a native `stage proof` lease. Put the exact
 host inside the lease, and make `gate/` private. Pass the sealed guest inputs
 from the separate root-owned directory required by the retained-disk driver.

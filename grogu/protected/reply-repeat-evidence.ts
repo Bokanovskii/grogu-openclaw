@@ -51,6 +51,7 @@ const sparkyTerminations = [
 const maxSparkyRequests = 16;
 export type SparkyRequestOutcome = {
   openedMs?: number;
+  sentMs?: number;
   closedMs?: number;
   httpStatus?: number;
   finishReason?: (typeof sparkyFinishReasons)[number];
@@ -97,6 +98,7 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
     const httpStatus = tokenCount(request.httpStatus);
     requests.push({
       openedMs: tokenCount(request.openedMs),
+      ...(request.sentMs !== undefined && { sentMs: tokenCount(request.sentMs) }),
       closedMs: tokenCount(request.closedMs),
       ...(httpStatus !== undefined && httpStatus >= 400 && httpStatus <= 599 && { httpStatus }),
       finishReason,

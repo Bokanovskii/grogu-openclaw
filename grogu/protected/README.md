@@ -2322,6 +2322,12 @@ The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
 state directory on first use. One worker commits traces, spans, and events
 together using SQLite's write-ahead log (WAL). A write succeeds only after
 commit.
+The existing five-minute cleanup removes traces more than 90 days after
+their start. It removes at most 500 traces at a time, along with their
+spans and events. Reports do not extend that deadline. An exact report
+can return `telemetry.traceStatus: "expired"` when its linked run predates
+the trace window. The report, authorized chat evidence, and any remaining
+legacy diagnostics still follow their own rules.
 The listener records regular chat Sends, including side chats and known
 admission refusals. The server assigns one run ID per Send attempt and uses it
 as the trace ID. The client request ID is a separate alias for receipts and
@@ -2384,8 +2390,9 @@ keys.
 
 If the worker cannot accept a batch or SQLite cannot write it, the writer saves
 the evidence in the private `telemetry/failed-writes.jsonl` file. It records
-the time, code version, and failure category. The writer retries the file at
-startup and before it takes another batch, so it saves older spans first.
+the time, code version, and failure category. The writer retries the file before
+its first new batch and after a write failure, so it saves older spans first.
+Cleanup does not retry the file or require a successful replay.
 Shutdown waits for pending writes. SQLite stores a batch receipt with the
 evidence, so an exit between the commit and file removal does not create duplicates.
 Do not delete that file while it holds pending evidence.

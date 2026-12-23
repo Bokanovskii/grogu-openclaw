@@ -7821,7 +7821,7 @@ void test("the revocable reports grant reads all members' reports and the owner'
   const runId = randomUUID();
   const requestId = randomUUID();
   const diagnostic = "TypeError: HTTP 400: unsupported_parameter: Synthetic provider refusal";
-  const recordRun = (memberProfileId: string, turnId: string, request: string) =>
+  const recordRun = (memberProfileId: string, turnId: string, request: string, at = now) =>
     recordProtectedUsage(stateDir, {
       profileId: memberProfileId,
       runId: turnId,
@@ -7829,12 +7829,12 @@ void test("the revocable reports grant reads all members' reports and the owner'
       messages: 1,
       tokens: 1,
       failed: true,
-      now,
+      now: at,
       telemetry: {
         id: turnId,
         profileId: memberProfileId,
         memberLabel: "Synthetic member",
-        createdAt: now,
+        createdAt: at,
         origin: "chat",
         agentId: "grogu",
         status: "failed",
@@ -7867,7 +7867,7 @@ void test("the revocable reports grant reads all members' reports and the owner'
         storageOverheadBytes: 0,
       },
     });
-  await recordRun(profileId, runId, requestId);
+  await recordRun(profileId, runId, requestId, now - 91 * 86_400_000);
   await recordRun(id("owner"), randomUUID(), randomUUID());
   const orphanedRunId = randomUUID();
   await recordRun(id("recipient"), orphanedRunId, randomUUID());
@@ -7917,10 +7917,13 @@ void test("the revocable reports grant reads all members' reports and the owner'
   );
   const member = await ok(await call("development", `${route}/${foreign.report.id}`, { headers }));
   assert.equal(member.transcript, undefined);
+  assert.equal(member.telemetry.traceStatus, undefined);
   assert.equal(member.telemetry.runs.length, 1);
   assert.notEqual(member.telemetry.runs[0].id, runId);
   assert.equal(member.telemetry.runs[0].errorDiagnostic, undefined);
   const detail = await ok(await call("development", `${route}/${seeded.report.id}`, { headers }));
+  assert.equal(detail.report.evidence, "available");
+  assert.equal(detail.telemetry.traceStatus, "expired");
   assert.equal(
     detail.telemetry.runs.find((run: { id: string }) => run.id === runId).errorDiagnostic,
     diagnostic,
@@ -7977,8 +7980,8 @@ void test("the revocable reports grant reads all members' reports and the owner'
   const window = await ok(
     await call("development", `${telemetryRoute}?from=${now}&to=${now + 1}`, { headers }),
   );
-  assert.equal(window.runs.length, 2);
-  assert.ok(window.runs.some((row: { id: string }) => row.id === runId));
+  assert.equal(window.runs.length, 1);
+  assert.notEqual(window.runs[0].id, runId);
   assert.doesNotMatch(JSON.stringify(window.activity), /Synthetic tool input/u);
   for (let index = 0; index < 25; index++) {
     assert.equal((await call("development", route, { headers })).status, 200);

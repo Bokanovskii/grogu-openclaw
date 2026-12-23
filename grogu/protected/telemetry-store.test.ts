@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -417,6 +418,132 @@ test("keeps both starts and one final outcome when an interrupted Research run r
     );
   } finally {
     reader.close();
+  }
+});
+
+test("prunes old traces and their evidence in bounded batches from a cold writer", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-retention-"));
+  const directory = path.join(stateDir, "telemetry");
+  const filename = path.join(directory, "telemetry.sqlite");
+  const failureLog = path.join(directory, "failed-writes.jsonl");
+  let writer = createProtectedTelemetryWriter(stateDir);
+  try {
+    const now = Date.UTC(2026, 6, 1);
+    const cutoff = Date.UTC(2026, 3, 2);
+    const trace = {
+      trace_id: "oldest",
+      request_id: null,
+      feature: "chat",
+      trigger: null,
+      started_at_ms: cutoff - 2,
+      ended_at_ms: cutoff - 1,
+      outcome: "failed" as const,
+    };
+    const pending = JSON.stringify({
+      id: randomUUID(),
+      atMs: now,
+      version: "synthetic",
+      reason: "admission",
+      records: {
+        traces: [{ ...trace, trace_id: "pending", started_at_ms: now, ended_at_ms: now }],
+        spans: [],
+        events: [],
+      },
+    });
+    await mkdir(directory, { mode: 0o700 });
+    await writeFile(failureLog, `${pending}\n`, { mode: 0o600 });
+    await writer.prune(now);
+    await assert.rejects(() => stat(filename), { code: "ENOENT" });
+    assert.equal(await readFile(failureLog, "utf8"), `${pending}\n`);
+    await writer.write({
+      traces: [
+        trace,
+        ...Array.from({ length: 500 }, (_, index) => ({
+          ...trace,
+          trace_id: `old-${index}`,
+          started_at_ms: cutoff - 1,
+        })),
+        {
+          ...trace,
+          trace_id: "boundary",
+          started_at_ms: cutoff,
+          ended_at_ms: cutoff,
+        },
+      ],
+      spans: [
+        {
+          trace_id: trace.trace_id,
+          span_id: "attempt",
+          parent_span_id: null,
+          kind: "model_attempt",
+          provider: "sparky",
+          model: "synthetic",
+          operation: null,
+          started_at_ms: cutoff - 2,
+          ended_at_ms: cutoff - 1,
+          outcome: "failed",
+        },
+      ],
+      events: [
+        {
+          event_id: "oldest-failure",
+          trace_id: trace.trace_id,
+          span_id: "attempt",
+          at_ms: cutoff - 1,
+          recorded_at_ms: cutoff - 1,
+          source: "worker",
+          type: "model.failed",
+          schema_version: 1,
+          phase: "provider_request",
+          reason: "overloaded",
+          http_status: 503,
+          facts: { duration_ms: 1 },
+        },
+      ],
+    });
+    await writer.close();
+    await assert.rejects(() => stat(failureLog), { code: "ENOENT" });
+    await mkdir(failureLog, { mode: 0o700 });
+    writer = createProtectedTelemetryWriter(stateDir);
+    const reader = new DatabaseSync(filename, { readOnly: true });
+    try {
+      const old = reader.prepare("SELECT count(*) AS count FROM traces WHERE started_at_ms < ?");
+      assert.equal(old.get(cutoff)?.count, 501);
+      await assert.rejects(
+        writer.prune(now, () => {
+          throw new Error("Synthetic storage authority lost");
+        }),
+        /Synthetic storage authority lost/u,
+      );
+      assert.equal(old.get(cutoff)?.count, 501);
+      await writer.prune(now);
+      assert.equal(old.get(cutoff)?.count, 1);
+      assert.equal(
+        reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'oldest'").get(),
+        undefined,
+      );
+      assert.equal(
+        reader.prepare("SELECT 1 FROM spans WHERE trace_id = 'oldest'").get(),
+        undefined,
+      );
+      assert.equal(
+        reader.prepare("SELECT 1 FROM events WHERE trace_id = 'oldest'").get(),
+        undefined,
+      );
+      await writer.prune(now);
+      assert.equal(old.get(cutoff)?.count, 0);
+      assert.ok(reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'boundary'").get());
+      assert.ok(reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'pending'").get());
+      assert.ok((await stat(failureLog)).isDirectory());
+    } finally {
+      reader.close();
+    }
+  } finally {
+    try {
+      await writer.close();
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
   }
 });
 

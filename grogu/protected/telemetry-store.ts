@@ -1,20 +1,36 @@
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
+import { isMissingPathError } from "../../src/infra/errors.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../src/infra/runtime-worker-url.js";
 import { createOwnedWorkerTaskPool, WorkerTaskError } from "../../src/infra/worker-task-pool.js";
 import { VERSION, resolveRuntimeServiceCommit } from "../../src/version.js";
 import {
   prepareTelemetryWrite,
-  type TelemetryWorkerWrite,
+  protectedTelemetryRetentionMs,
+  telemetryDatabaseName,
+  type TelemetryWorkerCommand,
   type TelemetryWrite,
   type TelemetryWriteResult,
 } from "./telemetry-contract.js";
 import { createTelemetryFailureLog } from "./telemetry-failure-log.js";
 
+export async function hasProtectedTelemetryDatabase(stateDir: string): Promise<boolean> {
+  try {
+    await lstat(path.resolve(stateDir, "telemetry", telemetryDatabaseName));
+    return true;
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export function createProtectedTelemetryWriter(stateDir: string) {
   const directory = path.resolve(stateDir, "telemetry");
   const workerUrl = new URL("./telemetry-store.worker.ts", import.meta.url);
-  const pool = createOwnedWorkerTaskPool<TelemetryWorkerWrite, TelemetryWriteResult>({
+  const pool = createOwnedWorkerTaskPool<TelemetryWorkerCommand, TelemetryWriteResult>({
     workerUrl,
     workerOptions: {
       execArgv: resolveRuntimeWorkerThreadExecArgv(workerUrl),
@@ -29,18 +45,15 @@ export function createProtectedTelemetryWriter(stateDir: string) {
   });
   const failureLog = createTelemetryFailureLog(directory);
   const version = resolveRuntimeServiceCommit() ?? VERSION;
-  const submit = (batch: TelemetryWorkerWrite) => pool.run(batch, { timeoutMs: 30_000 });
-  let hasPending = false;
+  const submit = (command: TelemetryWorkerCommand) => pool.run(command, { timeoutMs: 30_000 });
+  let needsReplay = true;
   async function replay() {
     await failureLog.replay(async ({ id, records, ...metadata }) => {
       await submit({ id, records, replay: metadata });
     });
-    hasPending = false;
+    needsReplay = false;
   }
-  let tail = replay().catch((error: unknown) => {
-    hasPending = true;
-    console.error("[protected-telemetry] failure log retained:", failureCode(error));
-  });
+  let tail = Promise.resolve();
   // Later events can reference spans from an earlier batch saved for replay.
   function serialize(operation: () => Promise<void>) {
     const result = tail.then(operation);
@@ -52,14 +65,14 @@ export function createProtectedTelemetryWriter(stateDir: string) {
       const id = randomUUID();
       let result: TelemetryWriteResult;
       try {
-        if (hasPending) {
+        if (needsReplay) {
           await replay();
         }
         result = await submit({ id, records });
       } catch (error) {
         const code = failureCode(error);
         const reason = code === "overloaded" || code === "unavailable" ? "admission" : "write";
-        hasPending = true;
+        needsReplay = true;
         try {
           await failureLog.append({
             id,
@@ -87,6 +100,17 @@ export function createProtectedTelemetryWriter(stateDir: string) {
   }
   return {
     write,
+    prune(now: number, assertCurrent?: () => void): Promise<void> {
+      return serialize(async () => {
+        assertCurrent?.();
+        const result = await submit({
+          pruneBeforeMs: Math.max(0, now - protectedTelemetryRetentionMs),
+        });
+        if (result !== "committed") {
+          throw new Error("Protected telemetry retention did not commit");
+        }
+      });
+    },
     close(): Promise<void> {
       return serialize(() => pool.close());
     },

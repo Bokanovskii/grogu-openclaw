@@ -304,4 +304,12 @@ export const telemetryWorkerWrite = z.strictObject({
 });
 export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
 
+export const telemetryDatabaseName = "telemetry.sqlite";
+export const protectedTelemetryRetentionMs = 90 * 86_400_000;
+export const telemetryWorkerCommand = z.union([
+  telemetryWorkerWrite,
+  z.strictObject({ pruneBeforeMs: time }),
+]);
+export type TelemetryWorkerCommand = z.infer<typeof telemetryWorkerCommand>;
+
 export type TelemetryWriteResult = "committed" | "rejected";

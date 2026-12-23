@@ -12,17 +12,19 @@ import type { NativeChatWorkspace } from "./member-worker-contract.js";
 
 export const memberFilesDirectory = "member-files";
 
-type SharePermissions = { gid: number; directoryMode: number; fileMode: number };
+const shareDirectoryMode = 0o750;
+const shareFileMode = 0o640;
+type SharePermissions = { gid: number };
 
 function sharePermissions(mode: number, gid: number): SharePermissions | undefined {
   const permissions = mode & 0o7777;
   if (permissions === 0o700) {
     return undefined;
   }
-  if (permissions !== 0o750 && permissions !== 0o755) {
+  if (permissions !== shareDirectoryMode) {
     throw new FsSafeError("path-mismatch", "The member files share has invalid permissions.");
   }
-  return { gid, directoryMode: permissions, fileMode: permissions === 0o750 ? 0o640 : 0o644 };
+  return { gid };
 }
 
 export async function protectedMemberFilesShare(users: Root) {
@@ -57,7 +59,7 @@ async function ensureWorkspaceDirectory(
       existing.isSymbolicLink ||
       existing.uid !== process.getuid?.() ||
       existing.gid !== share.gid ||
-      (existing.mode & 0o7777) !== share.directoryMode
+      (existing.mode & 0o7777) !== shareDirectoryMode
     ) {
       throw error;
     }
@@ -85,7 +87,7 @@ async function admitSharePath(
   );
   try {
     const info = await fd.stat();
-    const wanted = directory ? share.directoryMode : share.fileMode;
+    const wanted = directory ? shareDirectoryMode : shareFileMode;
     if (
       info.dev !== admitted.dev ||
       info.ino !== admitted.ino ||

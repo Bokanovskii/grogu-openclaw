@@ -703,8 +703,7 @@ class Job:
             args = container_args(self.name, self.workspace.name, self.engine.image,
                                   seccomp, self.workspace.mount / "work",
                                   network_socket, browser=self._browser_profile is not None,
-                                  chat_workspace=chat_workspace,
-                                  chat_workspace_gid=self.engine.member_files_gid if chat_workspace else None)
+                                  chat_workspace=chat_workspace)
             if self.native_session:
                 args[args.index("--network=none")] = f"--network={self.engine.native_network}"
                 # Xvfb keeps its X11 socket here, and Playwright's --disable-dev-shm-usage puts
@@ -1245,6 +1244,9 @@ class Engine:
             raise Refused("not-ready")
         path = MEMBER_FILES_MOUNT
         try:
+            mode = path.lstat().st_mode
+            if not stat.S_ISDIR(mode) or stat.S_IMODE(mode) != 0o750:
+                raise Refused("not-ready")
             for component in ("members", binding["profileDirectory"], "chats", binding["chatId"]):
                 path = path / component
                 if not stat.S_ISDIR(path.lstat().st_mode):
@@ -1277,11 +1279,6 @@ class Engine:
                 or not share_admitted):
             raise Refused("not-ready")
         self.member_files = member_files
-        self.member_files_gid = None
-        if member_files:
-            share = MEMBER_FILES_MOUNT.stat()
-            if stat.S_IMODE(share.st_mode) == 0o750:
-                self.member_files_gid = share.st_gid
         if not re.fullmatch(r"docker.io/library/grogu-runtime@sha256:[0-9a-f]{64}", image):
             raise Refused("not-ready")
         info = self.seccomp.lstat()

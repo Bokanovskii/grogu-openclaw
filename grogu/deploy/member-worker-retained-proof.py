@@ -230,9 +230,15 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
         binding["chatWorkspace"] = {"profileDirectory": profile_directory, "chatId": chat_id}
         chat_directory = Path("member-files/members") / profile_directory / "chats" / chat_id
         chat_directory.mkdir(mode=0o700, parents=True)
+        directory = chat_directory
+        while directory != Path("member-files"):
+            directory.chmod(0o750)
+            directory = directory.parent
         sibling = chat_directory.with_name(str(uuid.uuid4()))
         sibling.mkdir(mode=0o700)
+        sibling.chmod(0o750)
         (sibling / "private.txt").write_text("another chat")
+        (sibling / "private.txt").chmod(0o640)
     turn_id = str(uuid.uuid4())
     model = f"sparky/{FIXTURE_MODEL}"
     expected_text = f"{FIXTURE_REPLY} {uuid.uuid4()}"
@@ -418,7 +424,9 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                                 for item in body["messages"]),
                         f"The SDK did not confirm the {name} operation.")
                 if content == "empty-uploads":
-                    (chat_directory / "late.txt").write_text("host upload after ready")
+                    late_file = chat_directory / "late.txt"
+                    late_file.write_text("host upload after ready")
+                    late_file.chmod(0o640)
             require({item.name for item in chat_directory.iterdir()} == {"late.txt"}
                     and (chat_directory / "late.txt").read_text() == "host upload after ready",
                     "The guest changed the host's saved upload directory.")
@@ -954,7 +962,9 @@ def main(stage, inputs, pin, native_mode=None, host_send=None):
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
     if native_mode == "member-files":
-        Path("member-files").mkdir(mode=0o700)
+        share = Path("member-files")
+        share.mkdir(mode=0o700)
+        share.chmod(0o750)
     run_boot(stage, launcher, "old", native_mode, host_send=host_send)
     old = disk_identity(disk)
     result = run_boot(stage, launcher, "next", native_mode, host_send=host_send)

@@ -185,7 +185,7 @@ def docker(*args):
 
 
 def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None,
-                   capacity_trial=False, browser=False, *, chat_workspace=None, chat_workspace_gid=None):
+                   capacity_trial=False, browser=False, *, chat_workspace=None):
     """Inputs are supervisor-held facts, never fields from a member request."""
     limits, shm_mib = job_policy(group_name, capacity_trial, browser)
     if capacity_trial and not name.startswith("grogu-proof-"):
@@ -213,10 +213,6 @@ def container_args(name, group_name, image, seccomp, scratch=None, network_socke
             raise ValueError("Chat workspace is outside the admitted member files share.")
         args += ["--mount", f"type=bind,source={chat_workspace},target=/work/uploads,"
                 "readonly,bind-recursive=disabled"]
-        if chat_workspace_gid is not None:
-            if not 0 < chat_workspace_gid < 2**32 - 1 or chat_workspace_gid == 10001:
-                raise ValueError("Invalid member files group.")
-            args.append(f"--group-add={chat_workspace_gid}")
     if network_socket is not None:
         if (network_socket.parent.parent != GUEST_ROOT / "relay/channels"
                 or network_socket.parent.name != name[12:] or network_socket.name != "network.sock"):

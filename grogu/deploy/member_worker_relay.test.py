@@ -434,6 +434,7 @@ class FramingTest(unittest.TestCase):
         binding = {"profileDirectory": profile_directory, "chatId": TRANSFER_ID}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+            root.chmod(0o750)
             chat = root / "members" / profile_directory / "chats" / TRANSFER_ID
             sibling = chat.with_name(WORKSPACE_ID)
             sibling.mkdir(parents=True)
@@ -441,7 +442,6 @@ class FramingTest(unittest.TestCase):
             engine = engine_module.Engine.__new__(engine_module.Engine)
             engine.available = True
             engine.member_files = True
-            engine.member_files_gid = 497
             engine.native_network = "fixture"
             engine.memory_admission = None
             engine.image = "synthetic"
@@ -458,19 +458,33 @@ class FramingTest(unittest.TestCase):
                 workspace.job = job
                 return job._container_args()
 
-            with (patch.object(engine_module, "MEMBER_FILES_MOUNT", root),
+            lstat = Path.lstat
+
+            def virtiofs_lstat(path, *args, **kwargs):
+                result = lstat(path, *args, **kwargs)
+                if path == root:
+                    return os.stat_result((*result[:4], 0, 0, *result[6:]))
+                return result
+
+            with (patch.object(Path, "lstat", virtiofs_lstat),
+                  patch.object(engine_module, "MEMBER_FILES_MOUNT", root),
                   patch.object(resources, "MEMBER_FILES_MOUNT", root),
                   patch.object(engine_module, "browser_profile_custody", return_value="profile"),
                   patch.object(engine_module, "set_browser_task_budget")):
                 args = container()
                 self.assertIn("--workdir=/work", args)
-                self.assertIn("--group-add=497", args)
+                self.assertIn("--user=10001:10001", args)
+                self.assertFalse(any(arg.startswith("--group-add") for arg in args))
                 self.assertIn("--pids-limit=1024", args)
                 self.assertIn("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=1g,mode=1777", args)
                 self.assertEqual([arg for arg in args if ",target=/work" in arg],
                                  [f"type=bind,source={workspace.mount / 'work'},target=/work",
                                   f"type=bind,source={chat},target=/work/uploads,"
                                   "readonly,bind-recursive=disabled"])
+                root.chmod(0o755)
+                with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                    container()
+                root.chmod(0o750)
                 with self.assertRaisesRegex(protocol.Refused, "invalid-request"):
                     protocol.validate_request({
                         **launch, "chatWorkspace": {**binding, "profileDirectory": "../../state"},

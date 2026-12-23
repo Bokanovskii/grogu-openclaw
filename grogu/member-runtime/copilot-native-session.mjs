@@ -1960,6 +1960,11 @@ export async function runNativeCopilotSocket(
           (!frame.clientTurnId ||
             typeof frame.displayPrompt !== "string" ||
             Buffer.byteLength(frame.displayPrompt) > 64 * 1024)) ||
+        (frame.resumeContext !== undefined &&
+          (frame.resumeFirstMessage !== true ||
+            typeof frame.resumeContext !== "string" ||
+            !frame.resumeContext.length ||
+            Buffer.byteLength(frame.resumeContext) > 64 * 1024)) ||
         (frame.promptContext !== undefined &&
           (!frame.clientTurnId ||
             typeof frame.promptContext !== "string" ||
@@ -2218,6 +2223,7 @@ export async function runNativeCopilotSocket(
             clientTurnId: frame.clientTurnId,
             resumeFirstMessage: frame.resumeFirstMessage,
             promptContext: frame.promptContext,
+            resumeContext: frame.resumeContext,
             preloadSkill: frame.preloadSkill,
             loadedPlugins: frame.loadedPlugins,
             attachments,

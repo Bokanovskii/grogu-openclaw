@@ -1330,7 +1330,7 @@ void test("a release stop keeps the run checkpoint and the resumed run restores 
       resumed.resolve(turn.automationState?.get());
     },
     undefined,
-    { maxFileBytes: 64_000, automationRunCheckpoints: true },
+    { maxFileBytes: 64_000 },
   );
   const { call, ok } = fixture;
   const { automation } = await ok(
@@ -1381,6 +1381,293 @@ void test("a release stop keeps the run checkpoint and the resumed run restores 
     "The resumed run reads the state saved with its checkpoint, not the state before the run.",
   );
   assert.equal(turns, 2);
+});
+
+void test("a resumed run is told its interrupted writes' real results and posts once", async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const resumed = Promise.withResolvers<void>();
+  let turns = 0;
+  let resumeContext: string | undefined;
+  let latePost: (() => Promise<unknown>) | undefined;
+  const fixture = await createSharingFixture(
+    t,
+    async (turn) => {
+      turns += 1;
+      const reply = await admitSyntheticReply(turn);
+      const post = turn.sessionAccess.postResult;
+      assert.ok(post && turn.runCheckpoint && turn.decideNotification);
+      if (turns === 1) {
+        const turnId = randomUUID();
+        reply.append("assistant.turn_start", { turnId });
+        for (const [toolCallId, toolName, args] of [
+          ["call-post", "sessions_send", { mode: "post", message: "One", operationId: "post-1" }],
+          ["call-late", "sessions_send", { mode: "post", message: "Two", operationId: "post-2" }],
+          ["call-bash", "bash", { command: "touch synthetic" }],
+          ["call-state", "automation_state", { markers: { step: 1 } }],
+        ] as const) {
+          reply.append("tool.execution_start", { turnId, toolCallId, toolName, arguments: args });
+        }
+        turn.decideNotification(true);
+        await reply.checkpoint(turn.runCheckpoint.capture());
+        const message = (text: string, operationId: string) => ({
+          reference: "main",
+          message: `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`,
+          operationId,
+          assertCurrent: turn.assertCurrent,
+        });
+        // The first post stages after the checkpoint; the interruption comes before the next one.
+        assert.equal(
+          (await post(message("Synthetic resumed finding.", "post-1"))).status,
+          "staged",
+        );
+        latePost = () => post(message("Synthetic late finding.", "post-2"));
+        entered.resolve();
+        await new Promise<void>((_, reject) => {
+          turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
+        });
+      }
+      resumeContext = reply.resumeContext;
+      // The old attempt cannot write once the resumed attempt holds the run.
+      await assert.rejects(latePost!());
+      turn.decideNotification(true);
+      await turn.delta("Synthetic resumed reply.");
+      await reply("Synthetic resumed reply.");
+      resumed.resolve();
+      return true;
+    },
+    undefined,
+    { maxFileBytes: 64_000 },
+  );
+  const { call, ok } = fixture;
+  const { automation } = await ok(
+    await call("admin", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic posting automation",
+        instructions: "Report synthetic data.",
+        whenToNotify: "Always",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        contextAccess: "member",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    }),
+    201,
+  );
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}`) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await fixture.app.startAutomations(() => {});
+  await ok(
+    await call("admin", `/automations/${automation.id}`, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.ok(scheduled && "atMs" in scheduled);
+  const execution = scheduled.run();
+  await entered.promise;
+  await fixture.app.drainUserRequests(undefined, "release");
+  await execution;
+  // The lifecycle event is recorded after the run's finish commits.
+  const finished = Promise.withResolvers<void>();
+  const postMessage = Worker.prototype.postMessage;
+  t.mock.method(
+    Worker.prototype,
+    "postMessage",
+    function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
+      const [message] = args;
+      const operation: unknown =
+        isRecord(message) && message.input instanceof Uint8Array
+          ? deserialize(message.input)
+          : isRecord(message)
+            ? message.input
+            : undefined;
+      const events =
+        isRecord(operation) && isRecord(operation.records) ? operation.records.events : undefined;
+      if (
+        Array.isArray(events) &&
+        events.some(
+          (event) =>
+            isRecord(event) &&
+            event.type === "automation.lifecycle" &&
+            isRecord(event.facts) &&
+            ["complete", "failed", "stopped"].includes(String(event.facts.outcome)),
+        )
+      ) {
+        finished.resolve();
+      }
+      return postMessage.apply(this, args);
+    },
+  );
+  await fixture.restart();
+  await resumed.promise;
+  await finished.promise;
+  assert.equal(turns, 2);
+  assert.match(
+    resumeContext ?? "",
+    /^This automation run resumed after an interruption\.\nIts running shells/,
+  );
+  assert.deepEqual(resumeContext?.split("\n").slice(3), [
+    '- sessions_send call call-post ({"mode":"post","message":"One","operationId":"post-1"}): staged; it is delivered when this run finishes; do not post it again',
+    '- sessions_send call call-late ({"mode":"post","message":"Two","operationId":"post-2"}): did not take effect',
+    '- bash call call-bash ({"command":"touch synthetic"}): result unknown; check before repeating',
+    '- automation_state call call-state ({"markers":{"step":1}}): did not take effect; this run\'s saved state is from before the call',
+  ]);
+  const history: unknown = await ok(
+    await call("admin", `/automations/${automation.id}/run-history`),
+  );
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  assert.deepEqual(
+    history.runs.map(({ status }) => status),
+    ["succeeded"],
+  );
+  const inbox: unknown = await ok(await call("admin", "/automations/inbox"));
+  assert.ok(isRecord(inbox) && Array.isArray(inbox.entries));
+  assert.deepEqual(
+    inbox.entries.map((entry) => (isRecord(entry) ? entry.text : undefined)),
+    ["**From Synthetic posting automation**\n\nSynthetic resumed finding."],
+    "The staged post is delivered once and the refused late post never is.",
+  );
+});
+
+void test("a run stopped after its final reply finishes from it without another model turn", async (t) => {
+  const entered = Promise.withResolvers<void>();
+  let turns = 0;
+  let runChat: string | undefined;
+  const fixture = await createSharingFixture(
+    t,
+    async (turn) => {
+      turns += 1;
+      runChat = turn.id;
+      assert.ok(turn.completeAutomation && turn.decideNotification);
+      const publish = await admitSyntheticReply(turn);
+      turn.decideNotification(false);
+      await turn.completeAutomation("The synthetic work is done.");
+      await turn.delta("Synthetic final reply.");
+      await publish("Synthetic final reply.");
+      // The host stops after the reply is saved, before the run's finish commits.
+      entered.resolve();
+      await new Promise<void>((_, reject) => {
+        turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
+      });
+    },
+    undefined,
+    { maxFileBytes: 64_000 },
+  );
+  const { call, ok } = fixture;
+  const { automation } = await ok(
+    await call("admin", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic finished automation",
+        instructions: "Report synthetic data.",
+        doneWhen: "The synthetic work is done.",
+        whenToNotify: "Never",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        contextAccess: "member",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    }),
+    201,
+  );
+  const item = `/automations/${automation.id}`;
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  let crash: (() => void) | undefined;
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}`) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return {
+        cancel: () => crash?.(),
+        async stop() {},
+      };
+    },
+  );
+  await fixture.app.startAutomations(() => {});
+  await ok(
+    await call("admin", item, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.ok(scheduled && "atMs" in scheduled);
+  const execution = scheduled.run();
+  await entered.promise;
+  await fixture.app.drainUserRequests(undefined, "release");
+  await execution;
+  const stored = (sql: string) => {
+    using db = new DatabaseSync(fixture.databasePath, { readOnly: true });
+    return db.prepare(sql).all(automation.id);
+  };
+  const results = () =>
+    stored(
+      "SELECT completed_at_ms AS completedAtMs FROM protected_automation_runs WHERE automation_id = ?",
+    );
+  // The first finish pauses the completed automation after saving its result; the host stops
+  // there, before the run's lifecycle finish commits.
+  const crashed = Promise.withResolvers<void>();
+  crash = () => {
+    crash = undefined;
+    void fixture.app.shutdown().then(crashed.resolve, crashed.reject);
+  };
+  await fixture.restart();
+  await crashed.promise;
+  const saved = results();
+  assert.equal(saved.length, 1, "The result was saved before the stop.");
+  assert.deepEqual(
+    stored("SELECT status FROM protected_automation_run_lifecycle WHERE automation_id = ?").map(
+      ({ status }) => status,
+    ),
+    ["running"],
+    "The stop came before the run's finish.",
+  );
+  await fixture.restart({ startAutomations: false });
+  await fixture.app.startAutomations(() => {});
+  // A release waits for the run admitted at startup, so its finish has committed afterward.
+  await fixture.app.drainUserRequests(undefined, "release");
+  assert.equal(turns, 1, "The saved reply is not answered again.");
+  assert.deepEqual(results(), saved, "Finishing again reuses the saved result.");
+  const history: unknown = await ok(await call("admin", `${item}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  assert.deepEqual(
+    history.runs.map(({ status }) => status),
+    ["succeeded"],
+  );
+  const { automation: paused } = await ok(await call("admin", item));
+  assert.equal(paused.enabled, false, "The completed automation stays paused.");
+  assert.ok(runChat);
+  const authority = {
+    profileId: fixture.id("admin"),
+    assertCurrent() {},
+    async revalidate() {},
+    signal: new AbortController().signal,
+  };
+  const { chat } = await fixture.chats.readWithUsage(authority, runChat);
+  assert.deepEqual(
+    chat.messages.filter(({ role }) => role === "assistant").map(({ text }) => text),
+    ["Synthetic final reply."],
+  );
+  const entry = await fixture.chats.readEntry(authority, runChat);
+  assert.equal(entry.protectedRunCheckpoint, undefined, "The finished run retires its record.");
 });
 
 void test("an interrupted run does not resume when paused or when it crashed without saving new progress", async (t) => {
@@ -1621,7 +1908,7 @@ void test("a run that fails while a release drain begins retires its checkpoint"
       throw new Error("Synthetic failure.");
     },
     undefined,
-    { maxFileBytes: 64_000, automationRunCheckpoints: true },
+    { maxFileBytes: 64_000 },
   );
   const { call, ok } = fixture;
   // The release begins once the turn has recorded its own failure, before the run settles.

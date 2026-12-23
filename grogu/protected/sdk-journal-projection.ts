@@ -39,7 +39,11 @@ export type SdkJournalProjection = {
   replyRepeatEvidence?: Pick<ReplyRepeatEvidence, "sdkFinal" | "saved">;
   replyUserByMessageId: ReadonlyMap<string, string>;
   replyEventByMessageId: ReadonlyMap<string, string>;
+  /** Tool calls the journal started but never finished, in start order. */
+  unfinishedToolCalls: readonly SdkJournalToolCall[];
 };
+
+export type SdkJournalToolCall = { toolCallId: string; toolName: string; arguments: unknown };
 
 export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
 
@@ -275,6 +279,7 @@ export async function projectSdkJournal(
     }
   }
   let activeTurn: { userId: string; turnId: string } | undefined;
+  const unfinishedToolCalls = new Map<string, SdkJournalToolCall>();
   const markOutcome = (
     userId: string,
     id: string,
@@ -341,6 +346,19 @@ export async function projectSdkJournal(
     }
     seen.add(event.id);
     const { data } = event;
+    if (
+      event.type === "tool.execution_start" &&
+      typeof data.toolCallId === "string" &&
+      typeof data.toolName === "string"
+    ) {
+      unfinishedToolCalls.set(data.toolCallId, {
+        toolCallId: data.toolCallId,
+        toolName: data.toolName,
+        arguments: data.arguments,
+      });
+    } else if (event.type === "tool.execution_complete" && typeof data.toolCallId === "string") {
+      unfinishedToolCalls.delete(data.toolCallId);
+    }
     // The SDK restores a saved first prompt before sending its unbound continuation.
     const resumesFirstMessage =
       event.type === "session.resume" &&
@@ -660,6 +678,7 @@ export async function projectSdkJournal(
     lastNativeReplyText,
     replyUserByMessageId,
     replyEventByMessageId,
+    unfinishedToolCalls: [...unfinishedToolCalls.values()],
     ...(observedReply && repeats && { replyRepeatEvidence: repeats.finish(observedReply.text) }),
   };
 }

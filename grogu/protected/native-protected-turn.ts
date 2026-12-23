@@ -2300,6 +2300,9 @@ export async function runNativeProtectedTurn(options: {
     }
     if (resumeFirstGeneration !== undefined) {
       input.turn.resumeFirstMessage = true;
+      if (admittedJournal.resumeContext) {
+        input.turn.resumeContext = admittedJournal.resumeContext;
+      }
       input.images = undefined;
     }
     const runCheckpoint = turn.runCheckpoint;
@@ -2402,6 +2405,7 @@ export async function runNativeProtectedTurn(options: {
         continuation,
         noteReplyRepeat: turn.noteReplyRepeat,
         mark: turn.markStep,
+        ...(turn.runCheckpoint && { runCheckpoint: turn.runCheckpoint.capture(true) }),
         attachments: turn.input.attachments?.map(({ metadata }) => metadata),
         modelImages,
         reply: {

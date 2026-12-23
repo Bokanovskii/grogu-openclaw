@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { Type } from "typebox";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
+import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import {
   nativeAttachmentImageBatchBytes,
   nativeAttachmentImageBytes,
@@ -136,7 +137,26 @@ type Authority = {
   signal: AbortSignal;
   assertCurrent(): void;
   revalidate(): Promise<void>;
+  // Shared only by wrappers that check the same live run in storage.
+  streamAuthority?: { pendingValidation(): Promise<void> | undefined };
 };
+
+async function refreshAuthorities(admitted: Authority, current: Authority, signal: AbortSignal) {
+  const shared = current.streamAuthority === admitted.streamAuthority && current.streamAuthority;
+  if (shared) {
+    // At an effect boundary, don't reuse an earlier liveness read that may have
+    // sampled the grant before these bytes or this action reached the host.
+    const pending = shared.pendingValidation();
+    if (pending) {
+      await racePromiseWithAbortSignal(() => pending, signal);
+    }
+  } else if (current !== admitted) {
+    await admitted.revalidate();
+  }
+  await current.revalidate();
+  admitted.assertCurrent();
+  current.assertCurrent();
+}
 
 export function isRevokedNativeWarmAuthority(error: unknown): boolean {
   return (
@@ -392,23 +412,31 @@ export async function openMemberWorkerNativeSession(options: {
     signal: AbortSignal,
     turnId: string | null,
     onDispatch?: () => void,
+    ordinaryStreamData?: true,
   ): Promise<{ admitted: boolean; frame: NativeSessionEvent | null }> {
     signal.throwIfAborted();
     const admitted = exchangeAuthority;
     if (!admitted) {
       throw unexpected();
     }
-    const refreshAuthority = async () => {
-      if (current !== admitted) {
-        await admitted.revalidate();
+    const stream =
+      sparky && turnId !== null && admitted.streamAuthority === current.streamAuthority
+        ? current.streamAuthority
+        : undefined;
+    const waitForValidation = async () => {
+      const pending = stream?.pendingValidation();
+      if (pending) {
+        await racePromiseWithAbortSignal(() => pending, signal);
       }
-      await current.revalidate();
     };
     // An empty poll sends no user data. Check the live grant before handling a
     // returned frame, not while waiting for active output.
     const receiveOnly = frame === null && active;
-    if (!receiveOnly) {
-      await refreshAuthority();
+    const localSend = stream && ordinaryStreamData;
+    if (localSend) {
+      await waitForValidation();
+    } else if (!receiveOnly) {
+      await refreshAuthorities(admitted, current, signal);
     }
     const request = { ...envelope(), op: "native.exchange" as const, frame };
     const assertCurrent = () => {
@@ -419,17 +447,21 @@ export async function openMemberWorkerNativeSession(options: {
     signal.throwIfAborted();
     assertCurrent();
     const result = parseNativeSessionExchange(request, response, turnId);
+    if ((receiveOnly || localSend) && result.frame) {
+      if (stream && (result.frame.type === "delta" || result.frame.type === "reasoning")) {
+        await waitForValidation();
+      } else {
+        await refreshAuthorities(admitted, current, signal);
+      }
+      signal.throwIfAborted();
+      assertCurrent();
+    }
     if (result.frame?.type === "sparkyGuestClose") {
       const { receipt } = result.frame;
       if (guestCloseObserver?.turnId !== result.frame.turnId || !guestCloseObserver.note(receipt)) {
         console.info("[protected-sparky-guest-close]", JSON.stringify(receipt));
       }
       return { admitted: result.admitted, frame: null };
-    }
-    if (receiveOnly && result.frame) {
-      await refreshAuthority();
-      signal.throwIfAborted();
-      assertCurrent();
     }
     return result;
   }
@@ -1172,6 +1204,7 @@ export async function openMemberWorkerNativeSession(options: {
         type: "turn",
         turnId,
       };
+      let ordinaryStreamData: true | undefined;
       if (rebind) {
         inferenceCredential = rebind;
       }
@@ -1234,7 +1267,7 @@ export async function openMemberWorkerNativeSession(options: {
                   sparkyOutput = undefined;
                   sparkyExchange = undefined;
                 }
-                outbound = next.value;
+                ({ ordinaryStreamData, ...outbound } = next.value);
               }
             }
           }
@@ -1320,7 +1353,8 @@ export async function openMemberWorkerNativeSession(options: {
             const attempt = continuing?.authority ?? current;
             const attemptSignal = continuing ? AbortSignal.any([signal, attempt.signal]) : signal;
             const received = await waitOutNotReady(
-              () => exchange(outbound, attempt, attemptSignal, turnId),
+              () =>
+                exchange(outbound, attempt, attemptSignal, turnId, undefined, ordinaryStreamData),
               attemptSignal,
             );
             if (!received.admitted) {
@@ -1330,6 +1364,7 @@ export async function openMemberWorkerNativeSession(options: {
               deferred.push(received.frame);
             }
             outbound = null;
+            ordinaryStreamData = undefined;
           }
           event = deferred.shift() ?? null;
           if (event) {
@@ -1568,22 +1603,18 @@ export async function openMemberWorkerNativeSession(options: {
                 sparkyInput = undefined;
                 const abort = new AbortController();
                 sparkyExchange = { id: event.requestId, abort };
+                const providerSignal = AbortSignal.any([signal, abort.signal]);
                 sparkyOutput = exchangeNativeSparkyResponse(
                   sparky,
                   body,
                   {
-                    async revalidate() {
-                      await admitted.revalidate();
-                      if (current !== admitted) {
-                        await current.revalidate();
-                      }
-                    },
+                    revalidate: () => refreshAuthorities(admitted, current, providerSignal),
                     assertCurrent() {
                       admitted.assertCurrent();
                       current.assertCurrent();
                     },
                   },
-                  AbortSignal.any([signal, abort.signal]),
+                  providerSignal,
                   turnId,
                   event.requestId,
                   input.onSparkyRequestTools,
@@ -1653,10 +1684,7 @@ export async function openMemberWorkerNativeSession(options: {
                 );
               }
               handled.add(event.callId);
-              await admitted.revalidate();
-              if (current !== admitted) {
-                await current.revalidate();
-              }
+              await refreshAuthorities(admitted, current, signal);
               const attempt = continuing?.authority ?? current;
               if (attempt !== current) {
                 await attempt.revalidate();
@@ -1685,10 +1713,7 @@ export async function openMemberWorkerNativeSession(options: {
               if (result.type === "retire") {
                 // The callback remains pending in the SDK until the workspace owner settles it.
                 await close();
-                await admitted.revalidate();
-                if (current !== admitted) {
-                  await current.revalidate();
-                }
+                await refreshAuthorities(admitted, current, current.signal);
                 admitted.assertCurrent();
                 current.signal.throwIfAborted();
                 current.assertCurrent();

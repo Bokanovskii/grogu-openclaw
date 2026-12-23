@@ -139,6 +139,7 @@ void test("protected automation records are private, bound to revisions, and sur
   );
   const updatedDefinition = { ...definition, instructions: "Updated synthetic instructions." };
   const updatedBytes = Buffer.byteLength(JSON.stringify(updatedDefinition), "utf8");
+  const committedRevisions: number[] = [];
   const updated = await patchProtectedAutomationWithAdmission(
     context(),
     {
@@ -152,9 +153,11 @@ void test("protected automation records are private, bound to revisions, and sur
       ...authority(ownerProfileId),
       admitStorage: (facts) => admitted.push(facts),
       onStorageCommitted: (facts) => committed.push(facts),
+      onDefinitionCommitted: (revision) => committedRevisions.push(revision),
     },
   );
   assert.equal(updated.status, "updated");
+  assert.deepEqual(committedRevisions, [2]);
   assert.deepEqual(admitted[1], {
     automationId: created.automation.id,
     currentStoredBytes: definitionBytes,

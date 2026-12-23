@@ -3278,6 +3278,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
           }
           response += Buffer.from(frame.data, "base64").toString();
         } else if (frame.phase === "disconnect") {
+          assert.ok(upstreamDisconnect);
           return {
             admitted: true,
             frame: { type: "complete", turnId: frame.turnId, text: "Relayed." },
@@ -3380,6 +3381,195 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   await assert.rejects(session.send(input), /Invalid native Sparky request/u);
   assert.equal(provider.mock.callCount(), 2);
   assert.deepEqual(toolLists, [["web_search"], []]);
+});
+
+test("native Sparky keeps grant reads flat only for ordinary data", async (suite) => {
+  const counts: number[] = [];
+  for (const mode of ["one", "many", "terminal", "tool", "local", "admission"] as const) {
+    await suite.test(mode, async (t) => {
+      const denied = new Error("Synthetic revoked grant");
+      const delta =
+        'data: {"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}\n\n';
+      const prefix = 'data: {"choices":[{"index":0,"delta":{},"finish_rea';
+      const suffix = 'son":"tool_calls"}]}\n\n';
+      const requestId = randomUUID();
+      const expected = mode === "many" ? 256 : mode === "admission" ? 0 : 1;
+      let reads = 0;
+      let delivered = 0;
+      let published = 0;
+      let durable = true;
+      let local = true;
+      let staleValidation: PromiseWithResolvers<void> | undefined;
+      const finishStaleRead = () => {
+        const stale = staleValidation;
+        if (stale) {
+          staleValidation = undefined;
+          durable = false;
+          stale.resolve();
+        }
+        return stale?.promise;
+      };
+      let upstream: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const send = (payload: string) => {
+        assert.ok(upstream);
+        upstream.enqueue(Buffer.from(payload));
+      };
+      const authority = {
+        ...invocation().scope,
+        streamAuthority: { pendingValidation: finishStaleRead },
+        assertCurrent() {
+          if (!local) {
+            throw denied;
+          }
+        },
+        async revalidate() {
+          const stale = finishStaleRead();
+          if (stale) {
+            return await stale;
+          }
+          reads++;
+          if (!durable) {
+            throw denied;
+          }
+        },
+      };
+      const fetch = t.mock.method(
+        globalThis,
+        "fetch",
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                upstream = controller;
+                send(delta);
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+      );
+      const { broker } = fixture(async (request) => {
+        if (request.op === "readiness.native") {
+          return { ready: true };
+        }
+        if (request.op === "native.start") {
+          return { accepted: true };
+        }
+        if (request.op === "workspace.close") {
+          return { closing: true, settled: true };
+        }
+        if (request.op !== "native.exchange") {
+          return undefined;
+        }
+        const { frame } = request;
+        if (frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (frame?.type === "turn") {
+          if (mode === "admission") {
+            staleValidation = Promise.withResolvers<void>();
+          }
+          return {
+            admitted: true,
+            frame: {
+              type: "sparkyRequest",
+              turnId: frame.turnId,
+              requestId,
+              data: Buffer.from('{"model":"fixture","stream":true,"messages":[]}').toString(
+                "base64",
+              ),
+              last: true,
+            },
+          };
+        }
+        if (frame?.type === "sparkyResponse" && frame.phase === "data") {
+          const text = Buffer.from(frame.data, "base64").toString();
+          if (text === prefix) {
+            durable = false;
+            send(suffix); // The provider stays open: EOF cannot catch this revocation.
+            if (mode === "tool") {
+              return {
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: frame.turnId,
+                  callId: "tool-1",
+                  name: "test_tool",
+                  arguments: {},
+                },
+              };
+            }
+          } else {
+            assert.equal(text, delta, "Completion bytes crossed the grant fence.");
+            assert.ok(local, "Data crossed the local fence.");
+            delivered++;
+            return { admitted: true, frame: { type: "delta", turnId: frame.turnId, text: "x" } };
+          }
+        }
+        if (frame?.type === "sparkyResponse" && frame.phase === "end") {
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: frame.turnId, text: "Done." },
+          };
+        }
+        return { admitted: true, frame: null };
+      });
+      t.after(() => broker.shutdown());
+      const session = await broker.openNativeCopilot(
+        authority,
+        {
+          type: "open",
+          sessionId: randomUUID(),
+          model: "sparky/fixture",
+          github: null,
+          sparky: { model: "fixture" },
+        },
+        {
+          baseUrl: "https://provider.test/v1",
+          model: "fixture",
+          resolveCredential: async () => "synthetic",
+        },
+      );
+      reads = 0;
+      const turn = session.send({
+        authority,
+        turn: {
+          model: "sparky/fixture",
+          prompt: "Relay this.",
+          tools: [
+            { name: "test_tool", description: "Synthetic tool", parameters: { type: "object" } },
+          ],
+        },
+        onEvent(event) {
+          if (event.type !== "delta") {
+            return;
+          }
+          published++;
+          if (published < expected) {
+            send(delta);
+          } else if (mode === "terminal" || mode === "tool") {
+            send(prefix);
+          } else if (mode === "local") {
+            local = false;
+            send(delta);
+          } else {
+            assert.ok(upstream);
+            upstream.close();
+          }
+        },
+        onTool: () => assert.fail("A tool ran after durable revocation."),
+      });
+      if (mode === "one" || mode === "many") {
+        assert.deepEqual(await turn, { type: "complete", text: "Done." });
+        counts.push(reads);
+      } else {
+        await assert.rejects(turn, denied);
+      }
+      assert.equal(delivered, expected);
+      assert.equal(published, expected);
+      assert.equal(fetch.mock.callCount(), mode === "admission" ? 0 : 1);
+    });
+  }
+  assert.equal(counts[0], counts[1], "More ordinary deltas must not require more grant reads.");
 });
 
 test("native Sparky detects worker loss while its provider is quiet", async (t) => {

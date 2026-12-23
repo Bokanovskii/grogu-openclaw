@@ -414,7 +414,7 @@ export async function* exchangeNativeSparkyResponse(
     sentAt?: number,
     headersAt?: number,
   ) => void,
-): AsyncGenerator<ProviderFrame> {
+): AsyncGenerator<ProviderFrame & { ordinaryStreamData?: true }> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
   let openedAt: number | undefined;
   let sentAt: number | undefined;
@@ -467,7 +467,7 @@ export async function* exchangeNativeSparkyResponse(
       ? response.body?.getReader()
       : undefined;
   const reply =
-    reader && response.ok && (observeReply || observeOutcome)
+    reader && response.ok && (media === "text/event-stream" || observeReply || observeOutcome)
       ? observeSparkyReply(media === "text/event-stream")
       : undefined;
   let reachedEof = false;
@@ -521,14 +521,17 @@ export async function* exchangeNativeSparkyResponse(
         if (bytes > maxResponseBytes) {
           throw new MemberWorkerFailure("execution-failed");
         }
-        reply?.push(chunk);
+        const frames: { slice: Uint8Array; ordinary?: boolean }[] = [];
         for (let at = 0; at < chunk.byteLength; at += MEMBER_WORKER_CHUNK_BYTES) {
+          const slice = chunk.subarray(at, at + MEMBER_WORKER_CHUNK_BYTES);
+          frames.push({ slice, ordinary: reply?.push(slice) });
+        }
+        for (const { slice, ordinary } of frames) {
           yield {
             ...envelope,
             phase: "data",
-            data: Buffer.from(chunk.subarray(at, at + MEMBER_WORKER_CHUNK_BYTES)).toString(
-              "base64",
-            ),
+            data: Buffer.from(slice).toString("base64"),
+            ...(ordinary && { ordinaryStreamData: true }),
           };
         }
       }

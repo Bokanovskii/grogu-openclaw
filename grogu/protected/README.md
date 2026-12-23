@@ -7199,6 +7199,13 @@ invalidation, coalesced validation, five-second remote revocation, and the timin
 record's privacy boundary. Its synthetic identity-latency accounting is a model
 of delivery overhead, not a measured Cloudflare or Copilot response time.
 
+For native Sparky turns, ordinary text and reasoning frames use the local run
+fence and the same five-second durable check. A frame waits for any check already
+in progress. The host still checks current access before provider requests,
+tool activity, response completion, and any provider bytes it cannot classify
+as ordinary. This includes partial tool calls: not every guest route buffers
+them until the response ends.
+
 The isolated listener may be installed and checked with an empty admission
 store. Keep admission deny-all until the Cloudflare
 issuer/audience, live identity response, and reverse proxy have been verified.

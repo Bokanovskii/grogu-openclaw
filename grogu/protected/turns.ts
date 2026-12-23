@@ -178,6 +178,7 @@ export type ProtectedTurn = {
   signal: AbortSignal;
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
+  streamAuthority?: { pendingValidation(): Promise<void> | undefined };
   markTiming: (phase: "providerRequestStartMs" | "firstProviderOutputMs") => void;
   markStep: ProtectedTurnTimer["at"];
   noteTiming?: ProtectedTurnTimer["note"];

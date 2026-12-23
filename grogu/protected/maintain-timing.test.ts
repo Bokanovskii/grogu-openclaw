@@ -11,8 +11,10 @@ import {
 } from "../../src/state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { removeProtectedChatFeedbackEvidence } from "../../src/state/protected-feedback-chat.js";
-import { insertProtectedTurnTelemetry } from "../../src/state/protected-feedback-telemetry-write.js";
-import { ensureProtectedFeedbackSchema } from "../../src/state/protected-feedback.js";
+import {
+  ensureProtectedFeedbackSchema,
+  insertProtectedTurnTelemetry,
+} from "../../src/state/protected-feedback.js";
 import type { ProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {

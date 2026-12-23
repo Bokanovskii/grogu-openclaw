@@ -91,29 +91,5 @@ export function bindPersonalConnectionsSources(
       const reference = binding?.incarnation === topicKey(topic) ? binding.reference : undefined;
       return reference === undefined ? undefined : citations.get(reference);
     },
-    /** Completed exact reads by topic incarnation, for a run checkpoint; pending reads are not evidence. */
-    snapshot(): [string, string][] {
-      return [...bindings.values()].flatMap(({ incarnation, reference }) => {
-        const citation = reference === undefined ? undefined : citations.get(reference);
-        return incarnation === undefined || citation === undefined ? [] : [[incarnation, citation]];
-      });
-    },
-    restore(sources: readonly (readonly [string, string])[]) {
-      for (const [incarnation, citation] of sources) {
-        const parsed: unknown = JSON.parse(incarnation);
-        if (
-          !Array.isArray(parsed) ||
-          typeof parsed[0] !== "string" ||
-          typeof parsed[1] !== "number" ||
-          topicKey({ id: parsed[0], createdAtMs: parsed[1] }) !== incarnation
-        ) {
-          throw new Error("The run checkpoint has an invalid source topic.");
-        }
-        // The checkpoint keeps the citation only, so the restored reference is local to this run.
-        const reference = `restored:${incarnation}`;
-        bindings.set(parsed[0], { incarnation, reference });
-        citations.set(reference, citation);
-      }
-    },
   };
 }

@@ -104,7 +104,6 @@ import {
   projectScriptActivity,
 } from "./tool-events.js";
 import {
-  JournalProjectionMismatch,
   journalPublishFailure,
   providerTurnIssue,
   retainedSdkFailureSchema,
@@ -1832,8 +1831,7 @@ export async function runNativeProtectedTurn(options: {
       }
     }
   };
-  // The latest committed generation of this turn's journal, which a fallback session reopens.
-  let firstMessageGeneration = turn.prepareMainJournal?.resumeGeneration;
+  let firstMessageGeneration: string | undefined;
   const open = async (
     selected: Selection,
     assertCredentialCurrent?: () => void,
@@ -2327,37 +2325,7 @@ export async function runNativeProtectedTurn(options: {
     }
     if (resumeFirstGeneration !== undefined) {
       input.turn.resumeFirstMessage = true;
-      if (admittedJournal.resumeContext) {
-        input.turn.resumeContext = admittedJournal.resumeContext;
-      }
       input.images = undefined;
-    }
-    const runCheckpoint = turn.runCheckpoint;
-    const publishCheckpoint = admittedJournal.publishCheckpoint;
-    if (runCheckpoint && publishCheckpoint) {
-      input.checkpoint = {
-        begin() {
-          const runRecord = runCheckpoint.capture();
-          return async (sealed) => {
-            firstMessageGeneration = await publishCheckpoint(
-              sealed.manifest,
-              sealed.source.read,
-              runRecord,
-            );
-          };
-        },
-        // Only fixed codes are recorded: the seal code or the refused projection stage.
-        onFailure(failure, detail) {
-          if (detail instanceof JournalProjectionMismatch) {
-            runCheckpoint.failed("verify_failed", detail.mismatch);
-          } else {
-            runCheckpoint.failed(
-              failure,
-              failure === "seal_failed" && typeof detail === "string" ? detail : undefined,
-            );
-          }
-        },
-      };
     }
     input.commitJournal = async (sealed, answer, continuation) => {
       turn.markStep("journalCommitStarted");
@@ -2432,7 +2400,6 @@ export async function runNativeProtectedTurn(options: {
         continuation,
         noteReplyRepeat: turn.noteReplyRepeat,
         mark: turn.markStep,
-        ...(turn.runCheckpoint && { runCheckpoint: turn.runCheckpoint.capture(true) }),
         attachments: turn.input.attachments?.map(({ metadata }) => metadata),
         modelImages,
         reply: {
@@ -2484,11 +2451,7 @@ export async function runNativeProtectedTurn(options: {
   noteAttempt();
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
-  const primary = await open(
-    selection,
-    cachedFallback?.assertCurrent,
-    turn.prepareMainJournal?.resumeGeneration,
-  ).catch((error: unknown) => {
+  const primary = await open(selection, cachedFallback?.assertCurrent).catch((error: unknown) => {
     if (error instanceof NativeGithubToolsUnavailable) {
       throw new ProtectedError(
         502,

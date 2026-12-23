@@ -4559,13 +4559,6 @@ async function prepareNativeTurns(
       releaseStreamEntered.promise,
       running.then(() => assert.fail("Research never entered the in-flight provider exchange.")),
     ]);
-    const { runs: activeRuns } = await ok(
-      await call("admin", `/automations/${researchId}/run-history`, {}),
-    );
-    const releasedRunId = activeRuns.find(
-      ({ status }: { status: string }) => status === "running",
-    )?.id;
-    assert.ok(releasedRunId);
     await Promise.all([fixture.app.drainUserRequests(undefined, "release"), running]);
     await fixture.restart({ ...connectors, startAutomations: false });
     using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
@@ -4710,16 +4703,18 @@ async function prepareNativeTurns(
     const { runs: releasedRuns } = await ok(
       await call("admin", `/automations/${researchId}/run-history`, {}),
     );
-    // A release leaves the stopped run open so the next start resumes it under the same ID.
-    const released = releasedRuns.find(({ id }: { id: string }) => id === releasedRunId);
-    assert.partialDeepStrictEqual(released, {
-      status: "running",
-      finishedAtMs: null,
-      errorCode: null,
-    });
-    assert.ok(
-      !releasedRuns.some(({ status }: { status: string }) => status === "failed"),
-      "The release does not settle the run as failed.",
+    const released = releasedRuns.find(
+      ({ diagnostics }: { diagnostics?: ProtectedTurnDiagnostics }) =>
+        diagnostics?.issue?.summary ===
+        "Stopped by an Alcove update before the automation could finish.",
+    );
+    assert.ok(released);
+    assert.deepEqual(
+      (released.diagnostics as ProtectedTurnDiagnostics).attempts.map(({ issue }) => [
+        issue?.reason,
+        issue?.summary,
+      ]),
+      [["interrupted", "Stopped by an Alcove update before the automation could finish."]],
     );
 
     await setPlatformFallback(true);

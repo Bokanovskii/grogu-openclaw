@@ -280,7 +280,8 @@ const researchCheckRefusals = {
   inactivityDeadline: "The inactivity policy must keep its deadline in expiresAtMs.",
   topicEndRequired: topicEndRequiredText,
   sessionReference: "New session references must match the current conversation.",
-  lookupScope: "Invalid research_topics lookup arguments. Send queries, automationId, or both.",
+  lookupScope:
+    'Invalid research_topics lookup arguments. Send queries, automationId, or both. To read every topic, use action "list".',
   duplicateUpdate:
     "Invalid research_topics update arguments. Each topic id may appear once in updates.",
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",

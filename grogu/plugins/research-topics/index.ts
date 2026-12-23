@@ -305,23 +305,17 @@ export function createResearchTopicsTool(
           value.action !== "record_check" ||
           Object.hasOwn(value, "operationId") ||
           !("id" in value) ||
-          typeof value.id !== "string" ||
-          !("expectedRevision" in value) ||
-          typeof value.expectedRevision !== "number"
+          typeof value.id !== "string"
         ) {
           return value;
         }
+        // Key the host id on every check fact: a retry replays, while a different
+        // check of the same topic in this run is a new operation, not a reuse refusal.
+        const facts = Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         return {
           ...value,
           operationId: `host-check:${createHash("sha256")
-            .update(
-              JSON.stringify([
-                context.sessionId,
-                memberCheckRunId,
-                value.id,
-                value.expectedRevision,
-              ]),
-            )
+            .update(JSON.stringify([context.sessionId, memberCheckRunId, facts]))
             .digest("hex")}`,
         };
       },

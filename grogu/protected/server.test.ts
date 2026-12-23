@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -8,10 +8,10 @@ import { fileURLToPath } from "node:url";
 import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import {
-  encodeProtectedClientRejection,
+  encodeProtectedClientFailure,
   protectedApiReasonHeader,
   protectedApiResponseReason,
-  protectedClientRejectionHeader,
+  protectedClientFailureHeader,
   readProtectedApiResponses,
 } from "./api-response-outcomes.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
@@ -43,11 +43,11 @@ void test("API Health counts only final non-success responses without identifier
         throw new Error("Synthetic private handler error.");
       }
       if (requestPath === "/api/protected/v1/client-errors") {
-        const rejection = encodeProtectedClientRejection(await request.json());
+        const rejection = encodeProtectedClientFailure(await request.json());
         return new Response(null, {
           status: rejection ? 204 : 400,
           headers: rejection
-            ? { [protectedClientRejectionHeader]: rejection }
+            ? { [protectedClientFailureHeader]: rejection }
             : { [protectedApiReasonHeader]: "invalid_request" },
         });
       }
@@ -99,9 +99,49 @@ void test("API Health counts only final non-success responses without identifier
     error: "Expected union value \u2014 tool_reported_error",
     build: "f2bae188ea5a",
   };
+  const streamReport = {
+    id: "5b0c2d4e-1f2a-4b3c-8d4e-5f6a7b8c9d0e",
+    kind: "stream",
+    reason: "schema_mismatch",
+    method: "POST",
+    path: "/api/protected/v1/chats/private-chat-id/turns",
+    status: 200,
+    schemaPath: "/text",
+    error: "delta event: must be string",
+    build: "f2bae188ea5a",
+    clientAt: 1_766_000_000_000,
+    count: 3,
+    requestId: "8f0c2d4e-turn-request",
+  };
+  const crashReport = {
+    id: "6c1d3e5f-2a3b-4c5d-9e6f-7a8b9c0d1e2f",
+    kind: "crash",
+    reason: "uncaught_error",
+    error: "TypeError",
+    build: "f2bae188ea5a",
+  };
+  const connectionReport = {
+    kind: "connection",
+    reason: "network_error",
+    method: "POST",
+    path: "/api/protected/v1/chats/private-chat-id/turns",
+    error: "TypeError",
+    build: "f2bae188ea5a",
+  };
   for (const [input, status] of [
     [report, 204],
+    [streamReport, 204],
+    // A queued record resent after a lost 204 is accepted again but counted once.
+    [{ ...streamReport, count: 9 }, 204],
+    [crashReport, 204],
+    [connectionReport, 204],
     [{ ...report, build: "private build" }, 400],
+    [{ ...streamReport, count: 0 }, 400],
+    [{ ...streamReport, requestId: "has spaces in it" }, 400],
+    [{ ...streamReport, reason: "secret_reason" }, 400],
+    [{ ...crashReport, error: "Cannot read private-value" }, 400],
+    [{ ...crashReport, path: "/api/protected/v1/me" }, 400],
+    [{ ...connectionReport, status: 502 }, 400],
   ] as const) {
     const response = await fetch(`${entryUrl}/api/protected/v1/client-errors`, {
       method: "POST",
@@ -109,7 +149,7 @@ void test("API Health counts only final non-success responses without identifier
       body: JSON.stringify(input),
     });
     assert.equal(response.status, status);
-    assert.equal(response.headers.has(protectedClientRejectionHeader), false);
+    assert.equal(response.headers.has(protectedClientFailureHeader), false);
     await response.body?.cancel();
   }
   front.stop();
@@ -124,62 +164,115 @@ void test("API Health counts only final non-success responses without identifier
     await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"),
     /private-|secret/u,
   );
+  // A row the #1774 recorder wrote before client failures had their own record.
+  await appendFile(
+    join(stateDir, "logs", "api-response-outcomes.log"),
+    `${JSON.stringify({ at: Date.now(), method: "GET", route: "/api/protected/v1/me", status: 200, schemaPath: "/name", error: "must be string", build: "dev", reason: "client_response_rejected", latencyMs: 0 })}\n`,
+  );
   const result = await readProtectedApiResponses(stateDir, 0, Date.now());
   assert.ok(result.oldestRecordedAt);
   assert.equal(result.dropped, false);
-  const { groups } = result;
+  const { groups, clientFailures } = result;
   assert.ok(
     groups.every(({ maxLatencyMs }) => Number.isSafeInteger(maxLatencyMs) && maxLatencyMs >= 0),
   );
-  assert.equal(groups.length, 6);
-  assert.partialDeepStrictEqual(groups, [
-    {
-      method: "DELETE",
-      route: "/api/protected/v1/chats/:chat",
-      status: 500,
-      reason: "operation_failed",
-      count: 1,
-    },
-    {
-      method: "GET",
-      route: "/api/protected/v1/me",
-      status: 304,
-      reason: "http_status",
-      count: 1,
-    },
-    {
-      method: "GET",
-      route: "/request-access/api/status",
-      status: 404,
-      reason: "not_found",
-      count: 1,
-    },
-    {
-      method: "GET",
-      route: "/api/protected/v1/chats/:chat",
-      status: 200,
-      reason: "client_response_rejected",
-      schemaPath: "/chat/activity/:n/details/:key/reason",
-      count: 1,
-    },
-    {
-      method: "POST",
-      route: "/api/protected/v1/client-errors",
-      status: 400,
-      reason: "invalid_request",
-      count: 1,
-    },
-    {
-      method: "DELETE",
-      route: "/api/protected/v1/chats/:chat",
-      status: 503,
-      reason: "service_maintenance",
-      count: 1,
-    },
-  ]);
-  assert.match(
-    await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"),
-    /"error":"Expected union value \? tool_reported_error","build":"f2bae188ea5a"/u,
+  assert.deepEqual(
+    groups.map(({ maxLatencyMs: _latency, ...group }) => group),
+    [
+      {
+        method: "DELETE",
+        route: "/api/protected/v1/chats/:chat",
+        status: 500,
+        reason: "operation_failed",
+        count: 1,
+      },
+      {
+        method: "GET",
+        route: "/api/protected/v1/me",
+        status: 304,
+        reason: "http_status",
+        count: 1,
+      },
+      {
+        method: "GET",
+        route: "/request-access/api/status",
+        status: 404,
+        reason: "not_found",
+        count: 1,
+      },
+      {
+        method: "POST",
+        route: "/api/protected/v1/client-errors",
+        status: 400,
+        reason: "invalid_request",
+        count: 7,
+      },
+      {
+        method: "DELETE",
+        route: "/api/protected/v1/chats/:chat",
+        status: 503,
+        reason: "service_maintenance",
+        count: 1,
+      },
+    ],
+  );
+  assert.deepEqual(
+    clientFailures.map(({ lastAt, ...group }) => {
+      assert.ok(Number.isSafeInteger(lastAt));
+      return group;
+    }),
+    [
+      {
+        kind: "response",
+        reason: "schema_mismatch",
+        error: "Expected union value ? tool_reported_error",
+        method: "GET",
+        route: "/api/protected/v1/chats/:chat",
+        status: 200,
+        schemaPath: "/chat/activity/:n/details/:key/reason",
+        build: "f2bae188ea5a",
+        count: 1,
+      },
+      {
+        kind: "stream",
+        reason: "schema_mismatch",
+        error: "delta event: must be string",
+        method: "POST",
+        route: "/api/protected/v1/chats/:chat/turns",
+        status: 200,
+        schemaPath: "/text",
+        requestId: "8f0c2d4e-turn-request",
+        build: "f2bae188ea5a",
+        count: 3,
+      },
+      {
+        kind: "crash",
+        reason: "uncaught_error",
+        error: "TypeError",
+        build: "f2bae188ea5a",
+        count: 1,
+      },
+      {
+        kind: "connection",
+        reason: "network_error",
+        error: "TypeError",
+        method: "POST",
+        route: "/api/protected/v1/chats/:chat/turns",
+        build: "f2bae188ea5a",
+        count: 1,
+      },
+      {
+        kind: "response",
+        reason: "schema_mismatch",
+        error: "must be string",
+        method: "GET",
+        route: "/api/protected/v1/me",
+        status: 200,
+        schemaPath: "/name",
+        build: "dev",
+        count: 1,
+      },
+    ],
   );
 });
 

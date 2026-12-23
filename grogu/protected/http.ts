@@ -527,6 +527,7 @@ import {
   storageLimitView,
 } from "./storage-limit-route.js";
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
+import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 import {
   activityForOwner,
   activityFileId,
@@ -983,6 +984,7 @@ export function createProtectedHttp(options: {
     );
   }
   const encryption = options.encryption ?? ownedEncryption;
+  let qualificationTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
   let ownerPushTestPending = false;
   let nextOwnerPushTestAt = 0;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
@@ -5672,6 +5674,34 @@ export function createProtectedHttp(options: {
               uuidPattern.test(run.id) ? run.id : undefined,
               nativeSdkFailure,
             );
+            if (context.traceNativeSdk) {
+              const qualificationTraceId = randomUUID();
+              const { startedAtMs, endedAtMs, spans } = timing.qualificationSpans(
+                qualificationTraceId,
+                input.provider === "sparky" ? input.model : undefined,
+              );
+              try {
+                assertStorageHostCurrent?.();
+                qualificationTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+                await qualificationTelemetry.write({
+                  traces: [
+                    {
+                      trace_id: qualificationTraceId,
+                      request_id: run.requestId ?? null,
+                      feature: sessionEntry.protectedSideParentId ? "side-chat" : "chat",
+                      trigger: "send",
+                      started_at_ms: startedAtMs,
+                      ended_at_ms: endedAtMs,
+                      outcome: outcome === "interrupted" ? "stopped" : outcome,
+                    },
+                  ],
+                  spans,
+                  events: [],
+                });
+              } catch (error) {
+                console.warn("[protected-qualification-telemetry]", publicError(error).code);
+              }
+            }
             const telemetryRequests = modelRequests.map((record) => ({
               requestId: record.requestId,
               provider: record.provider,
@@ -16298,9 +16328,13 @@ export function createProtectedHttp(options: {
         await options.memberMemory?.close();
         await researchStorage?.close();
       } finally {
-        ownerRouteCounts.flush();
-        ownerGmail?.close();
-        ownedEncryption?.dispose();
+        try {
+          await qualificationTelemetry?.close();
+        } finally {
+          ownerRouteCounts.flush();
+          ownerGmail?.close();
+          ownedEncryption?.dispose();
+        }
       }
     },
     async revokeProfile(profileId: string) {

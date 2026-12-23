@@ -264,6 +264,36 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
       [outcomes.size, outcomes.get(firstRun), outcomes.get(secondRun), outcomes.get(refusal.id)],
       [3, "complete", "complete", "refused"],
     );
+    const timingRows = traces
+      .prepare("SELECT trace_id, facts_json FROM events WHERE type = 'turn.timing'")
+      .all();
+    const turnTimings = new Map(
+      timingRows.map(({ trace_id, facts_json }) => {
+        assert(typeof trace_id === "string");
+        assert(typeof facts_json === "string");
+        return [trace_id, JSON.parse(facts_json)];
+      }),
+    );
+    assert.equal(timingRows.length, 5);
+    assert.equal(turnTimings.size, timingRows.length);
+    assert.partialDeepStrictEqual(turnTimings.get(firstRun), {
+      turn_ordinal: 1,
+      ending: "complete",
+      first_model_output_ms: null,
+      first_output_attempt: null,
+    });
+    assert.partialDeepStrictEqual(turnTimings.get(refusal.id), {
+      turn_ordinal: 1,
+      ending: "refused",
+      admission_ms: null,
+      provider_start_host_ms: null,
+      first_visible_output_ms: null,
+    });
+    assert.equal(turnTimings.get(start.runId)?.ending, "stopped");
+    const firstTiming = turnTimings.get(firstRun);
+    assert.equal(typeof firstTiming.first_visible_output_ms, "number");
+    assert.ok(firstTiming.admission_ms <= firstTiming.first_visible_output_ms);
+    assert.ok(firstTiming.first_visible_output_ms <= firstTiming.completion_ms);
   } finally {
     traces.close();
     legacy.close();
@@ -409,11 +439,8 @@ void test("Main opens empty without reading legacy history", async (t) => {
 });
 
 void test("native first-turn HTTP preserves the input only after journal admission", async (t) => {
-  const { app, call, chats, id, ok, useCanonicalTurns } = await createSharingFixture(
-    t,
-    undefined,
-    undefined,
-    {
+  const { app, call, chats, id, ok, stateDir, stop, useCanonicalTurns } =
+    await createSharingFixture(t, undefined, undefined, {
       managedResearchOwnerFactory: () => ({
         async reconcile(profileId) {
           return {
@@ -424,8 +451,7 @@ void test("native first-turn HTTP preserves the input only after journal admissi
           };
         },
       }),
-    },
-  );
+    });
   const { automation } = await ok(
     await call("admin", "/automations", {
       method: "POST",
@@ -669,6 +695,26 @@ void test("native first-turn HTTP preserves the input only after journal admissi
     }),
     { responseId: scheduledMessages[1]?.id },
   );
+  await stop();
+  const traces = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const timingRows = traces
+      .prepare("SELECT facts_json FROM events WHERE type = 'turn.timing' AND trace_id = ?")
+      .all(occurrence.id);
+    assert.equal(timingRows.length, 1);
+    const [timing] = timingRows;
+    assert.ok(typeof timing?.facts_json === "string");
+    assert.partialDeepStrictEqual(JSON.parse(timing.facts_json), {
+      turn_ordinal: 1,
+      ending: "complete",
+      first_visible_output_ms: null,
+      warm_outcome: "no_lookup",
+    });
+  } finally {
+    traces.close();
+  }
 });
 
 void test("the service owner can start chats above the member count limit", async (t) => {
@@ -1704,6 +1750,16 @@ void test("a failed scheduled turn records its normal failure with a source writ
          FROM events WHERE trace_id = ? AND type = 'automation.turn_failed'`,
         )
         .all(failedTurnId);
+      const failedTiming = telemetry
+        .prepare("SELECT facts_json FROM events WHERE trace_id = ? AND type = 'turn.timing'")
+        .all(failedTurnId);
+      assert.equal(failedTiming.length, 1);
+      assert.ok(typeof failedTiming[0]?.facts_json === "string");
+      assert.partialDeepStrictEqual(JSON.parse(failedTiming[0].facts_json), {
+        ending: "failed",
+        turn_ordinal: 1,
+        first_visible_output_ms: null,
+      });
       assert.deepEqual(
         turnFailures.map(({ phase, reason, http_status }) => [phase, reason, http_status]),
         [["provider_request", "overloaded", 503]],

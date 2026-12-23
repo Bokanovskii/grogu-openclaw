@@ -1,0 +1,43 @@
+import type { NativeClaimRefusal } from "./member-worker-contract.js";
+
+export const nativeClaimRefusalMarks = {
+  "workspace-missing": "nativeHotMissClaimWorkspaceMissing",
+  "native-job-missing": "nativeHotMissClaimNativeJobMissing",
+  "idle-expired": "nativeHotMissClaimIdleExpired",
+  "not-warm": "nativeHotMissClaimNotWarm",
+  "not-prepared": "nativeHotMissClaimNotPrepared",
+  preempted: "nativeHotMissClaimPreempted",
+  "job-mismatch": "nativeHotMissClaimJobMismatch",
+  "workspace-retired": "nativeHotMissClaimWorkspaceRetired",
+  "job-cancelled": "nativeHotMissClaimJobCancelled",
+  "job-settled": "nativeHotMissClaimJobSettled",
+  "job-expired": "nativeHotMissClaimJobExpired",
+  "engine-unavailable": "nativeHotMissClaimEngineUnavailable",
+  "channel-unavailable": "nativeHotMissClaimChannelUnavailable",
+  "conflicting-job": "nativeHotMissClaimConflictingJob",
+  "warm-authority-revoked": "nativeHotMissClaimWarmAuthorityRevoked",
+  "worker-boot-replaced": "nativeHotMissClaimWorkerBootReplaced",
+} as const satisfies Record<NativeClaimRefusal, string>;
+
+export const nativeWarmMissMarks = [
+  "nativeHotMissNoLease",
+  "nativeHotMissNoLeaseAfterClaim",
+  "nativeHotMissNoLeaseHostBusy",
+  "nativeHotMissNoLeaseUnavailable",
+  "nativeHotMissNoLeaseCapacity",
+  "nativeHotMissNoLeaseNotReady",
+  "nativeHotMissNoLeaseStartFailed",
+  "nativeHotMissNoLeaseExpired",
+  "nativeHotMissNoLeaseRevoked",
+  "nativeHotMissNoLeaseReplaced",
+  "nativeHotMissNoLeaseNotRequested",
+  "nativeHotMissPending",
+  "nativeHotMissBindingMismatch",
+  "nativeHotMissBindingMismatchOtherChat",
+  "nativeHotMissBindingMismatchBinding",
+  "nativeHotMissBindingMismatchGithub",
+  "nativeHotMissBindingMismatchTrace",
+  "nativeHotMissBindingMismatchModel",
+  "nativeHotMissGuestRefused",
+  ...Object.values(nativeClaimRefusalMarks),
+] as const;

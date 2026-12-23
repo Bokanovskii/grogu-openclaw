@@ -2335,6 +2335,17 @@ duplicate detection within one chat. Running and newly saved receipts return
 the server run ID. Health can find a duplicate refusal by its own ID, but an
 alias lookup prefers the original admitted run. Errors record a phase and
 reason, not the message text.
+Each observed turn ending adds one `turn.timing` event. Its offsets count
+from listener entry for a Send and from turn entry for a background run.
+`provider_start_host_ms` marks the first host send, not a network request.
+`first_output_attempt` identifies which attempt first sent text or reasoning.
+An unobserved mark is null. A background turn has no client-visible output.
+The event records whether the first native session opened fresh or reopened a
+journal. It also records warm worker hit, join, miss, or no lookup. The
+SQLite writer assigns `turn_ordinal` to recorded turns within the trace, so a
+resumed run keeps that order across restarts. If the host exits before it sees
+the turn end, there is no timing event for that turn. The run lifecycle still
+owns its outcome.
 Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores
 are unchanged.

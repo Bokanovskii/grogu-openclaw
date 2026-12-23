@@ -4279,7 +4279,7 @@ test("native backpressure retries on an independently prepared fallback only bef
     const primaryModel = sparkyStatus ? "sparky/fixture" : "primary";
     await t.test(
       {
-        recover: "opens the admitted fallback",
+        recover: "opens the admitted fallback after an empty primary delta",
         "no-response": "opens the admitted fallback when the primary returns no output",
         "declined-continuation":
           "opens the replay-safe fallback after declining journal continuation",
@@ -4399,6 +4399,12 @@ test("native backpressure retries on an independently prepared fallback only bef
                     frame: { type: "delta", turnId: primaryTurnId, text: "Partial" },
                   };
                 }
+                if (mode === "recover") {
+                  return {
+                    admitted: true,
+                    frame: { type: "delta", turnId: primaryTurnId, text: "" },
+                  };
+                }
               }
               if (frame?.type === "firstMessageCommitted") {
                 assert.ok(firstMessageCommitted);
@@ -4509,7 +4515,11 @@ test("native backpressure retries on an independently prepared fallback only bef
         const observed: unknown[] = [];
         const callbacks = {
           authority: scope,
-          onEvent() {},
+          onEvent(event: { type: string }) {
+            if (mode === "recover") {
+              assert.notEqual(event.type, "delta", "An empty frame is not model output.");
+            }
+          },
           onTool: async () => assert.fail("Unexpected tool call."),
         };
         const result = primary.send(

@@ -350,9 +350,26 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
         missingParent("event", row, "span_id");
       } else {
         insertRecord(reject, "event", row, () => {
+          // Only the writer can assign a restart-safe turn order within this trace.
+          const storedFacts =
+            row.type === "turn.timing"
+              ? {
+                  ...facts,
+                  turn_ordinal:
+                    1 +
+                    (executeSqliteQuerySync(
+                      database,
+                      queries
+                        .selectFrom("events")
+                        .select(({ fn }) => fn.countAll<number>().as("count"))
+                        .where("trace_id", "=", row.trace_id)
+                        .where("type", "=", "turn.timing"),
+                    ).rows[0]?.count ?? 0),
+                }
+              : facts;
           const insert = queries
             .insertInto("events")
-            .values({ ...event, facts_json: JSON.stringify(facts) });
+            .values({ ...event, facts_json: JSON.stringify(storedFacts) });
           executeSqliteQuerySync(
             database,
             row.type === "automation.lifecycle" &&

@@ -133,20 +133,26 @@ export async function openNativeSparkyEndpoint({
 }) {
   const key = randomUUID();
   let active;
-  let waiting = 0;
-  const idle = new Set();
-  const settle = () => {
-    if (!active && !waiting) {
-      for (const resolve of idle) {
-        resolve();
+  const waiting = [];
+  const release = (exchange) => {
+    if (active === exchange) {
+      active = waiting.shift();
+      active?.admitted.resolve();
+    } else {
+      const position = waiting.indexOf(exchange);
+      if (position === -1) {
+        return;
       }
-      idle.clear();
+      waiting.splice(position, 1);
+      exchange.admitted.resolve();
     }
+    exchange.finished.resolve();
   };
   const server = createServer((request, response) => {
     const turn = getTurn();
     if (
       !turn ||
+      signal.aborted ||
       request.method !== "POST" ||
       request.url !== "/v1/chat/completions" ||
       request.headers.authorization !== `Bearer ${key}`
@@ -154,45 +160,40 @@ export async function openNativeSparkyEndpoint({
       response.writeHead(403).end();
       return;
     }
-    void (async () => {
-      // The SDK may overlap requests, e.g. background compaction during a slow
-      // turn request. The host relays one exchange at a time, so wait in FIFO
-      // order instead of refusing: a refusal reads as a provider auth failure.
-      if (active) {
-        if (waiting >= maxWaiting) {
-          response.writeHead(503, { "retry-after": "1" }).end();
-          return;
-        }
-        waiting += 1;
-        try {
-          for (let current = active; current; current = active) {
-            if (signal.aborted || response.destroyed) {
-              break;
-            }
-            await current.finished.promise;
-          }
-        } finally {
-          waiting -= 1;
-        }
-        if (signal.aborted || response.destroyed || getTurn() !== turn) {
-          response.writeHead(403).end();
-          settle();
-          return;
-        }
-      }
-      const close = new AbortController();
-      const lifetime = AbortSignal.any([signal, close.signal]);
-      const exchange = {
-        id: randomUUID(),
-        turnId: turn.id,
-        response,
-        lifetime,
-        continueFromJournal: continueFromJournal?.(turn),
-        published: false,
-        finished: Promise.withResolvers(),
-      };
+    if (Number(request.headers["content-length"]) > sparkyMaxRequestBytes) {
+      response.writeHead(413).end();
+      return;
+    }
+    if (waiting.length >= maxWaiting) {
+      response.writeHead(503, { "retry-after": "1" }).end();
+      return;
+    }
+    const close = new AbortController();
+    const lifetime = AbortSignal.any([signal, close.signal]);
+    const exchange = {
+      id: randomUUID(),
+      turnId: turn.id,
+      response,
+      lifetime,
+      published: false,
+      admitted: Promise.withResolvers(),
+      finished: Promise.withResolvers(),
+    };
+    // Reserve the FIFO position at arrival, but drain the upload now. A stalled
+    // upload can time out in the SDK before the preceding exchange ends.
+    if (active) {
+      waiting.push(exchange);
+    } else {
       active = exchange;
-      response.once("close", () => close.abort());
+      exchange.admitted.resolve();
+    }
+    response.once("close", () => {
+      close.abort();
+      if (!exchange.published) {
+        release(exchange);
+      }
+    });
+    void (async () => {
       try {
         let bytes = 0;
         const chunks = [];
@@ -204,12 +205,17 @@ export async function openNativeSparkyEndpoint({
           }
           chunks.push(chunk);
         }
+        await exchange.admitted.promise;
+        lifetime.throwIfAborted();
+        if (response.destroyed) {
+          return;
+        }
         if (!bytes || getTurn() !== turn) {
           response.writeHead(400).end();
           return;
         }
-        lifetime.throwIfAborted();
         let body = Buffer.concat(chunks, bytes);
+        chunks.length = 0;
         if (model && turn.compactAutomation && body.includes(sparkyAutomationSummaryModel)) {
           const input = JSON.parse(body);
           if (input?.model === sparkyAutomationSummaryModel) {
@@ -221,6 +227,7 @@ export async function openNativeSparkyEndpoint({
           response.writeHead(413).end();
           return;
         }
+        exchange.continueFromJournal = continueFromJournal?.(turn);
         exchange.published = true;
         for (let at = 0; at < body.length; at += chunkBytes) {
           signal.throwIfAborted();
@@ -256,20 +263,15 @@ export async function openNativeSparkyEndpoint({
           close.signal.addEventListener("abort", cancel, { once: true });
         }
       } finally {
-        if (active === exchange && !exchange.published) {
-          active = undefined;
-          exchange.finished.resolve();
-          settle();
+        if (!exchange.published) {
+          release(exchange);
         }
       }
     })().catch((error) => response.destroy(error));
   });
   const cancellation = addAbortListener(signal, () => {
+    server.closeAllConnections();
     active?.finished.resolve();
-    for (const resolve of idle) {
-      resolve();
-    }
-    idle.clear();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening", { signal });
@@ -279,18 +281,20 @@ export async function openNativeSparkyEndpoint({
     // A queued exchange (e.g. compaction) must finish before the turn completes:
     // the host refuses completion while a Sparky exchange is in flight.
     async waitForEnd(turnId) {
-      while (!signal.aborted && (active ? active.turnId === turnId : waiting)) {
-        await (active?.finished.promise ??
-          new Promise((resolve) => {
-            idle.add(resolve);
-          }));
+      for (
+        let exchange = active;
+        !signal.aborted && exchange?.turnId === turnId;
+        exchange = active
+      ) {
+        await exchange.finished.promise;
       }
     },
     async accept(frame) {
       if (!active?.published || active.id !== frame.requestId || active.turnId !== frame.turnId) {
         throw new Error("Unbound native Sparky response.");
       }
-      const { response, lifetime, finished } = active;
+      const exchange = active;
+      const { response, lifetime } = exchange;
       const write = async (data) => {
         if (data.length && !response.destroyed && !response.write(data)) {
           try {
@@ -334,12 +338,10 @@ export async function openNativeSparkyEndpoint({
         } else if (frame.phase === "end" && active.rewrite) {
           await write(active.rewrite());
         }
-        active = undefined;
         if (!response.destroyed) {
           response.end();
         }
-        finished.resolve();
-        settle();
+        release(exchange);
       } else {
         throw new Error("Invalid native Sparky response sequence.");
       }

@@ -10,7 +10,10 @@ import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
+import {
+  createWarmLaneFailureCapture,
+  openCandidateProofEvidence,
+} from "./candidate-proof-evidence.mjs";
 import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
 
 process.title = "grogu-qualification-warm-lane";
@@ -92,15 +95,17 @@ const loopbackOwnerDigest = createHash("sha256")
   .update(`alcove-loopback-owner-v1\0${token}`)
   .digest("hex");
 const controller = new AbortController();
+const failureCapture = createWarmLaneFailureCapture();
 const client = createCandidateLaneClient({
   base: `http://127.0.0.1:${port}/api/protected/v1`,
   origin,
   token,
-  fetch: (input, init) =>
+  fetch: failureCapture.wrapFetch((input, init) =>
     fetch(input, {
       ...init,
       signal: AbortSignal.any([controller.signal, init?.signal ?? AbortSignal.timeout(3_000)]),
     }),
+  ),
 });
 process.once("SIGINT", () => controller.abort(new Error("Qualification interrupted.")));
 process.once("SIGTERM", () => controller.abort(new Error("Qualification interrupted.")));
@@ -118,11 +123,14 @@ function launch(name, command, args, onLine = () => {}) {
   const child = spawn(command, args, {
     cwd: values.host,
     env,
-    stdio: ["ignore", "pipe", name === "worker" ? "pipe" : "ignore", leaseFd],
+    stdio: ["ignore", "pipe", name === "worker" || name === "host" ? "pipe" : "ignore", leaseFd],
   });
   const exited = once(child, "close").then(([code]) => code);
   children.push({ name, child, exited });
   createInterface({ input: child.stdout }).on("line", onLine);
+  if (name === "host") {
+    createInterface({ input: child.stderr }).on("line", failureCapture.stderr);
+  }
   if (name === "worker") {
     createInterface({ input: child.stderr }).on("line", (line) => {
       watchdogFailure ??= /Live \/healthz (?:returned HTTP \d{3}|unavailable \([a-zA-Z]+\))/u.exec(
@@ -148,6 +156,8 @@ let workerReceipt;
 let tokenPublished = false;
 let identityPublished = false;
 let warmUploadProven = false;
+let proofPhase = "startup";
+let failure;
 const stopped = [];
 try {
   await Promise.all(
@@ -236,11 +246,10 @@ try {
           appendFileSync(path.join(gate, "host-timing.log"), `${observedEpochMs} ${line}\n`, {
             mode: 0o600,
           });
-          if (uploadRequestId) {
-            const timing = JSON.parse(line.slice("[protected-turn-timing] ".length));
-            if (timing.requestId === uploadRequestId) {
-              uploadTiming.resolve(timing);
-            }
+          const timing = JSON.parse(line.slice("[protected-turn-timing] ".length));
+          failureCapture.timing(observedEpochMs, timing);
+          if (uploadRequestId && timing.requestId === uploadRequestId) {
+            uploadTiming.resolve(timing);
           }
         } else if (line.includes("nativeWarm")) {
           appendFileSync(path.join(gate, "host-timing.log"), `${line}\n`, { mode: 0o600 });
@@ -267,14 +276,17 @@ try {
   };
   await Promise.race([waitForHost(), hostExit, workerExit, bounded(5 * 60_000)]);
   if (uploadRequestId) {
+    proofPhase = "warm-upload";
     await Promise.race([
       client.checkWarmUpload({
         requestId: uploadRequestId,
         credential: (await readFile(credential, "utf8")).trim(),
+        observeFirstSend: failureCapture.observeFirstSend,
       }),
       hostExit,
       workerExit,
     ]);
+    proofPhase = "warm-upload-timing";
     const timing = await Promise.race([uploadTiming.promise, hostExit, workerExit, bounded(5_000)]);
     assert(
       timing.outcome === "complete" && Number.isFinite(timing.marks?.nativeHotClaimed),
@@ -295,6 +307,7 @@ try {
   identityPublished = true;
   await writeFile(tokenFile, token, { mode: 0o600, flag: "wx" });
   tokenPublished = true;
+  proofPhase = "serving";
   process.stderr.write(`${JSON.stringify({ laneReady: true, port })}\n`);
   // Stops the host the way a release does (drain, then SIGTERM) and starts it again on the same
   // state, so a candidate proof can observe the release rerun.
@@ -329,6 +342,10 @@ try {
     }
   };
   await Promise.race([waitForStop(), hostExit, workerExit]);
+  proofPhase = "cleanup";
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
   controller.abort();
   await Promise.allSettled([
@@ -356,6 +373,13 @@ try {
     ]);
     stopped.push({ name, code });
   }
+  const uploadPassed = warmUploadProven && workerReceipt?.candidateServe?.memberFiles === true;
+  const failed =
+    failure !== undefined ||
+    process.exitCode === 1 ||
+    !workerReceipt?.diskRemoved ||
+    stopped.some(({ code }) => code !== 0) ||
+    (memberFiles && !uploadPassed);
   const receipt = {
     kind: "warm-lane",
     stopped,
@@ -365,14 +389,26 @@ try {
     ...(memberFiles && {
       warmUpload: {
         requestId: uploadRequestId,
-        passed: warmUploadProven && workerReceipt?.candidateServe?.memberFiles === true,
+        passed: uploadPassed,
       },
     }),
     watchdogFailure,
+    ...(failed && { failureEvidence: failureCapture.snapshot(proofPhase, failure) }),
   };
-  await evidence.record(receipt);
-  await evidence.close();
-  process.stdout.write(`${JSON.stringify(receipt)}\n`);
+  try {
+    await evidence.record(receipt);
+  } finally {
+    try {
+      // The native helper deletes the synced scratch file when this process exits.
+      await new Promise((resolve, reject) => {
+        process.stdout.write(`${JSON.stringify(receipt)}\n`, (error) =>
+          error ? reject(error) : resolve(undefined),
+        );
+      });
+    } finally {
+      await evidence.close();
+    }
+  }
 }
 assert(
   workerReceipt?.diskRemoved && stopped.every(({ code }) => code === 0),

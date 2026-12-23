@@ -4,7 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
+import {
+  createWarmLaneFailureCapture,
+  openCandidateProofEvidence,
+} from "./candidate-proof-evidence.mjs";
 import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
 
 test("the warm lane upload must be read by Bash on the first Send before cleanup", async () => {
@@ -70,6 +73,91 @@ test("the warm lane upload must be read by Bash on the first Send before cleanup
     }
     assert(deleted);
   }
+});
+
+test("a failed warm upload leaves the failing route and safe host evidence in the operator receipt", async () => {
+  const capture = createWarmLaneFailureCapture();
+  const requestId = "10000000-0000-4000-8000-000000000001";
+  const privateValue = "synthetic-private-value";
+  const client = createCandidateLaneClient({
+    base: "http://127.0.0.1:19889/api/protected/v1",
+    origin: "https://candidate.example",
+    token: privateValue,
+    clock: { now: () => 0, sleep: async () => {} },
+    fetch: capture.wrapFetch(async (input) => {
+      switch (new URL(input).pathname) {
+        case "/api/protected/v1/me":
+          return Response.json({ user: { id: requestId } });
+        case "/api/protected/v1/model-accounts/github-copilot/token":
+          return Response.json({});
+        case "/api/protected/v1/chat-warm":
+          return new Response(null, { status: 204 });
+        case "/api/protected/v1/first-turns":
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.error(new DOMException(privateValue, "TimeoutError"));
+              },
+            }),
+          );
+        default:
+          assert.fail("Unexpected canary route");
+      }
+    }),
+  });
+  capture.stderr(`raw stderr ${privateValue}`);
+  capture.stderr(
+    `[protected-worker-refusal] ${JSON.stringify({
+      op: "workspace.open",
+      reason: "capacity",
+      detail: privateValue,
+    })}`,
+  );
+  capture.timing(10, {
+    requestId,
+    outcome: "failed",
+    marks: { nativeWorkspaceCapacityRefused: 8 },
+    nativeSdkModel: { model: privateValue },
+  });
+  await client.signIn();
+  let receipt;
+  await assert.rejects(
+    client.checkWarmUpload({
+      requestId,
+      credential: privateValue,
+      observeFirstSend: capture.observeFirstSend,
+    }),
+    (error) => {
+      receipt = capture.snapshot("warm-upload", error);
+      return error.name === "TimeoutError";
+    },
+  );
+  assert.equal(receipt.phase, "warm-upload");
+  assert.deepEqual(
+    receipt.upload.map(({ method, route, status, failure }) => ({
+      method,
+      route,
+      status,
+      failure,
+    })),
+    [
+      {
+        method: "PUT",
+        route: "/model-accounts/github-copilot/token",
+        status: 200,
+        failure: undefined,
+      },
+      { method: "POST", route: "/chat-warm", status: 204, failure: undefined },
+      { method: "POST", route: "/first-turns", status: 200, failure: "timeout" },
+    ],
+  );
+  assert.ok(
+    receipt.upload.every(({ durationMs }) => Number.isSafeInteger(durationMs) && durationMs >= 0),
+  );
+  assert.ok(receipt.upload.at(-1).durationMs >= receipt.upload.at(-1).headersMs);
+  assert.deepEqual(receipt.hostStderr, [{ op: "workspace.open", reason: "capacity" }]);
+  assert.equal(receipt.hostTiming[0].marks.nativeWorkspaceCapacityRefused, 8);
+  assert.doesNotMatch(JSON.stringify(receipt), /synthetic-private-value/u);
 });
 
 test("candidate evidence waits for the matching terminal trace and omits model IDs", async () => {

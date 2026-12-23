@@ -171,8 +171,8 @@ export function createCandidateLaneClient({
       profile = (await json("/me")).user.id;
       return profile;
     },
-    /** @param {{requestId: string; credential: string}} input */
-    async checkWarmUpload({ requestId, credential }) {
+    /** @param {{requestId: string; credential: string; observeFirstSend?: (send: () => Promise<void>) => Promise<void>}} input */
+    async checkWarmUpload({ requestId, credential, observeFirstSend = (send) => send() }) {
       assert(
         profile && base === "http://127.0.0.1:19889/api/protected/v1",
         "Warm upload proof requires the signed-in disposable warm lane.",
@@ -203,24 +203,26 @@ export function createCandidateLaneClient({
       upload.set("file", new Blob([payload], { type: "text/plain" }), "warm-proof.txt");
       let chatId;
       try {
-        const reply = await api("/first-turns", {
-          method: "POST",
-          body: upload,
-          signal: AbortSignal.timeout(120_000),
+        await observeFirstSend(async () => {
+          const reply = await api("/first-turns", {
+            method: "POST",
+            body: upload,
+            signal: AbortSignal.timeout(120_000),
+          });
+          assert(reply?.body, "The warm first Send did not return a stream.");
+          const result = await readTurnStream(reply, (event) => {
+            if (event.type === "start") {
+              chatId = event.chatId;
+            }
+          });
+          const bashDone = result.tools.some(
+            ({ tool, status }) => tool === "bash" && status === "done",
+          );
+          assert(
+            chatId && result.outcome === "done" && bashDone && result.text.trim() === digest,
+            "The warm first Send did not hash its mounted upload with Bash.",
+          );
         });
-        assert(reply?.body, "The warm first Send did not return a stream.");
-        const result = await readTurnStream(reply, (event) => {
-          if (event.type === "start") {
-            chatId = event.chatId;
-          }
-        });
-        const bashDone = result.tools.some(
-          ({ tool, status }) => tool === "bash" && status === "done",
-        );
-        assert(
-          chatId && result.outcome === "done" && bashDone && result.text.trim() === digest,
-          "The warm first Send did not hash its mounted upload with Bash.",
-        );
       } finally {
         if (chatId) {
           const route = `/chats/${chatId}`;

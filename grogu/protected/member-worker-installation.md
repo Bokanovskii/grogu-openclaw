@@ -1253,6 +1253,12 @@ The lane starts a separate host on loopback port `19889` and owns its private
 worker socket and guest disk. Wait for `laneReady` before starting the existing
 six-cell Send driver. Signal completion with `gate/stop`. Capture the bounded
 JSON that the lane prints to standard output in the private operator receipt.
+Keep that receipt even on a nonzero exit. Failed lanes include the proof phase,
+upload route/status/duration, and the last 64 structured host refusal and timing
+records in `failureEvidence` before native cleanup removes the scratch lease.
+First Send duration includes reading and checking the reply; the header time is
+recorded separately. Evidence omits raw stderr, request bodies, credentials,
+and model IDs.
 Do not accept the arm unless the lane exits successfully and reports
 `diskRemoved`. A failed live health check stops the disposable worker and
 fails the arm. The warm host and native worker each hold the scratch lease

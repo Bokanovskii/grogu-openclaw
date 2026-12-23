@@ -162,7 +162,7 @@ describe("buildGuardedModelFetch", () => {
   it("recovers only a selected Sparky unframed provider error through the guarded transport", async () => {
     const f = createGroguRuntimeFixture();
     vi.stubEnv("GROGU_PROFILE_FILE", f.profileFile);
-    vi.stubEnv("OPENCLAW_MODEL_TELEMETRY_DIRECTORY", `${f.directory}/telemetry`);
+    vi.stubEnv("OPENCLAW_STATE_DIR", `${f.directory}/state`);
     const release = mockResponse(
       new Response(
         responseStream([

@@ -44,6 +44,8 @@ const sparkyFinishReasons = [
   "other",
 ] as const;
 const sparkyTerminations = [
+  "sdk_cancelled",
+  "host_cancelled",
   "upstream_fetch_failed",
   "upstream_stream_disconnected",
   "upstream_stream_closed_without_finish",
@@ -52,10 +54,12 @@ const maxSparkyRequests = 16;
 export type SparkyRequestOutcome = {
   openedMs?: number;
   sentMs?: number;
+  headersMs?: number;
   closedMs?: number;
   httpStatus?: number;
   finishReason?: (typeof sparkyFinishReasons)[number];
   termination?: (typeof sparkyTerminations)[number];
+  transportErrorCode?: string;
   responseBytes?: number;
   promptTokens?: number;
   completionTokens?: number;
@@ -66,6 +70,12 @@ export type SparkyRequestOutcomes = { requests: SparkyRequestOutcome[]; truncate
 
 function tokenCount(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function readSparkyTransportErrorCode(value: unknown): string | undefined {
+  return typeof value === "string" && /^(?:UND_ERR_[A-Z_]{1,32}|E[A-Z0-9_]{2,39})$/u.test(value)
+    ? value
+    : undefined;
 }
 
 export function appendSparkyRequestOutcome(
@@ -95,14 +105,17 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
     }
     const finishReason = sparkyFinishReasons.find((reason) => reason === request.finishReason);
     const termination = sparkyTerminations.find((reason) => reason === request.termination);
+    const transportErrorCode = readSparkyTransportErrorCode(request.transportErrorCode);
     const httpStatus = tokenCount(request.httpStatus);
     requests.push({
       openedMs: tokenCount(request.openedMs),
       ...(request.sentMs !== undefined && { sentMs: tokenCount(request.sentMs) }),
+      ...(request.headersMs !== undefined && { headersMs: tokenCount(request.headersMs) }),
       closedMs: tokenCount(request.closedMs),
       ...(httpStatus !== undefined && httpStatus >= 400 && httpStatus <= 599 && { httpStatus }),
       finishReason,
       ...(termination && { termination, responseBytes: tokenCount(request.responseBytes) }),
+      ...(transportErrorCode && { transportErrorCode }),
       promptTokens: tokenCount(request.promptTokens),
       completionTokens: tokenCount(request.completionTokens),
       ...(request.requestedOutputTokens !== undefined && {

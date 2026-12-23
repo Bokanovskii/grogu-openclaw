@@ -4532,6 +4532,11 @@ HTTP dispatcher finishes sending the request body, relative to the chat request
 start. The runtime leaves it out if it did not observe a send. `requestedOutputTokens`
 records the output budget sent to Sparky for that request. A `length` finish
 describes the provider response, not a limit on the automation or its tools.
+`headersMs` marks when upstream response headers arrive, before the host waits
+for body data. It is absent if no upstream headers arrive. `termination`
+distinguishes `sdk_cancelled`, `host_cancelled`, and upstream failures. When
+a network error reports a Node or Undici code, `transportErrorCode` stores
+the code, not the exception message or its private details.
 A failed fetch records
 `termination: upstream_fetch_failed`, not the 502 that the relay sends to the
 SDK. An upstream HTTP error records the actual `httpStatus`. A response body read failure

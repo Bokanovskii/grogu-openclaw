@@ -2796,6 +2796,7 @@ for (const afterStatus of [false, true]) {
       const requestId = randomUUID();
       let upstream: AbortSignal | undefined;
       let cancelled = false;
+      const outcomes: unknown[] = [];
       let turnId: string;
       t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
         const signal = init.signal;
@@ -2882,11 +2883,17 @@ for (const afterStatus of [false, true]) {
         await session.send({
           authority: scope,
           turn: { model: "sparky/fixture", prompt: "Continue.", tools: [] },
+          onSparkyRequestOutcome(outcome, openedAt, _sentAt, headersAt) {
+            assert.equal(headersAt !== undefined, afterStatus);
+            assert.ok(headersAt === undefined || openedAt <= headersAt);
+            outcomes.push(outcome.termination);
+          },
           onEvent() {},
           onTool: async () => assert.fail("Unexpected tool call."),
         }),
         { type: "complete", text: "Continued" },
       );
+      assert.deepEqual(outcomes, ["sdk_cancelled"]);
     },
   );
 }

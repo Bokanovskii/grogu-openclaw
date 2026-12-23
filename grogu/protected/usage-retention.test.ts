@@ -25,6 +25,7 @@ import {
   readProtectedFeedbackReport,
   readProtectedFeedbackStorageUsage,
   readProtectedOwnerReportTelemetry,
+  readProtectedStoredTurnDiagnostics,
   readProtectedTelemetryPage,
   readProtectedTurnToolEvidence,
   removeProtectedChatFeedback,
@@ -931,4 +932,189 @@ void test("deleting a chat keeps its content-free Health row", async (t) => {
       ["done", 200, undefined],
     ],
   );
+});
+
+void test("a resumed run keeps one telemetry row that both attempts count toward", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-resume-usage-test-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const keyFile = `${stateDir}.key`;
+  await writeFile(keyFile, Buffer.alloc(32, 7), { mode: 0o600 });
+  const originalKey = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+  const originalDir = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = keyFile;
+  t.after(async () => {
+    try {
+      await closeOpenClawStateDatabaseByPathAsync(
+        resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
+      );
+    } finally {
+      if (originalKey === undefined) {
+        delete process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+      } else {
+        process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = originalKey;
+      }
+      if (originalDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = originalDir;
+      }
+      await rm(stateDir, { recursive: true, force: true });
+      await rm(keyFile, { force: true });
+    }
+  });
+  await prepareProtectedSharedState(stateDir, () => {});
+  const { id: profileId } = await ensureCanonicalUserProfileForVerifiedIdentity(
+    { issuer: "https://synthetic.example", subject: randomUUID() },
+    { env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } },
+  );
+  const start = Date.UTC(2026, 0, 1);
+  const chatId = randomUUID();
+  const attempt = (
+    runId: string,
+    input: { startedAtMs: number; resumedFrom?: string; tokens: number; stopped?: true },
+  ) => ({
+    runId,
+    profileId,
+    model: "synthetic-model",
+    messages: 1,
+    tokens: input.tokens,
+    failed: input.stopped === true,
+    now: input.startedAtMs,
+    attempt: {
+      startedAtMs: input.startedAtMs,
+      ...(input.resumedFrom && { resumedFrom: input.resumedFrom }),
+    },
+    telemetry: {
+      id: runId,
+      profileId,
+      memberLabel: "Synthetic member",
+      createdAt: input.startedAtMs,
+      origin: "automation" as const,
+      runDetails: {
+        attempt: {
+          startedAtMs: input.startedAtMs,
+          ...(input.resumedFrom && { resumedFrom: input.resumedFrom }),
+        },
+      },
+      agentId: "grogu",
+      status: input.stopped ? ("failed" as const) : ("complete" as const),
+      chatId,
+      responseId: randomUUID(),
+      errorCode: input.stopped ? "release_interrupted" : null,
+      ...(input.stopped && {
+        diagnostics: {
+          runId,
+          outcome: "failed" as const,
+          durationMs: 9,
+          attempts: [],
+          issue: {
+            phase: "worker" as const,
+            reason: "interrupted" as const,
+            summary: "Stopped by an Alcove update before the automation could finish.",
+          },
+        },
+      }),
+      reasoningSummaryChars: 0,
+      admissionMs: 1,
+      providerStartMs: 2,
+      firstOutputMs: 3,
+      firstVisibleMs: 4,
+      completionMs: 5,
+      files: [],
+      requests: [
+        {
+          requestId: randomUUID(),
+          provider: "sparky",
+          model: "synthetic",
+          outcome: "complete" as const,
+          usageSource: "provider" as const,
+          wallDurationMs: 2,
+          inputTokens: input.tokens,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+        },
+      ],
+      storageOverheadBytes: 0,
+    },
+  });
+  const stored = async (runId: string) => {
+    const row = await readProtectedStoredTurnDiagnostics(stateDir, {
+      profileId,
+      runId,
+      overheadBytes: 0,
+    });
+    return [row?.errorCode ?? null, row?.diagnostics?.outcome];
+  };
+  const totals = async () => {
+    const telemetry = await listProtectedTelemetry(stateDir, { now: start, days: 1 });
+    const { totals: runTotals } = telemetry;
+    const [day] = await listProtectedUsage(stateDir, profileId, start);
+    return [runTotals.runs, runTotals.inputTokens.total, day?.messages, day?.tokens];
+  };
+
+  // A repeated settlement of each attempt counts once.
+  const runId = randomUUID();
+  const first = attempt(runId, { startedAtMs: start, tokens: 5, stopped: true });
+  const resumed = attempt(runId, { startedAtMs: start + 10, resumedFrom: "g1", tokens: 7 });
+  await recordProtectedUsage(stateDir, first);
+  await recordProtectedUsage(stateDir, resumed);
+  assert.deepEqual(await stored(runId), [null, undefined]);
+  assert.deepEqual(await totals(), [1, 12, 2, 12]);
+  assert.deepEqual(await recordProtectedUsage(stateDir, resumed), []);
+  await recordProtectedUsage(stateDir, first);
+  assert.deepEqual(await totals(), [1, 12, 2, 12]);
+  assert.deepEqual(await stored(runId), [null, undefined]);
+
+  // A late write from the first attempt adds its usage but keeps the resumed result.
+  const lateRunId = randomUUID();
+  await recordProtectedUsage(
+    stateDir,
+    attempt(lateRunId, { startedAtMs: start + 10, resumedFrom: "g1", tokens: 7 }),
+  );
+  await recordProtectedUsage(
+    stateDir,
+    attempt(lateRunId, { startedAtMs: start, tokens: 5, stopped: true }),
+  );
+  assert.deepEqual(await stored(lateRunId), [null, undefined]);
+  assert.deepEqual(await totals(), [2, 24, 4, 24]);
+
+  // A repeated first-attempt key is the same settlement; a resume into another chat is refused.
+  assert.deepEqual(
+    await recordProtectedUsage(stateDir, attempt(runId, { startedAtMs: start + 20, tokens: 1 })),
+    [],
+  );
+  await assert.rejects(
+    recordProtectedUsage(stateDir, {
+      ...resumed,
+      attempt: { startedAtMs: start + 20, resumedFrom: "g2" },
+      telemetry: {
+        ...resumed.telemetry,
+        chatId: randomUUID(),
+        runDetails: { attempt: { startedAtMs: start + 20, resumedFrom: "g2" } },
+      },
+    }),
+    /different run/,
+  );
+  assert.deepEqual(await totals(), [2, 24, 4, 24]);
+
+  // Resumes from the same generation are separate attempts; a resume outranks an equal start.
+  const repeatRunId = randomUUID();
+  await recordProtectedUsage(
+    stateDir,
+    attempt(repeatRunId, { startedAtMs: start, tokens: 1, stopped: true }),
+  );
+  await recordProtectedUsage(
+    stateDir,
+    attempt(repeatRunId, { startedAtMs: start, resumedFrom: "g1", tokens: 2, stopped: true }),
+  );
+  assert.deepEqual(await stored(repeatRunId), ["release_interrupted", "failed"]);
+  await recordProtectedUsage(
+    stateDir,
+    attempt(repeatRunId, { startedAtMs: start + 5, resumedFrom: "g1", tokens: 3 }),
+  );
+  assert.deepEqual(await stored(repeatRunId), [null, undefined]);
+  assert.deepEqual(await totals(), [3, 30, 7, 30]);
 });

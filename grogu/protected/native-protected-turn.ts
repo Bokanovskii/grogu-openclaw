@@ -38,6 +38,7 @@ import {
   readResearchCheckRefusal,
   researchCheckRefusalMessage,
 } from "../plugins/research-topics/schema.js";
+import { adminTelemetryTool } from "./admin-telemetry.js";
 import { mountedUploadLine } from "./attachments.js";
 import {
   mainAutomationPostRefusals,
@@ -816,6 +817,32 @@ export async function runNativeProtectedTurn(options: {
     : undefined;
   let firstOpenMark: ProtectedTurn["markStep"] | undefined = turn.markStep;
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
+  const readAdminTelemetry = turn.readAdminTelemetry;
+  if (readAdminTelemetry) {
+    const parameters = Type.Object(
+      {
+        sql: Type.String({ minLength: 1, description: "One read-only SQLite query." }),
+      },
+      { additionalProperties: false },
+    );
+    tools.set(adminTelemetryTool, {
+      name: adminTelemetryTool,
+      label: "Read system telemetry",
+      description:
+        "Run one read-only SQL query against Alcove telemetry. Load the system-admin skill for the schema and examples.",
+      parameters,
+      async execute(_id, args, signal) {
+        if (!Value.Check(parameters, args)) {
+          throw new ProtectedError(400, "invalid_request", "Provide a SQL query.");
+        }
+        const { failed, text } = await readAdminTelemetry(args.sql, signal);
+        return {
+          content: [{ type: "text", text }],
+          details: { status: failed ? "error" : "ok" },
+        };
+      },
+    });
+  }
   const definitions = projectNativeToolDefinitions(tools.values());
   if (tools.has("file")) {
     definitions.push(workspacePublication);

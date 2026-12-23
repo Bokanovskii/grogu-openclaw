@@ -48,7 +48,8 @@ jobs:
             --test-concurrency=1 --test-timeout=90000 \
             grogu/member-runtime/send-path-invariants.test.mjs \
             grogu/member-runtime/copilot-native-sparky.test.mjs grogu/protected/agents.test.ts \
-            grogu/protected/trace-health.test.ts grogu/protected/telemetry-store.test.ts
+            grogu/protected/trace-health.test.ts grogu/protected/telemetry-store.test.ts \
+            grogu/protected/admin-telemetry.test.ts
           bash grogu/deploy/protected-backend-preflight.sh "$(git rev-parse HEAD)"
       - name: Run checkpoint guards
         run: |

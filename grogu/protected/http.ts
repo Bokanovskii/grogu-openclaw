@@ -183,6 +183,7 @@ import {
   type TopicRecord,
 } from "../plugins/research-topics/schema.js";
 import type { createProtectedAccessInvites } from "./access-invites.js";
+import { readAdminTelemetry } from "./admin-telemetry.js";
 import {
   editProtectedAccessRequest,
   isProtectedAdmissionCurrent,
@@ -3811,6 +3812,7 @@ export function createProtectedHttp(options: {
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
     interactiveOwner?: true;
+    allowAdminTelemetry?: true;
     humanChat?: true;
     traceNativeSdk?: true;
     runId: string;
@@ -5654,6 +5656,29 @@ export function createProtectedHttp(options: {
                       },
                     },
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
+                    ...(context.allowAdminTelemetry &&
+                      !context.automationRunId &&
+                      !sessionEntry.protectedAutomationRunId &&
+                      !sessionEntry.protectedAuthoringKind && {
+                        readAdminTelemetry: (sql, toolSignal) =>
+                          track(
+                            (async () => {
+                              const lifetime = toolSignal
+                                ? AbortSignal.any([signal, toolSignal])
+                                : signal;
+                              await checkRun();
+                              const result = await readAdminTelemetry(
+                                options.stateDir,
+                                sql,
+                                lifetime,
+                              );
+                              await checkRun();
+                              lifetime.throwIfAborted();
+                              assertRun();
+                              return result;
+                            })(),
+                          ),
+                      }),
                     traceNativeSdk: context.traceNativeSdk,
                     // Background turns have no warm authority; see "only interactive turns receive warm workers".
                     ...(context.allowNativeHot &&
@@ -14893,6 +14918,11 @@ export function createProtectedHttp(options: {
           first,
           profile,
           ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
+          ...(isHumanOwner &&
+            !identity.ownerTestLane &&
+            identity.storageSubject === undefined && {
+              allowAdminTelemetry: true as const,
+            }),
           ...(identity.kind === "human" && { humanChat: true as const }),
           ...(usesNativeChatWarm && { allowNativeHot: true as const }),
           ...(usesNativeChatWarm &&

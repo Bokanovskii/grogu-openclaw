@@ -12,6 +12,7 @@ import socket
 import struct
 import os
 import selectors
+import shlex
 import signal
 import subprocess
 import sys
@@ -1456,6 +1457,52 @@ else:
                     control.extract(path, Path(directory) / "output", limit=4)
                 self.assertFalse((Path(directory) / "escape").exists())
 
+    def test_docker_context_includes_all_local_copy_sources(self):
+        recipe = Path(__file__).resolve().parents[1] / "member-runtime"
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "."], cwd=recipe, text=True
+        ).split("\0")
+        rules = []
+        for line in (recipe / ".dockerignore").read_text().splitlines():
+            rule = line.strip()
+            if not rule or rule.startswith("#"):
+                continue
+            pattern = rule.removeprefix("!").strip("/")
+            root = pattern.removesuffix("/**")
+            # The recipe uses root exclusions, literal paths, and recursive suffixes.
+            self.assertTrue(pattern == "*" or not any(c in root for c in "*?[]\\"),
+                            f"Unsupported .dockerignore pattern: {rule}")
+            rules.append((pattern, rule.startswith("!")))
+
+        excluded = set()
+        dockerfile = (recipe / "Dockerfile").read_text().replace("\\\n", " ")
+        for line in dockerfile.splitlines():
+            instruction = line.strip().split(maxsplit=1)
+            if not instruction or instruction[0].upper() != "COPY":
+                continue
+            args = shlex.split(instruction[1])
+            if any(arg.startswith("--from=") for arg in args):
+                continue
+            while args and args[0].startswith("--"):
+                args.pop(0)
+            self.assertGreaterEqual(len(args), 2, line)
+            for source in args[:-1]:
+                self.assertFalse(any(c in source for c in "*?[]$"), line)
+                path = Path(source).as_posix().lstrip("/")
+                files = [name for name in tracked if name == path or name.startswith(path + "/")]
+                self.assertTrue(files, f"No tracked files for COPY source {source}")
+                for name in {path, *files}:
+                    parents = {name, *(str(parent) for parent in Path(name).parents)}
+                    included = True
+                    for pattern, allow in rules:
+                        if (pattern == "*" or pattern in parents
+                                or (pattern.endswith("/**")
+                                    and name.startswith(pattern.removesuffix("**")))):
+                            included = allow
+                    if not included:
+                        excluded.add(name)
+        self.assertFalse(excluded, f"COPY paths excluded by .dockerignore: {sorted(excluded)}")
+
     def test_build_admits_canonical_recipe_but_refuses_unknown_files_before_inputs(self):
         recipe = Path(__file__).resolve().parents[1] / "member-runtime"
         host_only_tests = {
@@ -1464,7 +1511,10 @@ else:
             "copilot-native-sparky.test.mjs",
             "send-path-invariants.test.mjs",
         }
-        for unknown in (None, "unknown.mjs", "travel/unknown.mjs", "automations/unknown.mjs"):
+        for unknown in (
+            None, "unknown.mjs", "travel/unknown.mjs", "automations/unknown.mjs",
+            "system-admin/unknown.mjs",
+        ):
             with self.subTest(unknown=unknown), tempfile.TemporaryDirectory() as directory:
                 root, inputs = Path(directory) / "root", Path(directory) / "media"
                 root.mkdir()
@@ -1472,7 +1522,7 @@ else:
                 with tarfile.open(inputs / "recipe.tar", "w") as archive:
                     for source in sorted(recipe.iterdir()):
                         if (source.is_file() and source.name not in host_only_tests
-                                or source.name in {"travel", "automations"}):
+                                or source.name in {"travel", "automations", "system-admin"}):
                             archive.add(source, arcname=source.name)
                     if unknown:
                         archive.addfile(tarfile.TarInfo(unknown))
@@ -1483,6 +1533,7 @@ else:
                     "unknown.mjs": "reviewed recipe has unknown or missing files",
                     "travel/unknown.mjs": "reviewed Travel plugin has unknown or missing files",
                     "automations/unknown.mjs": "reviewed Automations plugin has unknown or missing files",
+                    "system-admin/unknown.mjs": "reviewed System Admin plugin has unknown or missing files",
                 }[unknown]
                 with patch.multiple(control, ROOT=root, MEDIA=inputs, EVIDENCE={}):
                     with self.assertRaisesRegex(ValueError, refusal):

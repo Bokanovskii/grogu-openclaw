@@ -51,6 +51,12 @@ current turn's admitted proposal tools directly available to the model after
 loading, without adding tools to the shared first-request catalog or granting
 network access.
 
+The image also contains the System Admin skill. `load_plugin` lists and restores
+it only when the host offers `admin_telemetry_sql` in an interactive owner
+chat, including Main and side chats. Unattended runs do not receive the tool.
+That tool reads the host's telemetry database without giving the guest a mount
+or network access to the host. It cannot reach the application database or logs.
+
 The worker decides when to open another workspace from current guest memory
 pressure and available memory. The image does not need a measured peak label.
 

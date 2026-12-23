@@ -764,7 +764,7 @@ def prepare_runtime_base(context, recipe_files):
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "generate-browser-tool-catalog.mjs", "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
-        "requirements.txt", "smoke.mjs", "smoke.py", "travel", "ubuntu.sources"
+        "requirements.txt", "smoke.mjs", "smoke.py", "system-admin", "travel", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")
     require({
         p.relative_to(context / "travel").as_posix()
@@ -774,14 +774,15 @@ def prepare_runtime_base(context, recipe_files):
         "skills/award-flights/SKILL.md",
         "skills/travel-dashboard/SKILL.md", "skills/travel-dashboard/template.html",
     }, "The reviewed Travel plugin has unknown or missing files.")
-    require({
-        p.relative_to(context / "automations").as_posix()
-        for p in (context / "automations").rglob("*")
-    } == {
-        ".plugin", ".plugin/plugin.json", "skills", "skills/automations", "skills/automations/SKILL.md",
-    } and all((context / "automations" / path).is_file() for path in (
-        ".plugin/plugin.json", "skills/automations/SKILL.md",
-    )), "The reviewed Automations plugin has unknown or missing files.")
+    for plugin, label in (("automations", "Automations"), ("system-admin", "System Admin")):
+        root = context / plugin
+        skill = f"skills/{plugin}"
+        files = {".plugin/plugin.json", f"{skill}/SKILL.md"}
+        require({
+            p.relative_to(root).as_posix() for p in root.rglob("*")
+        } == files | {".plugin", "skills", skill}
+            and all((root / path).is_file() for path in files),
+            f"The reviewed {label} plugin has unknown or missing files.")
     inputs = context / "artifacts"
     extract(MEDIA / "inputs.tar", inputs)
     require({p.name for p in inputs.iterdir()} == {"apt-repo", "base-oci", "binaries", "npm-cache", "wheels"},

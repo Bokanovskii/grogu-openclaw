@@ -2502,6 +2502,30 @@ async function prepareNativeTurns(
       assert.ok(claimedRequests.has(traceId), "Traced Send must claim its prepared worker.");
       assert.ok(turnsOnClaimedJobs.has(traceId), "Traced Send must use the claimed job.");
       assert.ok(outboundTraceRequests.has(traceId), "Traced Send must retain its HTTP span.");
+      using qualification = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+        readOnly: true,
+      });
+      const readSpans = qualification.prepare(`
+        SELECT kind, provider, model, spans.ended_at_ms - spans.started_at_ms AS ms
+        FROM traces JOIN spans USING (trace_id)
+        WHERE request_id = ?
+        ORDER BY kind
+      `);
+      const readTrace = qualification.prepare("SELECT trace_id FROM traces WHERE request_id = ?");
+      const recorded = readSpans.all(traceId);
+      assert.deepEqual(
+        recorded.map(({ kind }) => kind),
+        ["sdk_rpc_to_provider_dispatch", "send_to_sdk_rpc"],
+      );
+      assert.deepEqual(
+        { ...recorded[0] },
+        {
+          kind: "sdk_rpc_to_provider_dispatch",
+          provider: "github-copilot",
+          model: copilotModel,
+          ms: 3,
+        },
+      );
       const tracedChatId = warmedTargets.at(-1);
       assert.ok(tracedChatId);
       assert.equal((await call("admin", `/chats/${tracedChatId}`)).status, 404);
@@ -2542,9 +2566,13 @@ async function prepareNativeTurns(
         assert.match(stream, /"type":"done"/u);
         assert.ok(claimedRequests.has(requestId), `${label} Send must claim its prepared worker.`);
         assert.ok(turnsOnClaimedJobs.has(requestId), `${label} Send must use the claimed job.`);
+        const attemptTrace = readTrace.get(requestId)?.trace_id;
+        assert.ok(attemptTrace, `${label} Send must have a trace.`);
+        assert.notEqual(attemptTrace, requestId, "A retried request must not reuse a trace ID.");
         if (label === "traced Main") {
           assert.equal(traceBoundaries.get(requestId), 2);
           assert.equal(outboundTraceRequests.has(requestId), false);
+          assert.deepEqual(readSpans.all(requestId), []);
         } else {
           assert.ok(
             outboundTraceRequests.has(requestId),

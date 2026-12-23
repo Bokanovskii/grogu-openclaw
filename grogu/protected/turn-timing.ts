@@ -31,6 +31,7 @@ import {
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
+import type { TelemetryWrite } from "./telemetry-contract.js";
 import { retainedSdkModelSchema, type RetainedSdkFailure } from "./turn-diagnostics.js";
 type Phase =
   | "admissionMs"
@@ -296,6 +297,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   let replyRepeatEvidence: ReplyRepeatEvidence | undefined;
   let sparkyRequestOutcomes: SparkyRequestOutcomes | undefined;
+  let firstSparkySentAt: number | undefined;
   let sparkyWatchdogExchangeInFlight: boolean | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
@@ -322,6 +324,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       });
     },
     noteSparkyRequestOutcome(outcome: SparkyRequestOutcome, openedAt?: number, sentAt?: number) {
+      firstSparkySentAt ??= sentAt;
       sparkyRequestOutcomes ??= { requests: [], truncated: false };
       appendSparkyRequestOutcome(sparkyRequestOutcomes, {
         ...outcome,
@@ -534,6 +537,71 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       accessChecks++;
       return () => {
         accessValidationMs += performance.now() - checkingAt;
+      };
+    },
+    qualificationSpans(traceId: string, sparkyModel?: string) {
+      const start = Math.round(performance.timeOrigin + startedAt);
+      const spans: TelemetryWrite["spans"] = [];
+      const addSpan = (kind: string, provider: string, model: string, from: number, to: number) => {
+        spans.push({
+          trace_id: traceId,
+          span_id: kind,
+          parent_span_id: null,
+          kind,
+          provider,
+          model,
+          operation: null,
+          started_at_ms: start + Math.round(from),
+          ended_at_ms: start + Math.round(to),
+          outcome: "complete",
+        });
+      };
+      if (firstSparkySentAt !== undefined && sparkyModel) {
+        addSpan(
+          "send_to_provider_request_sent",
+          "sparky",
+          sparkyModel,
+          0,
+          firstSparkySentAt - startedAt,
+        );
+      }
+      if (nativeSdk?.status !== undefined && nativeSdk.status !== "unavailable" && nativeSdkModel) {
+        const { sendMs, sdkSendStartMs, spans: sdkSpans } = nativeSdk;
+        const { admissionMs, providerRequestStartMs } = phases;
+        const claimed = marks.nativeHotClaimed;
+        if (
+          sdkSendStartMs !== undefined &&
+          sdkSendStartMs >= sendMs &&
+          admissionMs !== null &&
+          providerRequestStartMs !== null &&
+          claimed !== undefined &&
+          admissionMs + providerRequestStartMs + 3 >= claimed
+        ) {
+          const dispatch = Math.max(claimed, admissionMs + providerRequestStartMs);
+          const rpc = dispatch + sdkSendStartMs - sendMs;
+          const { provider, model } = nativeSdkModel;
+          addSpan("send_to_sdk_rpc", provider, model, 0, rpc);
+          const httpStart = sdkSpans.find(
+            ({ phase, stage, startMs }) =>
+              phase === "session.timing.model_http_to_response_headers" &&
+              stage !== "warm" &&
+              startMs >= sdkSendStartMs,
+          )?.startMs;
+          if (httpStart !== undefined) {
+            addSpan(
+              "sdk_rpc_to_provider_dispatch",
+              provider,
+              model,
+              rpc,
+              rpc + httpStart - sdkSendStartMs,
+            );
+          }
+        }
+      }
+      return {
+        startedAtMs: start,
+        endedAtMs: Math.round(performance.timeOrigin + performance.now()),
+        spans,
       };
     },
     finish(

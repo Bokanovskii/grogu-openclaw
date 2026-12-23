@@ -2276,8 +2276,16 @@ The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
 state directory on first use. One worker commits traces, spans, and events
 together using SQLite's write-ahead log (WAL). A write succeeds only after
 commit.
-The listener does not use this writer yet. Health and existing stores are
-unchanged.
+The listener writes timing spans only for owner qualification Sends that
+request native SDK timing. Health and existing stores are unchanged.
+Each Send attempt has its own trace ID, even when a client reuses a request ID.
+
+The `send_to_sdk_rpc` span stores the proxy score, not a provider timestamp.
+It adds time on the host before dispatch to time in the guest before SDK
+entry. It excludes host-to-guest transit. `sdk_rpc_to_provider_dispatch`
+records the relative SDK interval only when the SDK reports HTTP dispatch.
+`send_to_provider_request_sent` records the actual Sparky request send from
+the host. The writer does not guess any missing boundary.
 
 Each event type has a version and a fixed set of fields. If a trace, span, or
 event fails validation or cannot link to its parent, the worker stores a

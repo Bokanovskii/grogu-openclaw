@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import type { TelemetryWrite } from "./telemetry-contract.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 
 test("commits linked evidence to WAL and rejects a cross-trace span without a partial write", async (t) => {
@@ -50,13 +51,58 @@ test("commits linked evidence to WAL and rejects a cross-trace span without a pa
     reason: "overloaded",
     http_status: 503,
     facts: { duration_ms: 13 },
-  };
+  } satisfies TelemetryWrite["events"][number];
   await writer.write({ traces: [trace], spans: [span], events: [event] });
   const reader = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
     readOnly: true,
   });
   try {
     assert.equal(reader.prepare("PRAGMA journal_mode").get()?.journal_mode, "wal");
+    const tableContract = reader.prepare(`
+      SELECT s.name AS name, p.name AS column, p.type AS type, p."notnull" AS required, p.pk AS key
+      FROM sqlite_schema s CROSS JOIN pragma_table_info(s.name) p
+      WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite_%'
+      ORDER BY s.name, p.cid
+    `);
+    assert.deepEqual(
+      tableContract
+        .all()
+        .map(
+          ({ name, column, type, required, key }) =>
+            `${name}.${column} ${type}${required ? "!" : ""}${key ? `:${key}` : ""}`,
+        ),
+      [
+        "events.event_id TEXT!:1",
+        "events.trace_id TEXT!",
+        "events.span_id TEXT",
+        "events.at_ms INTEGER!",
+        "events.recorded_at_ms INTEGER!",
+        "events.source TEXT!",
+        "events.type TEXT!",
+        "events.schema_version INTEGER!",
+        "events.phase TEXT",
+        "events.reason TEXT",
+        "events.http_status INTEGER",
+        "events.facts_json TEXT!",
+        "spans.trace_id TEXT!:1",
+        "spans.span_id TEXT!:2",
+        "spans.parent_span_id TEXT",
+        "spans.kind TEXT!",
+        "spans.provider TEXT",
+        "spans.model TEXT",
+        "spans.operation TEXT",
+        "spans.started_at_ms INTEGER",
+        "spans.ended_at_ms INTEGER",
+        "spans.outcome TEXT!",
+        "traces.trace_id TEXT!:1",
+        "traces.request_id TEXT",
+        "traces.feature TEXT!",
+        "traces.trigger TEXT",
+        "traces.started_at_ms INTEGER!",
+        "traces.ended_at_ms INTEGER",
+        "traces.outcome TEXT!",
+      ],
+    );
     const observed = reader
       .prepare(`
         SELECT t.feature, s.provider, e.http_status, json_extract(e.facts_json, '$.duration_ms') duration
@@ -82,6 +128,15 @@ test("commits linked evidence to WAL and rejects a cross-trace span without a pa
         events: [{ ...event, event_id: "mislinked", trace_id: "unrelated" }],
       }),
       /FOREIGN KEY constraint failed/,
+    );
+    const extraFields = {
+      ...event,
+      event_id: "unapproved-facts",
+      facts: { duration_ms: 13, raw_message: "synthetic text" },
+    };
+    await assert.rejects(
+      writer.write({ traces: [], spans: [], events: [extraFields] }),
+      /Unrecognized key.*raw_message/,
     );
     assert.equal(reader.prepare("SELECT count(*) AS n FROM traces").get()?.n, 1);
     assert.equal(reader.prepare("SELECT count(*) AS n FROM events").get()?.n, 1);

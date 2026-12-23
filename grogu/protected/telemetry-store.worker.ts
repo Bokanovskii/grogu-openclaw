@@ -2,19 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread, workerData } from "node:worker_threads";
-import { z } from "zod";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../src/infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../src/infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
 import { prepareSqliteDatabaseDirectory } from "../../src/infra/sqlite-wal-filesystem.js";
 import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
-import { telemetryWrite } from "./telemetry-store.js";
+import { telemetryWrite, type TelemetryWrite } from "./telemetry-contract.js";
 
-type Write = z.infer<typeof telemetryWrite>;
 type TelemetryDatabase = {
-  traces: Write["traces"][number];
-  spans: Write["spans"][number];
-  events: Omit<Write["events"][number], "facts"> & { facts_json: string };
+  traces: TelemetryWrite["traces"][number];
+  spans: TelemetryWrite["spans"][number];
+  events: Omit<TelemetryWrite["events"][number], "facts"> & { facts_json: string };
 };
 
 function openTelemetryDatabase(directory: string): DatabaseSync {

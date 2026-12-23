@@ -235,6 +235,13 @@ void test("a Sparky rate limit stays specific without a model request receipt", 
       toolTurnIssue("get_flights").summary,
       "get_flights failed without a specific error.",
     );
+    // Newer servers may send reasons this build does not know, including inherited key names.
+    for (const reason of ["future_reason", "constructor"]) {
+      assert.equal(
+        toolTurnIssue("get_flights", undefined, undefined, reason).summary,
+        "get_flights failed without a specific error.",
+      );
+    }
     // The SDK reports transport failures as exceptions; the classified fetch cause wins.
     assert.equal(
       toolTurnIssue("web_fetch", undefined, undefined, "exception", "connection").summary,

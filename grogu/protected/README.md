@@ -2279,6 +2279,11 @@ commit. If a batch links evidence to the wrong run, none of it is saved.
 The listener does not use this writer yet. Health and existing stores are
 unchanged.
 
+Each event type has a version and a fixed set of fields. The writer rejects
+unknown fields before it saves anything. A test reads the database as an
+operator would and makes sure that the documented columns, types, and keys
+do not change by accident.
+
 ### Import the owner's personal Research topics
 
 `run research-end-states --json` repairs old active topics while the listener

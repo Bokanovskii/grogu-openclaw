@@ -117,6 +117,7 @@ instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it. The native worker runs headed Chromium on a private virtual
 display. The display does not listen on the network. Browser state stays
 temporary and is not shared between jobs.
+Default Playwright artifacts go in private session scratch outside `/work`.
 The native wrapper starts a minimal, non-compositing X11 window manager before
 MCP startup so Chromium receives frames. It reaps both processes when either
 exits. Chromium's sandbox and Playwright actionability checks are unchanged.

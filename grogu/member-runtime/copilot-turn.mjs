@@ -1,6 +1,8 @@
 import { addAbortListener } from "node:events";
 import { readFileSync, readdirSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
@@ -189,7 +191,7 @@ function invalidPluginSelection(guidance) {
   return { resultType: "failure", textResultForLlm: text, error: text };
 }
 
-function nativeBrowserServerConfig(directory) {
+function nativeBrowserServerConfig(directory, outputDirectory) {
   const sharedWorkspace = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1";
   return {
     command: "/usr/bin/xvfb-run",
@@ -207,6 +209,8 @@ function nativeBrowserServerConfig(directory) {
       "/opt/chromium/chrome-linux-arm64/chrome",
       "--isolated",
       "--sandbox",
+      "--output-dir",
+      outputDirectory,
       "--timeout-action",
       String(nativeBrowserTimeouts.action),
       "--timeout-navigation",
@@ -993,6 +997,7 @@ export async function createNativeCopilotSession({
     );
   let stopping;
   let browser;
+  let browserOutput;
   let browserPreparation;
   const prepareBrowser = async () => {
     const started = performance.now();
@@ -1010,7 +1015,13 @@ export async function createNativeCopilotSession({
       try {
         await (runtime ? runtime.stop() : client.stop());
       } finally {
-        await browser?.close();
+        try {
+          await browser?.close();
+        } finally {
+          if (browserOutput) {
+            await rm(browserOutput, { recursive: true, force: true });
+          }
+        }
       }
     })());
   let session;
@@ -1064,7 +1075,8 @@ export async function createNativeCopilotSession({
       sessionSignal.throwIfAborted();
     }
     if (!historyOnly) {
-      browser = await openBrowserEndpoint(nativeBrowserServerConfig(directory));
+      browserOutput = await mkdtemp(join(tmpdir(), "alcove-playwright-"));
+      browser = await openBrowserEndpoint(nativeBrowserServerConfig(directory, browserOutput));
     }
     const config = historyOnly
       ? {

@@ -37,12 +37,20 @@ import type {
 import type { ProtectedCopilotModel } from "./models.js";
 import type { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type { OwnerRouteRule } from "./owner-route-counts.js";
+import type { ModelAttemptEvent, ModelRequestEvent } from "./telemetry-contract.js";
 import type { Source, Widget } from "./tool-events.js";
 import type { RetainedSdkFailure } from "./turn-diagnostics.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 /** Output-limit stops are counted per provider attempt; earlier rows lack them. */
 export type ProtectedModelRequestRecord = TerminalModelRequestMetadata & {
   outputLimitStops?: number;
+};
+export type ModelRequestTraceLink = Pick<
+  ModelRequestEvent["facts"],
+  "attempt_id" | "observation" | "wire_link" | "failure_kind"
+>;
+export type ModelRequestObservation = Omit<ProtectedModelRequestRecord, "requestId"> & {
+  requestId: string | null;
 };
 
 export type TurnInput = {
@@ -208,11 +216,23 @@ export type ProtectedTurn = {
     fallbackReason?: string,
   ) => void;
   modelSelected?: (provider: string, model: string) => void;
+  modelAttempt?: (attempt: {
+    id: string;
+    number: number | null;
+    kind: ModelAttemptEvent["facts"]["kind"];
+    provider: string;
+    model: string;
+    skipReason?: "cached_outage" | "fallback_not_started";
+    outcome?: NonNullable<ModelAttemptEvent["facts"]["outcome"]>;
+    issue?: ProtectedTurnIssue;
+  }) => void;
   modelRequest: (
     record: ProtectedModelRequestRecord,
     accountGrantId?: string,
     issue?: ProtectedTurnIssue,
+    trace?: ModelRequestTraceLink,
   ) => void;
+  modelRequestObservation?: (record: ModelRequestObservation, trace: ModelRequestTraceLink) => void;
   nativeErrorDiagnostic?: (message: string) => void;
   noteWebSearchUnavailable?: () => void;
   noteBrowserPreparationFailure?: (

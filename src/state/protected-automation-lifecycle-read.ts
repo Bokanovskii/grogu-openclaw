@@ -274,7 +274,7 @@ export function readProtectedAutomationLifecycle(
   return rows.map((row) => {
     const result = dto(row);
     const detail = diagnostics.get(row.id);
-    if (detail) {
+    if (detail?.issue) {
       result.diagnostics = detail;
     }
     return result;

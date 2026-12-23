@@ -205,7 +205,13 @@ export function createProtectedPreparedRelease(home: string) {
     [releaseEntryCapabilitiesVariable]: rollbackPreparation,
   };
   const check = async (
-    phase: "activate-installed" | "activate-candidate" | "legacy-forward" | "recover" | "resume",
+    phase:
+      | "activate-installed"
+      | "activate-candidate"
+      | "forward"
+      | "legacy-forward"
+      | "recover"
+      | "resume",
     directory: string,
   ) => {
     stampReleaseTiming(phase, "start");
@@ -441,6 +447,17 @@ export function createProtectedPreparedRelease(home: string) {
     }
     return { maintenance: result.maintenance, runtimeReady: result.runtime === "ready" };
   };
+  // Only settled code releases rotate. Member state never moves or gets copied.
+  const promote = async () => {
+    await rm(previous, { recursive: true, force: true });
+    await rename(service, previous);
+    try {
+      await rename(candidate, service);
+    } catch (error) {
+      await rename(previous, service);
+      throw error;
+    }
+  };
   const clearMaintenance = async () => {
     const deadline = Date.now() + 10 * 60_000;
     for (;;) {
@@ -479,30 +496,72 @@ export function createProtectedPreparedRelease(home: string) {
       // The failed installed code cannot admit current state. Only the qualified successor runs
       // release-check, using the existing state/key paths and its migration owner.
       await check("legacy-forward", candidate);
-      await rename(service, previous);
+      await promote();
+    },
+    // Replaces a promoted generation that never passed its check. The installed failed code never
+    // runs; the successor is prepared and checked first, and leaves a prepared record for resume.
+    async forward(
+      failedSource: string,
+      failedSha256: string,
+      sourceCommit: string,
+      sha256: string,
+      input: NodeJS.ReadableStream,
+    ) {
+      generationPins(failedSource, failedSha256);
+      generationPins(sourceCommit, sha256);
+      if (sourceCommit === failedSource) {
+        throw new Error("Forward recovery requires a separately qualified successor.");
+      }
+      const state = await probe();
+      if (!state.maintenance || state.runtimeReady) {
+        throw new Error(
+          "Forward recovery requires active maintenance and a stopped runtime. Inspect the release first.",
+        );
+      }
+      const { generation, phase } = await verifyGeneration(failedSource, failedSha256);
+      if (phase !== "prepared") {
+        throw new Error(
+          "Only a promoted generation that never passed its check can be replaced. Use resume.",
+        );
+      }
+      const archive = path.join(releases, "candidate.tar");
+      // verifyGeneration refuses any other entry, so this name is free.
+      const setAside = path.join(releases, "failed-candidate.tar");
+      await rename(archive, setAside);
       try {
-        await rename(candidate, service);
+        await this.prepare("backend", sourceCommit, sha256, input, { replaceGeneration: true });
+        await check("forward", candidate);
       } catch (error) {
-        await rename(previous, service);
+        // Leaves the exact failed layout, so the command can run again.
+        await rm(candidate, { recursive: true, force: true });
+        await rm(archive, { force: true });
+        await rename(setAside, archive);
+        await persistGeneration(generationRecord(generation, "prepared"), true);
         throw error;
       }
+      await promote();
+      await rm(setAside);
     },
     async prepare(
       kind: "backend" | "frontend",
       sourceCommit: string,
       sha256: string,
       input: NodeJS.ReadableStream,
-      options?: { legacyRecovery: true },
+      options?: { legacyRecovery?: true; replaceGeneration?: true },
     ) {
       const archive = path.join(releases, "candidate.tar");
       await mkdir(releases, { recursive: true, mode: 0o700 });
-      for (const [owned, message] of [
+      const owners: [string, string][] = [
         [candidate, "An existing candidate requires its deployment owner. Do not overwrite it."],
-        [
+      ];
+      // Forward recovery replaces the failed generation's record only once the successor is ready.
+      if (!options?.replaceGeneration) {
+        owners.push([
           generationFile,
           "An unsettled backend generation requires its deployment owner. Do not overwrite it.",
-        ],
-      ] as const) {
+        ]);
+      }
+      for (const [owned, message] of owners) {
         try {
           await lstat(owned);
           throw new Error(message);
@@ -627,7 +686,7 @@ export function createProtectedPreparedRelease(home: string) {
         // The admitted generation. Only its exact layout and archive can later resume.
         await persistGeneration(
           generationRecord({ sourceCommit, transportSha256: sha256, predecessor }, "prepared"),
-          false,
+          options?.replaceGeneration === true,
         );
       } catch (error) {
         if (ownsCandidate) {
@@ -657,22 +716,7 @@ export function createProtectedPreparedRelease(home: string) {
     async activate() {
       const installedTiming = await check("activate-installed", service);
       const candidateTiming = await check("activate-candidate", candidate);
-      // Only settled code releases rotate. Member state never moves or gets copied.
-      try {
-        await lstat(previous);
-        await rm(previous, { recursive: true });
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-          throw error;
-        }
-      }
-      await rename(service, previous);
-      try {
-        await rename(candidate, service);
-      } catch (error) {
-        await rename(previous, service);
-        throw error;
-      }
+      await promote();
       forwardReleaseCheckTiming("activate-installed-body", installedTiming);
       forwardReleaseCheckTiming("activate-candidate-body", candidateTiming);
     },

@@ -929,3 +929,165 @@ void test("an interrupted resume continues by phase and settles a healthy runtim
   assert.equal(await readFile(generation.calls, "utf8"), "");
   assert.deepEqual(await generation.entry("status"), { status: "ready" });
 });
+
+// The promoted generation fails its own release-check; a reviewed successor replaces it.
+async function failedGeneration(t: TestContext, candidateCheck: "pass" | "fail" = "pass") {
+  const failed = await promotedGeneration(t);
+  const { home } = failed;
+  const successor = "c".repeat(40);
+  const source = path.join(home, "source");
+  const manifest = JSON.parse(await readFile(path.join(source, "grogu-release.json"), "utf8"));
+  await writeFile(
+    path.join(source, "grogu-release.json"),
+    JSON.stringify({ ...manifest, sourceCommit: successor }),
+  );
+  const file = path.join(home, "successor.tar");
+  await createArchive({ file, cwd: source }, [
+    "grogu-release.json",
+    "package.json",
+    "grogu",
+    "scripts",
+    "pnpm-lock.yaml",
+    "dist",
+  ]);
+  const bytes = await readFile(file);
+  await writeFile(
+    path.join(home, "runtime/node/bin/node"),
+    [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$HOME/calls"',
+      'case " $* " in *" release-check "*)',
+      // Only the failed code refuses its own check.
+      ` ! grep -q ${failed.sourceCommit} "$PWD/grogu-release.json" || exit 1;`,
+      ` [ "$PWD" != "$HOME/releases/candidate" ] || [ "${candidateCheck}" = pass ] || exit 1;;`,
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  await assert.rejects(failed.release.resumeCheck(failed.sourceCommit, failed.sha256));
+  await writeFile(failed.calls, "");
+  const snapshot = async () => ({
+    releases: (await readdir(failed.releases)).toSorted(),
+    record: await readFile(failed.generationFile, "utf8"),
+    archive: await readFile(failed.archive),
+    service: await readFile(path.join(home, "service/grogu-release.json"), "utf8"),
+    previous: await readFile(path.join(failed.releases, "previous/code"), "utf8"),
+    entry: await failed.entry("status"),
+  });
+  return {
+    ...failed,
+    successor,
+    bytes,
+    nextSha256: createHash("sha256").update(bytes).digest("hex"),
+    snapshot,
+    forward: (
+      overrides: Partial<Record<"failed" | "failedSha" | "next" | "nextSha", string>> = {},
+    ) =>
+      failed.release.forward(
+        overrides.failed ?? failed.sourceCommit,
+        overrides.failedSha ?? failed.sha256,
+        overrides.next ?? successor,
+        overrides.nextSha ?? createHash("sha256").update(bytes).digest("hex"),
+        Readable.from([bytes]),
+      ),
+  };
+}
+
+void test("forward replaces a promoted generation that failed its check without running it", async (t) => {
+  const generation = await failedGeneration(t);
+  const { home, release, successor, nextSha256, sourceCommit } = generation;
+  for (const name of ["state", "secrets"]) {
+    await mkdir(path.join(home, name), { mode: 0o700 });
+    await writeFile(path.join(home, name, "untouched"), `synthetic ${name}`);
+  }
+  await generation.forward();
+  assert.deepEqual((await readdir(generation.releases)).toSorted(), [
+    "candidate.tar",
+    "generation.json",
+    "previous",
+  ]);
+  assert.deepEqual(await readFile(generation.archive), generation.bytes);
+  assert.deepEqual(
+    JSON.parse(await readFile(generation.generationFile, "utf8")),
+    generation.record("prepared", {
+      sourceCommit: successor,
+      transportSha256: nextSha256,
+      predecessor: sourceCommit,
+    }),
+  );
+  assert.equal(
+    JSON.parse(await readFile(path.join(home, "service/grogu-release.json"), "utf8")).sourceCommit,
+    successor,
+  );
+  assert.equal(
+    JSON.parse(
+      await readFile(path.join(generation.releases, "previous/grogu-release.json"), "utf8"),
+    ).sourceCommit,
+    sourceCommit,
+  );
+  const calls = await readFile(generation.calls, "utf8");
+  assert.ok(calls.includes(`${home}/releases/candidate/grogu/protected/maintain.ts release-check`));
+  assert.ok(!calls.includes(`${home}/service/grogu/protected/maintain.ts release-check`));
+  assert.deepEqual(await generation.entry("status"), { status: "maintenance" });
+  for (const name of ["state", "secrets"]) {
+    assert.equal(await readFile(path.join(home, name, "untouched"), "utf8"), `synthetic ${name}`);
+  }
+  // The installed resume owner finishes the successor.
+  await release.resumeCheck(successor, nextSha256);
+  generation.runtime.ready = true;
+  await release.resume(successor, nextSha256);
+  assert.deepEqual((await readdir(generation.releases)).toSorted(), ["previous"]);
+  assert.deepEqual(await generation.entry("status"), { status: "ready" });
+});
+
+void test("forward restores the failed generation when the successor fails preparation or its check", async (t) => {
+  const generation = await failedGeneration(t, "fail");
+  const before = await generation.snapshot();
+  await assert.rejects(generation.forward({ nextSha: "0".repeat(64) }));
+  assert.deepEqual(await generation.snapshot(), before);
+  await assert.rejects(generation.forward());
+  assert.deepEqual(await generation.snapshot(), before);
+  assert.ok(
+    (await readFile(generation.calls, "utf8")).includes(
+      `${generation.home}/releases/candidate/grogu/protected/maintain.ts release-check`,
+    ),
+  );
+  // The restored layout accepts a rerun once the successor passes.
+  await writeFile(
+    path.join(generation.home, "runtime/node/bin/node"),
+    `#!/bin/sh\ncase " $* " in *" release-check "*) ! grep -q ${generation.sourceCommit} "$PWD/grogu-release.json" || exit 1;; esac\n`,
+    { mode: 0o700 },
+  );
+  await generation.forward();
+  assert.equal(
+    JSON.parse(await readFile(generation.generationFile, "utf8")).sourceCommit,
+    generation.successor,
+  );
+});
+
+void test("forward refuses wrong pins, a checked generation, an active runtime or cleared maintenance", async (t) => {
+  const generation = await failedGeneration(t);
+  const before = await generation.snapshot();
+  for (const overrides of [
+    { next: generation.sourceCommit },
+    { failed: "d".repeat(40) },
+    { failedSha: "0".repeat(64) },
+    { next: "short" },
+  ]) {
+    await assert.rejects(generation.forward(overrides));
+    assert.deepEqual(await generation.snapshot(), before);
+  }
+  for (const phase of ["checked", "retiring"]) {
+    await writeFile(generation.generationFile, JSON.stringify(generation.record(phase)));
+    await assert.rejects(generation.forward(), /never passed its check/u);
+  }
+  await writeFile(generation.generationFile, before.record);
+  generation.runtime.ready = true;
+  await assert.rejects(generation.forward(), /stopped runtime/u);
+  await generation.entry("ready");
+  generation.runtime.ready = false;
+  await assert.rejects(generation.forward(), /active maintenance/u);
+  assert.deepEqual(await readFile(generation.archive), before.archive);
+  assert.equal(await readFile(generation.generationFile, "utf8"), before.record);
+});

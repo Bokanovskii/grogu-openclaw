@@ -116,6 +116,10 @@ const automationsDirectory = new URL("./automations/", import.meta.url);
 const automationsManifest = JSON.parse(
   readFileSync(new URL(".plugin/plugin.json", automationsDirectory)),
 );
+const systemAdminDirectory = new URL("./system-admin/", import.meta.url);
+const systemAdminManifest = JSON.parse(
+  readFileSync(new URL(".plugin/plugin.json", systemAdminDirectory)),
+);
 
 function bundledSkills(plugin) {
   const root = new URL("skills/", plugin.directory);
@@ -167,6 +171,12 @@ const nativePlugins = {
     directory: automationsDirectory,
     hostTools: new Set(["automations_propose"]),
   },
+  [systemAdminManifest.name]: {
+    ...systemAdminManifest,
+    directory: systemAdminDirectory,
+    hostTools: new Set(["admin_telemetry_sql"]),
+    requiresHostTools: true,
+  },
 };
 for (const plugin of Object.values(nativePlugins)) {
   plugin.skills = bundledSkills(plugin);
@@ -174,11 +184,15 @@ for (const plugin of Object.values(nativePlugins)) {
 const pluginNames = Object.keys(nativePlugins);
 const skillCapability = ({ name, access }) =>
   `${name} (${access === "read" ? "read-only" : "permitted actions"})`;
-const pluginCatalog = Object.values(nativePlugins)
-  .flatMap((plugin) =>
-    [...plugin.skills.values()].map((skill) => `${plugin.name}/${skill.id}: ${skill.description}`),
-  )
-  .join("; ");
+const formatPluginCatalog = (names) =>
+  names
+    .map((name) => nativePlugins[name])
+    .flatMap((plugin) =>
+      [...plugin.skills.values()].map(
+        (skill) => `${plugin.name}/${skill.id}: ${skill.description}`,
+      ),
+    )
+    .join("; ");
 
 function selectPluginSkill(plugin, id) {
   return id === undefined && plugin.skills.size === 1
@@ -240,7 +254,6 @@ const systemMessage = {
 const nativePromptInputBytes = {
   identity: Buffer.byteLength(alcoveIdentity),
   toolInstructions: Buffer.byteLength(alcoveInstructions),
-  pluginCatalog: Buffer.byteLength(pluginCatalog),
 };
 
 export class NativeCopilotRequestFailure extends Error {
@@ -1546,6 +1559,11 @@ export async function createNativeCopilotSession({
       let firstResponseSnapshot;
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const boundTools = [];
+      const availablePlugins = pluginNames.filter((name) => {
+        const plugin = nativePlugins[name];
+        return !plugin.requiresHostTools || tools.some((tool) => plugin.hostTools.has(tool.name));
+      });
+      const pluginCatalog = formatPluginCatalog(availablePlugins);
       const snapshot = async (phase) => {
         const firstResponse = phase === "first-response";
         if (
@@ -1558,7 +1576,9 @@ export async function createNativeCopilotSession({
         }
         const record = onToolExposure(
           phase,
-          firstResponse && hasAttribution ? nativePromptInputBytes : undefined,
+          firstResponse && hasAttribution
+            ? { ...nativePromptInputBytes, pluginCatalog: Buffer.byteLength(pluginCatalog) }
+            : undefined,
         );
         let open = true;
         let metadata = null;
@@ -1758,7 +1778,7 @@ export async function createNativeCopilotSession({
           parameters: {
             type: "object",
             properties: {
-              name: { type: "string", enum: pluginNames },
+              name: { type: "string", enum: availablePlugins },
               skill: {
                 type: "string",
                 description:
@@ -1769,7 +1789,7 @@ export async function createNativeCopilotSession({
             additionalProperties: false,
           },
           async handler({ name, skill: selectedSkill }, { signal: toolSignal }) {
-            if (!Object.hasOwn(nativePlugins, name)) {
+            if (!availablePlugins.includes(name)) {
               return invalidPluginSelection("choose a plugin name from the catalog.");
             }
             const plugin = nativePlugins[name];
@@ -1891,7 +1911,7 @@ export async function createNativeCopilotSession({
           restore.set(`${entry.plugin}/${entry.skill}`, entry);
         }
         for (const [key, { plugin: name, skill }] of restore) {
-          const plugin = Object.hasOwn(nativePlugins, name) ? nativePlugins[name] : undefined;
+          const plugin = availablePlugins.includes(name) ? nativePlugins[name] : undefined;
           const selected = plugin?.skills.get(skill);
           if (
             !selected ||

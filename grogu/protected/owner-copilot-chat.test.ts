@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import childProcess from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before as beforeSuite, describe, mock, test, type TestContext } from "node:test";
@@ -1484,6 +1487,47 @@ async function prepareNativeTurns(
                 }
                 const memberTurn = frame.prompt.includes("Synthetic member question.");
                 const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
+                const hasAdminSql = frame.tools.some(({ name }) => name === "admin_telemetry_sql");
+                if (frame.prompt.includes("Check the synthetic test grant.")) {
+                  assert.equal(hasAdminSql, false, "An owner test grant is not owner authority.");
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "complete",
+                      turnId: frame.turnId,
+                      text: "Synthetic test grant reply.",
+                    },
+                  };
+                }
+                if (memberTurn || isolatedTurn || activeResearchPass) {
+                  assert.equal(
+                    hasAdminSql,
+                    false,
+                    "Background and member turns cannot read telemetry.",
+                  );
+                }
+                const longAdminRead = frame.prompt.includes(
+                  "Start the synthetic long telemetry query.",
+                );
+                if (longAdminRead || frame.prompt.includes("Read synthetic system telemetry.")) {
+                  assert.ok(hasAdminSql, "An ordinary owner chat can read telemetry.");
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: longAdminRead ? "native-admin-long-sql" : "native-admin-sql",
+                      name: "admin_telemetry_sql",
+                      arguments: {
+                        sql: longAdminRead
+                          ? "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT max(i) FROM n"
+                          : "SELECT name FROM sqlite_schema WHERE name IN ('traces','spans','events') ORDER BY name",
+                      },
+                    },
+                  };
+                }
                 const lane = isolatedTurn ? "isolated" : memberTurn ? "guest" : "owner";
                 if (!parityLanes.has(lane)) {
                   assert.equal(
@@ -1517,6 +1561,7 @@ async function prepareNativeTurns(
                 assert.doesNotMatch(frame.prompt, /Travel dashboard: Plan a trip/u);
                 assert.ok(!frame.tools.some(({ name }) => name === "skills_read"));
                 if (frame.prompt.includes(bookingConfirmation)) {
+                  assert.ok(hasAdminSql, "The owner's interactive Main receives the admin tool.");
                   const research = frame.tools.find(({ name }) => name === "research_topics");
                   assert.ok(research);
                   assert.match(
@@ -1540,6 +1585,7 @@ async function prepareNativeTurns(
                   };
                 }
                 if (frame.prompt.includes("Add a research topic in this side chat.")) {
+                  assert.ok(hasAdminSql, "An ordinary owner side chat can read telemetry.");
                   return {
                     ...base,
                     admitted: true,
@@ -1721,6 +1767,21 @@ async function prepareNativeTurns(
                   admitted: true,
                   frame: { type: "complete", turnId: frame.turnId, text: "Ready for review." },
                 };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "native-admin-sql") {
+                assert.deepEqual(JSON.parse(frame.text).rows, [["events"], ["spans"], ["traces"]]);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: "Synthetic system telemetry was read.",
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "native-admin-long-sql") {
+                assert.fail("A revoked owner session cannot receive a telemetry tool result.");
               }
               if (frame?.type === "toolResult" && frame.callId.startsWith("native-script-")) {
                 const index = Number(frame.callId.slice("native-script-".length));
@@ -3196,6 +3257,70 @@ async function prepareNativeTurns(
     });
     assert.match(await memberTurn.text(), /Synthetic member reply/u);
     assert.ifError(failure);
+    const adminTurn = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "Read synthetic system telemetry.",
+        requestId: randomUUID(),
+      },
+    });
+    assert.match(await adminTurn.text(), /Synthetic system telemetry was read/u);
+    assert.ifError(failure);
+    const grantTurn = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      headers: { "x-test-login": "owner-test", "x-grogu-owner-storage": "owner" },
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "Check the synthetic test grant.",
+        requestId: randomUUID(),
+      },
+    });
+    assert.match(await grantTurn.text(), /Synthetic test grant reply/u);
+    assert.ifError(failure);
+    const queryChild = Promise.withResolvers<{ pid: number; exited: Promise<unknown> }>();
+    const originalFork = childProcess.fork;
+    const observedFork = mock.method(
+      childProcess,
+      "fork",
+      (...args: Parameters<typeof originalFork>) => {
+        const child = originalFork(...args);
+        const module = args[0];
+        if (module instanceof URL && module.pathname.endsWith("/admin-telemetry-process.ts")) {
+          assert.ok(child.pid);
+          queryChild.resolve({ pid: child.pid, exited: once(child, "close") });
+        }
+        return child;
+      },
+    );
+    syncBuiltinESMExports();
+    try {
+      const headers = { "x-test-login": "telemetry-query-revocation" };
+      const response = call("admin", `/chats/${chat.id}/turns`, {
+        method: "POST",
+        headers,
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: "Start the synthetic long telemetry query.",
+          requestId: randomUUID(),
+        },
+      }).then((turn) => turn.text());
+      const { pid, exited } = await Promise.race([
+        queryChild.promise,
+        response.then(() => assert.fail("The telemetry query process did not start.")),
+      ]);
+      await ok(await call("admin", "/logout", { method: "POST", headers }), 204);
+      await Promise.all([exited, response]);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      assert.match(String(failure), /^AbortError: The turn lost access\.$/u);
+      failure = undefined;
+    } finally {
+      observedFork.mock.restore();
+      syncBuiltinESMExports();
+    }
 
     for (const [text, setup] of [
       ["Compare ordinary tools.", undefined],

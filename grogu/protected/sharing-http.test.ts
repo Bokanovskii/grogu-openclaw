@@ -9191,6 +9191,14 @@ void test("the reports grant can review and reopen a member report without retur
   });
   const list = await ok(await call("development", route, { headers }));
   assert.equal(list.openCount, 0);
+  await ok(
+    await call("development", "/first-turns", {
+      method: "POST",
+      headers: { ...headers, "x-test-subject": "" },
+      body: { provider: "sparky", model: "synthetic", text: "Read system telemetry." },
+    }),
+    401,
+  );
   assert.deepEqual(await ok(await patch("open")), { report: { id: reportId, status: "open" } });
   const reopened = await ok(await call("development", route, { headers }));
   assert.equal(reopened.openCount, 1);

@@ -31,6 +31,12 @@
 !automations/skills/
 !automations/skills/automations/
 !automations/skills/automations/SKILL.md
+!system-admin/
+!system-admin/.plugin/
+!system-admin/.plugin/plugin.json
+!system-admin/skills/
+!system-admin/skills/system-admin/
+!system-admin/skills/system-admin/SKILL.md
 !artifacts/
 !artifacts/apt-repo/
 !artifacts/apt-repo/**

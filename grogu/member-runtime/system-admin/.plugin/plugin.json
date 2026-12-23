@@ -1,0 +1,6 @@
+{
+  "name": "system-admin",
+  "version": "1.0.0",
+  "description": "Investigate Alcove failures, model requests, tool runs, and performance.",
+  "skills": "skills"
+}

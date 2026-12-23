@@ -5374,6 +5374,19 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = loader;
         args = { name: "automations" };
       }
+    } else if (userText.includes("Read the System Admin guidance")) {
+      assert.match(loader.description, /system-admin\/system-admin/u);
+      assert.ok(tools.some(({ name }) => name === "admin_telemetry_sql"));
+      if (!result) {
+        next = loader;
+        args = { name: "system-admin" };
+      } else {
+        assert.match(toolResult, /Loaded plugin skill: System administration \(read-only\)/u);
+        assert.match(toolResult, /SELECT trace_id, at_ms, reason, http_status/u);
+      }
+    } else if (userText.includes("No System Admin access")) {
+      assert.doesNotMatch(loader.description, /system-admin/u);
+      assert.ok(!tools.some(({ name }) => name === "admin_telemetry_sql"));
     } else if (userText.includes("Best flights to France")) {
       if (!result) {
         assert.match(loader.description, /travel\/award-flights: Load for flight recommendations/u);
@@ -5728,6 +5741,36 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     assert.equal(calls.length, requestCount);
     await session.send({ prompt: "Say goodbye again.", signal, tools });
     assert.ok(catalogs.at(-1).some(({ name }) => name === "automations_propose"));
+    await session.send({
+      prompt: "Read the System Admin guidance.",
+      signal,
+      onPluginLoad,
+      tools: [
+        {
+          name: "admin_telemetry_sql",
+          description: "Read synthetic telemetry.",
+          parameters: { type: "object" },
+          handler: () => "Synthetic telemetry.",
+        },
+      ],
+    });
+    assert.ok(
+      timings.some(
+        ({ plugin, phase, status }) =>
+          plugin === "system-admin" && phase === "settled" && status === "loaded",
+      ),
+    );
+    const beforeDeniedLoad = timings.length;
+    await session.send({
+      prompt: "No System Admin access.",
+      signal,
+      onPluginLoad,
+      loadedPlugins: [{ plugin: "system-admin", skill: "system-admin" }],
+    });
+    assert.ok(
+      !timings.slice(beforeDeniedLoad).some(({ plugin }) => plugin === "system-admin"),
+      "An old skill receipt does not grant access.",
+    );
   } finally {
     await session.close();
   }

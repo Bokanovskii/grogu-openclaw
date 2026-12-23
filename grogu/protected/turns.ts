@@ -123,6 +123,10 @@ export type ProtectedTurn = {
   nativeFallbackSelected?: (marker: NonNullable<ProtectedMessage["modelFallback"]>) => void;
   /** Owner connector reads for native chats; never set for isolated automations. */
   nativeConnectors?: MainConnectorBindings;
+  readAdminTelemetry?: (
+    sql: string,
+    signal?: AbortSignal,
+  ) => Promise<{ failed: boolean; text: string }>;
   prepareMainJournal?: {
     generation: string | null;
     /** Committed generation an interrupted automation run resumes from, without a new message. */

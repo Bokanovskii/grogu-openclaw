@@ -64,11 +64,14 @@ test("native tool exposure records a stable hash and distinguishes unavailable m
     tools: [{ name: gmail.name, descriptionBytes: 43, schemaBytes: 104, tokens: null }],
   };
   const record = finishedRecord(t, (timing) => {
-    timing.nativeToolExposure([
-      { phase: "dispatch", tools: null },
-      { phase: "first-response", tools: [gmail, browse], promptProfile },
-      { phase: "playwright", tools: [browse, gmail] },
-    ]);
+    timing.nativeToolExposure(
+      [
+        { phase: "dispatch", tools: null },
+        { phase: "first-response", tools: [gmail, browse], promptProfile },
+        { phase: "playwright", tools: [browse, gmail] },
+      ],
+      [gmail.name, "automation_state"],
+    );
   });
   assert.ok(Array.isArray(record.sdkToolExposure));
   const [dispatch, first, playwright] = record.sdkToolExposure;
@@ -77,6 +80,10 @@ test("native tool exposure records a stable hash and distinguishes unavailable m
   assert.deepEqual(first.promptProfile, promptProfile);
   assert.match(first.sha256, /^[a-f0-9]{64}$/u);
   assert.equal(playwright.sha256, first.sha256);
+  assert.deepEqual(record.nativeToolRegistrationFailure, {
+    reason: "missing_from_sdk_catalog",
+    tools: ["automation_state"],
+  });
 });
 
 void test("model totals add up a turn's requests and omit what none of them measured", (t) => {

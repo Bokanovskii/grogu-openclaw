@@ -294,6 +294,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let remainingTurnOrderEvents = nativeSdkTurnOrderLimit;
   let warmWorkerFailure: ProtectedWorkerStartFailure | undefined;
   let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
+  const missingNativeTools = new Set<string>();
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   let replyRepeatEvidence: ReplyRepeatEvidence | undefined;
   let sparkyRequestOutcomes: SparkyRequestOutcomes | undefined;
@@ -471,7 +472,18 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         modelCalls.push(call);
       }
     },
-    nativeToolExposure(snapshots: NativeToolExposure) {
+    nativeToolExposure(snapshots: NativeToolExposure, admittedTools: readonly string[]) {
+      const catalog =
+        snapshots.find(({ phase }) => phase === "dispatch")?.tools ??
+        snapshots.find(({ phase }) => phase === "first-response")?.tools;
+      if (catalog) {
+        const registered = new Set(catalog.map(({ name }) => name));
+        for (const name of admittedTools) {
+          if (!registered.has(name)) {
+            missingNativeTools.add(name);
+          }
+        }
+      }
       sdkToolExposure = snapshots.map(({ tools, ...sample }) => {
         if (tools === null) {
           return { ...sample, tools };
@@ -682,6 +694,12 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(nativeSdkModel ? { nativeSdkModel } : {}),
           ...(sdkTurnOrder.length > 0 ? { sdkTurnOrder } : {}),
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
+          ...(missingNativeTools.size > 0 && {
+            nativeToolRegistrationFailure: {
+              reason: "missing_from_sdk_catalog",
+              tools: [...missingNativeTools].toSorted(),
+            },
+          }),
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
           ...(replyRepeatEvidence ? { replyRepeatEvidence } : {}),
           ...(sparkyRequestOutcomes ? { sparkyRequestOutcomes } : {}),

@@ -79,6 +79,30 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       output_limit_stops: null,
     },
   } satisfies TelemetryWrite["events"][number];
+  const toolReceipt = {
+    ...event,
+    event_id: "valid-tool-receipt",
+    span_id: null,
+    type: "tool.call",
+    phase: null,
+    reason: null,
+    http_status: null,
+    facts: {
+      tool: "recent_messages",
+      status: "done",
+      duration_ms: 2,
+      input_bytes: null,
+      output_bytes: null,
+      full_output_bytes: null,
+      requested_limit: null,
+      returned_count: null,
+      failure_stage: null,
+      fetch_outcome: null,
+      native_fetch_failure_code: null,
+      post_failure_code: null,
+      research_failure_code: null,
+    },
+  } satisfies TelemetryWrite["events"][number];
   await writer.write({
     traces: [trace],
     spans: [span],
@@ -88,6 +112,12 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         event_id: "invalid-model-receipt",
         facts: { ...modelReceipt.facts, input_tokens: 1.5 },
       },
+      {
+        ...toolReceipt,
+        event_id: "invalid-tool-receipt",
+        facts: { ...toolReceipt.facts, tool: "synthetic private tool text" },
+      },
+      toolReceipt,
       modelReceipt,
       event,
     ],
@@ -162,10 +192,12 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
     );
     assert.deepEqual(
       reader
-        .prepare("SELECT event_id FROM events WHERE type = 'model.request'")
-        .all()
+        .prepare(
+          "SELECT event_id FROM events WHERE trace_id = ? AND type IN ('model.request', 'tool.call') ORDER BY event_id",
+        )
+        .all(trace.trace_id)
         .map(({ event_id }) => event_id),
-      ["valid-model-receipt"],
+      ["valid-model-receipt", "valid-tool-receipt"],
     );
     const invalidTrace = { ...trace, trace_id: "invalid-trace", started_at_ms: -1 };
     const invalidSpan = { ...span, span_id: "invalid-span", outcome: "not-an-outcome" as never };
@@ -238,6 +270,12 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
           traceId: "research-run",
           recordId: "invalid-span",
           issues: [{ code: "invalid_value", path: ["outcome"] }],
+        },
+        {
+          record: "event",
+          traceId: "research-run",
+          recordId: "invalid-tool-receipt",
+          issues: [{ code: "invalid_format", path: ["facts", "tool"] }],
         },
         {
           record: "trace",

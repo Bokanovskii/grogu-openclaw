@@ -55,6 +55,7 @@ const uploadTiming = Promise.withResolvers();
 const credential = path.join(home, "secrets/copilot-requests-pat");
 const config = path.join(home, "config/protected.json");
 const tokenFile = path.join(gate, "lane-token");
+const identityFile = path.join(gate, "lane-identity.json");
 const lease = await lstat(path.join(stage, ".grogu-scratch-lease"), { bigint: true });
 const leaseFd = readdirSync("/dev/fd")
   .filter((name) => /^\d+$/u.test(name))
@@ -145,6 +146,7 @@ async function maintain(...args) {
 const evidence = await openCandidateProofEvidence(path.join(gate, "lane-evidence.jsonl"));
 let workerReceipt;
 let tokenPublished = false;
+let identityPublished = false;
 let warmUploadProven = false;
 const stopped = [];
 try {
@@ -280,11 +282,22 @@ try {
     );
     warmUploadProven = true;
   }
+  await writeFile(
+    identityFile,
+    JSON.stringify({
+      host: values.host,
+      inputs: await realpath(values.inputs),
+      pin: values.pin,
+      loopbackOwnerDigest,
+    }),
+    { mode: 0o600, flag: "wx" },
+  );
+  identityPublished = true;
   await writeFile(tokenFile, token, { mode: 0o600, flag: "wx" });
   tokenPublished = true;
   process.stderr.write(`${JSON.stringify({ laneReady: true, port })}\n`);
   // Stops the host the way a release does (drain, then SIGTERM) and starts it again on the same
-  // state, so a candidate proof can observe automation resume.
+  // state, so a candidate proof can observe the release rerun.
   const restartHost = async () => {
     await maintain("drain");
     const { child, exited } = children.findLast(({ name }) => name === "host");
@@ -321,11 +334,14 @@ try {
   await Promise.allSettled([
     unlink(credential),
     ...(tokenPublished ? [unlink(tokenFile)] : []),
+    ...(identityPublished ? [unlink(identityFile)] : []),
   ]).then((results) => {
     for (const result of results) {
       if (result.status === "rejected") {
         process.exitCode = 1;
-        process.stderr.write("The host owner must reconcile a disposable credential file.\n");
+        process.stderr.write(
+          "The host owner must reconcile a disposable credential or lane file.\n",
+        );
       }
     }
   });

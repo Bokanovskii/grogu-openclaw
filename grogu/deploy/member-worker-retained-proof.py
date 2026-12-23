@@ -278,9 +278,18 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
         reasoning = {"streamReasoning": True} if ready.get("streamReasoning") is True else {}
         frames = []
         activities = {}
+        answered_requests = set()
 
         def next_event():
-            return frames.pop(0) if frames else event()
+            while True:
+                frame = frames.pop(0) if frames else event()
+                if frame.get("type") != "sparkyCancel":
+                    return frame
+                require(set(frame) == {"type", "turnId", "requestId"}
+                        and frame["turnId"] == turn_id
+                        and frame["requestId"] in answered_requests,
+                        "The disposable native cancellation was not bound to a settled response.")
+                print("Observed bound cancellation after a settled synthetic response.", flush=True)
 
         def request_body(part=None):
             if part is None:
@@ -298,10 +307,16 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                     and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id),
                     "The disposable native SDK did not request inference.")
             while True:
-                require(set(part) == {"type", "turnId", "requestId", "data", "last"}
-                        and part["type"] == "sparkyRequest" and part["turnId"] == turn_id
-                        and part["requestId"] == request_id and type(part["last"]) is bool,
-                        "The disposable native inference request changed binding.")
+                bound = (set(part) == {"type", "turnId", "requestId", "data", "last"}
+                         and part["type"] == "sparkyRequest" and part["turnId"] == turn_id
+                         and part["requestId"] == request_id and type(part["last"]) is bool)
+                if not bound:
+                    print(json.dumps({"frameType": part.get("type"), "keys": sorted(part),
+                                      "sameTurn": part.get("turnId") == turn_id,
+                                      "sameRequest": part.get("requestId") == request_id,
+                                      "lastIsBoolean": type(part.get("last")) is bool,
+                                      "bytesBeforeFrame": len(request)}), flush=True)
+                require(bound, "The disposable native inference request changed binding.")
                 data = base64.b64decode(part["data"], validate=True)
                 require(0 < len(data) <= 48 * 1024 and len(request) + len(data) <= 4 * 1024**2,
                         "The disposable native inference request exceeded its byte budget.")
@@ -326,10 +341,13 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                 frame = native({**binding, **reply})["frame"]
                 if frame is not None:
                     frames.append(frame)
+            answered_requests.add(request_id)
 
-        def answer_tool(request_id, body, name, call_id, args):
+        def answer_tool(request_id, body, name, call_id, args, *, exact=False):
             tools = [tool["function"]["name"] for tool in body.get("tools", ())
-                     if tool.get("type") == "function" and tool["function"]["name"].endswith(name)]
+                     if tool.get("type") == "function"
+                     and (tool["function"]["name"] == name if exact
+                          else tool["function"]["name"].endswith(name))]
             require(len(tools) == 1, "The SDK did not expose one exact proof tool.")
             answer(request_id, {"role": "assistant", "tool_calls": [
                 {"index": 0, "id": call_id, "type": "function",
@@ -427,7 +445,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                         and values.keys() <= parameters["properties"].keys(),
                         f"The SDK {name} tool requires different proof arguments.")
                 call_id = "workspace-proof-" + str(uuid.uuid4())
-                answer_tool(request_id, body, name, call_id, values)
+                answer_tool(request_id, body, name, call_id, values, exact=True)
                 request_id, body = request_body()
                 require(activities.get(call_id) == [(name, "running"), (name, "done")]
                         and any(item.get("role") == "tool" and item.get("tool_call_id") == call_id
@@ -450,11 +468,44 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
         count = 0
         first = None
         sdk_first_text = None
+        timing_received = False
         while True:
             frame = next_event()
             count += 1
-            require(frame.get("turnId") == turn_id and frame.get("type") in ("delta", "usage", "complete"),
-                    "The disposable native reply was refused, unexpected or unbound.")
+            if frame.get("type") == "sdkTiming":
+                report = frame.get("report")
+                require(frame["turnId"] == turn_id and set(frame) == {"type", "turnId", "report"}
+                        and not timing_received and isinstance(report, dict),
+                        "The disposable SDK timing was duplicate or unbound.")
+                boundaries = {"sdkSendMs", "sdkSendStartMs", "firstMessageSaveStartedMs",
+                              "firstMessageSavedMs", "firstMessageAcknowledgedMs",
+                              "firstMessageContinuationMs", "firstPublicDeltaMs", "firstPublicTextMs",
+                              "imageCompactionStartedMs", "imageCompactionSettledMs"}
+                spans = report.get("spans")
+                require(report.get("status") in ("boundaries", "recorded", "truncated")
+                        and type(report.get("sendMs")) is int and report["sendMs"] == 0
+                        and set(report) <= boundaries | {"status", "sendMs", "spans"}
+                        and all(type(report[key]) is int and 0 <= report[key] <= 120_000
+                                for key in boundaries & set(report))
+                        and isinstance(spans, list) and len(spans) <= 96
+                        and (report["status"] == "boundaries") == (not spans)
+                        and all(isinstance(span, dict) and set(span) == {"phase", "startMs", "durationMs"}
+                                and isinstance(span["phase"], str)
+                                and all(type(span[key]) is int and 0 <= span[key] <= 120_000
+                                        for key in ("startMs", "durationMs")) for span in spans),
+                        "The disposable SDK timing report did not match the non-traced turn.")
+                timing_received = True
+                continue
+            bound_reply = (frame.get("turnId") == turn_id
+                           and frame.get("type") in ("delta", "usage", "complete"))
+            if not bound_reply:
+                details = frame.get("diagnostic", {})
+                print(json.dumps({"frameType": frame.get("type"), "keys": sorted(frame),
+                                  "sameTurn": frame.get("turnId") == turn_id,
+                                  "failurePhase": details.get("phase"),
+                                  "failureReason": details.get("reason"),
+                                  "eventsBeforeFrame": count - 1}), flush=True)
+            require(bound_reply, "The disposable native reply was refused, unexpected or unbound.")
             if frame["type"] == "usage":
                 keys = set(frame) - {"type", "turnId"}
                 limits = dict.fromkeys(("inputTokens", "outputTokens", "cacheReadTokens",
@@ -472,8 +523,18 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                              or frame.get("websocketFallbackStartedThisCall") is True),
                         "The disposable native reply contained invalid usage.")
                 continue
+            if frame["type"] == "complete" and "sdkToolExposure" in frame:
+                exposure = frame["sdkToolExposure"]
+                require(isinstance(exposure, list) and len(exposure) <= 8
+                        and all(isinstance(entry, dict)
+                                and {"phase", "tools"} <= set(entry) <= {"phase", "tools", "promptProfile"}
+                                and entry["phase"] in ("dispatch", "first-response", "playwright")
+                                and (entry["tools"] is None or isinstance(entry["tools"], list)
+                                     and len(entry["tools"]) <= 96)
+                                for entry in exposure),
+                        "The disposable SDK tool exposure had an invalid shape.")
             text_keys = set(frame) - (
-                {"sdkFirstTextMs"} if frame["type"] == "delta" else {"sdkTurnOrder"}
+                {"sdkFirstTextMs"} if frame["type"] == "delta" else {"sdkTurnOrder", "sdkToolExposure"}
             )
             if "sdkTurnOrder" in frame:
                 attempts = frame["sdkTurnOrder"]
@@ -756,7 +817,7 @@ def probe(phase, child, native_mode=None, measurements=None, host_send=None):
         time.sleep(0.25)
     else:
         raise RuntimeError("The disposable worker did not reach boot-authenticated readiness.")
-    if phase == "old" and (host_send is not None or native_mode == "native"):
+    if phase == "old" and (host_send is not None or native_mode is not None):
         return 0
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
     if phase == "next":
@@ -840,7 +901,7 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
         listener.listen(4)
         try:
             args = [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())]
-            if phase == "old" and (host_send is not None or native_mode == "native"):
+            if phase == "old" and (host_send is not None or native_mode is not None):
                 args.append("--previous-owner-media")
             if disk_identity is not None:
                 args.extend(["--retained-disk", *map(str, disk_identity)])

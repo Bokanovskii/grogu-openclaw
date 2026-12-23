@@ -2525,6 +2525,244 @@ test("native chat waits for readiness and capacity without replaying the model",
   await session.close();
 });
 
+function nativeOpenFrame() {
+  return {
+    type: "open" as const,
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: { kind: "member-oauth" as const, token: "gho_synthetic" },
+    sparky: null,
+  };
+}
+
+function nativeCapacityFixture(
+  t: TestContext,
+  workspaceOpen: (
+    request: MemberWorkerRequest,
+    lane: Parameters<MemberWorkerControl["exchange"]>[4],
+  ) => object | Promise<object>,
+) {
+  const refusalLines: Record<string, unknown>[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const text = String(chunk);
+    if (text.startsWith("[protected-worker-refusal] ")) {
+      refusalLines.push(JSON.parse(text.slice("[protected-worker-refusal] ".length)));
+      return true;
+    }
+    return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
+  });
+  const f = fixture(async (request, lane) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true };
+      case "workspace.open":
+        return await workspaceOpen(request, lane);
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+      default:
+        return undefined;
+    }
+  });
+  const quietExchanges: boolean[] = [];
+  const exchange = f.control.exchange.bind(f.control);
+  t.mock.method(f.control, "exchange", (...args: Parameters<MemberWorkerControl["exchange"]>) => {
+    if (args[0].op === "workspace.open") {
+      quietExchanges.push(args[5]?.quietWorkspaceRefusals === true);
+    }
+    return exchange(...args);
+  });
+  t.after(() => f.broker.shutdown());
+  return { ...f, refusalLines, quietExchanges };
+}
+
+async function tickUntil(t: TestContext, condition: () => boolean, milliseconds = 250) {
+  for (let ticks = 0; !condition(); ticks++) {
+    assert.ok(ticks < 1_000, "condition not reached");
+    await setImmediate();
+    t.mock.timers.tick(milliseconds);
+    await setImmediate();
+  }
+}
+
+test("native workspace capacity waits past fifteen seconds and records one summary", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  let available = false;
+  const f = nativeCapacityFixture(t, () =>
+    available
+      ? { opened: true }
+      : { error: "capacity", workspaceOpenDiagnostic: "admission:memory-pressure" },
+  );
+  const setupStages: string[] = [];
+  let settled = false;
+  const opening = f.broker
+    .openNativeCopilot(invocation().scope, nativeOpenFrame(), undefined, (stage) =>
+      setupStages.push(stage),
+    )
+    .finally(() => (settled = true));
+  await tickUntil(t, () => Date.now() >= 1_000_000 + 20_000);
+  assert.equal(settled, false);
+  available = true;
+  await tickUntil(t, () => settled);
+  const session = await opening;
+  try {
+    const opens = f.calls.filter(({ op }) => op === "workspace.open").length;
+    assert.ok(opens > 60);
+    assert.equal(
+      setupStages.filter((stage) => stage === "nativeWorkspaceCapacityRefused").length,
+      1,
+    );
+    assert.ok(setupStages.includes("nativeWorkspaceReady"));
+    assert.deepEqual(f.quietExchanges, [false, ...Array(opens - 1).fill(true)]);
+    assert.equal(f.refusalLines.length, 1);
+    const [summary] = f.refusalLines;
+    assert.deepEqual(
+      { ...summary, waitedMs: undefined },
+      {
+        op: "workspace.open",
+        owner: "foreground",
+        reason: "capacity",
+        workspaceOpenDiagnostic: "admission:memory-pressure",
+        outcome: "opened",
+        refusals: opens - 1,
+        waitedMs: undefined,
+      },
+    );
+    assert.ok(Number(summary?.waitedMs) >= 20_000);
+  } finally {
+    await session.close();
+  }
+});
+
+test("Stop ends a native workspace capacity wait with its own reason", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const f = nativeCapacityFixture(t, () => ({
+    error: "capacity",
+    workspaceOpenDiagnostic: "admission:scratch-reserve",
+  }));
+  const current = invocation();
+  const opening = f.broker.openNativeCopilot(
+    { ...current.scope, backgroundRun: true },
+    nativeOpenFrame(),
+  );
+  const stopped = assert.rejects(opening, (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.name, "AbortError");
+    assert.ok(!(error instanceof ProtectedError));
+    return true;
+  });
+  await tickUntil(t, () => Date.now() >= 1_000_000 + 30_000);
+  current.controller.abort();
+  await stopped;
+  assert.deepEqual(
+    f.refusalLines.map(({ owner, reason, workspaceOpenDiagnostic, outcome }) => ({
+      owner,
+      reason,
+      workspaceOpenDiagnostic,
+      outcome,
+    })),
+    [
+      {
+        owner: "run",
+        reason: "capacity",
+        workspaceOpenDiagnostic: "admission:scratch-reserve",
+        outcome: "stopped",
+      },
+    ],
+  );
+});
+
+test("a member Send opens its workspace before a background run that waits for capacity", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let free = 0;
+  const opened: string[] = [];
+  const runRefused = Promise.withResolvers<void>();
+  const f = nativeCapacityFixture(t, (_request, lane) => {
+    const owner = lane && "backgroundRun" in lane ? "run" : "send";
+    if (free === 0) {
+      if (owner === "run") {
+        runRefused.resolve();
+      }
+      return { error: "capacity" };
+    }
+    free--;
+    opened.push(owner);
+    return { opened: true };
+  });
+  const run = invocation();
+  const background = f.broker.openNativeCopilot(
+    { ...run.scope, backgroundRun: true },
+    nativeOpenFrame(),
+  );
+  const stopped = assert.rejects(background, { name: "AbortError" });
+  await runRefused.promise;
+  await setImmediate();
+  let sent = false;
+  const sendQueued = Promise.withResolvers<void>();
+  const send = f.broker
+    .openNativeCopilot(invocation().scope, nativeOpenFrame(), undefined, (stage) => {
+      if (stage === "nativeWorkspaceQueued") {
+        sendQueued.resolve();
+      }
+    })
+    .finally(() => (sent = true));
+  await sendQueued.promise;
+  free = 1;
+  await tickUntil(t, () => sent);
+  const session = await send;
+  try {
+    assert.deepEqual(opened, ["send"]);
+  } finally {
+    run.controller.abort();
+    await stopped;
+    await session.close();
+  }
+});
+
+test("a native workspace-open failure still settles after its retry window", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const window = new AbortController();
+  const originalTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
+    milliseconds === 15_000 ? window.signal : originalTimeout(milliseconds),
+  );
+  let refusals = 0;
+  const f = nativeCapacityFixture(t, () => {
+    refusals++;
+    return refusals === 1
+      ? { error: "capacity" }
+      : { error: "workspace-open-failed", workspaceOpenDiagnostic: "mount:refused" };
+  });
+  const opening = f.broker.openNativeCopilot(invocation().scope, nativeOpenFrame());
+  const failed = assert.rejects(opening, (error: unknown) => {
+    assert.ok(error instanceof MemberWorkerFailure);
+    assert.equal(error.reason, "workspace-open-failed");
+    return true;
+  });
+  await tickUntil(t, () => refusals >= 4);
+  window.abort(new DOMException("Workspace deadline", "TimeoutError"));
+  await failed;
+  assert.deepEqual(
+    f.refusalLines.map(({ reason, outcome }) => [reason, outcome]),
+    [
+      ["workspace-open-failed", "waiting"],
+      ["workspace-open-failed", "failed"],
+    ],
+  );
+});
+
+test("a native workspace open fails at once on a non-capacity refusal", async (t) => {
+  const f = nativeCapacityFixture(t, () => ({ error: "internal-error" }));
+  await assert.rejects(
+    f.broker.openNativeCopilot(invocation().scope, nativeOpenFrame()),
+    (error: unknown) => error instanceof MemberWorkerFailure && error.reason !== "capacity",
+  );
+  assert.equal(f.calls.filter(({ op }) => op === "workspace.open").length, 1);
+  assert.deepEqual(f.refusalLines, []);
+});
+
 test("native readiness exhaustion retains the worker refusal in turn diagnostics", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const refused = Promise.withResolvers<void>();

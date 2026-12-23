@@ -96,11 +96,16 @@ workspace admission retries that close if needed; it never replays the failed
 start or model turn. The relay returns `capacity` or `workspace-open-failed`
 only when no workspace was published and any partial allocation is gone.
 Workspace setup and rollback have a separate, bounded exchange deadline.
-The host can retry that open within the caller's admission deadline. An uncertain
-cleanup or lost reply still blocks replay. Ship the worker and guest relay
-together before enabling this receipt.
-If the last refusal before the deadline is a settled setup failure, Health
-shows it instead of a capacity timeout. An `image-open:errno-5` failure means
+After a `capacity` refusal the host waits and retries with no time limit, until
+capacity frees or Stop, access loss, release or shutdown ends the turn with its
+own reason. A waiting automation or Research run never holds a member Send
+behind it. A `workspace-open-failed` refusal is retried for 15 seconds, then
+fails the turn with that setup failure. Other refusals fail at once. The host
+logs the first refusal, any change of reason or diagnostic, and one summary
+line with the `workspaceOpenDiagnostic`, refusal count and total wait, not one
+line per retry. An uncertain cleanup or lost reply still blocks replay. Ship
+the worker and guest relay together before enabling this receipt.
+An `image-open:errno-5` failure means
 the guest received an I/O error while opening the scratch image, before the
 SDK or model started.
 At startup the relay can remove a short scratch image left by an interrupted

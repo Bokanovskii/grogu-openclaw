@@ -2346,6 +2346,13 @@ SQLite writer assigns `turn_ordinal` to recorded turns within the trace, so a
 resumed run keeps that order across restarts. If the host exits before it sees
 the turn end, there is no timing event for that turn. The run lifecycle still
 owns its outcome.
+If a turn has additional failure evidence, `turn.diagnostics` links to its
+timing event. It keeps fixed worker, SDK, journal, and run error codes, plus
+HTTP status where known. `unlisted_code` means a code was present but not
+approved for storage; `reason_unavailable` means there was no usable code.
+It does not copy messages, stacks, or journal
+contents. A reply saved with a delivery issue can add a degraded observation
+without changing the trace outcome; automation delivery keeps its own events.
 Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores
 are unchanged.

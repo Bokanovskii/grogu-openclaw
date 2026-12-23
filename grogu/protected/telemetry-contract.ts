@@ -1,5 +1,23 @@
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { z } from "zod";
-import { ProtectedTurnIssueSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
+  ProtectedSdkIdentityFailureSchema,
+  ProtectedTurnIssueSchema,
+  protectedWorkerStartFailureSchema,
+  type ProtectedSdkIdentityFailure,
+  type ProtectedWorkerStartFailure,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
+  journalProjectionMismatches,
+  workerCleanupFailureCodes,
+} from "../../src/state/protected-run-details.js";
+import { protectedApiResponseReason } from "./api-response-outcomes.js";
+import {
+  journalPublishReasons,
+  sdkFailureClasses,
+  sdkFailureCodes,
+} from "./native-diagnostic-codes.js";
 import { nativeWarmMissMarks } from "./native-warm-marks.js";
 
 const id = z.string().min(1);
@@ -110,6 +128,71 @@ const turnTimingFacts = z.strictObject({
 });
 export type TurnTimingFacts = z.infer<typeof turnTimingFacts>;
 
+const workerStartCodes = Type.Union(
+  protectedWorkerStartFailureSchema.anyOf.map((variant) =>
+    Type.Pick(variant, ["operation", "refusalReason", "errorClass"], {
+      additionalProperties: false,
+    }),
+  ),
+);
+type WorkerStartCodes = Pick<
+  ProtectedWorkerStartFailure,
+  "operation" | "refusalReason" | "errorClass"
+>;
+const sdkIdentityCodes = Type.Union(
+  ProtectedSdkIdentityFailureSchema.anyOf.map((variant) =>
+    Type.Pick(variant, ["kind", "bodyCode", "httpStatus"], { additionalProperties: false }),
+  ),
+);
+type SdkIdentityCodes =
+  | Pick<Extract<ProtectedSdkIdentityFailure, { kind: "http" }>, "kind" | "bodyCode" | "httpStatus">
+  | Pick<Exclude<ProtectedSdkIdentityFailure, { kind: "http" }>, "kind">;
+const sdkFailureCode = z.enum(sdkFailureCodes);
+const isListedTurnErrorCode = (code: string) =>
+  protectedApiResponseReason(code) !== undefined || sdkFailureCode.safeParse(code).success;
+export function telemetryTurnErrorCode(code: string | undefined) {
+  if (!code?.trim()) {
+    return "reason_unavailable";
+  }
+  return isListedTurnErrorCode(code) ? code : "unlisted_code";
+}
+const turnErrorCode = z
+  .string()
+  .refine(
+    (code) =>
+      code === "reason_unavailable" || code === "unlisted_code" || isListedTurnErrorCode(code),
+  );
+const turnDiagnosticFacts = z.strictObject({
+  timing_event_id: id,
+  run_error_code: turnErrorCode.optional(),
+  degraded: z.literal(true).optional(),
+  worker_start: z
+    .custom<WorkerStartCodes>((value) => Value.Check(workerStartCodes, value))
+    .optional(),
+  warm_worker_start: z
+    .custom<WorkerStartCodes>((value) => Value.Check(workerStartCodes, value))
+    .optional(),
+  worker_cleanup: z.enum(workerCleanupFailureCodes).optional(),
+  sdk_failure: z
+    .strictObject({
+      code: sdkFailureCode,
+      error_class: z.enum(sdkFailureClasses),
+      http_status: z.int().min(400).max(599).optional(),
+    })
+    .optional(),
+  sdk_identity: z
+    .array(z.custom<SdkIdentityCodes>((value) => Value.Check(sdkIdentityCodes, value)))
+    .max(2)
+    .optional(),
+  journal: z
+    .strictObject({
+      reason: z.enum([...Object.values(journalPublishReasons), "unknown"]),
+      mismatch: z.enum(journalProjectionMismatches).optional(),
+    })
+    .optional(),
+});
+export type TurnDiagnosticFacts = Omit<z.infer<typeof turnDiagnosticFacts>, "timing_event_id">;
+
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
@@ -119,6 +202,15 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     reason: z.null(),
     http_status: z.null(),
     facts: turnTimingFacts,
+  }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("turn.diagnostics"),
+    schema_version: z.literal(1),
+    phase: issuePhase.nullable(),
+    reason: issueReason.nullable(),
+    http_status: z.int().min(100).max(599).nullable(),
+    facts: turnDiagnosticFacts,
   }),
   z.strictObject({ ...failureEvent, type: z.literal("model.failed"), phase: issuePhase }),
   z.strictObject({ ...failureEvent, type: z.literal("send.failed"), phase: issuePhase }),

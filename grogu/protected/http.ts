@@ -543,7 +543,9 @@ import {
   automationDeliveryReason,
   automationLifecycleReason,
   protectedTelemetryRetentionMs,
+  telemetryTurnErrorCode,
   type TelemetryWrite,
+  type TurnDiagnosticFacts,
   type TurnTimingFacts,
 } from "./telemetry-contract.js";
 import {
@@ -3652,14 +3654,42 @@ export function createProtectedHttp(options: {
       };
     });
   };
+  const turnDiagnosticEvent = (
+    traceId: string,
+    timingEventId: string,
+    facts: TurnDiagnosticFacts,
+    issue?: ProtectedTurnIssue,
+  ): TelemetryWrite["events"][number] => ({
+    event_id: randomUUID(),
+    trace_id: traceId,
+    span_id: null,
+    at_ms: Date.now(),
+    recorded_at_ms: Date.now(),
+    source: "protected-turn",
+    type: "turn.diagnostics",
+    schema_version: 1,
+    phase: issue?.phase ?? null,
+    reason: issue?.reason ?? null,
+    http_status: issue?.httpStatus ?? null,
+    facts: { timing_event_id: timingEventId, ...facts },
+  });
+  const workerStartCodes = ({
+    operation,
+    refusalReason,
+    errorClass,
+  }: ProtectedWorkerStartFailure) => ({ operation, refusalReason, errorClass });
   const recordTurnTrace = ({
     traceId,
     automationRun,
     requestId,
     isSideChat,
     turnTiming,
+    timingEventId = randomUUID(),
     readTiming,
     issue,
+    runErrorCode,
+    degradedIssue,
+    diagnosticFacts,
     modelEvents = [],
   }: {
     traceId: string;
@@ -3667,15 +3697,19 @@ export function createProtectedHttp(options: {
     requestId: string | undefined;
     isSideChat: boolean;
     turnTiming: TurnTimingFacts;
+    timingEventId?: string;
     readTiming: () => ReturnType<ProtectedTurnTimer["qualificationSpans"]>;
     issue?: ProtectedTurnIssue;
+    runErrorCode?: string;
+    degradedIssue?: ProtectedTurnIssue;
+    diagnosticFacts?: TurnDiagnosticFacts;
     modelEvents?: TelemetryWrite["events"];
   }) =>
     writeTraceTelemetry(() => {
       const { startedAtMs, endedAtMs, spans, toolEvents } = readTiming();
       const events = [...toolEvents, ...modelEvents];
       events.push({
-        event_id: randomUUID(),
+        event_id: timingEventId,
         trace_id: traceId,
         span_id: null,
         at_ms: startedAtMs + turnTiming.completion_ms,
@@ -3688,6 +3722,23 @@ export function createProtectedHttp(options: {
         http_status: null,
         facts: turnTiming,
       });
+      const observedError = runErrorCode !== undefined || turnTiming.ending !== "complete";
+      if (observedError || degradedIssue || Object.keys(diagnosticFacts ?? {}).length) {
+        events.push(
+          turnDiagnosticEvent(
+            traceId,
+            timingEventId,
+            {
+              ...diagnosticFacts,
+              ...(observedError && {
+                run_error_code: telemetryTurnErrorCode(runErrorCode),
+              }),
+              ...(degradedIssue && { degraded: true }),
+            },
+            degradedIssue,
+          ),
+        );
+      }
       if (issue) {
         events.push({
           event_id: randomUUID(),
@@ -4958,6 +5009,7 @@ export function createProtectedHttp(options: {
     let settled!: Promise<ProtectedTurnCompletion>;
     // The client shows "Writing" from the last reply text until done arrives.
     let lastDeltaAt: number | undefined;
+    const timingEventId = randomUUID();
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const encoder = new TextEncoder();
@@ -6237,6 +6289,40 @@ export function createProtectedHttp(options: {
                   outcome === "interrupted" ? "stopped" : outcome,
                   context.automationRunId === undefined,
                 ),
+                timingEventId,
+                runErrorCode: errorCode ?? undefined,
+                degradedIssue: diagnostics?.outcome === "degraded" ? diagnostics.issue : undefined,
+                diagnosticFacts: {
+                  ...(workerStartFailure && { worker_start: workerStartCodes(workerStartFailure) }),
+                  ...(timingMetrics.warmWorkerFailure && {
+                    warm_worker_start: workerStartCodes(timingMetrics.warmWorkerFailure),
+                  }),
+                  ...(outcome === "failed" && cleanupFailure && { worker_cleanup: cleanupFailure }),
+                  ...(nativeSdkFailure && {
+                    sdk_failure: {
+                      code: nativeSdkFailure.code,
+                      error_class: nativeSdkFailure.errorClass,
+                      http_status: nativeSdkFailure.httpStatus,
+                    },
+                    ...(nativeSdkFailure.journal && {
+                      journal: {
+                        reason: nativeSdkFailure.journal.reason,
+                        mismatch: nativeSdkFailure.journal.mismatch,
+                      },
+                    }),
+                  }),
+                  ...(sdkIdentityFailures.length > 0 && {
+                    sdk_identity: sdkIdentityFailures.map((failure) =>
+                      failure.kind === "http"
+                        ? {
+                            kind: failure.kind,
+                            httpStatus: failure.httpStatus,
+                            bodyCode: failure.bodyCode,
+                          }
+                        : { kind: failure.kind },
+                    ),
+                  }),
+                },
                 modelEvents,
                 readTiming: () =>
                   timing.qualificationSpans(
@@ -6497,6 +6583,20 @@ export function createProtectedHttp(options: {
                       const revalidateSettlement = () => checkGrant(assertCurrent);
                       const settlementAuthority = { profileId: profile.id, assertCurrent };
                       await revalidateSettlement();
+                      if (context.automationRunId === undefined) {
+                        void writeTraceTelemetry(() => ({
+                          traces: [],
+                          spans: [],
+                          events: [
+                            turnDiagnosticEvent(
+                              run.id,
+                              timingEventId,
+                              { degraded: true },
+                              resultDeliveryIssue,
+                            ),
+                          ],
+                        }));
+                      }
                       await recordLateTurnDiagnostics(
                         {
                           ...context,
@@ -6584,9 +6684,10 @@ export function createProtectedHttp(options: {
         issue.status !== 401 &&
         (issue.status !== 403 || issue.code === "model_account_grant_revoked") &&
         issue.status !== 404;
-      const recordGrantRefusal =
-        issue.status === 403 && issue.code === "model_account_grant_unavailable";
-      if (replySource.validTurn && (hasAdmissionDiagnostics || recordGrantRefusal)) {
+      const recordTraceRefusal =
+        (issue.status === 403 && issue.code === "model_account_grant_unavailable") ||
+        (issue.status === 401 && issue.code === "provider_credential_required");
+      if (replySource.validTurn && (hasAdmissionDiagnostics || recordTraceRefusal)) {
         const turnTiming = context.timing.turnTiming("refused", false);
         const diagnostics: ProtectedTurnDiagnostics = replySource.diagnostics ?? {
           runId,
@@ -6621,6 +6722,7 @@ export function createProtectedHttp(options: {
           requestId: replySource.requestId,
           isSideChat: Boolean(entry.protectedSideParentId),
           turnTiming,
+          runErrorCode: issue.code,
           readTiming: () => context.timing.qualificationSpans(runId),
           issue: diagnostics.issue && {
             ...diagnostics.issue,

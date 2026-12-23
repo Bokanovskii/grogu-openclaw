@@ -32,13 +32,17 @@ import {
   NativeJournalOpenFailure,
   type NativeWorkerRequestFailure,
 } from "./member-worker-native-session.js";
+import {
+  journalProjectionMismatchMessage,
+  journalPublishReasons,
+  sdkFailureClasses,
+  sdkFailureCodes,
+} from "./native-diagnostic-codes.js";
 import { nativeBrowserFailureReason } from "./tool-events.js";
 
 type Issue = ProtectedTurnIssue;
 const noNativeReply = "The SDK did not return a final assistant reply.";
 const terminalJournalMismatch = "The SDK final reply did not match the sealed journal.";
-const journalProjectionMismatch =
-  "The SDK journal did not preserve chat history and the completed turn.";
 export const unclaimedSdkJournal = "Main did not claim a restored SDK journal.";
 export const unadmittedSdkJournal = "Main did not admit an SDK journal.";
 export const sdkFailureMessages = [
@@ -47,39 +51,9 @@ export const sdkFailureMessages = [
   "Native fallback started without an admitted model.",
   noNativeReply,
   terminalJournalMismatch,
-  journalProjectionMismatch,
+  journalProjectionMismatchMessage,
   "Exception message withheld.",
 ] as const;
-export const sdkFailureCodes = [
-  "ERR_INVALID_STATE",
-  "ERR_STREAM_PREMATURE_CLOSE",
-  "ECONNRESET",
-  "ECONNREFUSED",
-  "EPIPE",
-  "main_journal_resume_failed",
-  "main_journal_open_failed",
-  "operation_failed",
-  "no_response",
-  "sdk_error",
-] as const;
-export const sdkFailureClasses = [
-  "MemberWorkerFailure",
-  "NativeWorkerRequestFailure",
-  "ProtectedError",
-  "TypeError",
-  "ToolInputError",
-  "RangeError",
-  "Error",
-  "non-Error",
-] as const;
-const journalPublishReasons = {
-  "The SDK journal publication lease is no longer current.": "lease_changed",
-  "The SDK journal snapshot does not match the admitted session.": "snapshot_mismatch",
-  "The SDK journal changed during snapshot transfer.": "snapshot_changed",
-  "The SDK journal snapshot checksum did not match.": "checksum_mismatch",
-  [journalProjectionMismatch]: "projection_mismatch",
-  "The SDK journal generation was not acknowledged.": "commit_not_acknowledged",
-} as const;
 type ProjectedMessage = Readonly<Record<string, unknown>>;
 
 function historyRole(message: ProjectedMessage | undefined): JournalHistoryMismatch["beforeRole"] {
@@ -125,7 +99,7 @@ export class JournalProjectionMismatch extends Error {
     readonly history?: JournalHistoryMismatch,
     readonly checkpointAttachments?: JournalCheckpointAttachmentShape,
   ) {
-    super(journalProjectionMismatch);
+    super(journalProjectionMismatchMessage);
   }
 }
 const journalPublishFailureSchema = Type.Object(
@@ -162,7 +136,7 @@ export function boundedNativeReplyFailure(
   if (journal?.reason === "projection_mismatch") {
     return journal.mismatch === "terminal_text"
       ? terminalJournalMismatch
-      : journalProjectionMismatch;
+      : journalProjectionMismatchMessage;
   }
   return reason === "no_response" ? noNativeReply : undefined;
 }

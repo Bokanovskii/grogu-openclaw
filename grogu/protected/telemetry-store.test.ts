@@ -207,6 +207,29 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       event_id: "unapproved-facts",
       facts: { duration_ms: 13, raw_message: "synthetic text" },
     };
+    const extraWorkerFields = {
+      ...event,
+      type: "turn.diagnostics",
+      event_id: "invalid-diagnostic-worker",
+      facts: {
+        timing_event_id: "turn-timing",
+        worker_start: {
+          operation: "native.start",
+          refusalReason: "execution-failed",
+          errorClass: "guest_exchange_unconfirmed",
+          message: "Synthetic private text",
+        },
+      },
+    } as const;
+    const extraIdentityFields = {
+      ...event,
+      type: "turn.diagnostics" as const,
+      event_id: "invalid-diagnostic-identity",
+      facts: {
+        timing_event_id: "turn-timing",
+        sdk_identity: [{ kind: "http" as const, httpStatus: 401, bodyBytes: 240 }],
+      },
+    };
     await writer.write({
       traces: [invalidTrace, { ...trace, trace_id: "unrelated" }],
       spans: [
@@ -218,6 +241,8 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       ],
       events: [
         extraFields,
+        extraWorkerFields,
+        extraIdentityFields,
         { ...event, event_id: "mislinked-event", span_id: "invalid-span" },
         { ...event, event_id: "valid-sibling", span_id: "child" },
       ],
@@ -260,6 +285,18 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       [
         { record: "batch", issues: [{ code: "invalid_type", path: ["traces"] }] },
         { record: "batch", issues: [{ code: "unrecognized_keys", path: [], keys: ["trace_id"] }] },
+        {
+          record: "event",
+          traceId: "research-run",
+          recordId: "invalid-diagnostic-identity",
+          issues: [{ code: "custom", path: ["facts", "sdk_identity", 0] }],
+        },
+        {
+          record: "event",
+          traceId: "research-run",
+          recordId: "invalid-diagnostic-worker",
+          issues: [{ code: "custom", path: ["facts", "worker_start"] }],
+        },
         {
           record: "event",
           traceId: "research-run",

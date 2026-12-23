@@ -601,7 +601,7 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
               ? "invalid_arguments"
               : mcpPrefix && mcpError && !/^MCP (?:error -|request failed:)/u.test(mcpError)
                 ? // The tool answered with isError and its own explanation, which the model sees.
-                  "tool_reported_error"
+                  mcpToolReportedReason(mcpError)
                 : data.error?.code || data.error?.message || data.result != null
                   ? "sdk_error_without_cause"
                   : "sdk_error_not_reported";
@@ -859,6 +859,26 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
     return "redirect";
   }
   return details.some(Boolean) || code ? "sdk_error_without_cause" : "sdk_error_not_reported";
+}
+
+// Tool servers explain an isError result in prose. Keep a known reason, never the text.
+// Credential, quota and outage wording wins over argument wording ("Invalid API key").
+function mcpToolReportedReason(text) {
+  const head = text.slice(0, 512);
+  const rules = [
+    [
+      "permission_denied",
+      /\b(?:unauthori[sz]ed|unauthenticated|forbidden|not authorized|permission denied|api key|(?:access|auth|bearer|api) token|(?:invalid|expired|missing|revoked) (?:\w+ )?token|credentials?|log(?:ged)? in|sign(?:ed)? in|authenticat\w*|subscription|requires? (?:an? )?(?:pro|paid)\b)/iu,
+    ],
+    ["rate_limited", /\b(?:rate limit|too many requests|quota)\b/iu],
+    ["timeout", /\b(?:timed out|timeout)\b/iu],
+    ["unavailable", /\b(?:temporarily unavailable|service unavailable|try again later)\b/iu],
+    [
+      "invalid_arguments",
+      /^(?:invalid|unsupported) \w+|^unknown (?:field|parameter|argument|option|value)\b|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu,
+    ],
+  ];
+  return rules.find(([, pattern]) => pattern.test(head))?.[0] ?? "tool_reported_error";
 }
 
 function browserFailureCode(text, stage) {

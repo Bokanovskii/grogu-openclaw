@@ -306,6 +306,10 @@ export class NativeCopilotRequestFailure extends Error {
   }
 }
 
+// The SDK replaces a thrown tool error with "Tool execution failed". Host tools throw this
+// for a fixed explanation the model and failure receipts should keep.
+class NativeHostToolFailure extends Error {}
+
 export class NativeCopilotPreparationFailure extends Error {
   constructor(phase, cause) {
     super(`Native Copilot preparation failed at ${phase}.`, { cause });
@@ -1356,7 +1360,7 @@ export async function createNativeCopilotSession({
         return !running;
       } catch (error) {
         signal.throwIfAborted();
-        throw new Error(`Alcove could not ${phase}.`, { cause: error });
+        throw new NativeHostToolFailure(`Alcove could not ${phase}.`, { cause: error });
       }
     })().finally(() => {
       browserStarting = undefined;
@@ -1820,7 +1824,7 @@ export async function createNativeCopilotSession({
                   } catch (error) {
                     timing.status = "failed";
                     toolSignal.throwIfAborted();
-                    throw new Error("The plugin could not load.", { cause: error });
+                    throw new NativeHostToolFailure("The plugin could not load.", { cause: error });
                   } finally {
                     onPluginLoad?.({
                       plugin: name,
@@ -1862,11 +1866,19 @@ export async function createNativeCopilotSession({
             }
             toolSignal.throwIfAborted();
             // Use the SDK's MCP dispatch so Playwright keeps its server and permission policy.
-            const result = await session.rpc.mcp.callTool({
-              serverName: nativeBrowserServer,
-              toolName: "browser_navigate",
-              arguments: { url },
-            });
+            const result = await session.rpc.mcp
+              .callTool({
+                serverName: nativeBrowserServer,
+                toolName: "browser_navigate",
+                arguments: { url },
+              })
+              .catch((error) => {
+                toolSignal.throwIfAborted();
+                throw new NativeHostToolFailure(
+                  (error instanceof Error && error.message) || "Playwright navigation failed.",
+                  { cause: error },
+                );
+              });
             const text = Array.isArray(result?.content)
               ? result.content
                   .filter((entry) => entry?.type === "text" && typeof entry.text === "string")
@@ -1874,7 +1886,7 @@ export async function createNativeCopilotSession({
                   .join("\n\n")
               : "";
             if (!text) {
-              throw new Error("Playwright navigation returned no result.");
+              throw new NativeHostToolFailure("Playwright navigation returned no result.");
             }
             return result.isError
               ? { resultType: "failure", textResultForLlm: text, error: text }
@@ -1894,7 +1906,20 @@ export async function createNativeCopilotSession({
                 ? AbortSignal.any([signal, invocation.signal])
                 : signal;
               invocationSignal.throwIfAborted();
-              const result = await handler(args, { ...invocation, signal: invocationSignal });
+              let result;
+              try {
+                result = await handler(args, { ...invocation, signal: invocationSignal });
+              } catch (error) {
+                invocationSignal.throwIfAborted();
+                if (!(error instanceof NativeHostToolFailure)) {
+                  throw error;
+                }
+                return {
+                  resultType: "failure",
+                  textResultForLlm: error.message,
+                  error: error.message,
+                };
+              }
               invocationSignal.throwIfAborted();
               return result;
             },

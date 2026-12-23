@@ -9,9 +9,11 @@ import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transa
 import { prepareSqliteDatabaseDirectory } from "../../src/infra/sqlite-wal-filesystem.js";
 import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
 import {
-  telemetryEvent,
+  preparedTelemetryWrite,
+  prepareTelemetryWrite,
+  telemetryRejection,
   telemetryWorkerWrite,
-  telemetryWriteEnvelope,
+  type TelemetryRejection,
   type TelemetryWorkerWrite,
   type TelemetryWrite,
   type TelemetryWriteResult,
@@ -19,12 +21,12 @@ import {
 
 type WriteDiagnostic =
   | {
-      type: "telemetry.event_rejected";
-      reason: "invalid_event_contract" | "event_constraint_failed";
+      type: "telemetry.record_rejected";
+      reason: "invalid_contract" | "missing_parent" | "constraint_failed";
     }
   | {
       type: "telemetry.write_failed";
-      reason: "invalid_batch_contract" | "batch_constraint_failed";
+      reason: "invalid_batch_contract";
     }
   | { type: "telemetry.write_committed"; reason: null }
   | { type: "telemetry.write_recovered"; reason: "admission" | "write" };
@@ -218,36 +220,27 @@ function sqliteErrorCode(error: unknown): number | undefined {
     : undefined;
 }
 
-function writeEvent(database: DatabaseSync, input: unknown) {
-  const parsed = telemetryEvent.safeParse(input);
-  if (!parsed.success) {
-    recordWriteDiagnostic(
-      database,
-      { type: "telemetry.event_rejected", reason: "invalid_event_contract" },
-      {
-        traceId:
-          input && typeof input === "object" && "trace_id" in input ? input.trace_id : undefined,
-      },
-    );
-    return;
-  }
-  const { facts, ...event } = parsed.data;
-  const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
+function insertRecord(
+  reject: (details: TelemetryRejection, reason: "constraint_failed") => void,
+  kind: "trace" | "span" | "event",
+  row: unknown,
+  insert: () => void,
+) {
   try {
-    executeSqliteQuerySync(
-      database,
-      queries.insertInto("events").values({ ...event, facts_json: JSON.stringify(facts) }),
-    );
+    insert();
   } catch (error) {
-    // SQLite aborts only the statement for a foreign-key or primary-key violation.
     const code = sqliteErrorCode(error);
-    if (code !== 787 && code !== 1555) {
+    if (code === undefined || (code & 255) !== 19) {
       throw error;
     }
-    recordWriteDiagnostic(
-      database,
-      { type: "telemetry.event_rejected", reason: "event_constraint_failed" },
-      { traceId: event.trace_id },
+    reject(
+      telemetryRejection(kind, row, [
+        {
+          code: `sqlite_constraint_${code}`,
+          path: code === 1555 ? [kind === "trace" ? "trace_id" : `${kind}_id`] : [],
+        },
+      ]),
+      "constraint_failed",
     );
   }
 }
@@ -265,66 +258,108 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
       return "rejected";
     }
   }
-  const records = telemetryWriteEnvelope.safeParse(input.records);
+  const records = input.replay
+    ? (preparedTelemetryWrite.safeParse(input.records).data ?? prepareTelemetryWrite(input.records))
+    : prepareTelemetryWrite(input.records);
   const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
-  try {
-    if (!records.success) {
-      throw new Error("Invalid protected telemetry batch");
-    }
-    runSqliteImmediateTransactionSync(database, () => {
-      for (const trace of records.data.traces) {
-        executeSqliteQuerySync(database, queries.insertInto("traces").values(trace));
-      }
-      for (const span of records.data.spans) {
-        executeSqliteQuerySync(database, queries.insertInto("spans").values(span));
-      }
-      for (const rawEvent of records.data.events) {
-        writeEvent(database, rawEvent);
-      }
-      const firstEvent = telemetryEvent.safeParse(records.data.events[0]);
+  const rejected =
+    records.rejections.some(({ record }) => record === "batch") &&
+    !records.traces.length &&
+    !records.spans.length &&
+    !records.events.length;
+  runSqliteImmediateTransactionSync(database, () => {
+    const reject = (
+      details: TelemetryRejection,
+      reason: Extract<WriteDiagnostic, { type: "telemetry.record_rejected" }>["reason"],
+    ) => {
       recordWriteDiagnostic(
         database,
-        input.replay
+        { type: "telemetry.record_rejected", reason },
+        { traceId: details.traceId, facts: details },
+      );
+    };
+    const hasTrace = database.prepare("SELECT 1 FROM traces WHERE trace_id = ?");
+    const hasSpan = database.prepare("SELECT 1 FROM spans WHERE trace_id = ? AND span_id = ?");
+    const missingParent = (
+      kind: "span" | "event",
+      row: { trace_id: string; parent_span_id?: string | null; span_id: string | null },
+      field: "trace_id" | "parent_span_id" | "span_id",
+    ) =>
+      reject(
+        telemetryRejection(
+          kind,
+          row,
+          [{ code: "missing_parent", path: [field] }],
+          row[field] ?? undefined,
+        ),
+        "missing_parent",
+      );
+    for (const trace of records.traces) {
+      insertRecord(reject, "trace", trace, () => {
+        executeSqliteQuerySync(database, queries.insertInto("traces").values(trace));
+      });
+    }
+    let remaining = records.spans;
+    while (remaining.length) {
+      const deferred: typeof remaining = [];
+      for (const span of remaining) {
+        if (!hasTrace.get(span.trace_id)) {
+          missingParent("span", span, "trace_id");
+        } else if (
+          span.parent_span_id !== null &&
+          !hasSpan.get(span.trace_id, span.parent_span_id)
+        ) {
+          deferred.push(span);
+        } else {
+          insertRecord(reject, "span", span, () => {
+            executeSqliteQuerySync(database, queries.insertInto("spans").values(span));
+          });
+        }
+      }
+      if (deferred.length === remaining.length) {
+        for (const span of deferred) {
+          missingParent("span", span, "parent_span_id");
+        }
+        break;
+      }
+      remaining = deferred;
+    }
+    for (const row of records.events) {
+      const { facts, ...event } = row;
+      if (!hasTrace.get(row.trace_id)) {
+        missingParent("event", row, "trace_id");
+      } else if (row.span_id !== null && !hasSpan.get(row.trace_id, row.span_id)) {
+        missingParent("event", row, "span_id");
+      } else {
+        insertRecord(reject, "event", row, () => {
+          executeSqliteQuerySync(
+            database,
+            queries.insertInto("events").values({ ...event, facts_json: JSON.stringify(facts) }),
+          );
+        });
+      }
+    }
+    for (const details of records.rejections) {
+      reject(details, "invalid_contract");
+    }
+    recordWriteDiagnostic(
+      database,
+      rejected
+        ? { type: "telemetry.write_failed", reason: "invalid_batch_contract" }
+        : input.replay
           ? { type: "telemetry.write_recovered", reason: input.replay.reason }
           : { type: "telemetry.write_committed", reason: null },
-        {
-          id: input.id,
-          traceId:
-            records.data.traces[0]?.trace_id ??
-            records.data.spans[0]?.trace_id ??
-            (firstEvent.success ? firstEvent.data.trace_id : undefined),
-          ...(input.replay && {
-            facts: { failed_at_ms: input.replay.atMs, version: input.replay.version },
-          }),
-        },
-      );
-    });
-    return "committed";
-  } catch (error) {
-    const code = sqliteErrorCode(error);
-    if (records.success && (code === undefined || (code & 255) !== 19)) {
-      throw error;
-    }
-    try {
-      runSqliteImmediateTransactionSync(database, () =>
-        recordWriteDiagnostic(
-          database,
-          {
-            type: "telemetry.write_failed",
-            reason: records.success ? "batch_constraint_failed" : "invalid_batch_contract",
-          },
-          { id: input.id },
-        ),
-      );
-    } catch (receiptError) {
-      throw new AggregateError(
-        [error, receiptError],
-        "Protected telemetry write failed and no failure receipt could be committed",
-        { cause: receiptError },
-      );
-    }
-    return "rejected";
-  }
+      {
+        id: input.id,
+        traceId:
+          records.traces[0]?.trace_id ?? records.spans[0]?.trace_id ?? records.events[0]?.trace_id,
+        ...(input.replay && {
+          facts: { failed_at_ms: input.replay.atMs, version: input.replay.version },
+        }),
+      },
+    );
+  });
+  return rejected ? "rejected" : "committed";
 }
 
 serveOwnedWorkerTasks<TelemetryWriteResult>(

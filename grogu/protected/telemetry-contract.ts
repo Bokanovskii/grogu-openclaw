@@ -12,27 +12,44 @@ const outcome = z.enum([
   "skipped",
   "refused",
 ]);
-const trace = z.strictObject({
-  trace_id: id,
-  request_id: id.nullable(),
-  feature: id,
-  trigger: id.nullable(),
-  started_at_ms: time,
-  ended_at_ms: time.nullable(),
-  outcome,
-});
-const span = z.strictObject({
-  trace_id: id,
-  span_id: id,
-  parent_span_id: id.nullable(),
-  kind: id,
-  provider: id.nullable(),
-  model: id.nullable(),
-  operation: id.nullable(),
-  started_at_ms: time.nullable(),
-  ended_at_ms: time.nullable(),
-  outcome,
-});
+const telemetryTrace = z
+  .strictObject({
+    trace_id: id,
+    request_id: id.nullable(),
+    feature: id,
+    trigger: id.nullable(),
+    started_at_ms: time,
+    ended_at_ms: time.nullable(),
+    outcome,
+  })
+  .refine((row) => row.ended_at_ms === null || row.ended_at_ms >= row.started_at_ms, {
+    path: ["ended_at_ms"],
+    message: "Must not precede the start time",
+  });
+const telemetrySpan = z
+  .strictObject({
+    trace_id: id,
+    span_id: id,
+    parent_span_id: id.nullable(),
+    kind: id,
+    provider: id.nullable(),
+    model: id.nullable(),
+    operation: id.nullable(),
+    started_at_ms: time.nullable(),
+    ended_at_ms: time.nullable(),
+    outcome,
+  })
+  .refine(
+    (row) =>
+      row.ended_at_ms === null ||
+      row.started_at_ms === null ||
+      row.ended_at_ms >= row.started_at_ms,
+    { path: ["ended_at_ms"], message: "Must not precede the start time" },
+  )
+  .refine((row) => row.parent_span_id !== row.span_id, {
+    path: ["parent_span_id"],
+    message: "Must not reference itself",
+  });
 const eventIdentity = {
   event_id: id,
   trace_id: id,
@@ -53,14 +70,117 @@ export const telemetryEvent = z.strictObject({
   }),
 });
 
-export const telemetryWriteEnvelope = z.strictObject({
-  traces: z.array(trace),
-  spans: z.array(span),
-  events: z.array(z.unknown()),
+const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const fieldName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,47}$/u);
+const rejection = z.strictObject({
+  record: z.enum(["batch", "trace", "span", "event"]),
+  traceId: identifier.optional(),
+  recordId: identifier.optional(),
+  parentId: identifier.optional(),
+  issues: z.array(
+    z.strictObject({
+      code: fieldName,
+      path: z.array(z.union([fieldName, z.int().nonnegative()])),
+      keys: z.array(fieldName).optional(),
+    }),
+  ),
 });
-export type TelemetryWrite = Omit<z.infer<typeof telemetryWriteEnvelope>, "events"> & {
-  events: z.infer<typeof telemetryEvent>[];
-};
+export type TelemetryRejection = z.infer<typeof rejection>;
+export const preparedTelemetryWrite = z.strictObject({
+  traces: z.array(telemetryTrace),
+  spans: z.array(telemetrySpan),
+  events: z.array(telemetryEvent),
+  rejections: z.array(rejection),
+});
+export type TelemetryWrite = Omit<z.infer<typeof preparedTelemetryWrite>, "rejections">;
+
+const rowFields = {
+  trace: "trace_id",
+  span: "span_id",
+  event: "event_id",
+} as const;
+const objectShape = z.looseObject({});
+const list = z.array(z.unknown());
+
+function isFieldName(key: PropertyKey): key is string {
+  return fieldName.safeParse(key).success;
+}
+
+export function telemetryRejection(
+  kind: TelemetryRejection["record"],
+  input: unknown,
+  issues: TelemetryRejection["issues"],
+  parentId?: string,
+): TelemetryRejection {
+  if (kind === "batch") {
+    return { record: kind, issues };
+  }
+  const parsed = objectShape.safeParse(input);
+  const field = rowFields[kind];
+  return {
+    record: kind,
+    traceId: identifier.safeParse(parsed.data?.trace_id).data,
+    recordId: identifier.safeParse(parsed.data?.[field]).data,
+    parentId: identifier.safeParse(parentId).data,
+    issues,
+  };
+}
+
+function issueFacts(issues: readonly z.core.$ZodIssue[]): TelemetryRejection["issues"] {
+  return issues.map((issue) => ({
+    code: issue.code,
+    path: issue.path.map((part) =>
+      typeof part === "number" || isFieldName(part) ? part : "_unknown",
+    ),
+    ...(issue.code === "unrecognized_keys" && { keys: issue.keys.filter(isFieldName) }),
+  }));
+}
+
+export function prepareTelemetryWrite(input: unknown): z.infer<typeof preparedTelemetryWrite> {
+  const envelope = objectShape.safeParse(input);
+  const rejections: TelemetryRejection[] = [];
+  function collect<T>(
+    key: keyof TelemetryWrite,
+    kind: TelemetryRejection["record"],
+    schema: z.ZodType<T>,
+  ): T[] {
+    const records = list.safeParse(envelope.data?.[key]);
+    if (!records.success) {
+      rejections.push(telemetryRejection("batch", input, [{ code: "invalid_type", path: [key] }]));
+      return [];
+    }
+    const valid: T[] = [];
+    for (const raw of records.data) {
+      const parsed = schema.safeParse(raw);
+      if (parsed.success) {
+        valid.push(parsed.data);
+      } else {
+        rejections.push(telemetryRejection(kind, raw, issueFacts(parsed.error.issues)));
+      }
+    }
+    return valid;
+  }
+  const unknownKeys = Object.keys(envelope.data ?? {}).filter(
+    (key) => key !== "traces" && key !== "spans" && key !== "events",
+  );
+  if (unknownKeys.length) {
+    rejections.push(
+      telemetryRejection("batch", input, [
+        {
+          code: "unrecognized_keys",
+          path: [],
+          keys: unknownKeys.filter(isFieldName),
+        },
+      ]),
+    );
+  }
+  return {
+    traces: collect("traces", "trace", telemetryTrace),
+    spans: collect("spans", "span", telemetrySpan),
+    events: collect("events", "event", telemetryEvent),
+    rejections,
+  };
+}
 
 export const telemetryReplay = z.strictObject({
   reason: z.enum(["admission", "write"]),
@@ -75,28 +195,3 @@ export const telemetryWorkerWrite = z.strictObject({
 export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
 
 export type TelemetryWriteResult = "committed" | "rejected";
-
-export function telemetryRecordsForRecovery(input: TelemetryWrite): unknown {
-  const parsed = telemetryWriteEnvelope.safeParse(input);
-  if (!parsed.success) {
-    return null;
-  }
-  return {
-    ...parsed.data,
-    events: parsed.data.events.map((event) => {
-      const validated = telemetryEvent.safeParse(event);
-      if (validated.success) {
-        return validated.data;
-      }
-      if (
-        event &&
-        typeof event === "object" &&
-        "trace_id" in event &&
-        z.uuid().safeParse(event.trace_id).success
-      ) {
-        return { trace_id: event.trace_id };
-      }
-      return null;
-    }),
-  };
-}

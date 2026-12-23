@@ -451,141 +451,6 @@ void test("enabling and starting a provisioned automation reuse prepared storage
   await background;
 });
 
-void test("a manual run stopped by a release reruns once like a scheduled one", async (t) => {
-  const f = await fixture(t);
-  const owner = authority(f.ownerId);
-  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
-    writeProtectedAutomationLifecycle(
-      f.stateDir,
-      { ...command, profileId: f.ownerId, automationId: f.automationId },
-      owner.admission,
-    );
-  const check = () => {
-    const db = new DatabaseSync(
-      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir }),
-      {
-        readOnly: true,
-      },
-    );
-    try {
-      return db
-        .prepare(
-          "SELECT pacing_next_at_ms AS atMs, pacing_reason AS reason FROM protected_automation_run_chats WHERE automation_id = ?",
-        )
-        .get(f.automationId);
-    } finally {
-      db.close();
-    }
-  };
-  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
-  for (const [at, retry] of [
-    [10, undefined],
-    [20, "after-release"],
-  ] as const) {
-    const runId = randomUUID();
-    assert.deepEqual(
-      await write({
-        kind: "queue",
-        runId,
-        definitionRevision: f.revision,
-        contextAccess: "member",
-        trigger: "manual",
-        scheduledAtMs: at,
-        now: at,
-      }),
-      queuedAdmission(f.revision, "member"),
-    );
-    assert.deepEqual(await write({ kind: "start", runId, chatId: randomUUID(), now: at + 1 }), {
-      status: "committed",
-    });
-    assert.deepEqual(
-      await write({
-        kind: "finish",
-        runId,
-        now: at + 2,
-        outcome: { status: "failed", errorCode: "interrupted", ...(retry ? { retry } : {}) },
-      }),
-      retry
-        ? {
-            status: "committed",
-            check: {
-              version: String(f.revision),
-              atMs: 22,
-              reason: "fallback",
-              consecutiveFailures: 0,
-            },
-          }
-        : { status: "committed" },
-    );
-  }
-  assert.deepEqual({ ...check() }, { atMs: 22, reason: 2 });
-});
-
-void test("a paused automation keeps a release-stopped manual run's rerun until it runs once", async (t) => {
-  const f = await fixture(t);
-  const owner = authority(f.ownerId);
-  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
-    writeProtectedAutomationLifecycle(
-      f.stateDir,
-      { ...command, profileId: f.ownerId, automationId: f.automationId },
-      owner.admission,
-    );
-  const last = () =>
-    readProtectedAutomationLastScheduledAttempt(f.stateDir, f.automationId, owner.admission);
-  const paused = await patchProtectedAutomationWithAdmission(
-    captureProtectedStateWorkerContext(f.stateDir),
-    {
-      profileId: f.ownerId,
-      automationId: f.automationId,
-      expectedRevision: f.revision,
-      enabled: false,
-      now: 5,
-    },
-    { profileId: f.ownerId, assertCurrent: () => {}, admitStorage: () => {} },
-  );
-  assert.equal(paused.status, "updated");
-  const revision = paused.status === "updated" ? paused.automation.definitionRevision : 0;
-  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
-  const queue = async (at: number) => {
-    const runId = randomUUID();
-    assert.deepEqual(
-      await write({
-        kind: "queue",
-        runId,
-        definitionRevision: revision,
-        contextAccess: "member",
-        trigger: "manual",
-        scheduledAtMs: at,
-        now: at,
-      }),
-      queuedAdmission(revision, "member"),
-    );
-    assert.deepEqual(await write({ kind: "start", runId, chatId: randomUUID(), now: at + 1 }), {
-      status: "committed",
-    });
-    return runId;
-  };
-  const stopped = await queue(10);
-  await write({
-    kind: "finish",
-    runId: stopped,
-    now: 12,
-    outcome: { status: "failed", errorCode: "interrupted", retry: "after-release" },
-  });
-  assert.deepEqual(await last().then((read) => read && [read.releaseRetry, read.check?.atMs]), [
-    true,
-    12,
-  ]);
-
-  // The rerun consumes the retry and its check, so neither a restart nor resuming
-  // the schedule (paced plans reuse a stored check) repeats it.
-  await queue(20);
-  assert.deepEqual(
-    await last().then((read) => read && [read.releaseRetry, read.scheduledAtMs, read.check]),
-    [undefined, 20, undefined],
-  );
-});
-
 void test("isolated automation results require a matching active run", async (t) => {
   const f = await fixture(t, { contextAccess: "isolated" });
   const owner = authority(f.ownerId);
@@ -3420,6 +3285,8 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
         await readProtectedAutomationInterruptedRunForOwner(f.stateDir, f.automationId, control),
         {
           runId: active,
+          definitionRevision: 2,
+          scheduledAtMs: 1_005,
           queuedAtMs: 1_005,
           startedAtMs: 1_006,
           chatId: activeChatId,

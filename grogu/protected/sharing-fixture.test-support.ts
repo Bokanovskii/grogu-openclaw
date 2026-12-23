@@ -385,7 +385,7 @@ export async function admitSyntheticReply(
     await checkpoint.publishFirstMessage(manifest(), read, { ...admitted, messageId });
     await journal.onFirstMessage?.();
   }
-  return async (
+  const publish = async (
     answer: string,
     reply?: Parameters<SyntheticJournalCheckpoint["publish"]>[2]["reply"],
     {
@@ -413,6 +413,15 @@ export async function admitSyntheticReply(
       reply,
     });
   };
+  return Object.assign(publish, {
+    /** Commits the journal so far as a run checkpoint, as the native turn does before a write. */
+    checkpoint: (
+      record: Parameters<NonNullable<SyntheticJournalCheckpoint["publishCheckpoint"]>>[2],
+    ) => {
+      assert.ok(checkpoint.publishCheckpoint, "Run checkpoints need an admitted first message.");
+      return checkpoint.publishCheckpoint(manifest(), read, record);
+    },
+  });
 }
 
 export async function publishSyntheticReply(
@@ -445,6 +454,7 @@ export async function createSharingFixture(
       typeof createProtectedHttp
     >[0]["managedResearchOwnerFactory"];
     localPersonalConnections?: boolean;
+    automationRunCheckpoints?: boolean;
   } = {},
 ) {
   const stateDir =
@@ -476,6 +486,7 @@ export async function createSharingFixture(
       },
     },
     ownerSubject: subjects.admin,
+    automationRunCheckpoints: options.automationRunCheckpoints,
     ownerCopilotDelegation: options.ownerCopilotDelegation,
     probeGuestReadiness: options.probeGuestReadiness,
     reportReader: options.reportReader,

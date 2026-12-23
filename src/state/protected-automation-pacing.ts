@@ -112,10 +112,7 @@ export function resolveFinishedAutomationCheck(
   chat?: ProtectedAutomationCheckColumns,
 ): ProtectedAutomationCheckDecision | undefined {
   if (!definition?.pacing || definition.schedule.kind !== "every") {
-    // An interrupted scheduled run reruns once; its next scheduled time is unchanged.
-    return command.outcome.status === "failed" && command.outcome.retry === "after-release"
-      ? { version: String(revision), atMs: command.now, reason: "fallback", consecutiveFailures: 0 }
-      : undefined;
+    return undefined;
   }
   const version = String(revision);
   const previous = readProtectedAutomationCheck(chat);
@@ -123,7 +120,7 @@ export function resolveFinishedAutomationCheck(
   if (command.outcome.status === "failed" && command.outcome.retry) {
     return {
       version,
-      atMs: command.now + (command.outcome.retry === "minimum" ? definition.pacing.minMs : 0),
+      atMs: command.now + definition.pacing.minMs,
       reason: "fallback",
       consecutiveFailures,
     };

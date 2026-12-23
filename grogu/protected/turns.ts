@@ -117,6 +117,8 @@ export type ProtectedTurn = {
   nativeConnectors?: MainConnectorBindings;
   prepareMainJournal?: {
     generation: string | null;
+    /** Committed generation an interrupted automation run resumes from, without a new message. */
+    resumeGeneration?: string;
     prepare(
       fence: Pick<
         Parameters<PrepareMainSdkTurn>[0],

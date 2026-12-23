@@ -71,6 +71,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   );
   assert.ok(factory);
   let lastReadArgs: object | undefined;
+  let rejectMessagesWindow = false;
   const binding: MainConnectorBindings = {
     capabilities: [],
     names: [
@@ -104,6 +105,13 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
         return {
           status: "ok",
           text: JSON.stringify({ threads: [{ subject: "One" }, { subject: "Two" }] }),
+        };
+      }
+      if (name === "recent_messages" && rejectMessagesWindow) {
+        return {
+          status: "unavailable",
+          message: "Messages rejected the arguments.",
+          messagesReadFailure: "invalid-arguments",
         };
       }
       return { status: "ok", text: JSON.stringify({ messages: [] }) };
@@ -157,8 +165,30 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     status: "unavailable",
     message: "Use day or since/until, not both. Remove day to read a custom range.",
     messagesReadFailure: "invalid-arguments",
+    messagesWindowFailureCode: "mixed_window",
   });
   assert.equal(lastReadArgs, undefined);
+  rejectMessagesWindow = true;
+  for (const [args, code] of [
+    [{ day: "2026-02-31" }, "invalid_day"],
+    [{ since: "synthetic bad time" }, "invalid_since"],
+  ] as const) {
+    const invalid: typeof rejected = await messages.execute("fixture-invalid-window", args);
+    assert.deepEqual(invalid.details, {
+      status: "unavailable",
+      message: "Messages rejected the arguments.",
+      messagesReadFailure: "invalid-arguments",
+      messagesWindowFailureCode: code,
+      messagesWindowFailureCount: 1,
+    });
+    const content = invalid.content[0];
+    assert.ok(content?.type === "text");
+    assert.deepEqual(JSON.parse(content.text), {
+      status: "unavailable",
+      message: "Messages rejected the arguments.",
+    });
+  }
+  rejectMessagesWindow = false;
   await messages.execute("fixture-handle", { handle: " +15550100 " });
   assert.deepEqual(lastReadArgs, { handle: "+15550100" });
 
@@ -226,7 +256,7 @@ void test("Messages windows the reader would reject explain the exact fix", () =
   ] as const) {
     const found = messagesWindowProblem(args, now);
     if (problem) {
-      assert.match(found ?? "", problem, JSON.stringify(args));
+      assert.match(found?.message ?? "", problem, JSON.stringify(args));
     } else {
       assert.equal(found, undefined, JSON.stringify(args));
     }
@@ -240,11 +270,11 @@ void test("a rejected future Messages window suggests a since that passes", () =
   // The live Luna and Haiku 5.5 replay sent tomorrow at 09:00 with no offset and no until.
   const tomorrowNine = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}T09:00:00`;
   for (const args of [{ since: tomorrowNine }, { since: tomorrowNine, until: "2026-12-21" }]) {
-    const problem = messagesWindowProblem(args, now) ?? "";
+    const problem = messagesWindowProblem(args, now)?.message ?? "";
     const suggested = /since "([^"]+)"/u.exec(problem)?.[1];
     assert.ok(suggested, problem);
     assert.equal(messagesWindowProblem({ since: suggested }, now), undefined, suggested);
   }
-  assert.match(messagesWindowProblem({ since: tomorrowNine }, now) ?? "", /day "today"/u);
+  assert.match(messagesWindowProblem({ since: tomorrowNine }, now)?.message ?? "", /day "today"/u);
   assert.equal(messagesWindowProblem({ day: "today" }, now), undefined);
 });

@@ -241,12 +241,53 @@ function localClock(atMs: number) {
 }
 
 /** Explains a Messages window the reader would reject, so the model can fix it in one retry. */
+export const messagesWindowFailureFields = {
+  mixed_window: "day",
+  inverted_window: "since",
+  future_window: "since",
+  invalid_day: "day",
+  invalid_since: "since",
+  invalid_until: "until",
+} as const;
+export type MessagesWindowFailureCode = keyof typeof messagesWindowFailureFields;
+export function isMessagesWindowFailureCode(value: unknown): value is MessagesWindowFailureCode {
+  return typeof value === "string" && Object.hasOwn(messagesWindowFailureFields, value);
+}
+
+export function rejectedMessagesWindow(args: { day?: unknown; since?: unknown; until?: unknown }) {
+  const problems: MessagesWindowFailureCode[] = [];
+  if (
+    typeof args.day === "string" &&
+    args.day !== "today" &&
+    args.day !== "yesterday" &&
+    resolveInstant(args.day, false) === undefined
+  ) {
+    problems.push("invalid_day");
+  }
+  if (typeof args.since === "string" && resolveInstant(args.since, false) === undefined) {
+    problems.push("invalid_since");
+  }
+  if (typeof args.until === "string" && resolveInstant(args.until, true) === undefined) {
+    problems.push("invalid_until");
+  }
+  const [first] = problems;
+  return first === undefined ? undefined : { code: first, count: problems.length };
+}
+
+const messagesWindowProblemWithCode = <Code extends MessagesWindowFailureCode>(
+  code: Code,
+  message: string,
+) => ({ code, field: messagesWindowFailureFields[code], message });
+
 export function messagesWindowProblem(
   args: { day?: unknown; since?: unknown; until?: unknown },
   nowMs: number,
-): string | undefined {
+) {
   if (args.day !== undefined && (args.since !== undefined || args.until !== undefined)) {
-    return "Use day or since/until, not both. Remove day to read a custom range.";
+    return messagesWindowProblemWithCode(
+      "mixed_window",
+      "Use day or since/until, not both. Remove day to read a custom range.",
+    );
   }
   const since = typeof args.since === "string" ? resolveInstant(args.since, false) : undefined;
   const until = typeof args.until === "string" ? resolveInstant(args.until, true) : undefined;
@@ -256,10 +297,16 @@ export function messagesWindowProblem(
   const local = `Times without an offset are the owner's local time; it is now ${localClock(nowMs)}. Add Z or an offset only for times in another zone.`;
   const lastDay = `since "${localClock(nowMs - 86_400_000)}" for the last 24 hours`;
   if (until !== undefined && since >= until) {
-    return `since must be before until: since is ${localClock(since)} and until is ${localClock(until)}. Swap them, or remove until and send ${lastDay}. ${local}`;
+    return messagesWindowProblemWithCode(
+      "inverted_window",
+      `since must be before until: since is ${localClock(since)} and until is ${localClock(until)}. Swap them, or remove until and send ${lastDay}. ${local}`,
+    );
   }
   if (args.until === undefined && since >= nowMs) {
-    return `since ${localClock(since)} is in the future; without until the window ends now, and only past messages exist. Retry with an earlier since, for example ${lastDay}, or with day "today" and no since. ${local}`;
+    return messagesWindowProblemWithCode(
+      "future_window",
+      `since ${localClock(since)} is in the future; without until the window ends now, and only past messages exist. Retry with an earlier since, for example ${lastDay}, or with day "today" and no since. ${local}`,
+    );
   }
   return undefined;
 }

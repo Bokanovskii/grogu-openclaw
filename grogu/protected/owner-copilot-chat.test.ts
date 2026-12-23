@@ -190,6 +190,15 @@ async function prepareNativeTurns(
     "ready",
   );
   let messagesReads = 0;
+  const invalidToolPrompt = "Check synthetic invalid tool arguments.";
+  const invalidToolInputs = [
+    { name: "recent_messages", arguments: { day: "synthetic bad day" } },
+    { name: "recent_messages", arguments: { since: "2999-12-30T12:15:00Z" } },
+    {
+      name: "calendar_list_events",
+      arguments: { privateTestField: "synthetic private value", secondTestField: true },
+    },
+  ] as const;
   const messagesRevoked = new AbortController();
   cleanup.defer(() => messagesRevoked.abort());
   const syntheticForegroundRecentMessages: SyntheticForegroundRecentMessages = {
@@ -734,6 +743,34 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              const invalidToolIndex =
+                frame?.type === "turn" && frame.prompt === invalidToolPrompt
+                  ? 0
+                  : frame?.type === "toolResult" && frame.callId.startsWith("invalid-trace-tool-")
+                    ? Number(frame.callId.slice("invalid-trace-tool-".length)) + 1
+                    : undefined;
+              if (
+                (frame?.type === "turn" || frame?.type === "toolResult") &&
+                invalidToolIndex !== undefined
+              ) {
+                const next = invalidToolInputs[invalidToolIndex];
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: next
+                    ? {
+                        type: "tool",
+                        turnId: frame.turnId,
+                        callId: `invalid-trace-tool-${invalidToolIndex}`,
+                        ...next,
+                      }
+                    : {
+                        type: "complete",
+                        turnId: frame.turnId,
+                        text: "The test tools rejected their input.",
+                      },
+                };
+              }
               const fallbackTurnId = pendingFallbackRequests.get(request.jobId);
               if (!frame && fallbackTurnId) {
                 pendingFallbackRequests.delete(request.jobId);
@@ -2957,13 +2994,14 @@ async function prepareNativeTurns(
     assert.equal(promptContexts[1], undefined, "A normal turn does not preload saved memory.");
     assert.match(restoredHistories[0] ?? "", /First synthetic question\./u);
     assert.match(restoredHistories[0] ?? "", /Synthetic native reply\./u);
+    const browserEvidenceRequestId = randomUUID();
     const continued = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
         text: `Current question: ${"y".repeat(15_980)}`,
-        requestId: randomUUID(),
+        requestId: browserEvidenceRequestId,
       },
     });
     assert.match(await continued.text(), /Synthetic native reply/u);
@@ -4363,6 +4401,18 @@ async function prepareNativeTurns(
     );
     assert.equal(bookedTopic.status, "completion_pending");
 
+    const toolValidationRequestId = randomUUID();
+    const toolValidationTurn = await call("admin", `/chats/${ownerMainId}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: invalidToolPrompt,
+        requestId: toolValidationRequestId,
+      },
+    });
+    assert.match(await toolValidationTurn.text(), /The test tools rejected their input\./u);
+    assert.ifError(failure);
     const enabledVersion = (await ok(await call("admin", "/research", {}))).version;
     const disabled = await patchResearch(enabledVersion, false);
     await patchResearch(disabled.automation.version, true);
@@ -4386,6 +4436,31 @@ async function prepareNativeTurns(
       WHERE traces.request_id = ? AND events.type = 'tool.call'
     `);
     const settledToolEvents = readToolEvents.all(settledSparkyRequestId);
+    const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
+    assert.deepEqual(
+      invalidToolEvents.map(({ facts_json }) => {
+        const facts = JSON.parse(String(facts_json));
+        return [facts.tool, facts.argument_code, facts.argument_field, facts.argument_count];
+      }),
+      [
+        ["recent_messages", "pattern", "day", undefined],
+        ["recent_messages", "future_window", "since", undefined],
+        ["calendar_list_events", "additionalProperties", "unknown_field", 2],
+      ],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(invalidToolEvents),
+      /synthetic bad day|2999-12-30|privateTestField|secondTestField|synthetic private value/u,
+    );
+    const browserToolEvent = readToolEvents
+      .all(browserEvidenceRequestId)
+      .find(({ tool }) => tool === "browser_click");
+    assert.ok(browserToolEvent);
+    assert.partialDeepStrictEqual(JSON.parse(String(browserToolEvent.facts_json)), {
+      browser_stage: "click",
+      browser_cause: "navigation-timeout",
+    });
+    assert.doesNotMatch(String(browserToolEvent.facts_json), /example\.com|Log in/u);
     assert.deepEqual(
       settledToolEvents.map((event) => [event.tool, event.status]),
       [["recent_messages", "done"]],

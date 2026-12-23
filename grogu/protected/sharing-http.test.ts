@@ -535,6 +535,81 @@ after(async () => {
   }
 });
 
+void test("Health shows a running chat's finished calls once, before and after the turn ends", async (t) => {
+  const reached = createDeferredCore<void>();
+  const attemptId = randomUUID();
+  const fixture = await createSharingFixture(t, async (turn) => {
+    turn.toolCalls?.start("live-search", "web_search");
+    turn.toolCalls?.finish("live-search", { status: "done" });
+    turn.modelAttempt?.({
+      id: attemptId,
+      number: 1,
+      kind: "primary",
+      provider: "sparky",
+      model: "synthetic",
+      outcome: "completed",
+    });
+    turn.modelRequest({
+      requestId: randomUUID(),
+      provider: "sparky",
+      model: "synthetic",
+      workClass: null,
+      outcome: "completed",
+      usageSource: "provider",
+      wallDurationMs: 42,
+      queueWaitMs: null,
+      timeToHeadersMs: null,
+      timeToFirstByteMs: null,
+      timeToFirstOutputMs: null,
+      timeToFirstTextMs: null,
+      timeToFirstReasoningMs: null,
+      inputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      reasoningTokens: null,
+    });
+    reached.resolve();
+    await new Promise<never>((_, reject) => {
+      turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
+    });
+  });
+  const { call, ok } = fixture;
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const response = await call("admin", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Hold after live calls" },
+  });
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const start = JSON.parse(new TextDecoder().decode((await reader.read()).value));
+  await reached.promise;
+  // Retention shares the telemetry writer queue, so it settles the live writes first.
+  await fixture.app.expireRetainedEvidence(Date.now());
+  const detailPath = `/admin/health/runs/${start.runId}`;
+  const types = (detail: { events: { type: string }[] }) =>
+    detail.events
+      .map(({ type }) => type)
+      .filter((type) => ["tool.call", "model.attempt", "model.request"].includes(type))
+      .toSorted();
+  const live = await ok(await call("admin", detailPath));
+  assert.equal(live.run.outcome, "running");
+  assert.equal(typeof live.run.lastActivityAtMs, "number");
+  assert.deepEqual(types(live), ["model.attempt", "model.request", "tool.call"]);
+
+  assert.deepEqual(
+    await ok(await call("admin", `/chats/${chat.id}/runs/${start.runId}/stop`, { method: "POST" })),
+    { stopped: true },
+  );
+  while (!(await reader.read()).done) {
+    // Drain settlement so the turn-end trace is written.
+  }
+  await fixture.app.expireRetainedEvidence(Date.now());
+  const ended = await ok(await call("admin", detailPath));
+  assert.equal(ended.run.outcome, "stopped");
+  assert.deepEqual(types(ended), ["model.attempt", "model.request", "tool.call"]);
+});
+
 void test("the owner test grant can read the shared model catalog but not change fallback", async (t) => {
   const { call, errorCode, id, ok } = await createSharingFixture(t, undefined, undefined, {
     ownerCopilotDelegation: { kind: "delegated-copilot", token: "github_pat_syntheticCatalog" },

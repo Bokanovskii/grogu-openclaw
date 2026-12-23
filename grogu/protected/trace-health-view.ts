@@ -195,7 +195,13 @@ function runFacts(trace: Trace, events: Event[], detailRecorded = events.length 
         event.facts.run_error_code === "release",
     );
   const interruption =
-    stop?.facts.interruption_reason ?? (legacyRelease ? "release_interrupted" : undefined);
+    stop?.facts.interruption_reason ??
+    (legacyRelease
+      ? "release_interrupted"
+      : // The host process ended before the chat could record how it stopped.
+        chat && trace.outcome === "interrupted"
+        ? "host_stopped"
+        : undefined);
   const outcome: RunOutcome =
     trace.outcome === "complete"
       ? "completed"
@@ -524,6 +530,10 @@ export function traceHealthDetail(
       requestId: trace.request_id,
       trigger: trace.trigger,
       durationMs: trace.ended_at_ms === null ? null : trace.ended_at_ms - trace.started_at_ms,
+      lastActivityAtMs: events.reduce<number | null>(
+        (latest, event) => Math.max(latest ?? 0, event.recorded_at_ms),
+        null,
+      ),
     },
     events: events.map((event) => ({
       id: event.event_id,

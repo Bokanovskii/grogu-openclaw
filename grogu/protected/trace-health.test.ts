@@ -298,3 +298,44 @@ test("Health reads one current outcome per run and pages recovered evidence sepa
   assert.ok(updatedDetail.events.some(({ id }: { id: string }) => id === fallback.event_id));
   assert.ok(updatedDetail.events.every(({ id }: { id: string }) => id !== primary.event_id));
 });
+
+test("Health shows a running chat's live calls and closes it as host_stopped after a restart", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-trace-health-live-"));
+  const reader = createTraceHealthReader(stateDir);
+  const writer = createProtectedTelemetryWriter(stateDir);
+  t.after(async () => {
+    try {
+      await Promise.all([reader.close(), writer.close()]);
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+  const read = async (surface: Parameters<typeof readTraceHealthSelection>[0], query: string) => {
+    const selection = readTraceHealthSelection(surface, new URLSearchParams(query), to);
+    assert.ok(selection);
+    const reply = await reader.read(selection);
+    assert.equal(reply.kind, "ok");
+    return Response.json(reply.data).json();
+  };
+  const chatId = randomUUID();
+  const call = failedTool(chatId);
+  await writer.write({
+    traces: [{ ...trace(chatId, "running"), feature: "chat", trigger: "send" }],
+    spans: [],
+    events: [call],
+  });
+  const live = await read("operator", `runId=${chatId}`);
+  assert.equal(live.run.outcome, "running");
+  assert.equal(live.run.lastActivityAtMs, call.recorded_at_ms);
+  assert.deepEqual(
+    live.events.map(({ id }: { id: string }) => id),
+    [call.event_id],
+  );
+
+  await writer.prune(to, start + 1);
+  const stopped = await read("runs", `from=${from}&to=${to}&causeKey=lifecycle:host_stopped`);
+  assert.deepEqual(
+    stopped.runs.map(({ runId, outcome }: { runId: string; outcome: string }) => [runId, outcome]),
+    [[chatId, "interrupted"]],
+  );
+});

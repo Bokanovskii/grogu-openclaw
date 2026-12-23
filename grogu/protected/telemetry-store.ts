@@ -100,11 +100,12 @@ export function createProtectedTelemetryWriter(stateDir: string) {
   }
   return {
     write,
-    prune(now: number, assertCurrent?: () => void): Promise<void> {
+    prune(now: number, hostStartedAtMs: number, assertCurrent?: () => void): Promise<void> {
       return serialize(async () => {
         assertCurrent?.();
         const result = await submit({
           pruneBeforeMs: Math.max(0, now - protectedTelemetryRetentionMs),
+          hostStartedAtMs,
         });
         if (result !== "committed") {
           throw new Error("Protected telemetry retention did not commit");

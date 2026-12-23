@@ -38,6 +38,7 @@ import {
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 import type { TelemetryWrite, ToolArgumentFacts, TurnTimingFacts } from "./telemetry-contract.js";
 import { retainedSdkModelSchema, type RetainedSdkFailure } from "./turn-diagnostics.js";
+type ToolCallEvent = Extract<TelemetryWrite["events"][number], { type: "tool.call" }>;
 type Phase =
   | "admissionMs"
   | "providerRequestStartMs"
@@ -280,6 +281,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
   type TimedToolCall = {
+    eventId: string;
     started: number;
     evidence: ProtectedToolCall;
     argumentFailure?: ToolArgumentFacts;
@@ -289,9 +291,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       code?: string;
       sourceFrame?: string;
     };
+    /** The latest facts were written as the call ended; the turn end skips it. */
+    written?: boolean;
   };
   const calls = new Map<string, TimedToolCall>();
   let retainToolTrace = false;
+  let liveTrace: { traceId: string; write: (event: ToolCallEvent) => void } | undefined;
+  const traceStartMs = () => Math.round(performance.timeOrigin + startedAt);
   let truncated = false;
   const toolEvidence = ({ started, evidence }: TimedToolCall, ended: number): ProtectedToolCall =>
     evidence.status === "interrupted"
@@ -301,7 +307,58 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           durationMs: Math.round(ended - started),
         }
       : evidence;
+  const toolCallEvent = (
+    traceId: string,
+    call: TimedToolCall,
+    ended: number,
+    recordedAtMs: number,
+  ): ToolCallEvent => {
+    const evidence = toolEvidence(call, ended);
+    const browser = evidence.browserFailure;
+    return {
+      event_id: call.eventId,
+      trace_id: traceId,
+      span_id: null,
+      at_ms: Math.round(performance.timeOrigin + call.started),
+      recorded_at_ms: recordedAtMs,
+      source: "protected-tool",
+      type: "tool.call",
+      schema_version: 1,
+      phase: null,
+      reason: evidence.toolFailure?.reason ?? evidence.failure ?? null,
+      http_status: evidence.httpStatus ?? null,
+      facts: {
+        tool: evidence.tool,
+        status: evidence.status,
+        duration_ms: evidence.durationMs,
+        input_bytes: evidence.inputBytes ?? null,
+        output_bytes: evidence.outputBytes ?? null,
+        full_output_bytes: evidence.fullOutputBytes ?? null,
+        requested_limit: evidence.requestedLimit ?? null,
+        returned_count: evidence.returnedCount ?? null,
+        failure_stage: evidence.toolFailure?.stage ?? null,
+        fetch_outcome: evidence.fetchOutcome ?? null,
+        native_fetch_failure_code: evidence.nativeFetchFailureCode ?? null,
+        post_failure_code: evidence.postFailureCode ?? null,
+        research_failure_code: evidence.researchFailureCode ?? null,
+        ...(call.hostFailure && {
+          operation: call.hostFailure.operation,
+          host_error_class: call.hostFailure.errorClass,
+          host_failure_code: call.hostFailure.code,
+          host_failure_frame: call.hostFailure.sourceFrame,
+        }),
+        ...call.argumentFailure,
+        ...(browser && {
+          browser_stage: browser.stage,
+          browser_cause: browser.cause,
+          browser_rpc_phase: browser.rpcPhase,
+          browser_error_class: browser.errorClass,
+        }),
+      },
+    };
+  };
   return {
+    traceStartMs,
     noteGithubSearchStartupTimeout(timing: NativeGithubSearchTimeout) {
       nativeGithubSearchStartupTimeouts.push(timing);
     },
@@ -367,6 +424,10 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       retainForTrace() {
         retainToolTrace = true;
       },
+      /** Writes each call when it ends, so a long or crashed turn keeps its finished calls. */
+      writeLive(traceId: string, write: (event: ToolCallEvent) => void) {
+        liveTrace = { traceId, write };
+      },
       start(id: string, tool: string, inputBytes?: number) {
         const prior = calls.get(id);
         if (prior) {
@@ -379,6 +440,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         }
         const started = performance.now();
         calls.set(id, {
+          eventId: randomUUID(),
           started,
           evidence: {
             tool,
@@ -401,6 +463,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           }
           if (call.evidence.failure !== undefined) {
             call.evidence.status = "failed";
+          }
+          if (liveTrace && retainToolTrace) {
+            const now = performance.now();
+            liveTrace.write(
+              toolCallEvent(liveTrace.traceId, call, now, Math.round(performance.timeOrigin + now)),
+            );
+            call.written = true;
           }
         }
       },
@@ -425,12 +494,14 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           Object.assign(call.evidence, fact);
+          call.written = false;
         }
       },
       noteArgumentFailure(id: string, facts: ToolArgumentFacts) {
         const call = calls.get(id);
         if (call) {
           call.argumentFailure ??= facts;
+          call.written = false;
         }
       },
       noteHostFailure(id: string, failure: NonNullable<TimedToolCall["hostFailure"]>) {
@@ -438,6 +509,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         if (call) {
           call.hostFailure = failure;
           call.evidence.operation = failure.operation;
+          call.written = false;
         }
       },
       truncate() {
@@ -632,7 +704,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       };
     },
     qualificationSpans(traceId: string, sparkyModel?: string) {
-      const start = Math.round(performance.timeOrigin + startedAt);
+      const start = traceStartMs();
       const spans: TelemetryWrite["spans"] = [];
       const addSpan = (kind: string, provider: string, model: string, from: number, to: number) => {
         spans.push({
@@ -694,57 +766,19 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       const endedAtMs = Math.round(performance.timeOrigin + ended);
       const toolEvents: TelemetryWrite["events"] = [];
       if (retainToolTrace) {
-        const eventIdentity = {
-          trace_id: traceId,
-          span_id: null,
-          recorded_at_ms: endedAtMs,
-          source: "protected-tool",
-          schema_version: 1,
-          phase: null,
-        } as const;
         for (const call of calls.values()) {
-          const evidence = toolEvidence(call, ended);
-          const browser = evidence.browserFailure;
-          toolEvents.push({
-            ...eventIdentity,
-            event_id: randomUUID(),
-            at_ms: Math.round(performance.timeOrigin + call.started),
-            type: "tool.call",
-            reason: evidence.toolFailure?.reason ?? evidence.failure ?? null,
-            http_status: evidence.httpStatus ?? null,
-            facts: {
-              tool: evidence.tool,
-              status: evidence.status,
-              duration_ms: evidence.durationMs,
-              input_bytes: evidence.inputBytes ?? null,
-              output_bytes: evidence.outputBytes ?? null,
-              full_output_bytes: evidence.fullOutputBytes ?? null,
-              requested_limit: evidence.requestedLimit ?? null,
-              returned_count: evidence.returnedCount ?? null,
-              failure_stage: evidence.toolFailure?.stage ?? null,
-              fetch_outcome: evidence.fetchOutcome ?? null,
-              native_fetch_failure_code: evidence.nativeFetchFailureCode ?? null,
-              post_failure_code: evidence.postFailureCode ?? null,
-              research_failure_code: evidence.researchFailureCode ?? null,
-              ...(call.hostFailure && {
-                operation: call.hostFailure.operation,
-                host_error_class: call.hostFailure.errorClass,
-                host_failure_code: call.hostFailure.code,
-                host_failure_frame: call.hostFailure.sourceFrame,
-              }),
-              ...call.argumentFailure,
-              ...(browser && {
-                browser_stage: browser.stage,
-                browser_cause: browser.cause,
-                browser_rpc_phase: browser.rpcPhase,
-                browser_error_class: browser.errorClass,
-              }),
-            },
-          });
+          if (!call.written) {
+            toolEvents.push(toolCallEvent(traceId, call, ended, endedAtMs));
+          }
         }
         if (truncated) {
           toolEvents.push({
-            ...eventIdentity,
+            trace_id: traceId,
+            span_id: null,
+            recorded_at_ms: endedAtMs,
+            source: "protected-tool",
+            schema_version: 1,
+            phase: null,
             event_id: randomUUID(),
             at_ms: endedAtMs,
             type: "tool.capture_incomplete",

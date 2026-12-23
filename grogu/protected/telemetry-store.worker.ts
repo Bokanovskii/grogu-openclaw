@@ -283,9 +283,13 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
         ),
         "missing_parent",
       );
+    const runningTrace = database.prepare(
+      "SELECT 1 FROM traces WHERE trace_id = ? AND feature = ? AND outcome = 'running'",
+    );
     for (const trace of records.traces) {
       insertRecord(reject, "trace", trace, () => {
         const insert = queries.insertInto("traces").values(trace);
+        const chat = trace.feature === "chat" || trace.feature === "side-chat";
         executeSqliteQuerySync(
           database,
           trace.feature === "automation" || trace.feature === "research"
@@ -296,7 +300,17 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
                   .where("traces.feature", "=", trace.feature)
                   .where("traces.outcome", "in", ["pending", "running", "interrupted"]),
               )
-            : insert,
+            : // A chat opened by its first live event ends here; a finished chat stays a duplicate.
+              chat && runningTrace.get(trace.trace_id, trace.feature)
+              ? queries
+                  .updateTable("traces")
+                  .set({
+                    request_id: trace.request_id,
+                    outcome: trace.outcome,
+                    ended_at_ms: trace.ended_at_ms,
+                  })
+                  .where("trace_id", "=", trace.trace_id)
+              : insert,
         );
       });
     }
@@ -353,14 +367,24 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
           const insert = queries
             .insertInto("events")
             .values({ ...event, facts_json: JSON.stringify(storedFacts) });
+          const { event_id: _eventId, ...latest } = event;
           executeSqliteQuerySync(
             database,
-            row.type === "automation.lifecycle" &&
-              row.reason === "member_inactive" &&
-              row.facts.outcome === "refused" &&
-              row.event_id === row.trace_id
-              ? insert.onConflict((conflict) => conflict.column("event_id").doNothing())
-              : insert,
+            // Calls and attempts are written as they end and again if their facts change later.
+            row.type === "tool.call" || row.type === "model.attempt"
+              ? insert.onConflict((conflict) =>
+                  conflict
+                    .column("event_id")
+                    .doUpdateSet({ ...latest, facts_json: JSON.stringify(storedFacts) })
+                    .where("events.trace_id", "=", row.trace_id)
+                    .where("events.type", "=", row.type),
+                )
+              : row.type === "automation.lifecycle" &&
+                  row.reason === "member_inactive" &&
+                  row.facts.outcome === "refused" &&
+                  row.event_id === row.trace_id
+                ? insert.onConflict((conflict) => conflict.column("event_id").doNothing())
+                : insert,
           );
         });
       }
@@ -403,6 +427,16 @@ serveOwnedWorkerTasks<TelemetryWriteResult>(
       db = openTelemetryDatabase(directory, false);
     }
     const queries = getNodeSqliteKysely<TelemetryDatabase>(db);
+    // A chat still running from an earlier host process can no longer finish.
+    executeSqliteQuerySync(
+      db,
+      queries
+        .updateTable("traces")
+        .set({ outcome: "interrupted" })
+        .where("feature", "in", ["chat", "side-chat"])
+        .where("outcome", "=", "running")
+        .where("started_at_ms", "<", command.hostStartedAtMs),
+    );
     executeSqliteQuerySync(
       db,
       queries

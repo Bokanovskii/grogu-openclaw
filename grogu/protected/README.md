@@ -2262,6 +2262,13 @@ recorded events and spans. Set `requestId` on `/admin/health` to look up a clien
 alias. Reused aliases return `409` when several admitted runs match.
 The operator can use `--request` for the alias or `--run-id` for the exact run.
 
+Each tool call, model attempt and model request is written when it ends, while
+its turn still runs, so a running run's detail already shows them.
+`lastActivityAtMs` is the newest recorded event time, or `null`. The turn end
+adds only calls that were not written yet. A chat that a host stop left
+`running` closes as interrupted with cause `lifecycle:host_stopped` at the next
+host start.
+
 Health does not use legacy usage or report rows to fill missing traces.
 If a trace is missing, a run lookup returns `404`. The route cannot tell if an
 unknown trace expired. Saved reports and `/report-reader/telemetry` keep their

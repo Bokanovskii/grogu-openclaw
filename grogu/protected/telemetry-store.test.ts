@@ -505,6 +505,115 @@ test("keeps both starts and one final outcome when an interrupted Research run r
   }
 });
 
+test("keeps live chat calls once, closes the chat at the end and interrupts chats from an earlier host", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-live-"));
+  const writer = createProtectedTelemetryWriter(stateDir);
+  t.after(async () => {
+    try {
+      await writer.close();
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+  const running = {
+    trace_id: "live-chat",
+    request_id: null,
+    feature: "chat",
+    trigger: "send",
+    started_at_ms: 10,
+    ended_at_ms: null,
+    outcome: "running" as const,
+  };
+  const call = {
+    event_id: "live-call",
+    trace_id: running.trace_id,
+    span_id: null,
+    at_ms: 12,
+    recorded_at_ms: 12,
+    source: "host",
+    type: "tool.call",
+    schema_version: 1,
+    phase: null,
+    reason: null,
+    http_status: null,
+    facts: {
+      tool: "web_search",
+      status: "done",
+      duration_ms: 2,
+      input_bytes: null,
+      output_bytes: null,
+      full_output_bytes: null,
+      requested_limit: null,
+      returned_count: null,
+      failure_stage: null,
+      fetch_outcome: null,
+      native_fetch_failure_code: null,
+      post_failure_code: null,
+      research_failure_code: null,
+    },
+  } satisfies TelemetryWrite["events"][number];
+  await writer.write({ traces: [running], spans: [], events: [call] });
+  await writer.write({
+    traces: [],
+    spans: [],
+    events: [
+      { ...call, recorded_at_ms: 15, facts: { ...call.facts, status: "failed", duration_ms: 5 } },
+    ],
+  });
+  const finished = {
+    ...running,
+    request_id: "send",
+    ended_at_ms: 30,
+    outcome: "complete" as const,
+  };
+  await writer.write({ traces: [finished], spans: [], events: [] });
+  await writer.write({ traces: [{ ...finished, ended_at_ms: 50 }], spans: [], events: [] });
+  await writer.write({
+    traces: [
+      { ...running, trace_id: "earlier-host" },
+      { ...running, trace_id: "this-host", started_at_ms: 25 },
+    ],
+    spans: [],
+    events: [],
+  });
+  await writer.prune(40, 20);
+  const reader = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    assert.deepEqual(
+      reader
+        .prepare(
+          "SELECT recorded_at_ms, json_extract(facts_json, '$.status') status, json_extract(facts_json, '$.duration_ms') duration FROM events WHERE type = 'tool.call'",
+        )
+        .all()
+        .map((row) => Object.assign({}, row)),
+      [{ recorded_at_ms: 15, status: "failed", duration: 5 }],
+    );
+    assert.deepEqual(
+      reader
+        .prepare("SELECT trace_id, request_id, ended_at_ms, outcome FROM traces ORDER BY trace_id")
+        .all()
+        .map((row) => Object.assign({}, row)),
+      [
+        { trace_id: "earlier-host", request_id: null, ended_at_ms: null, outcome: "interrupted" },
+        { trace_id: "live-chat", request_id: "send", ended_at_ms: 30, outcome: "complete" },
+        { trace_id: "this-host", request_id: null, ended_at_ms: null, outcome: "running" },
+      ],
+    );
+    assert.equal(
+      reader
+        .prepare(
+          "SELECT count(*) count FROM events WHERE trace_id = 'live-chat' AND type = 'telemetry.record_rejected' AND reason = 'constraint_failed'",
+        )
+        .get()?.count,
+      1,
+    );
+  } finally {
+    reader.close();
+  }
+});
+
 test("prunes old traces and their evidence in bounded batches from a cold writer", async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-retention-"));
   const directory = path.join(stateDir, "telemetry");
@@ -536,7 +645,7 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
     });
     await mkdir(directory, { mode: 0o700 });
     await writeFile(failureLog, `${pending}\n`, { mode: 0o600 });
-    await writer.prune(now);
+    await writer.prune(now, 0);
     await assert.rejects(() => stat(filename), { code: "ENOENT" });
     assert.equal(await readFile(failureLog, "utf8"), `${pending}\n`);
     await writer.write({
@@ -594,13 +703,13 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
       const old = reader.prepare("SELECT count(*) AS count FROM traces WHERE started_at_ms < ?");
       assert.equal(old.get(cutoff)?.count, 501);
       await assert.rejects(
-        writer.prune(now, () => {
+        writer.prune(now, 0, () => {
           throw new Error("Synthetic storage authority lost");
         }),
         /Synthetic storage authority lost/u,
       );
       assert.equal(old.get(cutoff)?.count, 501);
-      await writer.prune(now);
+      await writer.prune(now, 0);
       assert.equal(old.get(cutoff)?.count, 1);
       assert.equal(
         reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'oldest'").get(),
@@ -614,7 +723,7 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
         reader.prepare("SELECT 1 FROM events WHERE trace_id = 'oldest'").get(),
         undefined,
       );
-      await writer.prune(now);
+      await writer.prune(now, 0);
       assert.equal(old.get(cutoff)?.count, 0);
       assert.ok(reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'boundary'").get());
       assert.ok(reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'pending'").get());

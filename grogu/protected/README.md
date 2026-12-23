@@ -2187,6 +2187,7 @@ members it returns only operational metadata, including ordered model requests
 and tool names, status, duration, and measured byte counts. Diagnostic text and
 Health returns 404 for usage-only rows without a linked chat or retained
 diagnostics. Use `--run-id RUN_ID` to look for retained usage separately.
+
 Usage totals do not indicate that detailed Health evidence is still available. Diagnostic text and
 detailed receipts are limited to the owner's own runs. Numeric marks and tool
 start offsets are measured from request start; provider start, first output,
@@ -2268,6 +2269,15 @@ cleared cannot be separated by chat and remain unchanged.
 Report responses hold their exact chat targets at the runtime and public entry
 until delivery finishes or is canceled. Detailed Usage reads apply the marker
 at query time; they are not a drain for an existing-chat privacy transition.
+
+### Protected telemetry storage
+
+The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
+state directory on first use. One worker commits traces, spans, and events
+together using SQLite's write-ahead log (WAL). A write succeeds only after
+commit. If a batch links evidence to the wrong run, none of it is saved.
+The listener does not use this writer yet. Health and existing stores are
+unchanged.
 
 ### Import the owner's personal Research topics
 

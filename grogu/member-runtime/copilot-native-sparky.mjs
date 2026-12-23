@@ -134,6 +134,7 @@ export async function openNativeSparkyEndpoint({
 }) {
   const key = randomUUID();
   let active;
+  let settledTurnId;
   const waiting = [];
   const connections = new WeakMap();
   const observeGuestStop = () => {
@@ -162,6 +163,7 @@ export async function openNativeSparkyEndpoint({
     const turn = getTurn();
     if (
       !turn ||
+      turn.id === settledTurnId ||
       signal.aborted ||
       request.method !== "POST" ||
       request.url !== "/v1/chat/completions" ||
@@ -320,7 +322,10 @@ export async function openNativeSparkyEndpoint({
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     // A queued exchange (e.g. compaction) must finish before the turn completes:
     // the host refuses completion while a Sparky exchange is in flight.
-    async waitForEnd(turnId) {
+    async waitForEnd(turnId, { settle = false } = {}) {
+      if (settle) {
+        settledTurnId = turnId;
+      }
       for (
         let exchange = active;
         !signal.aborted && exchange?.turnId === turnId;

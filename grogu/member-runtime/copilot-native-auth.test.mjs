@@ -2830,6 +2830,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
   let compacting = false;
   let continued = false;
   let compactionRequests = 0;
+  let finalRequest;
   for (;;) {
     const event = await receive();
     assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
@@ -2866,6 +2867,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
           assert.ok(request.messages.some(({ content }) => content?.includes(summary)));
         }
         continued = true;
+        finalRequest = frame;
       }
       const exhausted = compacting && cutoff;
       const completionChunk = (delta, finish_reason, usage) =>
@@ -2902,6 +2904,11 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
       break;
     }
   }
+  if (!cutoff) {
+    assert.ok(finalRequest);
+    // The host can have queued the terminal provider frame just before it reads complete.
+    send({ ...finalRequest, phase: "end" });
+  }
   send({ type: "close" });
   await worker;
   assert.ok(continued, "The real SDK must continue the turn after compaction.");
@@ -2928,6 +2935,15 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
     ),
     "The sealed journal must retain the start and end of the same compaction.",
   );
+  if (!cutoff) {
+    const reopened = await nativeSocketFixture(t, {
+      retainedState: { directory, resume: true, journal: true },
+    });
+    reopened.send(opened);
+    assert.equal((await reopened.receive()).type, "ready");
+    reopened.send({ type: "close" });
+    await reopened.worker;
+  }
 }
 
 async function checkSparkyLunaContinuation(

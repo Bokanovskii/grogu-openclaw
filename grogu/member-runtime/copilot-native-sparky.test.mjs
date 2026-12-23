@@ -154,9 +154,10 @@ test(
     assert.equal(published.length, 1);
 
     let turnEnded = false;
-    const turnEnd = endpoint.waitForEnd("turn-1").then(() => {
+    const turnEnd = endpoint.waitForEnd("turn-1", { settle: true }).then(() => {
       turnEnded = true;
     });
+    const lateSummary = post("late summary after the answer");
     await respond(published[0], "first");
     assert.equal(await (await turnRequest).text(), "first");
     partial.end("}");
@@ -168,6 +169,11 @@ test(
     await nextPublished(3);
     await respond(published[2], "third");
     assert.equal(await (await secondWaiter).text(), "third");
+    const lateDisposition = await Promise.race([
+      lateSummary.then((response) => response.status),
+      nextPublished(4).then(() => "relayed"),
+    ]);
+    assert.equal(lateDisposition, 403);
     await turnEnd;
   },
 );

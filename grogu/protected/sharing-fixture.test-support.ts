@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { MockTracker } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { ProtectedMeSchema } from "../../packages/gateway-protocol/src/protected.js";
@@ -25,6 +27,8 @@ import { createProtectedModelAccounts } from "./model-accounts.js";
 import type { SdkJournalSnapshotManifest } from "./sdk-journal-snapshot.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+import { telemetryDatabaseName } from "./telemetry-contract.js";
+import { hasProtectedTelemetryDatabase } from "./telemetry-store.js";
 import type { ProtectedTurn, ProtectedTurns } from "./turns.js";
 
 export const subjects = {
@@ -36,6 +40,41 @@ export const subjects = {
   development: `service-token:${"d".repeat(32)}.access`,
 };
 export type Member = keyof typeof subjects;
+
+// Send and automation settlement do not await the telemetry writer.
+export async function waitForTelemetry(
+  stateDir: string,
+  target: string | { requestId: string },
+  event?: "turn.diagnostics" | "automation.delivery",
+) {
+  const deadline = performance.now() + 10_000;
+  const filename = path.join(stateDir, "telemetry", telemetryDatabaseName);
+  const byRunId = typeof target === "string";
+  const id = byRunId ? target : target.requestId;
+  const column = byRunId ? "trace_id" : "request_id";
+  do {
+    if (await hasProtectedTelemetryDatabase(stateDir)) {
+      using db = new DatabaseSync(filename, { readOnly: true, timeout: 1_000 });
+      if (
+        db.prepare("PRAGMA user_version").get()?.user_version === 1 &&
+        db
+          .prepare(
+            `SELECT 1 FROM traces
+             WHERE traces.${column} = ? AND traces.ended_at_ms IS NOT NULL AND
+               (? IS NULL OR EXISTS (
+                 SELECT 1 FROM events WHERE events.trace_id = traces.trace_id AND events.type = ?
+               ))
+             LIMIT 1`,
+          )
+          .get(id, event ?? null, event ?? null)
+      ) {
+        return;
+      }
+    }
+    await delay(20);
+  } while (performance.now() < deadline);
+  assert.fail(`Telemetry did not commit ${event ?? "the completed trace"} for ${column} ${id}`);
+}
 
 export function mockSyntheticWebPush(mock: MockTracker) {
   const runtime = {

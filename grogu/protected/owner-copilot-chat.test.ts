@@ -52,7 +52,7 @@ import {
   protectedOpenClawConfig,
   sparkyRef,
 } from "./settings.js";
-import { createSharingFixture } from "./sharing-fixture.test-support.js";
+import { createSharingFixture, waitForTelemetry } from "./sharing-fixture.test-support.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 
@@ -2768,6 +2768,7 @@ async function prepareNativeTurns(
         });
         assert.equal(response.status, 200);
         assert.match(await response.text(), /"code":"script_worker_failed"/u);
+        await waitForTelemetry(stateDir, { requestId }, "turn.diagnostics");
         const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
         assert.deepEqual(
           health.events

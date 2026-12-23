@@ -75,6 +75,7 @@ import {
   NativeWorkerRequestFailure,
   type NativeSession,
 } from "./member-worker-native-session.js";
+import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js";
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
@@ -101,9 +102,7 @@ import {
   providerTurnIssue,
   retainedSdkFailureSchema,
   retainedSdkModelSchema,
-  sdkFailureClasses,
   boundedNativeReplyFailure,
-  sdkFailureCodes,
   sdkFailureMessages,
   turnErrorIssue,
   unadmittedSdkJournal,

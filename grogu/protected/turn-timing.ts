@@ -805,6 +805,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...result,
         modelCalls: modelCallTimings,
         sparkyGuestCloses,
+        warmWorkerFailure,
         landmarks: {
           ...Object.fromEntries(Object.entries(marks).filter(([, elapsed]) => elapsed >= 0)),
           ...Object.fromEntries(

@@ -164,6 +164,7 @@ async function sendSyntheticChatTurn(
 }
 
 void test("existing chats keep distinct Send run IDs for one reused alias", async (t) => {
+  const unlistedCode = "synthetic_private_error_code";
   const { call, ok, restart, stop, stateDir, databasePath } = await createSharingFixture(
     t,
     async (turn) => {
@@ -172,6 +173,9 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
         await new Promise<never>((_, reject) => {
           turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
         });
+      }
+      if (turn.input.text === "Fail with an unlisted code") {
+        throw new ProtectedError(502, unlistedCode, "Synthetic unlisted failure.");
       }
     },
   );
@@ -240,6 +244,22 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
   await restart();
   assert.equal((await receipt(first.id)).runId, firstRun);
   assert.equal((await receipt(second.id)).runId, secondRun);
+  const missingSignInAlias = randomUUID();
+  const missingSignIn = await call("admin", `/chats/${first.id}/turns`, {
+    method: "POST",
+    body: {
+      provider: "github-copilot",
+      model: "synthetic-copilot",
+      text: "Send without a provider sign-in",
+      requestId: missingSignInAlias,
+    },
+  });
+  assert.equal(missingSignIn.status, 401);
+  assert.equal((await missingSignIn.json()).error.code, "provider_credential_required");
+  const unlistedAlias = randomUUID();
+  const unlisted = await send(first.id, "Fail with an unlisted code", unlistedAlias);
+  assert.equal(unlisted.status, 200);
+  assert.match(await unlisted.text(), /"type":"error"/u);
   await stop();
 
   const legacy = new DatabaseSync(databasePath, { readOnly: true });
@@ -274,8 +294,25 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
         return [trace_id, JSON.parse(facts_json)];
       }),
     );
-    assert.equal(timingRows.length, 5);
+    assert.equal(timingRows.length, 7);
     assert.equal(turnTimings.size, timingRows.length);
+    const readError = traces.prepare(`
+      SELECT t.outcome, d.facts_json
+      FROM traces t JOIN events d USING (trace_id)
+      WHERE t.request_id = ? AND d.type = 'turn.diagnostics'
+    `);
+    const missingSignInTrace = readError.get(missingSignInAlias);
+    assert.equal(missingSignInTrace?.outcome, "refused");
+    assert.ok(typeof missingSignInTrace?.facts_json === "string");
+    assert.equal(
+      JSON.parse(missingSignInTrace.facts_json).run_error_code,
+      "provider_credential_required",
+    );
+    const unlistedTrace = readError.get(unlistedAlias);
+    assert.equal(unlistedTrace?.outcome, "failed");
+    assert.ok(typeof unlistedTrace?.facts_json === "string");
+    assert.equal(JSON.parse(unlistedTrace.facts_json).run_error_code, "unlisted_code");
+    assert.doesNotMatch(unlistedTrace.facts_json, /synthetic_private_error_code/u);
     assert.partialDeepStrictEqual(turnTimings.get(firstRun), {
       turn_ordinal: 1,
       ending: "complete",
@@ -1462,12 +1499,31 @@ void test("a failed scheduled turn records its normal failure with a source writ
       assert.ok(turn.sessionAccess.transcriptWriteSettlement);
       turn.sessionAccess.transcriptWriteSettlement.observe(ordinaryWrite.promise);
       observedOrdinaryWrite = true;
-      turn.nativeTurnFailure?.({
-        phase: "provider_request",
-        reason: "overloaded",
-        httpStatus: 503,
-        summary: "Synthetic private provider failure.",
+      turn.noteSdkIdentityFailure?.({
+        endpoint: "copilot_user",
+        kind: "http",
+        httpStatus: 401,
+        bodyBytes: 240,
+        bodyCode: "bad_credentials",
       });
+      turn.nativeTurnFailure?.(
+        {
+          phase: "provider_request",
+          reason: "overloaded",
+          httpStatus: 503,
+          summary: "Synthetic private provider failure.",
+        },
+        undefined,
+        {
+          provider: "sparky",
+          model: "synthetic",
+          code: "sdk_error",
+          errorClass: "Error",
+          frames: ["native-protected-turn.ts:123:4"],
+          message: "Exception message withheld.",
+          journal: { phase: "journal_publish", reason: "snapshot_changed" },
+        },
+      );
       throw new Error("Synthetic ordinary turn failed with a native write still pending.");
     }
   });
@@ -1751,7 +1807,9 @@ void test("a failed scheduled turn records its normal failure with a source writ
         )
         .all(failedTurnId);
       const failedTiming = telemetry
-        .prepare("SELECT facts_json FROM events WHERE trace_id = ? AND type = 'turn.timing'")
+        .prepare(
+          "SELECT event_id, facts_json FROM events WHERE trace_id = ? AND type = 'turn.timing'",
+        )
         .all(failedTurnId);
       assert.equal(failedTiming.length, 1);
       assert.ok(typeof failedTiming[0]?.facts_json === "string");
@@ -1765,6 +1823,22 @@ void test("a failed scheduled turn records its normal failure with a source writ
         [["provider_request", "overloaded", 503]],
       );
       assert.doesNotMatch(JSON.stringify(turnFailures), /Synthetic private provider failure/u);
+      const detail = telemetry
+        .prepare(
+          "SELECT phase, reason, http_status, facts_json FROM events WHERE trace_id = ? AND type = 'turn.diagnostics'",
+        )
+        .all(failedTurnId);
+      assert.equal(detail.length, 1);
+      const [row] = detail;
+      assert.ok(row && typeof row.facts_json === "string");
+      assert.deepEqual([row.phase, row.reason, row.http_status], [null, null, null]);
+      assert.deepEqual(JSON.parse(row.facts_json), {
+        timing_event_id: failedTiming[0].event_id,
+        run_error_code: "operation_failed",
+        sdk_failure: { code: "sdk_error", error_class: "Error" },
+        sdk_identity: [{ kind: "http", httpStatus: 401, bodyCode: "bad_credentials" }],
+        journal: { reason: "snapshot_changed" },
+      });
     } finally {
       telemetry.close();
     }
@@ -2865,6 +2939,27 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
   await restart();
   await ok(await invoke("/automations/inbox"));
   assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
+  const telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const stored = telemetry
+      .prepare(`
+      SELECT t.outcome, d.phase, d.reason, json_extract(d.facts_json, '$.degraded') AS degraded
+      FROM events d
+      JOIN events m ON m.event_id = json_extract(d.facts_json, '$.timing_event_id')
+        AND m.trace_id = d.trace_id AND m.type = 'turn.timing'
+      JOIN traces t ON t.trace_id = d.trace_id
+      WHERE d.trace_id = ? AND d.type = 'turn.diagnostics'
+    `)
+      .all(latestTurnIssue.runId);
+    assert.deepEqual(
+      stored.map(({ outcome, phase, reason, degraded }) => [outcome, phase, reason, degraded]),
+      [["complete", "persistence", "delivery_failed", 1]],
+    );
+  } finally {
+    telemetry.close();
+  }
 });
 
 void test("ordinary chat deletion drains through native share and side cascade cleanup", async (t) => {

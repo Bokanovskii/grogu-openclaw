@@ -17,6 +17,14 @@ export const journalProjectionMismatches = [
   "tail",
   "attachments",
 ] as const;
+export const workerCleanupFailureCodes = [
+  "workspace_close_unconfirmed",
+  "workspace_scratch_retained",
+  "worker_not_ready",
+  "connection_lost",
+  "control_timeout",
+  "retirement_unconfirmed",
+] as const;
 export const journalHistoryMismatchField = Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" });
 const journalHistoryMismatchRole = Type.Enum(["user", "assistant", "other", "missing"] as const);
 // Content-free position of a history mismatch; never message values.
@@ -89,16 +97,7 @@ export const protectedRunDetailsSchema = Type.Object(
     ),
     // Last model call's prompt; summed run input tokens count every call.
     contextTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
-    workerCleanupFailure: Type.Optional(
-      Type.Enum([
-        "workspace_close_unconfirmed",
-        "workspace_scratch_retained",
-        "worker_not_ready",
-        "connection_lost",
-        "control_timeout",
-        "retirement_unconfirmed",
-      ]),
-    ),
+    workerCleanupFailure: Type.Optional(Type.Enum(workerCleanupFailureCodes)),
     journalFailure: Type.Optional(
       Type.Object(
         {

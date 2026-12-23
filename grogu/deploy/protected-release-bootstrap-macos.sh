@@ -6,22 +6,16 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # Native entry changes use this owner even when called from backend preflight.
 [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] && [ "$(id -u)" -eq 0 ] || exit 77
 upgrade=0
-legacy=0
 sync=0
 if [ "${1-}" = --upgrade-entry ] || [ "${1-}" = --sync-entry ]; then
   if [ "$1" = --sync-entry ]; then sync=1; fi
   upgrade=1
-  shift
-elif [ "${1-}" = --install-legacy-recovery ]; then
-  upgrade=1
-  legacy=1
   shift
 fi
 if { [ "$upgrade" -eq 0 ] && [ "$#" -ne 3 ]; } ||
   { [ "$upgrade" -eq 1 ] && [ "$#" -ne 8 ]; }; then
   echo "Usage: sudo /bin/bash $0 OPERATOR /absolute/private/entry.tar SHA256" >&2
   echo "Upgrade: sudo /bin/bash $0 --upgrade-entry OPERATOR ARCHIVE SHA256 SOURCE_COMMIT OLD_ENTRY_SHA256 OLD_RELEASE_SHA256 ENTRY_SHA256 RELEASE_SHA256" >&2
-  echo "Legacy recovery installation uses --install-legacy-recovery with the same pins and unchanged entry.mjs." >&2
   exit 64
 fi
 operator="$1"
@@ -207,24 +201,6 @@ case "${1-}" in
       [ "$(stat -f '%u:%g:%Lp:%l' "$dry")" = 0:0:644:1 ] || exit 77
     /usr/bin/env -i PATH="$PATH" /usr/bin/python3 -I -S -B "$dry" </dev/null
     ;;
-  legacy1668-forward)
-    [ "$#" -eq 3 ] || exit 64
-    legacy_source=d6b90d448c914861125d3600006fbe70e2fbd7be
-    legacy_archive=ab49f8d9584fc2ccc122ee30cada90a20a9f05f2a844b6bfb65b9e19327509ac
-    legacy_previous=8c46fa454c7003ff60a83457e7604b5ec843f0bf
-    runtime=0
-    "$HELPERS/$LABEL-control" status runtime >/dev/null 2>&1 || runtime=$?
-    [ "$runtime" -eq 113 ] || {
-      echo "Legacy forward recovery requires confirmed absent runtime (113)." >&2; exit 75;
-    }
-    prepared legacy-check "$legacy_source" "$legacy_archive" "$legacy_previous"
-    # From the first quarantine move onward, failure retains exclusive custody, not a retry grant.
-    retain_lock=1
-    prepared legacy-forward "$legacy_source" "$legacy_archive" "$legacy_previous" "$2" "$3"
-    start_runtime
-    prepared ready
-    retain_lock=0
-    ;;
   frontend|backend)
     [ "$#" -eq 3 ] || exit 64
     kind="$1"
@@ -295,7 +271,7 @@ esac
 SCRIPT
 if [ "$upgrade" -eq 1 ]; then
   /bin/sh -n "$stage/release"
-  /usr/bin/python3 -I -S - "$@" "$legacy" "$sync" <<'ENTRY_UPGRADE' &
+  /usr/bin/python3 -I -S - "$@" "$sync" <<'ENTRY_UPGRADE' &
 import ctypes
 import hashlib
 import json
@@ -316,8 +292,7 @@ label = "ai.grogu.protected"
 stage = helpers / f".{label}.entry-upgrade"
 installed = home / "entry"
 candidate = stage / "candidate"
-operator, archive, transport, source, old_entry, old_release, new_entry, new_release, legacy, sync = sys.argv[1:]
-legacy = legacy == "1"
+operator, archive, transport, source, old_entry, old_release, new_entry, new_release, sync = sys.argv[1:]
 old = {"entry.mjs": old_entry, "release.mjs": old_release}
 new = {"entry.mjs": new_entry, "release.mjs": new_release}
 changed = False
@@ -351,19 +326,6 @@ def prepared(action):
         "/usr/bin/sudo", "-n", "-u", "groguProtected", "/usr/bin/env", "-i",
         f"HOME={home}", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
         str(home / "runtime/node/bin/node"), str(installed / "release.mjs"), action,
-    ])
-
-def legacy_check(module):
-    status = run([str(helpers / f"{label}-control"), "status", "runtime"], check=False).returncode
-    if status != 113:
-        raise ValueError("Legacy recovery requires confirmed absent runtime (113).")
-    run([
-        "/usr/bin/sudo", "-n", "-u", "groguProtected", "/usr/bin/env", "-i",
-        f"HOME={home}", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-        str(home / "runtime/node/bin/node"), str(module), "legacy-check",
-        "d6b90d448c914861125d3600006fbe70e2fbd7be",
-        "ab49f8d9584fc2ccc122ee30cada90a20a9f05f2a844b6bfb65b9e19327509ac",
-        "8c46fa454c7003ff60a83457e7604b5ec843f0bf",
     ])
 
 def entry_loaded():
@@ -402,8 +364,6 @@ try:
     if digest(stage / "entry.tar") != transport:
         raise ValueError("Entry transport digest differs.")
     pair(installed, old)
-    if legacy and old_entry != new_entry:
-        raise ValueError("Legacy recovery must preserve the exact installed entry module.")
     for name in ("entry", "release"):
         helper = helpers / f"{label}-{name}"
         metadata = helper.lstat()
@@ -411,8 +371,6 @@ try:
             raise ValueError("Installed entry helpers differ from native ownership.")
         actual = digest(helper)
         expected = digest(stage / name)
-        if legacy and name == "release" and actual != "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902":
-            raise ValueError("Legacy recovery requires the exact installed 1668 release helper.")
         if actual != expected and not (
             name == "release"
             and actual in {
@@ -422,6 +380,7 @@ try:
                 "88a9b6562a37799a5a158d7dc66a5a6439c3f8e29945def3f01e3c617864560d",
                 "dddec3a0c4e39f7fc359bc7ef6f639eccc35fa9c0a63c37a3ffd77d96597016e",  # Pre-timing publisher.
                 "785fd783990dd0970d05383ea02cf027eaddb60b43fa12c5970b762381492be5",  # Pre-entry-pin publisher.
+                "e1c22e0b94f2c66091ab6c73527425f69126707e9669653381bfea348b56e58b",  # Pre-legacy1668-removal publisher.
             }
         ):
             raise ValueError("Installed entry helpers differ from reviewed predecessors.")
@@ -441,11 +400,10 @@ try:
         entry_definition, {**entry_definition, "ProcessType": "Background"}
     ):
         raise ValueError("Entry launch definition differs from the reviewed entry boundary.")
-    if not legacy:
-        for name in ("candidate", "candidate.tar", "preflight-home"):
-            file = home / "releases" / name
-            if file.exists() or file.is_symlink():
-                raise ValueError("A backend candidate requires its deployment owner before entry upgrade.")
+    for name in ("candidate", "candidate.tar", "preflight-home"):
+        file = home / "releases" / name
+        if file.exists() or file.is_symlink():
+            raise ValueError("A backend candidate requires its deployment owner before entry upgrade.")
     generation = home / "releases/generation.json"
     if generation.exists() or generation.is_symlink():
         raise ValueError("A recorded backend generation requires its deployment owner before entry upgrade.")
@@ -465,7 +423,7 @@ try:
         for name, sha in new.items():
             if hashlib.sha256(contents[name]).hexdigest() != sha:
                 raise ValueError("Packaged entry module differs from its reviewed digest.")
-            if not (legacy and name == "entry.mjs") and not contents[name].startswith(f"// grogu-entry-source: {source}\n".encode("ascii")):
+            if not contents[name].startswith(f"// grogu-entry-source: {source}\n".encode("ascii")):
                 raise ValueError("Packaged entry module differs from the reviewed source commit.")
     candidate.mkdir(mode=0o755)
     candidate.chmod(0o755)
@@ -479,24 +437,6 @@ try:
             str(home / "runtime/node/bin/node"), "--check", str(candidate / name),
         ])
     pair(candidate, new)
-    if legacy:
-        if not entry_loaded():
-            raise ValueError("Legacy recovery requires the installed entry to remain loaded.")
-        legacy_check(candidate / "release.mjs")
-        # No entry restart, state admission, data copy, or sudoers change. The persistent stage
-        # blocks ordinary releases if either atomic file replacement is interrupted.
-        pair(installed, old)
-        if installed.stat().st_dev != candidate.stat().st_dev:
-            raise ValueError("Legacy recovery requires atomic replacement on the same volume.")
-        native_started = True
-        os.replace(candidate / "release.mjs", installed / "release.mjs")
-        pair(installed, new)
-        publish_release_wrapper()
-        shutil.rmtree(stage)
-        print(json.dumps({"status": "legacy-recovery-installed", "sourceCommit": source,
-                          "transportSha256": transport, "entrySha256": new_entry,
-                          "releaseSha256": new_release}))
-        sys.exit(0)
     # Do not let an entry-only release replace the verifier used by a waiting backend release.
     run([
         "/usr/bin/sudo", "-n", "-u", "groguProtected", "/usr/bin/env", "-i",

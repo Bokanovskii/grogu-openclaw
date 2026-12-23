@@ -2869,7 +2869,7 @@ void test("restores scheduled failure backoff and ignores manual or replaced run
   assert.deepEqual(await cursor(), expected);
 });
 
-void test("automation history omits notice-only diagnostics while owner Health retains them", async (t) => {
+void test("automation history and owner Health retain missing-tool notices", async (t) => {
   const f = await fixture(t);
   const owner = authority(f.ownerId);
   const now = Date.now();
@@ -2885,7 +2885,7 @@ void test("automation history omits notice-only diagnostics while owner Health r
     outcome: "complete",
     durationMs: 1,
     attempts: [],
-    webSearchUnavailable: true,
+    missingTools: [{ name: "web_search", reason: "github_search_startup_timeout" }],
   };
   const degraded: ProtectedTurnDiagnostics = {
     runId: randomUUID(),
@@ -2978,7 +2978,7 @@ void test("automation history omits notice-only diagnostics while owner Health r
     runs?.map((run) => [run.id, run.status, run.diagnostics]),
     [
       [degraded.runId, "succeeded", degraded],
-      [notice.runId, "succeeded", undefined],
+      [notice.runId, "succeeded", notice],
     ],
   );
   const health = await readProtectedOwnerReportTelemetry(f.stateDir, {

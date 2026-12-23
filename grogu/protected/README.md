@@ -4558,10 +4558,14 @@ Copilot provider request. A request UUID lookup also includes `toolEvidence` whe
 the feedback store still retains it. It lists observed calls with names,
 operations, outcomes, durations and sizes. The timing log does not copy this
 evidence; chat deletion and evidence expiry still remove it.
-If the SDK catalog omits a host tool admitted for the turn,
-`nativeToolRegistrationFailure` lists the missing tool names and the fixed
-reason `missing_from_sdk_catalog`. An unavailable catalog does not establish a
-failure.
+If the SDK catalog omits an expected base tool for the model and turn,
+`missingTools` lists its stable name and reason. Missing registrations do not
+fail a reply. The notice stays with chat replies and automation run history.
+Registered deferred tools count as available. An unavailable catalog alone
+does not establish a missing tool; an explicit fallback without GitHub Search
+still records why search is unavailable. The comparison covers SDK base tools
+and host registrations admitted for that turn, not optional image model access
+or browser discovery (which has its own diagnostic).
 For Sparky, `sparkyRequestTools.requests` lists tool names for each relayed
 provider request in order. An empty list means no tools; a null list means the
 request did not have a valid, bounded list of function names. `truncated` means

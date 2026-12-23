@@ -34,6 +34,10 @@ import {
 } from "../../src/state/protected-tool-telemetry.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {
+  githubSearchToolName,
+  nativeBaseToolNames,
+} from "../member-runtime/copilot-base-tools.mjs";
+import {
   describeInvalidRequest,
   readResearchCheckRefusal,
   researchCheckRefusalMessage,
@@ -1956,6 +1960,7 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
+    let searchFailure: "github_search_startup_timeout" | "github_search_startup_failed" | undefined;
     const input: Send = {
       turn: request,
       traceSdk,
@@ -2048,10 +2053,11 @@ export async function runNativeProtectedTurn(options: {
         }
         await onEvent(event, selected);
       },
-      onToolExposure(snapshots) {
+      onToolExposure(snapshots, admittedTools) {
         turn.noteNativeToolExposure?.(
           snapshots,
-          definitions.map(({ name }) => name),
+          [...admittedTools, ...nativeBaseToolNames(model), githubSearchToolName],
+          searchFailure,
         );
         const dispatchCatalog = snapshots.find(({ phase }) => phase === "dispatch");
         travelLoaderOffered =
@@ -2240,19 +2246,24 @@ export async function runNativeProtectedTurn(options: {
       let retriedIdentity = false;
       for (;;) {
         try {
-          const opened = await openSession(githubSearchStartup);
-          if (githubSearchStartup === "disabled") {
-            turn.noteWebSearchUnavailable?.();
-          }
-          return opened;
+          return await openSession(githubSearchStartup);
         } catch (error) {
           const primary = error instanceof MemberWorkerRetirementError ? error.primary : error;
-          if (primary instanceof NativeGithubSearchStartupTimeout) {
-            turn.noteGithubSearchStartupTimeout?.(primary.timing);
+          if (
+            primary instanceof NativeGithubSearchStartupTimeout ||
+            primary instanceof NativeGithubToolsUnavailable
+          ) {
+            if (primary instanceof NativeGithubSearchStartupTimeout) {
+              turn.noteGithubSearchStartupTimeout?.(primary.timing);
+            }
             if (primary !== error || githubSearchStartup !== "bounded") {
               throw error;
             }
             await attemptAuthority.revalidate();
+            searchFailure =
+              primary instanceof NativeGithubSearchStartupTimeout
+                ? "github_search_startup_timeout"
+                : "github_search_startup_failed";
             githubSearchStartup = "disabled";
             continue;
           }

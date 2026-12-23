@@ -238,7 +238,6 @@ export type ProtectedTurn = {
   ) => void;
   modelRequestObservation?: (record: ModelRequestObservation, trace: ModelRequestTraceLink) => void;
   nativeErrorDiagnostic?: (message: string) => void;
-  noteWebSearchUnavailable?: () => void;
   noteBrowserPreparationFailure?: (
     failure: import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedBrowserPreparationFailure,
   ) => void;

@@ -388,15 +388,40 @@ export const ProtectedTurnIssueSchema = node({
   browserFailure: Type.Optional(ProtectedBrowserFailureEvidenceSchema),
 });
 
+export const ProtectedMissingToolsSchema = Type.Array(
+  node({
+    name: Type.String({ pattern: "^[A-Za-z0-9_./:-]{1,128}$" }),
+    reason: Type.Optional(
+      Type.Enum([
+        "missing_from_sdk_catalog",
+        "github_search_startup_timeout",
+        "github_search_startup_failed",
+      ]),
+    ),
+  }),
+  { minItems: 1, maxItems: 96 },
+);
+export type ProtectedMissingTools = Static<typeof ProtectedMissingToolsSchema>;
+
 const protectedTurnIssueIdentity = {
   runId: id,
   outcome: Type.Union([Type.Literal("failed"), Type.Literal("degraded")]),
+  missingTools: Type.Optional(ProtectedMissingToolsSchema),
   webSearchUnavailable: Type.Optional(Type.Literal(true)),
 };
 const protectedTurnNoticeIdentity = {
   runId: id,
   outcome: Type.Literal("complete"),
+};
+const protectedLegacySearchNoticeIdentity = {
+  ...protectedTurnNoticeIdentity,
+  missingTools: Type.Optional(Type.Never()),
   webSearchUnavailable: Type.Literal(true),
+};
+const protectedMissingToolsNoticeIdentity = {
+  ...protectedTurnNoticeIdentity,
+  missingTools: ProtectedMissingToolsSchema,
+  webSearchUnavailable: Type.Optional(Type.Never()),
 };
 export const ProtectedBrowserPreparationFailureSchema = node({
   phase: Type.Literal("browser-discovery"),
@@ -409,7 +434,8 @@ export type ProtectedBrowserPreparationFailure = Static<
 
 export const ProtectedLatestTurnIssueSchema = Type.Union([
   node(protectedTurnIssueIdentity),
-  node(protectedTurnNoticeIdentity),
+  node(protectedMissingToolsNoticeIdentity),
+  node(protectedLegacySearchNoticeIdentity),
 ]);
 const turnDiagnosticFacts = {
   durationMs: Type.Integer({ minimum: 0 }),
@@ -432,7 +458,12 @@ export const ProtectedTurnDiagnosticsSchema = Type.Union([
   turnProblemDiagnostics,
   node({
     ...turnDiagnosticFacts,
-    ...protectedTurnNoticeIdentity,
+    ...protectedMissingToolsNoticeIdentity,
+    issue: Type.Optional(Type.Never()),
+  }),
+  node({
+    ...turnDiagnosticFacts,
+    ...protectedLegacySearchNoticeIdentity,
     issue: Type.Optional(Type.Never()),
   }),
   node({
@@ -440,6 +471,7 @@ export const ProtectedTurnDiagnosticsSchema = Type.Union([
     runId: id,
     outcome: Type.Literal("complete"),
     browserPreparationFailure: ProtectedBrowserPreparationFailureSchema,
+    missingTools: Type.Optional(Type.Never()),
     webSearchUnavailable: Type.Optional(Type.Never()),
     issue: Type.Optional(Type.Never()),
   }),

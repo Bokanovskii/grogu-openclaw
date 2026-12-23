@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import type {
   NativeFetchFailureCodeSchema,
   ProtectedBrowserPreparationFailure,
+  ProtectedMissingTools,
   ProtectedTurnDiagnostics,
   ProtectedTurnIssue,
   ProtectedToolFailureEvidence,
@@ -471,11 +472,11 @@ export function turnDiagnostics(
   issue?: Issue,
   degradedIssue?: Issue,
   notices?: {
-    webSearchUnavailable?: true;
+    missingTools?: ProtectedMissingTools;
     browserPreparationFailure?: ProtectedBrowserPreparationFailure;
   },
 ): ProtectedTurnDiagnostics | undefined {
-  const { webSearchUnavailable, browserPreparationFailure } = notices ?? {};
+  const { missingTools, browserPreparationFailure } = notices ?? {};
   const attempts = requests.flatMap((request) => {
     if (!request.provider || !request.model) {
       return [];
@@ -504,17 +505,17 @@ export function turnDiagnostics(
       outcome: issue ? "failed" : "degraded",
       issue: primaryIssue,
       attempts,
-      ...(webSearchUnavailable && { webSearchUnavailable }),
+      ...(missingTools && { missingTools }),
       ...(browserPreparationFailure && { browserPreparationFailure }),
     };
   }
-  return webSearchUnavailable
+  return missingTools
     ? {
         runId,
         durationMs,
         outcome: "complete",
         attempts: [],
-        webSearchUnavailable,
+        missingTools,
         ...(browserPreparationFailure && { browserPreparationFailure }),
       }
     : browserPreparationFailure

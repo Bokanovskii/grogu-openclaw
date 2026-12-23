@@ -23,6 +23,7 @@ import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
 import { captureEnv } from "../../src/test-utils/env.js";
+import { nativeBaseToolNames } from "../member-runtime/copilot-base-tools.mjs";
 import { ProtectedError } from "./errors.js";
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { managedResearchId } from "./managed-research.js";
@@ -298,6 +299,7 @@ async function prepareNativeTurns(
   const delegatedGithubToolJobs = new Set<string>();
   const twoCallPrompt = "Synthetic question answered after a second model call.";
   const browserDiscoveryPrompt = "Synthetic browser discovery failure question.";
+  const missingToolsPrompt = "Synthetic web search timeout question.";
   const browserPreparationFailure = {
     phase: "browser-discovery",
     durationMs: 17,
@@ -311,6 +313,7 @@ async function prepareNativeTurns(
       secondCall: boolean;
       partial?: "send" | "fail";
       browserDiscoveryFailed?: true;
+      exposedTools?: Array<{ name: string; deferLoading: boolean }>;
     }
   >();
   let setupRetryTurnId: string | undefined;
@@ -1172,6 +1175,14 @@ async function prepareNativeTurns(
                   ...(frame.prompt.includes(browserDiscoveryPrompt) && {
                     browserDiscoveryFailed: true,
                   }),
+                  ...(frame.prompt.includes(missingToolsPrompt) && {
+                    exposedTools: [
+                      ...nativeBaseToolNames(frame.model),
+                      ...frame.tools.map(({ name }) => name),
+                    ]
+                      .filter((name) => name !== "view")
+                      .map((name) => ({ name, deferLoading: name === "research_topics" })),
+                  }),
                 });
                 return {
                   ...base,
@@ -1283,6 +1294,9 @@ async function prepareNativeTurns(
                     turnId: copilotTurn.id,
                     text: "Synthetic Copilot reply.",
                     ...(copilotTurn.browserDiscoveryFailed && { browserPreparationFailure }),
+                    ...(copilotTurn.exposedTools && {
+                      sdkToolExposure: [{ phase: "dispatch", tools: copilotTurn.exposedTools }],
+                    }),
                   },
                 };
               }
@@ -3887,7 +3901,7 @@ async function prepareNativeTurns(
       body: {
         provider: "github-copilot",
         model: copilotModel,
-        text: "Synthetic web search timeout question.",
+        text: missingToolsPrompt,
         requestId: searchRequestId,
         account: "server",
       },
@@ -3901,12 +3915,16 @@ async function prepareNativeTurns(
     assert.equal(searchDone.type, "done");
     assert.equal(searchDone.diagnostics.outcome, "complete");
     assert.equal(searchDone.diagnostics.issue, undefined);
-    assert.equal(searchDone.diagnostics.webSearchUnavailable, true);
+    const missingTools = [
+      { name: "view", reason: "missing_from_sdk_catalog" },
+      { name: "web_search", reason: "github_search_startup_timeout" },
+    ];
+    assert.deepEqual(searchDone.diagnostics.missingTools, missingTools);
     const reloadedChat = await ok(await call("admin", `/chats/${chat.id}`));
     assert.deepEqual(reloadedChat.latestTurnIssue, {
       runId: searchDone.diagnostics.runId,
       outcome: "complete",
-      webSearchUnavailable: true,
+      missingTools,
     });
     assert.equal(copilotTurns, searchTurnCount + 1);
     const savedSearch = await ok(await call("admin", `/chats/${chat.id}/turn-diagnostics`));
@@ -3923,7 +3941,7 @@ async function prepareNativeTurns(
       .map((line) => JSON.parse(line))
       .at(-1);
     assert.equal(healthySearchDone.type, "done");
-    assert.equal(healthySearchDone.diagnostics?.webSearchUnavailable, undefined);
+    assert.equal(healthySearchDone.diagnostics?.missingTools, undefined);
     assert.equal((await ok(await call("admin", `/chats/${chat.id}`))).latestTurnIssue, null);
     const browserDiscoveryReply = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",

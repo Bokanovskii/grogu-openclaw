@@ -7235,7 +7235,7 @@ export function createProtectedHttp(options: {
       ...(memberResearch
         ? [
             `First call research_topics lookup with automationId ${JSON.stringify(automation.id)} and status active. It returns the open topics this automation started or updated. Check those topics against the new evidence first, then update or close each one.`,
-            "Look up other useful signals. Complete a topic only when evidence meets the goal, notification is allowed, and all destinations are available. Use one topic ID in topicIds for each sessions_send post. Otherwise record the finding and leave the goal active.",
+            "Look up other useful signals. Complete a topic only when evidence meets the goal, notification is allowed, and all destinations are available. Otherwise record the finding and leave the goal active.",
             "For scheduled and Run now checks, get each followed topic by exact ID before using its saved fetch steps. Record each linked check with record_check, the current revision and a new operationId, even if no source worked or nothing changed. If you learn a better way to check, update only the Fetch and continue section of the brief. Include the useful sources, blocks and next step. Do not rewrite the automation instructions. Use follow or unfollow to change this automation's list, or add to create and follow a topic. Follow changes save after the run.",
           ]
         : []),
@@ -7245,16 +7245,10 @@ export function createProtectedHttp(options: {
         : requiresStagedAlert
           ? "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main."
           : "For Run now, follow the member's notification intent, including explicit requests for a report every run or when verification fails. If the intent leaves this result unspecified, notify only for a useful update. Call notification_decision with notify:true to deliver the report or notify:false to keep it in run history.",
-      "Record a positive decision before calling sessions_send mode=post to Main.",
-      "After the last tool call, write a nonempty final report for run history, even if you chose not to notify. A notification decision or a Main post does not replace the final report.",
-      `When notifying, enclose only the member-facing report in your final answer between ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. Use the same markers around the message argument of any Main post. Include one nonempty marked report, never a second pair. Text outside the pair is not delivered. Keep run summaries, completion status, scheduling, source budgets, and notification or delivery decisions out of that report.`,
-      ...(!managed && trigger === "manual"
-        ? [
-            "If a background result arrives after you drafted the report, include the complete marked report again in your final answer, updated if needed. Never replace it with a status update or a reference to the earlier draft.",
-          ]
-        : []),
-      `Write short Markdown. Start with one emoji and a headline stating the top story, finding, or needed action. ${automation.id === managedPersonalConnectionsId(member.profileId) ? "Keep private connector links out of the report." : "Link to exact pages read with [source title](https://full-page-url), not bare domains or homepages."} Distinguish confirmed facts from claims. Do not repeat names the host adds or include internal run details.`,
-      "A news report is only that headline and story items. Each item says what happened and carries its own source link. Make the headline a factual statement about the news, not a label for the briefing. Write '🚆 Rail workers approve a new contract', not '🚆 Rail workers approve a new contract (general scope, first run)'. Keep notes about scope, selected interests, baseline, first run, comparison, and source collection outside the markers. Do not put those notes in parentheses, subtitles, story items, a preamble, or a footer. No separate source list. Other alerts may include setup notes if requested.",
+      "Each Main post covers one story or topic. For multiple useful stories, call sessions_send with mode=post and sessionKey=main once per story after a positive notification decision. If a post has a Research topic, pass only its ID in topicIds. Do not repost a staged story.",
+      `Wrap each Main post in ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. ${requiresStagedAlert ? "Stage alerts with sessions_send." : "If there is only one alert and no staged Main post, you can mark it in the final answer instead."} Use one marker pair per message.`,
+      `Use short Markdown. Start each post with one emoji and a factual headline that names its story or topic. ${automation.id === managedPersonalConnectionsId(member.profileId) ? "Keep private connector links out of the post." : "Link to exact pages read with [source title](https://full-page-url), not bare domains or homepages."} State facts plainly without a "Confirmed:" label. Attribute unverified or disputed claims in the sentence. Omit briefing labels, setup notes, and internal run details.`,
+      "After the last tool call, write a nonempty final report for run history, including late findings and quiet results. If you staged any Main posts, leave the final report unmarked so it is not another alert.",
       ...(definition.doneWhen
         ? [
             `Completion intent: ${definition.doneWhen}`,

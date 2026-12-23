@@ -38,6 +38,8 @@ import {
   ProtectedChatResponseSchema,
   ProtectedChatTurnDiagnosticsResponseSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
+import { withHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
+import { createSessionsSendTool } from "../../src/agents/tools/sessions-send-tool.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import {
   appendTranscriptMessages,
@@ -3638,7 +3640,10 @@ void test("member automation checks its followed Research topic on Run now", asy
         turn.input.text,
         /First call research_topics lookup with automationId "[^"]+" and status active/u,
       );
-      assert.match(turn.input.text, /one topic ID in topicIds for each sessions_send post/u);
+      assert.match(
+        turn.input.text,
+        /If a post has a Research topic, pass only its ID in topicIds\./u,
+      );
       const largeMarkers = { connectorPosition: '🔖"'.repeat(4_000) };
       await state.execute("stage-large-markers", { action: "set", markers: largeMarkers });
       let markerOffset: number | null = 0;
@@ -5648,6 +5653,131 @@ void test("requested files negotiate independent ownership, exact downloads, and
   assert.equal((await call("owner", `/chats/${second.id}/widgets/${widget.id}`)).status, 404);
   await removeMember("owner");
   assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
+});
+
+void test("one automation run delivers three topic posts without reposting its final report", async (t) => {
+  const stories = [
+    { topicId: "rail-contract", headline: "Rail workers approve contract" },
+    { topicId: "library-reopening", headline: "Library reopens on Friday" },
+    { topicId: "ferry-service", headline: "Ferry operator adds morning sailing" },
+  ];
+  const report = stories.map(({ headline }) => headline).join("\n");
+  const marked = (text: string) => `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`;
+  const factory = memberResearchFactory();
+  const { app, call, ok } = await createSharingFixture(t, async (turn) => {
+    if (!turn.decideNotification) {
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      for (const { topicId, headline } of stories) {
+        const { details } = await tool.execute(topicId, {
+          action: "add",
+          id: topicId,
+          title: headline,
+        });
+        assert.ok(isRecord(details));
+        assert.equal(details.id, topicId);
+      }
+      return;
+    }
+    turn.decideNotification(true);
+    await withHostSessionAccess(turn.sessionAccess, async () => {
+      const send = createSessionsSendTool({ signal: turn.signal });
+      for (const { topicId, headline } of stories) {
+        const post = {
+          mode: "post",
+          sessionKey: "main",
+          topicIds: [topicId],
+          operationId: topicId,
+          message: marked(headline),
+        };
+        const staged = await send.execute(topicId, post);
+        assert.ok(isRecord(staged.details));
+        assert.equal(staged.details.state, "pending-source-commit");
+        assert.equal(staged.details.operationId, topicId);
+        assert.deepEqual((await send.execute(`${topicId}-retry`, post)).details, staged.details);
+      }
+    });
+    // Even if a model marks the combined report, it must not become a fourth post.
+    await publishSyntheticReply(turn, marked(report));
+    return true;
+  });
+  const catalog = await ok(await call("owner", "/automations/catalog"));
+  const { automation } = await ok(
+    await call("owner", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic News",
+        instructions: "Report useful fixture stories.",
+        whenToNotify: "Notify for any new story.",
+        contextAccess: "member",
+        agentId: catalog.defaultAgentId,
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 60_000 },
+      },
+    }),
+    201,
+  );
+  const schedule = GatewayScheduler.prototype.schedule;
+  let wake: Extract<Parameters<GatewayScheduler["schedule"]>[0], { atMs: number }> | undefined;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}` || !("atMs" in input)) {
+        return schedule.call(this, input);
+      }
+      wake = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  const { chat: intake } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const prepared = await call("owner", `/chats/${intake.id}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Save three fixture topics." },
+  });
+  assert.equal(prepared.status, 200);
+  assert.match(await prepared.text(), /"type":"done"/u);
+  const { chatId: main } = await ok(await call("owner", "/conversations/main"));
+  await app.startAutomations(() => {});
+  await ok(
+    await call("owner", `/automations/${automation.id}`, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.ok(wake);
+  await wake.run();
+  await ok(await call("owner", "/automations/inbox"));
+  const history: unknown = await ok(
+    await call("owner", `/automations/${automation.id}/run-history`),
+  );
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  assert.equal(history.runs.length, 1);
+  const [run] = history.runs;
+  assert.equal(run?.status, "succeeded");
+  assert.ok(run?.runChatId);
+  const { chat } = await ok(await call("owner", `/chats/${main}`));
+  const posts = (chat.messages as ProtectedMessage[]).filter(
+    ({ automationAlert }) => automationAlert?.runId === run.id,
+  );
+  assert.equal(posts.length, stories.length);
+  for (const { topicId, headline } of stories) {
+    const post = posts.find(({ automationAlert }) => automationAlert?.topicId === topicId);
+    assert.ok(post);
+    assert.equal(post.text, `**From Synthetic News: ${headline}**\n\n${headline}`);
+  }
+  const { chat: runChat } = await ok(await call("owner", `/chats/${run.runChatId}`));
+  assert.ok(
+    (runChat.messages as ProtectedMessage[]).some(
+      ({ role, text }) => role === "assistant" && text.includes(report),
+    ),
+  );
 });
 
 void test("a deferred staged Main notice owns its inbox projection and replays only one card", async (t) => {
@@ -9000,7 +9130,6 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     assert.ok(prompt.includes(notificationRule));
     assert.doesNotMatch(prompt, /notify:true only when the member has something new/u);
     assert.match(prompt, /For Run now, follow the member's notification intent/u);
-    assert.match(prompt, /complete marked report again in your final answer/u);
     assert.equal(payload.title, "Grogu · First synthetic alert");
     assert.match(payload.url, new RegExp(`^/#main/${chatId}/`));
     assert.equal(payload.body, headline);

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, lstatSync, realpathSync } from "node:fs";
+import { constants as fsConstants, lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import { open, lstat, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -14,13 +14,52 @@ import {
 } from "../../src/storage/sqlite-encryption.js";
 import { protectedMaxFileBytes } from "./settings.js";
 
-function assertPrivateOwnedDirectory(directory: string, label: string): void {
+function hasMemberFilesTraversal(home: string, owner: BigIntStats): boolean {
+  const primaryGid = process.getgid?.();
+  const statePath = path.join(home, "state");
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  if (
+    (owner.mode & 0o7777n) !== 0o710n ||
+    primaryGid === undefined ||
+    owner.gid === BigInt(primaryGid) ||
+    !stateDir ||
+    path.resolve(stateDir) !== statePath
+  ) {
+    return false;
+  }
+  const state = lstatSync(statePath, { bigint: true, throwIfNoEntry: false });
+  if (
+    !state?.isDirectory() ||
+    state.uid !== owner.uid ||
+    state.gid !== owner.gid ||
+    (state.mode & 0o7777n) !== 0o710n
+  ) {
+    return false;
+  }
+  const share = lstatSync(path.join(statePath, "member-files"), {
+    bigint: true,
+    throwIfNoEntry: false,
+  });
+  return (
+    share?.isDirectory() === true &&
+    share.uid === owner.uid &&
+    share.gid === owner.gid &&
+    (share.mode & 0o7777n) === 0o750n
+  );
+}
+
+function assertPrivateOwnedDirectory(
+  directory: string,
+  label: "service home" | "secrets directory",
+): void {
   const stat = lstatSync(directory, { bigint: true });
   if (
     !stat.isDirectory() ||
     stat.isSymbolicLink() ||
-    (stat.mode & 0o077n) !== 0n ||
-    (process.getuid && stat.uid !== BigInt(process.getuid()))
+    (process.getuid && stat.uid !== BigInt(process.getuid())) ||
+    (label === "service home"
+      ? (stat.mode & 0o7777n) !== 0o700n && !hasMemberFilesTraversal(directory, stat)
+      : (stat.mode & 0o077n) !== 0n)
   ) {
     throw new Error(`Protected ${label} must be a private directory owned by the service user.`);
   }

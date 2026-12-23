@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { chmod, chown, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -138,6 +138,25 @@ for (const kind of ["recoverable", "unsafe", "parent-placeholder", "newer-schema
     `,
     ]);
     assert.equal(seeded.status, 0, seeded.stderr);
+    if (kind === "recoverable") {
+      const uid = process.getuid?.();
+      const primaryGid = process.getgid?.();
+      const shareGid = process.getgroups?.().find((gid) => gid !== primaryGid);
+      if (uid !== undefined && shareGid !== undefined) {
+        const share = path.join(env.OPENCLAW_STATE_DIR, "member-files");
+        await mkdir(share, { mode: 0o700 });
+        for (const [dir, mode] of [
+          [home, 0o710],
+          [env.OPENCLAW_STATE_DIR, 0o710],
+          [share, 0o750],
+        ] as const) {
+          await chown(dir, uid, shareGid);
+          await chmod(dir, mode);
+        }
+      } else {
+        t.diagnostic("Supplementary group unavailable; exercising the private-home layout.");
+      }
+    }
     const storedBytes = async () => {
       const names = (await readdir(env.OPENCLAW_STATE_DIR, { recursive: true }))
         .filter(

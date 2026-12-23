@@ -3603,7 +3603,10 @@ void test("member automation checks its followed Research topic on Run now", asy
         turn.input.text,
         /First call research_topics lookup with automationId "[^"]+" and status active/u,
       );
-      assert.match(turn.input.text, /one topic ID in topicIds for each sessions_send post/u);
+      assert.match(
+        turn.input.text,
+        /If a post has a Research topic, pass only its ID in topicIds\./u,
+      );
       const largeMarkers = { connectorPosition: '🔖"'.repeat(4_000) };
       await state.execute("stage-large-markers", { action: "set", markers: largeMarkers });
       let markerOffset: number | null = 0;

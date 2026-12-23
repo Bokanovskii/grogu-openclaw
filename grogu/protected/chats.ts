@@ -76,6 +76,7 @@ import {
   projectSdkJournal,
   type SdkJournalImportedMessage,
   type SdkJournalProjection,
+  type SdkJournalToolCall,
   sdkJournalTailBoundary,
   verifySdkJournalAppend,
 } from "./sdk-journal-projection.js";
@@ -610,7 +611,7 @@ export function createProtectedChats(options: {
         });
         return {
           protectedSdkJournalPending: undefined,
-          // Only a checkpoint commit carries run state; every other commit retires it.
+          // Only a checkpoint or an automation reply carries run state; any other commit retires it.
           protectedRunCheckpoint: runCheckpoint && {
             generation: next.generation,
             ciphertext: runCheckpoint(next.generation),
@@ -1557,6 +1558,7 @@ export function createProtectedChats(options: {
       // Each publication consumes custody. A checkpointed turn rereads its committed generation
       // before the next one; the reply history stays the one fixed by the first message.
       let historyFixed = false;
+      let interruptedToolCalls: readonly SdkJournalToolCall[] | undefined;
       if (input.resumeFirstRequestId !== undefined) {
         const [user] = before?.messages ?? [];
         const eventId = user && before?.userEventByMessageId.get(user.id);
@@ -1579,6 +1581,7 @@ export function createProtectedChats(options: {
             "Chat history changed. Retry this turn.",
           );
         }
+        interruptedToolCalls = before.unfinishedToolCalls;
         before = { ...before, messages: [user] };
         historyFixed = true;
       }
@@ -1645,6 +1648,8 @@ export function createProtectedChats(options: {
         );
       };
       return {
+        // Read from the generation this custody now holds, so the old worker can add no events.
+        ...(interruptedToolCalls && { interruptedToolCalls }),
         opening: {
           leaseId: custody.admission.leaseId,
           ...(custody.snapshot &&
@@ -1824,6 +1829,8 @@ export function createProtectedChats(options: {
             ) => void;
             /** Turn timing for each serial publish step. */
             mark?: (step: "journalCheckpointRead" | "journalStaged" | "journalVerified") => void;
+            /** An automation run's final state, kept with the reply until its finish commits. */
+            runCheckpoint?: RunCheckpointRecord;
             attachments?: ProtectedMessage["attachments"];
             modelImages?: readonly AdmittedJournalImageInput[];
             reply?: Pick<
@@ -1985,6 +1992,7 @@ export function createProtectedChats(options: {
               readFile,
               verify,
               expected.continuation?.authority,
+              expected.runCheckpoint,
             );
             if (replyRepeatEvidence) {
               expected.noteReplyRepeat?.(replyRepeatEvidence);

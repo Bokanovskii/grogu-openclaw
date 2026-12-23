@@ -525,6 +525,7 @@ import {
   protectedRunCheckpointContext,
   type ProtectedRunCheckpointState,
 } from "./run-checkpoint.js";
+import { buildRunResumeFacts } from "./run-resume-facts.js";
 import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
 import { protectedStreamProbeHeader, type OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
@@ -963,8 +964,6 @@ export function createProtectedHttp(options: {
   ownerCopilotChat?: string;
   ownerCopilotAllChats?: boolean;
   ownerCopilotScheduled?: boolean;
-  /** Saves automation run journals before tool writes. Off until runs can resume from them. */
-  automationRunCheckpoints?: boolean;
   copilotTestSubject?: string;
   /** The test client whose automations run with the owner's sign-ins (owner test profile). */
   ownerTestStorageSubject?: string;
@@ -3806,8 +3805,8 @@ export function createProtectedHttp(options: {
     runId: string;
     allowNativeHot?: true;
     onCommittedSdkJournal?: (generation: string) => void;
-    /** Opts an automation run into mid-turn journal checkpoints carrying this run state. */
-    runCheckpointState?: () => ProtectedRunCheckpointState;
+    /** Run state saved with each mid-turn journal checkpoint and, as `final`, with the reply. */
+    runCheckpointState?: (final?: true) => ProtectedRunCheckpointState;
     /** Continues an interrupted run from its committed journal, without a new message. */
     automationResume?: { sources: readonly (readonly [string, string])[] };
     automationOwner?: true;
@@ -4692,15 +4691,15 @@ export function createProtectedHttp(options: {
       personalConnectionsSources?.restore(context.automationResume.sources);
     }
     const runCheckpointBinding = (
-      state: () => ProtectedRunCheckpointState,
+      state: (final?: true) => ProtectedRunCheckpointState,
       automationId: string,
       runId: string,
     ): NonNullable<ProtectedTurn["runCheckpoint"]> => ({
-      capture() {
+      capture(final) {
         // Serialized now, so later changes to run state cannot reach this checkpoint.
         const record = JSON.stringify({
           version: 1,
-          ...state(),
+          ...state(final),
           sources: personalConnectionsSources?.snapshot() ?? [],
         });
         return (generation) =>
@@ -5589,7 +5588,7 @@ export function createProtectedHttp(options: {
                           "artifact",
                           await storageLimit(assertRun),
                         );
-                        return chats.prepareSdkJournalTurn({
+                        const prepared = await chats.prepareSdkJournalTurn({
                           ...fence,
                           authority: { ...runAuthority, revalidate: checkRun },
                           chatId: id,
@@ -5604,6 +5603,43 @@ export function createProtectedHttp(options: {
                             );
                           },
                         });
+                        const { interruptedToolCalls, ...journal } = prepared;
+                        const automationId = context.automationId;
+                        const runId = context.automationRunId;
+                        if (!interruptedToolCalls || !automationId || !runId) {
+                          return journal;
+                        }
+                        // Custody now holds the journal, and the old attempt's host is gone,
+                        // so neither can change what the owners report here.
+                        const resumeContext = await buildRunResumeFacts(
+                          interruptedToolCalls,
+                          { automationId, runId },
+                          {
+                            publications() {
+                              if (!researchOwner) {
+                                throw new Error("Research storage is unavailable.");
+                              }
+                              return researchOwner.publications(researchAuthority, researchLane, {
+                                automationId,
+                                runId,
+                              });
+                            },
+                            async topicRevision(topicId) {
+                              if (!researchTopics) {
+                                throw new Error("Research storage is unavailable.");
+                              }
+                              await checkRun();
+                              const { topic } = await researchTopics.ledger.run(
+                                (scope) =>
+                                  scope.execute({ type: "memberTopic", input: { id: topicId } }),
+                                assertRun,
+                                false,
+                              );
+                              return topic?.revision ?? null;
+                            },
+                          },
+                        );
+                        return { ...journal, resumeContext };
                       },
                     },
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
@@ -7324,6 +7360,16 @@ export function createProtectedHttp(options: {
     } else if (stateFallback.length <= textLimit - prompt.length) {
       prompt += stateFallback;
     }
+    if (resume?.generation != null) {
+      // A resumed run continues its stored first message. A rebuilt prompt differs from it, for
+      // example in its saved markers and the random boundaries around external content.
+      await authority.revalidate();
+      const [first] = (await chats.readWithUsage(authority.authority, chatId)).chat.messages;
+      if (first?.role !== "user") {
+        throw new ProtectedError(500, "result_failed", "The run's first message was not found.");
+      }
+      prompt = first.text;
+    }
     const request = new Request(`${options.origin}${base}/chats/${chatId}/turns`, {
       method: "POST",
       signal: releaseAutomations.signal,
@@ -7344,28 +7390,25 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
+    let finishedAtMs: number | undefined;
     let resumedSources: readonly (readonly [string, string])[] = [];
     const resumeGeneration = resume?.generation ?? undefined;
     if (resumeGeneration !== undefined) {
       // The resumed turn continues the saved journal, so run state comes from the checkpoint
       // saved with that generation, and staged Main posts from the ledger that holds them.
-      const stored = (await chats.readEntry(authority.authority, chatId)).protectedRunCheckpoint;
-      if (stored?.generation === resumeGeneration) {
-        const record = parseProtectedRunCheckpoint(
-          ownedEncryption.decryptText(
-            Buffer.from(stored.ciphertext, "base64"),
-            protectedRunCheckpointContext(
-              member.profileId,
-              automation.id,
-              runId,
-              stored.generation,
-            ),
-          ),
-        );
+      const record = openRunCheckpoint(
+        member.profileId,
+        automation.id,
+        runId,
+        (await chats.readEntry(authority.authority, chatId)).protectedRunCheckpoint,
+        resumeGeneration,
+      );
+      if (record) {
         notify = record.notify;
         completed = record.completed;
         markers = record.markers;
         proposedDelayMs = record.proposedDelayMs;
+        finishedAtMs = record.finishedAtMs;
         if (record.researchTopicIds) {
           nextTopicIds.clear();
           for (const id of record.researchTopicIds) {
@@ -7417,7 +7460,17 @@ export function createProtectedHttp(options: {
       !definition.model.accountGrantId
         ? await readCopilotTestAdmission(options.ownerSubject)
         : undefined;
-    if (resume) {
+    // The record saved with the reply means the turn finished before the host stopped, so the run
+    // finishes from that reply and its saved state without another model turn.
+    let savedReplyId: string | undefined;
+    if (finishedAtMs !== undefined) {
+      await authority.revalidate();
+      const reply = (await chats.readWithUsage(authority.authority, chatId)).chat.messages.at(-1);
+      if (reply?.role !== "assistant" || reply.status !== "complete") {
+        throw new ProtectedError(500, "result_failed", "The saved reply was not found.");
+      }
+      savedReplyId = reply.id;
+    } else if (resume) {
       // A crash after this point without new saved progress stops the run instead of looping.
       await chats.markRunResumed(authority.authority, chatId, resume.generation ?? "none");
     }
@@ -7448,16 +7501,15 @@ export function createProtectedHttp(options: {
         automationName: definition.name,
         automationState,
         ...(resumeGeneration !== undefined && { automationResume: { sources: resumedSources } }),
-        ...(options.automationRunCheckpoints && {
-          runCheckpointState: () => ({
-            ...(notify !== undefined && { notify }),
-            completed,
-            markers,
-            ...(!isDeepStrictEqual([...nextTopicIds], topicIds) && {
-              researchTopicIds: [...nextTopicIds],
-            }),
-            ...(proposedDelayMs !== undefined && { proposedDelayMs }),
+        runCheckpointState: (final) => ({
+          ...(final && { finishedAtMs: (finishedAtMs = Date.now()) }),
+          ...(notify !== undefined && { notify }),
+          completed,
+          markers,
+          ...(!isDeepStrictEqual([...nextTopicIds], topicIds) && {
+            researchTopicIds: [...nextTopicIds],
           }),
+          ...(proposedDelayMs !== undefined && { proposedDelayMs }),
         }),
         ...(memberResearch
           ? {
@@ -7546,24 +7598,31 @@ export function createProtectedHttp(options: {
       return await turn.completion;
     };
     let result: Awaited<ReturnType<typeof settleTurn>>;
-    let releaseStopped = false;
-    try {
-      result = await settleTurn();
-      releaseStopped = result.errorCode === releaseInterruption.code;
-    } catch (error) {
-      releaseStopped = stoppedByRelease(error);
-      throw error;
-    } finally {
-      // A run that ends here does not resume, so its checkpointed state is retired. A release
-      // stop resumes from it after the restart; being a clean stop, it does not spend a resume.
-      if (options.automationRunCheckpoints || resume) {
-        await (
-          releaseStopped
-            ? chats.clearRunResumed(authority.authority, chatId)
-            : chats.clearRunCheckpoint(authority.authority, chatId)
-        ).catch(() => {
-          process.stderr.write("[protected-run-checkpoint] clear_failed\n");
-        });
+    if (savedReplyId !== undefined) {
+      result = { runId, outcome: "complete", errorCode: null, responseId: savedReplyId };
+    } else {
+      let releaseStopped = false;
+      let turnFinished = false;
+      try {
+        result = await settleTurn();
+        releaseStopped = result.errorCode === releaseInterruption.code;
+        turnFinished = result.outcome === "complete";
+      } catch (error) {
+        releaseStopped = stoppedByRelease(error);
+        throw error;
+      } finally {
+        // A run that ends here does not resume, so its checkpointed state is retired. A release
+        // stop resumes from it after the restart; being a clean stop, it does not spend a resume.
+        // A finished turn keeps the reply's record until the run's finish commits.
+        if (!turnFinished) {
+          await (
+            releaseStopped
+              ? chats.clearRunResumed(authority.authority, chatId)
+              : chats.clearRunCheckpoint(authority.authority, chatId)
+          ).catch(() => {
+            process.stderr.write("[protected-run-checkpoint] clear_failed\n");
+          });
+        }
       }
     }
     if (result.outcome === "complete" && notify === undefined && !alertByDefault && !completed) {
@@ -7584,6 +7643,7 @@ export function createProtectedHttp(options: {
           ? ownedEncryption.encryptText(JSON.stringify(markers), stateContext).toString("base64")
           : undefined,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
+      finishedAtMs: result.outcome === "complete" ? finishedAtMs : undefined,
     };
   };
   type AutomationMember = Parameters<typeof automationAuthority>[0];
@@ -7830,6 +7890,21 @@ export function createProtectedHttp(options: {
    * uncleanly. Returns the reason when it does not.
    * Only the resumed turn itself spends the generation, so a stop before that turn still resumes.
    */
+  const openRunCheckpoint = (
+    profileId: string,
+    automationId: string,
+    runId: string,
+    stored: { generation: string; ciphertext: string } | undefined,
+    generation: string,
+  ) =>
+    stored?.generation === generation
+      ? parseProtectedRunCheckpoint(
+          ownedEncryption.decryptText(
+            Buffer.from(stored.ciphertext, "base64"),
+            protectedRunCheckpointContext(profileId, automationId, runId, generation),
+          ),
+        )
+      : undefined;
   const planAutomationRunResume = async (
     member: AutomationMember | undefined,
     automation: NonNullable<Awaited<ReturnType<typeof readOwnedProtectedAutomationStorageRecord>>>,
@@ -7847,11 +7922,14 @@ export function createProtectedHttp(options: {
       return "The member no longer has access, so the interrupted run did not resume.";
     }
     // Run now is allowed while paused, so only a paused schedule stops its run.
+    const paused = run.trigger === "scheduled" && !automation.enabled;
+    const stale =
+      "The automation was paused or edited after the interruption, so the run did not resume.";
     if (
-      (run.trigger === "scheduled" && !automation.enabled) ||
+      (paused && run.chatId === null) ||
       automation.definitionRevision !== run.definitionRevision
     ) {
-      return "The automation was paused or edited after the interruption, so the run did not resume.";
+      return stale;
     }
     const isolated = automation.definition.contextAccess === "isolated";
     if (isolated && isManagedResearchAutomation(member.profileId, automation.id)) {
@@ -7880,6 +7958,22 @@ export function createProtectedHttp(options: {
     await runAuthority.revalidate();
     const entry = await chats.readEntry(runAuthority.authority, run.chatId);
     const generation = entry.protectedSdkJournal?.generation ?? null;
+    // A turn that saved its final reply only finishes, even if completing it paused the automation.
+    if (
+      generation !== null &&
+      openRunCheckpoint(
+        member.profileId,
+        automation.id,
+        run.runId,
+        entry.protectedRunCheckpoint,
+        generation,
+      )?.finishedAtMs !== undefined
+    ) {
+      return { ...resume, generation, finished: true };
+    }
+    if (paused) {
+      return stale;
+    }
     const from = generation ?? "none";
     // Each resume needs new saved progress, so a run that keeps crashing stops instead of looping.
     if (entry.protectedRunResumedFrom === from) {
@@ -8592,6 +8686,8 @@ export function createProtectedHttp(options: {
     startedAtMs: number | null;
     /** The committed journal generation to continue; null reruns the first turn. */
     generation: string | null;
+    /** The turn finished and saved its reply, so the run only finishes from it. */
+    finished?: true;
   };
   async function queueProtectedAutomationRun(
     member: AutomationMember,
@@ -8656,7 +8752,8 @@ export function createProtectedHttp(options: {
             memberAuthority.authority,
           );
       coverage = owned ? managedResearchCoverage(scheduled.id, owned) : [];
-      if (!selected || (trigger === "scheduled" && !selected.enabled)) {
+      // A finished run may have paused its own automation as it completed.
+      if (!selected || (trigger === "scheduled" && !selected.enabled && !resume?.finished)) {
         throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
       }
       automation = selected;
@@ -8886,6 +8983,8 @@ export function createProtectedHttp(options: {
           "result_publication";
         let deliveryFailure: string | undefined;
         let committedCheck: ProtectedAutomationCheckDecision | undefined;
+        // Set once the turn finishes; its reply's record stays until the run will not resume.
+        let retireRunCheckpoint: (() => Promise<void>) | undefined;
         let chatCreation: StorageAdmission | undefined;
         let finishCreation: (() => void) | undefined;
         const scheduledReadLifetime =
@@ -9086,6 +9185,10 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
           completedTurn = true;
+          retireRunCheckpoint = () =>
+            chats.clearRunCheckpoint(runAuthority.authority, chatId).catch(() => {
+              process.stderr.write("[protected-run-checkpoint] clear_failed\n");
+            });
           await runAuthority.revalidate();
           const { chat } = await chats.readWithUsage(runAuthority.authority, chatId);
           const reply = chat.messages.find((message) => message.id === turn.responseId);
@@ -9101,7 +9204,8 @@ export function createProtectedHttp(options: {
               jobId: automation.id,
               runAtMs: scheduledAtMs,
               runId,
-              completedAtMs: Date.now(),
+              // The reply's saved time, so finishing again after a stop matches this result.
+              completedAtMs: turn.finishedAtMs ?? Date.now(),
               automationName: automation.definition.name,
               privateFinalText: reply.text,
               notify:
@@ -9165,6 +9269,7 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(500, "result_failed", "The run result could not be recorded.");
           }
           succeeded = true;
+          await retireRunCheckpoint?.();
           record("complete", null, completedAtMs);
           committedCheck = completed.check;
           if (researchStorage) {
@@ -9258,6 +9363,8 @@ export function createProtectedHttp(options: {
           if (!scheduledReadFailure) {
             closeScheduledPersonalRead?.();
           }
+          const stoppedForRelease =
+            stoppedByRelease(error) || (!started && startSignal.reason === releaseInterruption);
           if (succeeded) {
             await recordAutomationDeliveryFailure(
               {
@@ -9271,7 +9378,8 @@ export function createProtectedHttp(options: {
               deliveryStage,
               deliveryFailure ?? publicError(error).code,
             );
-          } else if (completedTurn) {
+          } else if (completedTurn && !stoppedForRelease) {
+            // A release stop after the turn finishes the run from its saved reply on resume.
             await recordLateTurnDiagnostics(
               {
                 ...memberAuthority,
@@ -9299,13 +9407,12 @@ export function createProtectedHttp(options: {
             }
             throw new Error("Protected automation inbox delivery failed.", { cause: error });
           }
-          const stoppedForRelease =
-            stoppedByRelease(error) || (!started && startSignal.reason === releaseInterruption);
           if (stoppedForRelease) {
             // The run stays open; startup recovery continues it with the same ID.
             record("interrupted", "interrupted");
             return undefined;
           }
+          await retireRunCheckpoint?.();
           const issue = publicError(error);
           const skipped =
             issue.code === "member_inactive" ||

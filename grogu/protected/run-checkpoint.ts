@@ -4,8 +4,9 @@ import { protectedStorageValueContext } from "../../src/storage/sqlite-encryptio
 import type { AutomationState } from "./automations-chat/automation-state.js";
 
 /**
- * Host-held run state saved with each mid-turn journal checkpoint. Staged Main posts and topic
- * writes are not here: their owners (the research ledger and topic storage) already hold them.
+ * Host-held run state saved with each mid-turn journal checkpoint and with the final reply.
+ * Staged Main posts and topic writes are not here: their owners (the research ledger and topic
+ * storage) already hold them.
  */
 export type ProtectedRunCheckpointState = {
   notify?: boolean;
@@ -13,6 +14,8 @@ export type ProtectedRunCheckpointState = {
   markers: AutomationState;
   researchTopicIds?: string[];
   proposedDelayMs?: number;
+  /** Set only on the record saved with the final reply; the run's result uses this time. */
+  finishedAtMs?: number;
 };
 
 /** Binds the ciphertext to one run and one journal generation, so it cannot be replayed. */
@@ -38,6 +41,7 @@ const savedRecord = Type.Object(
     markers: Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()])),
     researchTopicIds: Type.Optional(Type.Array(Type.String())),
     proposedDelayMs: Type.Optional(Type.Number({ minimum: 0 })),
+    finishedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     sources: Type.Array(Type.Tuple([Type.String(), Type.String()])),
   },
   { additionalProperties: false },

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.ts";
@@ -50,4 +51,30 @@ export function validateHostResultPost(input: HostResultPost) {
   if (!Check(hostResultPostSchema, input)) {
     throw new ResearchCheckRefusal("publicationInvalid");
   }
+}
+
+/** The ledger key of a staged post; a resumed run matches its interrupted calls by it. */
+export function hostResultPostOperationId(
+  source: HostResultPost["source"],
+  topic: { id: string; createdAtMs: number } | null,
+  destination: Pick<HostResultPost["destination"], "kind" | "sessionKey" | "sessionId">,
+  postOperationId: string,
+) {
+  const sourceIdentity =
+    source.kind === "automation"
+      ? [source.automationId, source.runId]
+      : ["chat", source.sessionKey, source.sessionId, source.lifecycleRevision, source.runId];
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        ...sourceIdentity,
+        topic?.id ?? null,
+        topic?.createdAtMs ?? null,
+        destination.kind,
+        destination.sessionKey,
+        destination.sessionId,
+        postOperationId,
+      ]),
+    )
+    .digest("hex");
 }

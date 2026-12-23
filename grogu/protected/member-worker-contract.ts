@@ -203,6 +203,8 @@ export type NativeSessionFrame =
       clientTurnId?: string;
       commitFirstMessage?: true;
       resumeFirstMessage?: true;
+      /** Facts about calls the interrupted attempt left without a result. */
+      resumeContext?: string;
       checkpoints?: true;
       promptContext?: string;
       preloadSkill?: "automations";

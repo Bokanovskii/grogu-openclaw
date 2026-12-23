@@ -133,7 +133,12 @@ export type ProtectedTurn = {
         "worker" | "readWorkerFence" | "restoredLease" | "preparedLeaseId"
       >,
       resumedFirstGeneration?: string,
-    ): ReturnType<PrepareMainSdkTurn>;
+    ): Promise<
+      Omit<Awaited<ReturnType<PrepareMainSdkTurn>>, "interruptedToolCalls"> & {
+        /** Owner-decided outcomes of calls the interrupted attempt left without a result. */
+        resumeContext?: string;
+      }
+    >;
     onFirstMessage?(): Promise<void>;
   };
   mainCreationIntents?: () => readonly import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationStartRequest[];
@@ -242,10 +247,13 @@ export type ProtectedTurn = {
   ) => void;
   noteGithubSearchStartupTimeout?: ProtectedTurnTimer["noteGithubSearchStartupTimeout"];
   noteSdkIdentityFailure?: (failure: ProtectedSdkIdentityFailure) => void;
-  /** Present only for automation runs that opt into mid-turn journal checkpoints. */
+  /** Present for automation runs, which save their state with each checkpoint and the reply. */
   runCheckpoint?: {
-    /** Captures run state synchronously; the result encrypts it for one journal generation. */
-    capture(): (generation: string) => string;
+    /**
+     * Captures run state synchronously; the result encrypts it for one journal generation.
+     * `final` marks the record saved with the reply, from which a stopped run finishes.
+     */
+    capture(final?: true): (generation: string) => string;
     failed(reason: string, code?: string): void;
   };
   nativeTurnFailure?: (

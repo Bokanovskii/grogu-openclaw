@@ -999,6 +999,8 @@ export async function createNativeCopilotSession({
   let navigationCall;
   let checkpointer;
   let toolCheckpointSignal;
+  // Facts for the resumed model; see onSessionStart.
+  let resumeContext;
   function preToolDecision(toolName, toolCallId, toolArgs) {
     if (
       finishOnly &&
@@ -1149,6 +1151,12 @@ export async function createNativeCopilotSession({
             ...(allowCopilotInference && { imageGeneration: { enabled: true, saveToDisk: false } }),
           },
           hooks: {
+            // The SDK runs this at the resumed session's first send, after the turn frame set it.
+            onSessionStart({ source }) {
+              const additionalContext = source === "resume" ? resumeContext : undefined;
+              resumeContext = undefined;
+              return additionalContext && { additionalContext };
+            },
             onPreToolUse({ toolName, toolCallId, toolArgs }) {
               return (
                 preToolDecision(toolName, toolCallId, toolArgs) ??
@@ -1610,6 +1618,9 @@ export async function createNativeCopilotSession({
           }
         }
         const promptContext = turn.promptContext ? [turn.promptContext] : [];
+        if (turn.resumeContext) {
+          resumeContext = turn.resumeContext;
+        }
         if (Boolean(compactAutomation) !== automationCompaction) {
           await Promise.race([
             setup.promise,

@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { recordConfirmation } from "./completion.ts";
-import { validateHostResultPost, type HostResultPost } from "./member-publication.schema.ts";
+import {
+  hostResultPostOperationId,
+  validateHostResultPost,
+  type HostResultPost,
+} from "./member-publication.schema.ts";
 import type { Records } from "./records.ts";
 import {
   parseLedgerRequest,
@@ -100,23 +104,12 @@ export function stagePublication(
   ) {
     throw new ResearchCheckRefusal("publicationMainReferenceRequired");
   }
-  const sourceIdentity =
-    source.kind === "automation"
-      ? [source.automationId, source.runId]
-      : ["chat", source.sessionKey, source.sessionId, source.lifecycleRevision, source.runId];
-  const operationId = createHash("sha256")
-    .update(
-      JSON.stringify([
-        ...sourceIdentity,
-        topic?.id ?? null,
-        topic?.createdAtMs ?? null,
-        destination.kind,
-        destination.sessionKey,
-        destination.sessionId,
-        post.operationId,
-      ]),
-    )
-    .digest("hex");
+  const operationId = hostResultPostOperationId(
+    source,
+    topic ?? null,
+    destination,
+    post.operationId,
+  );
   const existing = executeSqliteQuerySync(
     r.db,
     r.query.selectFrom("research_publications").selectAll().where("operationId", "=", operationId),

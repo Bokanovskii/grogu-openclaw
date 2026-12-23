@@ -2269,6 +2269,7 @@ test("native journal saves an image-only first message before inference and cont
     clientTurnId,
     traceWarmSdk: true,
     resumeFirstMessage: true,
+    resumeContext: "RESUME-FACT: sessions_send call c1 did not take effect",
     model: "sparky/fallback",
     prompt,
     promptContext: context,
@@ -2284,6 +2285,8 @@ test("native journal saves an image-only first message before inference and cont
   const fallbackPayload = Buffer.concat(fallbackChunks).toString("utf8");
   assert.equal(fallbackPayload.split(context).length, 2);
   assert.equal(fallbackPayload.split(image).length, 2);
+  // The facts reach the resumed model once, through the SDK's session-start hook.
+  assert.equal(fallbackPayload.split("RESUME-FACT: sessions_send call c1").length, 2);
   assert.equal(JSON.parse(fallbackPayload).model, "fallback");
   const resumedTiming = await complete(resumed.send, resumed.receive, request.requestId);
   assert.ok(Number.isInteger(resumedTiming?.sdkSendStartMs), JSON.stringify(resumedTiming));

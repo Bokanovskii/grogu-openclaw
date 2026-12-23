@@ -344,15 +344,30 @@ export function syntheticSparkyJournalWorker(baseUrl: string, key: string) {
 }
 
 export async function admitSyntheticReply(
-  turn: Pick<ProtectedTurn, "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash">,
+  turn: Pick<
+    ProtectedTurn,
+    "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash" | "runCheckpoint"
+  >,
   journalImages?: readonly { bytes: Buffer; mimeType: string }[],
 ) {
   const journal = turn.prepareMainJournal;
   assert.ok(journal, "Synthetic turns need an admitted journal.");
   const worker = syntheticJournalWorker();
-  const checkpoint = await journal.prepare({ worker, readWorkerFence: () => worker });
+  // A resumed run continues its restored first message, as the native turn does.
+  const resumed = journal.resumeGeneration;
+  const checkpoint = await journal.prepare({ worker, readWorkerFence: () => worker }, resumed);
   const { append, manifest, read } = await openSyntheticJournal(checkpoint.opening);
-  const messageId = randomUUID();
+  const restoredUser =
+    resumed === undefined
+      ? undefined
+      : (await read("events.jsonl", 0, Number.MAX_SAFE_INTEGER)).data
+          .toString("utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { type: string; data: { messageId?: string } })
+          .find(({ type }) => type === "user.message")?.data.messageId;
+  assert.ok(resumed === undefined || restoredUser, "A resumed run restores its first message.");
+  const messageId = restoredUser ?? randomUUID();
   const requestId = turn.input.requestId ?? turn.runId;
   const inputImages = (turn.input.attachments ?? []).flatMap(({ modelImage }) => modelImage ?? []);
   const images = (journalImages ?? inputImages).map(({ bytes, mimeType }) => {
@@ -375,12 +390,14 @@ export async function admitSyntheticReply(
     })),
     ownerTestSessionHash: turn.ownerTestSessionHash,
   };
-  append("user.message", {
-    messageId,
-    clientTurnId: requestId,
-    content: turn.input.text,
-    ...(images.length && { attachments: images }),
-  });
+  if (!restoredUser) {
+    append("user.message", {
+      messageId,
+      clientTurnId: requestId,
+      content: turn.input.text,
+      ...(images.length && { attachments: images }),
+    });
+  }
   if (checkpoint.publishFirstMessage) {
     await checkpoint.publishFirstMessage(manifest(), read, { ...admitted, messageId });
     await journal.onFirstMessage?.();
@@ -411,9 +428,14 @@ export async function admitSyntheticReply(
       ...metadata,
       answer,
       reply,
+      ...(turn.runCheckpoint && { runCheckpoint: turn.runCheckpoint.capture(true) }),
     });
   };
   return Object.assign(publish, {
+    /** Appends a raw SDK journal event, for example a tool call the attempt never finishes. */
+    append,
+    /** The facts a resumed run's model receives about its interrupted calls. */
+    resumeContext: checkpoint.resumeContext,
     /** Commits the journal so far as a run checkpoint, as the native turn does before a write. */
     checkpoint: (
       record: Parameters<NonNullable<SyntheticJournalCheckpoint["publishCheckpoint"]>>[2],
@@ -454,7 +476,6 @@ export async function createSharingFixture(
       typeof createProtectedHttp
     >[0]["managedResearchOwnerFactory"];
     localPersonalConnections?: boolean;
-    automationRunCheckpoints?: boolean;
   } = {},
 ) {
   const stateDir =
@@ -486,7 +507,6 @@ export async function createSharingFixture(
       },
     },
     ownerSubject: subjects.admin,
-    automationRunCheckpoints: options.automationRunCheckpoints,
     ownerCopilotDelegation: options.ownerCopilotDelegation,
     probeGuestReadiness: options.probeGuestReadiness,
     reportReader: options.reportReader,

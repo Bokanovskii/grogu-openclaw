@@ -281,7 +281,8 @@ test(
           .toSorted(),
         ["call-bash", "call-mcp", "call-view", "call-write"],
       );
-      await client.forceStop();
+      // The resume reads the journal copied at the checkpoint, so the first worker stops cleanly.
+      await client.stop();
 
       const resumed = new CopilotClient({
         mode: "coding-agent",
@@ -315,8 +316,10 @@ test(
       }
       assert.equal(await readFile(counter, "utf8"), "");
     } finally {
+      // forceStop() resolves before the in-process runtime finishes its shutdown writes;
+      // stop() waits for them, so the folder is not removed while it is still written.
       for (const client of clients) {
-        await client.forceStop().catch(() => {});
+        await client.stop();
       }
       server.close();
       await rm(root, { recursive: true, force: true });
@@ -428,7 +431,7 @@ test(
       assert.equal(wrote, false);
       assert.equal(await readFile(counter, "utf8"), "");
     } finally {
-      await client.forceStop().catch(() => {});
+      await client.stop();
       server.close();
       await rm(root, { recursive: true, force: true });
     }

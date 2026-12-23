@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, mock as suiteMock, test as nodeTest, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -146,6 +147,7 @@ import {
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+import { hasProtectedTelemetryDatabase } from "./telemetry-store.js";
 import { parseTestShard, shardTests } from "./test-shard.test-support.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 import type { ProtectedTurn } from "./turns.js";
@@ -168,9 +170,38 @@ async function sendSyntheticChatTurn(
   assert.match(stream, /"type":"done"/u);
 }
 
+// Send and automation settlement do not await the telemetry writer.
+async function waitForTelemetry(
+  stateDir: string,
+  runId: string,
+  event?: "turn.diagnostics" | "automation.delivery",
+) {
+  const deadline = performance.now() + 10_000;
+  const filename = path.join(stateDir, "telemetry", "telemetry.sqlite");
+  do {
+    if (await hasProtectedTelemetryDatabase(stateDir)) {
+      using db = new DatabaseSync(filename, { readOnly: true, timeout: 1_000 });
+      if (
+        db.prepare("PRAGMA user_version").get()?.user_version === 1 &&
+        db
+          .prepare("SELECT 1 FROM traces WHERE trace_id = ? AND ended_at_ms IS NOT NULL")
+          .get(runId) &&
+        (!event ||
+          db
+            .prepare("SELECT 1 FROM events WHERE trace_id = ? AND type = ? LIMIT 1")
+            .get(runId, event))
+      ) {
+        return;
+      }
+    }
+    await delay(20);
+  } while (performance.now() < deadline);
+  assert.fail(`Telemetry did not commit ${event ?? "the completed trace"} for ${runId}`);
+}
+
 void test("Health returns usable model and cause keys for a failed run", async (t) => {
   const from = Date.now() - 1_000;
-  const { call, ok } = await createSharingFixture(t, async () => {
+  const { call, ok, stateDir } = await createSharingFixture(t, async () => {
     throw new ProtectedError(502, "synthetic_health_failure", "Synthetic failure.");
   });
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
@@ -181,6 +212,7 @@ void test("Health returns usable model and cause keys for a failed run", async (
   const stream = await response.text();
   assert.match(stream, /"type":"error"/u);
   const { runId } = JSON.parse(stream.split("\n", 1)[0]!);
+  await waitForTelemetry(stateDir, runId);
   const window = `from=${from}&to=${Date.now() + 1_000}`;
   const overview = await ok(await call("admin", `/admin/health?${window}`));
   const modelKey = overview.models[0].key;
@@ -248,6 +280,7 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
   assert.equal(duplicate.status, 409);
   assert.equal((await duplicate.json()).error.code, "turn_already_admitted");
   assert.equal((await receipt(first.id)).runId, firstRun);
+  await waitForTelemetry(stateDir, firstRun);
   assert.equal(
     (await ok(await call("admin", `/admin/health?requestId=${requestId}`))).run.runId,
     firstRun,
@@ -258,6 +291,7 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
 
   const secondRun = await settle(second.id);
   assert.notEqual(firstRun, secondRun);
+  await waitForTelemetry(stateDir, secondRun);
   assert.equal((await call("admin", `/admin/health?requestId=${requestId}`)).status, 409);
   const heldAlias = randomUUID();
   const held = await send(second.id, "Hold for Stop", heldAlias);
@@ -282,6 +316,7 @@ void test("existing chats keep distinct Send run IDs for one reused alias", asyn
   while (!(await reader.read()).done) {
     // Drain settlement before restarting the fixture.
   }
+  await waitForTelemetry(stateDir, start.runId);
   const memberStop = await ok(await call("admin", `/admin/health?requestId=${heldAlias}`));
   assert.equal(memberStop.run.runId, start.runId);
   assert.equal(memberStop.run.outcome, "stopped");
@@ -1571,6 +1606,7 @@ void test("a scheduled identity refusal recovers before inference and stays visi
   assert.equal(sessionIds.length, 2);
   assert.notEqual(sessionIds[0], sessionIds[1]);
   assert.equal(canonical.completedRequests, 1);
+  await waitForTelemetry(stateDir, run.id, "turn.diagnostics");
   const health = await ok(await call("admin", `/admin/health?requestId=${run.id}`));
   assert.deepEqual(
     health.events
@@ -1800,6 +1836,7 @@ void test("a failed scheduled turn records its normal failure with a source writ
     assert.ok(saved);
     assert.equal(saved.diagnostics?.outcome, "degraded");
     assert.equal(saved.diagnostics?.issue?.reason, "delivery_failed");
+    await waitForTelemetry(fixture.stateDir, saved.id, "automation.delivery");
     const savedHealth = await ok(await call("admin", `/admin/health?requestId=${saved.id}`));
     assert.equal(savedHealth.run.outcome, "completed");
     const deliveryEvent = savedHealth.events.find(

@@ -3270,14 +3270,20 @@ async function prepareNativeTurns(
     assert.equal(emptyRequests.requests.length, 1);
     const requestOutcome = emptyRequests.requests[0];
     assert.ok(requestOutcome);
-    const { openedMs, closedMs, ...response } = requestOutcome;
+    const { openedMs, headersMs, closedMs, ...response } = requestOutcome;
     assert.deepEqual(response, {
       finishReason: "length",
       promptTokens: 128,
       completionTokens: 8192,
       reasoningTokens: 8192,
     });
-    assert.ok(openedMs !== undefined && closedMs !== undefined && closedMs >= openedMs);
+    assert.ok(
+      openedMs !== undefined &&
+        headersMs !== undefined &&
+        closedMs !== undefined &&
+        openedMs <= headersMs &&
+        headersMs <= closedMs,
+    );
     const emptySparkyHealth = await ok(
       await call("admin", `/admin/health?from=${emptySparkyFrom}&to=${Date.now() + 1}`),
     );

@@ -2505,34 +2505,34 @@ async function prepareNativeTurns(
         assert.equal(response.status, 200);
         assert.match(await response.text(), /"code":"script_worker_failed"/u);
         const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
-        assert.equal(health.phase, "worker");
-        assert.equal(health.reason, "worker_error");
-        assert.deepEqual(health.workerFailure, {
+        assert.equal(health.run.causeKey, "worker:worker_error");
+        const diagnostics = health.events.find(
+          (event: { type: string }) => event.type === "turn.diagnostics",
+        );
+        assert.deepEqual(diagnostics?.facts.worker_start, {
           operation: "workspace.open",
           refusalReason: "workspace-open-failed",
           errorClass: "worker_refusal",
-          workspaceOpenDiagnostic: "image-open:errno-5",
         });
-        assert.deepEqual(health.attempts, []);
-        using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
-          readOnly: true,
-        });
-        const evidence = telemetry
-          .prepare(`
-            SELECT type, json_extract(facts_json, '$.attempt_number') AS attempt_number,
-                   json_extract(facts_json, '$.report_status') AS report_status,
-                   json_extract(facts_json, '$.outcome') AS outcome
-            FROM traces JOIN events USING (trace_id)
-            WHERE traces.request_id = ? AND type IN ('model.attempt', 'model.request')
-          `)
-          .all(requestId);
+        assert.doesNotMatch(JSON.stringify(health), /image-open:errno-5/u);
         assert.deepEqual(
-          evidence.map(({ type, attempt_number, report_status, outcome }) => [
-            type,
-            attempt_number,
-            report_status,
-            outcome,
-          ]),
+          health.events
+            .filter(
+              ({ type }: { type: string }) => type === "model.attempt" || type === "model.request",
+            )
+            .map(
+              ({
+                type,
+                facts,
+              }: {
+                type: string;
+                facts: {
+                  attempt_number: number | null;
+                  report_status: string;
+                  outcome: string | null;
+                };
+              }) => [type, facts.attempt_number, facts.report_status, facts.outcome],
+            ),
           [["model.attempt", 1, "unreported", null]],
         );
       } finally {
@@ -2844,9 +2844,10 @@ async function prepareNativeTurns(
       assert.ifError(failure);
       assert.equal(refuseNextWarmClaim, false);
       const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
-      assert.equal(health.status, "complete");
-      assert.equal(typeof health.landmarks.nativeHotMissClaimPreempted, "number");
-      assert.equal(health.landmarks.nativeHotClaimed, undefined);
+      assert.equal(health.run.outcome, "completed");
+      const timing = health.events.find((event: { type: string }) => event.type === "turn.timing");
+      assert.equal(timing?.facts.warm_outcome, "miss");
+      assert.equal(timing?.facts.warm_miss_reason, "nativeHotMissClaimPreempted");
       return;
     }
     assert.equal(heartbeatSignal?.aborted, false);
@@ -3432,7 +3433,6 @@ async function prepareNativeTurns(
     );
     const fallbackPath = `/chats/${fallbackChat.id}`;
     const emptySparkyRequestId = randomUUID();
-    const emptySparkyFrom = Date.now();
     const emptySparkyTurn = await call("recipient", "/first-turns", {
       method: "POST",
       body: {
@@ -3487,18 +3487,28 @@ async function prepareNativeTurns(
         openedMs <= headersMs &&
         headersMs <= closedMs,
     );
+    const emptySparkyStart = emptySparkyTrace.find(({ type }) => type === "start");
     const emptySparkyHealth = await ok(
-      await call("admin", `/admin/health?from=${emptySparkyFrom}&to=${Date.now() + 1}`),
+      await call("admin", `/admin/health/runs/${emptySparkyStart.runId}`),
     );
-    const emptySparkyOutputLimits = new Map(
-      emptySparkyHealth.models.map((entry: { provider: string; outputLimits: number }) => [
-        entry.provider,
-        entry.outputLimits,
-      ]),
+    const modelEvents = emptySparkyHealth.events as {
+      type: string;
+      facts: { provider?: string; output_limit_stops?: number | null };
+    }[];
+    assert.ok(
+      modelEvents.some(
+        ({ type, facts }) => type === "model.attempt" && facts.provider === "github-copilot",
+      ),
     );
-    assert.equal(emptySparkyOutputLimits.get("sparky"), 1);
-    assert.equal(emptySparkyOutputLimits.get("github-copilot"), 0);
-    const emptySparkyChatId = emptySparkyTrace.find(({ type }) => type === "start").chatId;
+    assert.deepEqual(
+      modelEvents.flatMap(({ type, facts }) =>
+        type === "model.request" && (facts.output_limit_stops ?? 0) > 0
+          ? [{ provider: facts.provider, stops: facts.output_limit_stops }]
+          : [],
+      ),
+      [{ provider: "sparky", stops: 1 }],
+    );
+    const emptySparkyChatId = emptySparkyStart.chatId;
     const { chat: recoveredEmptySparky } = await ok(
       await call("recipient", `/chats/${emptySparkyChatId}`),
     );

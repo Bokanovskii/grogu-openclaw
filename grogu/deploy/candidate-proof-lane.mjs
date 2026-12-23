@@ -11,7 +11,10 @@ import {
   runAlcoveProofTransport,
 } from "../../scripts/lib/alcove-proof-transport.mjs";
 import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
-import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
+import {
+  createCandidateLaneClient,
+  matchesCandidateHealthOutcome,
+} from "./candidate-proof-lane-client.mjs";
 
 const origin = "https://chat.bokanovski.com";
 const base = `${origin}/api/protected/v1`;
@@ -114,26 +117,31 @@ const searchPrompt =
   "Use web_search to find a Seattle Kraken news article, then use web_fetch on that article. " +
   "Reply in two sentences with the source URL.";
 
-async function recordRun(surface, requestId, result) {
+/** @param {{ deadlineMs?: number; expectedOutcome?: string }} [healthOptions] */
+async function recordRun(surface, requestId, result, healthOptions) {
+  const expectedOutcome =
+    healthOptions?.expectedOutcome ?? (result.outcome === "done" ? "completed" : undefined);
   let health;
   try {
-    health = await ownerEvidence.runEvidence(requestId);
+    health = await ownerEvidence.runEvidence(requestId, {
+      deadlineMs: healthOptions?.deadlineMs,
+      expectedOutcome,
+    });
   } catch (error) {
     await evidence.record({ surface, requestId, passed: false, telemetry: "health-read-failed" });
     throw error;
   }
   const tools = result.tools ?? [];
+  const recorded =
+    !("telemetry" in health) && matchesCandidateHealthOutcome(health.run.outcome, expectedOutcome);
   const passed =
-    !("telemetry" in health) &&
+    recorded &&
     result.outcome === "done" &&
     tools.some((tool) => tool.kind === "search" && tool.status === "done") &&
     tools.some((tool) => tool.kind === "fetch" && tool.status === "done") &&
     !tools.some((tool) => tool.tool === "tool_search_tool");
   await evidence.record({ surface, requestId, passed, firstDeltaMs: result.firstDeltaMs, health });
-  assert(
-    !("telemetry" in health),
-    "Exact Health evidence was unavailable; keep the proof fixture.",
-  );
+  assert(recorded, "Expected terminal Health evidence was not recorded; keep the proof fixture.");
   return passed;
 }
 
@@ -246,10 +254,18 @@ async function automationProof() {
         ({ automationRun }) => automationRun?.automationId === automation.id,
       );
       const messages = runChat ? (await client.chat(runChat.id)).messages : [];
-      const passed = await recordRun("automation", runId, {
-        outcome: run.status === "succeeded" ? "done" : run.status,
-        tools: messages.flatMap(({ activity }) => activity ?? []),
-      });
+      const passed = await recordRun(
+        "automation",
+        runId,
+        {
+          outcome: run.status === "succeeded" ? "done" : run.status,
+          tools: messages.flatMap(({ activity }) => activity ?? []),
+        },
+        {
+          deadlineMs: deadline,
+          expectedOutcome: run.status === "succeeded" ? "completed" : run.status,
+        },
+      );
       await client.deleteAutomation(automation.id);
       if (runChat) {
         await assert.rejects(client.chat(runChat.id), /HTTP 404/u);

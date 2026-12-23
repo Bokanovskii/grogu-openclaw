@@ -3433,7 +3433,6 @@ async function prepareNativeTurns(
     );
     const fallbackPath = `/chats/${fallbackChat.id}`;
     const emptySparkyRequestId = randomUUID();
-    const emptySparkyFrom = Date.now();
     const emptySparkyTurn = await call("recipient", "/first-turns", {
       method: "POST",
       body: {
@@ -3488,18 +3487,28 @@ async function prepareNativeTurns(
         openedMs <= headersMs &&
         headersMs <= closedMs,
     );
+    const emptySparkyStart = emptySparkyTrace.find(({ type }) => type === "start");
     const emptySparkyHealth = await ok(
-      await call("admin", `/admin/health?from=${emptySparkyFrom}&to=${Date.now() + 1}`),
+      await call("admin", `/admin/health/runs/${emptySparkyStart.runId}`),
     );
-    const emptySparkyOutputLimits = new Map(
-      emptySparkyHealth.models.map((entry: { provider: string; outputLimits: number }) => [
-        entry.provider,
-        entry.outputLimits,
-      ]),
+    const modelEvents = emptySparkyHealth.events as {
+      type: string;
+      facts: { provider?: string; output_limit_stops?: number | null };
+    }[];
+    assert.ok(
+      modelEvents.some(
+        ({ type, facts }) => type === "model.attempt" && facts.provider === "github-copilot",
+      ),
     );
-    assert.equal(emptySparkyOutputLimits.get("sparky"), 1);
-    assert.equal(emptySparkyOutputLimits.get("github-copilot"), 0);
-    const emptySparkyChatId = emptySparkyTrace.find(({ type }) => type === "start").chatId;
+    assert.deepEqual(
+      modelEvents.flatMap(({ type, facts }) =>
+        type === "model.request" && (facts.output_limit_stops ?? 0) > 0
+          ? [{ provider: facts.provider, stops: facts.output_limit_stops }]
+          : [],
+      ),
+      [{ provider: "sparky", stops: 1 }],
+    );
+    const emptySparkyChatId = emptySparkyStart.chatId;
     const { chat: recoveredEmptySparky } = await ok(
       await call("recipient", `/chats/${emptySparkyChatId}`),
     );

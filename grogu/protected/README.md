@@ -391,10 +391,11 @@ before tool work or visible output.
 A single Sparky request that returns no answer can also use the fallback if
 it produced no visible output and did no tool work. Token usage alone does
 not prevent this fallback or mark Sparky as down.
-Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
+Authorization failure, cancellation, invalid user input, compaction, or uncertain work never starts a second model.
 Completed tools and automation checks are not replayed.
-If Sparky returns any HTTP 5xx after all tool calls settle and before a visible
-answer, the configured Luna fallback continues in the same SDK session.
+If Sparky returns HTTP 5xx or rejects its next inference request with
+`invalid_request_error` after all tool calls settle and before a visible answer,
+the configured Luna fallback continues in the same SDK session.
 Chats, automations and Research share this one continuation path.
 Luna receives the saved tool results. The service does not replay those calls.
 Protected chats and automation runs retry an individual HTTP 429 or 503 inference
@@ -4192,10 +4193,12 @@ not in Sparky's cache can need several minutes before the first streamed event,
 so Sparky requests wait up to 300 seconds for each event instead of the default
 120 seconds.
 
-If a journaled Sparky request reaches its response limit with only reasoning
-and no answer, Alcove stops retrying Sparky. When Luna fallback is authorized,
-it finishes the answer in the same session without repeating tools. Activity
-records why Sparky did not finish.
+If a journaled Sparky reply reaches its response limit during a tool call,
+Alcove drops the unfinished batch before the SDK can save or run it. When a
+reply stops this way or contains only reasoning, authorized Luna fallback can
+finish the turn in the same session without repeating completed tools.
+Private run diagnostics keep the provider's error message with credentials
+redacted. The user-facing response does not include that message.
 If the SDK stops making progress without an answer, Alcove stops its work first.
 It can then use the same fallback if the journal has no unfinished tool calls.
 Private request timings retain the open and close offsets, finish reason, and
@@ -4322,8 +4325,9 @@ Exact run lookups do not include these counts.
 An operator can run `turn-timings REQUEST_ID` to read the restricted
 `sdkErrorDiagnostic` for that run while the chat evidence exists. A terminal
 SDK receipt names the provider and model of the attempt that failed, even after
-a fallback. SDK exception text is withheld after a tool call, including
-across journal continuation. Host exceptions use allowlisted details; a journal
+a fallback. After a tool call, other providers' SDK exception text is withheld
+across journal continuation. Sparky retains its bounded provider message with
+credentials scrubbed. Host exceptions use allowlisted details; a journal
 publish failure includes its bounded reason without the compared content.
 The command does not print this receipt in its bulk output. Treat it as private.
 Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start

@@ -1113,13 +1113,25 @@ struct ControlRequest {
               let failureKeys: Set<String> = ["reason", "status"]
               let reason = failure["reason"] as? String ?? ""
               try require(failureKeys.isSubset(of: Set(failure.keys)) &&
-                ["timeout", "stall", "stream_disconnected", "overloaded", "server_error"]
-                  .contains(reason),
+                ["timeout", "stall", "stream_disconnected", "overloaded", "server_error",
+                 "http_error", "sdk_error"].contains(reason),
                 "Invalid native continuation failure.")
               if reason == "overloaded" {
                 _ = try boundedInteger(failure["status"], maximum: 503, minimum: 503)
               } else if reason == "server_error" {
                 _ = try boundedInteger(failure["status"], maximum: 599, minimum: 500)
+              } else if reason == "http_error" || reason == "sdk_error" {
+                if reason == "http_error" {
+                  _ = try boundedInteger(failure["status"], maximum: 400, minimum: 400)
+                } else {
+                  try require(failure["status"] is NSNull, "Invalid native SDK status.")
+                }
+                guard let detail = failure["diagnostic"] as? [String: String],
+                  Set(detail.keys) == ["name", "message", "code"],
+                  detail["code"] == "invalid_request_error",
+                  let name = detail["name"], name.utf8.count <= 64,
+                  let message = detail["message"], message.utf8.count <= 800
+                else { throw WorkerError.refused("Invalid native continuation diagnostic.") }
               } else if !(failure["status"] is NSNull) {
                 _ = try boundedInteger(failure["status"], maximum: 599, minimum: 100)
               }

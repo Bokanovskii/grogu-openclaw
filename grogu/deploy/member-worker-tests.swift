@@ -1030,6 +1030,29 @@ func checkNativeReplyIsolation() throws {
     precondition(NSDictionary(dictionary: frame).isEqual(to: forwarded ?? [:]),
       "A valid native event was not forwarded.")
   }
+  let rejectedArguments = [
+    "name": "Error", "code": "invalid_request_error", "message": "Synthetic rejected arguments.",
+  ]
+  for (reason, status, message, accepted) in [
+    ("http_error", 400 as Any, rejectedArguments["message"]!, true),
+    ("sdk_error", NSNull() as Any, rejectedArguments["message"]!, true),
+    ("http_error", 401 as Any, rejectedArguments["message"]!, false),
+    ("sdk_error", NSNull() as Any, String(repeating: "x", count: 801), false),
+  ] {
+    let responseFrame: [String: Any] = [
+      "type": "continuationReady", "turnId": jobID,
+      "failure": ["reason": reason, "status": status, "diagnostic":
+        rejectedArguments.merging(["message": message]) { _, new in new }],
+    ]
+    let delivered = try exchangeReply(response.merging(["frame": responseFrame]) { _, new in new })
+    if accepted {
+      precondition(NSDictionary(dictionary: responseFrame).isEqual(
+        to: delivered["frame"] as? [String: Any] ?? [:]),
+        "A valid provider continuation receipt was not forwarded.")
+    } else {
+      precondition(delivered["error"] as? String == "invalid-native-reply")
+    }
+  }
   let invalid = response.merging([
     "frame": ["type": "firstMessageSaved", "turnId": jobID],
   ]) { _, new in new }

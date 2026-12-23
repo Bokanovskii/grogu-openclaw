@@ -368,7 +368,8 @@ async function prepareNativeTurns(
   const settledToolPending = new Set<string>();
   const settledOverloadJobs = new Set<string>();
   const settledToolJobs = new Set<string>();
-  let settledSparkyFailure: 502 | 503 | undefined;
+  let settledSparkyFailure: 400 | 502 | 503 | undefined;
+  const providerInvalidArguments = "Provider rejected tool arguments.";
   let settledToolResults = 0;
   const privateContinuationDetail = "Synthetic private continuation detail.";
   let failSettledContinuation: "sdk" | "journal" | undefined;
@@ -407,6 +408,14 @@ async function prepareNativeTurns(
           text.includes(partialFailurePrompt) ||
           text.includes(settledSparkyPrompt),
       );
+      if (settledSparkyFailure === 400 && text.includes(settledSparkyPrompt)) {
+        return Promise.resolve(
+          Response.json(
+            { error: { code: "invalid_request_error", message: providerInvalidArguments } },
+            { status: 400 },
+          ),
+        );
+      }
       return Promise.resolve(
         new Response(null, {
           status: text.includes(fallbackPrompt)
@@ -805,6 +814,11 @@ async function prepareNativeTurns(
               if (frame?.type === "sparkyResponse" && settledOverloadJobs.has(request.jobId)) {
                 if (frame.phase === "status") {
                   assert.equal(frame.status, settledSparkyFailure);
+                } else if (frame.phase === "data" && settledSparkyFailure === 400) {
+                  assert.match(
+                    Buffer.from(frame.data, "base64").toString(),
+                    /invalid_request_error/u,
+                  );
                 }
                 if (frame.phase !== "end") {
                   return { ...base, admitted: true, frame: null };
@@ -817,9 +831,19 @@ async function prepareNativeTurns(
                     type: "continuationReady",
                     turnId: frame.turnId,
                     failure:
-                      settledSparkyFailure === 503
-                        ? { reason: "overloaded", status: 503 }
-                        : { reason: "server_error", status: 502 },
+                      settledSparkyFailure === 400
+                        ? {
+                            reason: "http_error",
+                            status: 400,
+                            diagnostic: {
+                              name: "Error",
+                              code: "invalid_request_error",
+                              message: providerInvalidArguments,
+                            },
+                          }
+                        : settledSparkyFailure === 503
+                          ? { reason: "overloaded", status: 503 }
+                          : { reason: "server_error", status: 502 },
                   },
                 };
               }
@@ -4100,6 +4124,33 @@ async function prepareNativeTurns(
     releaseDuringResearch = false;
     failure = undefined;
     failSettledContinuation = undefined;
+    settledSparkyFailure = 400;
+    const toolsBeforeInvalidRequest = settledToolResults;
+    const invalidRequest = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: settledSparkyPrompt,
+        requestId: randomUUID(),
+      },
+    });
+    const invalidStream = await invalidRequest.text();
+    assert.ok(!invalidStream.includes(providerInvalidArguments));
+    const invalidResult = JSON.parse(invalidStream.trim().split("\n").at(-1) ?? "{}");
+    assert.equal(invalidResult.type, "done", JSON.stringify(invalidResult));
+    assert.equal(invalidResult.diagnostics.attempts[0].issue.reason, "http_error");
+    {
+      // The exact-run evidence reader only exposes diagnostics for failed turns.
+      using database = new DatabaseSync(fixture.databasePath, { readOnly: true });
+      const saved = database
+        .prepare("SELECT error_diagnostic FROM protected_feedback_runs WHERE id = ?")
+        .get(invalidResult.diagnostics.runId);
+      assert.match(String(saved?.error_diagnostic), /^native-sdk:/u);
+      assert.ok(String(saved?.error_diagnostic).includes(providerInvalidArguments));
+    }
+    assert.equal(settledToolResults, toolsBeforeInvalidRequest + 1);
+
     settledSparkyFailure = 503;
     const toolsBeforeOverload = settledToolResults;
     const overload = await call("admin", `/chats/${chat.id}/turns`, {

@@ -2158,6 +2158,7 @@ export async function runNativeCopilotSocket(
             ...(sparkyTurn &&
               sparky && {
                 sparkyRelayStopped: accepted.sparkyRelayStopped.signal,
+                wasSparkyToolCutoff: () => accepted.sparkyToolCutoff === true,
               }),
             ...(frame.commitFirstMessage && {
               async onFirstMessage(messageId, signal) {
@@ -2231,6 +2232,9 @@ export async function runNativeCopilotSocket(
                           ...(failure.timeoutMs !== undefined && { timeoutMs: failure.timeoutMs }),
                           ...(failure.sparkyExchangeInFlight !== undefined && {
                             sparkyExchangeInFlight: failure.sparkyExchangeInFlight,
+                          }),
+                          ...(["http_error", "sdk_error"].includes(failure.reason) && {
+                            diagnostic: providerDiagnostic(failure.cause, [sparky?.key]),
                           }),
                         },
                       }),

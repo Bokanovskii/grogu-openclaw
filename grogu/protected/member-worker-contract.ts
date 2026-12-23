@@ -472,6 +472,14 @@ const nativeProviderFailure = {
   timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
   sparkyExchangeInFlight: Type.Optional(Type.Boolean()),
 };
+const nativeProviderDiagnostic = Type.Object(
+  {
+    name: Type.String({ maxLength: 64 }),
+    message: Type.String({ maxLength: 800 }),
+    code: Type.String({ maxLength: 96 }),
+  },
+  { additionalProperties: false },
+);
 const nativeEvent = Type.Union([
   Type.Object(
     {
@@ -503,6 +511,24 @@ const nativeEvent = Type.Union([
               ...nativeProviderFailure,
               reason: Type.Literal("server_error"),
               status: Type.Integer({ minimum: 500, maximum: 599 }),
+            },
+            { additionalProperties: false },
+          ),
+          Type.Object(
+            {
+              ...nativeProviderFailure,
+              reason: Type.Literal("http_error"),
+              status: Type.Literal(400),
+              diagnostic: nativeProviderDiagnostic,
+            },
+            { additionalProperties: false },
+          ),
+          Type.Object(
+            {
+              ...nativeProviderFailure,
+              reason: Type.Literal("sdk_error"),
+              status: Type.Null(),
+              diagnostic: nativeProviderDiagnostic,
             },
             { additionalProperties: false },
           ),
@@ -804,16 +830,7 @@ const nativeEvent = Type.Union([
       sdkToolExposure: Type.Optional(nativeToolExposure),
       sdkTurnOrder: Type.Optional(nativeSdkTurnOrders),
       toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
-      diagnostic: Type.Optional(
-        Type.Object(
-          {
-            name: Type.String({ maxLength: 64 }),
-            message: Type.String({ maxLength: 800 }),
-            code: Type.String({ maxLength: 96 }),
-          },
-          { additionalProperties: false },
-        ),
-      ),
+      diagnostic: Type.Optional(nativeProviderDiagnostic),
     },
     { additionalProperties: false },
   ),

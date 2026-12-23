@@ -440,9 +440,12 @@ export async function* exchangeNativeSparkyResponse(
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");
   const usable = media === "text/event-stream" || media === "application/json";
-  const reader = response.ok && usable ? response.body?.getReader() : undefined;
+  const reader =
+    (response.ok && usable) || media === "application/json"
+      ? response.body?.getReader()
+      : undefined;
   const reply =
-    reader && (observeReply || observeOutcome)
+    reader && response.ok && (observeReply || observeOutcome)
       ? observeSparkyReply(media === "text/event-stream")
       : undefined;
   let reachedEof = false;
@@ -451,7 +454,7 @@ export async function* exchangeNativeSparkyResponse(
   try {
     let first: ReadableStreamReadResult<Uint8Array> | undefined;
     let status = response.ok && !usable ? 502 : response.status;
-    if (reader) {
+    if (reader && response.ok) {
       try {
         first = await reader.read();
         if (first.done) {
@@ -472,7 +475,7 @@ export async function* exchangeNativeSparkyResponse(
       contentType,
       ...(retryAfter !== null && /^[\x20-\x7e]{1,128}$/u.test(retryAfter) && { retryAfter }),
     };
-    if (reader && first) {
+    if (reader) {
       const readNext = async () => {
         try {
           return await reader.read();
@@ -486,7 +489,7 @@ export async function* exchangeNativeSparkyResponse(
           throw error;
         }
       };
-      for (let next = first; !next.done; next = await readNext()) {
+      for (let next = first ?? (await readNext()); !next.done; next = await readNext()) {
         const chunk = next.value;
         signal.throwIfAborted();
         bytes += chunk.byteLength;

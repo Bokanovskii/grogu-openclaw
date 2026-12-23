@@ -9,68 +9,85 @@ export const sparkyMaxRequestBytes = 14 * 1024 * 1024;
 
 const chunkBytes = 48 * 1024;
 const maxWaiting = 8;
-const maxSseLine = 64 * 1024;
 
-function endEmptyLengthResponse() {
+function settleSparkyResponse(onToolCutoff) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
   let reasoningOnly = true;
+  let toolDeltas = [];
   return function rewrite(chunk) {
     pending += chunk ? decoder.write(chunk) : decoder.end();
     const end = chunk ? pending.lastIndexOf("\n") + 1 : pending.length;
     const lines = pending.slice(0, end);
     pending = pending.slice(end);
-    if (pending.length > maxSseLine) {
-      reasoningOnly = false;
-      const remainder = pending;
-      pending = "";
-      return lines + remainder;
-    }
-    return lines.replace(/^data:([^\r\n]*)/gmu, (line, payload) => {
-      if (!reasoningOnly || payload.trim() === "[DONE]") {
-        return line;
-      }
-      let value;
-      try {
-        value = JSON.parse(payload);
-      } catch {
-        reasoningOnly = false;
-        return line;
-      }
-      if (Array.isArray(value?.choices) && !value.choices.length && value.usage) {
-        return line;
-      }
-      const [choice, other] = Array.isArray(value?.choices) ? value.choices : [];
-      if (
-        !choice ||
-        other ||
-        choice.index !== 0 ||
-        !choice.delta ||
-        Array.isArray(choice.delta) ||
-        typeof choice.delta !== "object" ||
-        Object.entries(choice.delta).some(
-          ([key, part]) =>
-            part != null &&
-            part !== "" &&
-            !(key === "content" && typeof part === "string" && !part.trim()) &&
-            !["role", "reasoning", "reasoning_content"].includes(key),
-        )
-      ) {
-        reasoningOnly = false;
-        return line;
-      }
-      if (choice.finish_reason === "length") {
-        // The SDK retries a length stop before returning control. End only an empty
-        // reply so the journal's existing no-answer continuation can take over.
-        reasoningOnly = false;
-        choice.finish_reason = "stop";
-        return `data: ${JSON.stringify(value)}`;
-      }
-      if (choice.finish_reason) {
-        reasoningOnly = false;
-      }
-      return line;
-    });
+    return lines
+      .split(/(?<=\n)/u)
+      .map((line) => {
+        const event = /^data:([^\r\n]*)(\r?\n)?$/u.exec(line);
+        if (!event || event[1].trim() === "[DONE]") {
+          return line;
+        }
+        const [, payload, newline = ""] = event;
+        let value;
+        try {
+          value = JSON.parse(payload);
+        } catch {
+          reasoningOnly = false;
+          return line;
+        }
+        if (Array.isArray(value?.choices) && !value.choices.length && value.usage) {
+          return line;
+        }
+        const [choice, other] = Array.isArray(value?.choices) ? value.choices : [];
+        const hasTools = choice?.delta?.tool_calls?.length && !other && choice.index === 0;
+        if (hasTools && !choice.finish_reason) {
+          // The SDK must not see any calls until the provider commits the batch.
+          // On length it can retry from earlier history, even after tools ran.
+          toolDeltas.push(`${line}${newline}`);
+          reasoningOnly = false;
+          return "";
+        }
+        const toolCutoff = choice?.finish_reason === "length" && (hasTools || toolDeltas.length);
+        const completedTools = choice?.finish_reason === "tool_calls" ? toolDeltas.join("") : "";
+        if (choice?.finish_reason) {
+          toolDeltas = [];
+        }
+        if (toolCutoff) {
+          onToolCutoff();
+          choice.delta = {};
+          choice.finish_reason = "stop";
+          return `data: ${JSON.stringify(value)}${newline}`;
+        }
+        if (
+          !choice ||
+          other ||
+          choice.index !== 0 ||
+          !choice.delta ||
+          Array.isArray(choice.delta) ||
+          typeof choice.delta !== "object" ||
+          Object.entries(choice.delta).some(
+            ([key, part]) =>
+              part != null &&
+              part !== "" &&
+              !(key === "content" && typeof part === "string" && !part.trim()) &&
+              !["role", "reasoning", "reasoning_content"].includes(key),
+          )
+        ) {
+          reasoningOnly = false;
+          return completedTools + line;
+        }
+        if (reasoningOnly && choice.finish_reason === "length") {
+          // Let the journal's no-answer continuation take over instead of asking the SDK to retry.
+          reasoningOnly = false;
+          choice.finish_reason = "stop";
+          return `data: ${JSON.stringify(value)}${newline}`;
+        }
+        if (choice.finish_reason) {
+          reasoningOnly = false;
+        }
+        return completedTools + line;
+      })
+      .join("");
   };
 }
 
@@ -250,7 +267,12 @@ export async function openNativeSparkyEndpoint({
           frame.status === 200 &&
           frame.contentType === "text/event-stream"
         ) {
-          active.rewrite = endEmptyLengthResponse();
+          active.rewrite = settleSparkyResponse(() => {
+            const turn = getTurn();
+            if (turn?.id === frame.turnId) {
+              turn.sparkyToolCutoff = true;
+            }
+          });
         }
         response.writeHead(frame.status, {
           "content-type": frame.contentType,

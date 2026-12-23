@@ -607,10 +607,11 @@ function nativeSdkErrorDiagnostic(
   const { provider, model, code, message, ...metadata } = detail;
   const selection = { provider, model };
   const withhold =
-    toolSeen ||
-    /\b(?:tools?|arguments?|payload|function[_ -]?call|mcp)\b/iu.test(
-      `${code ?? ""} ${message ?? ""}`.replaceAll("_", " "),
-    );
+    provider !== "sparky" &&
+    (toolSeen ||
+      /\b(?:tools?|arguments?|payload|function[_ -]?call|mcp)\b/iu.test(
+        `${code ?? ""} ${message ?? ""}`.replaceAll("_", " "),
+      ));
   return `${sdkErrorDiagnosticPrefix}${JSON.stringify({
     ...metadata,
     ...(Value.Check(retainedSdkModelSchema, selection) && selection),

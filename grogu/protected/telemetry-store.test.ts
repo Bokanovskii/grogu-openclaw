@@ -177,6 +177,7 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-replay-"));
   const directory = path.join(stateDir, "telemetry");
   const log = path.join(directory, "failed-writes.jsonl");
+  const unreadable = path.join(directory, "failed-writes-unreadable.jsonl");
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const batch = (id: string): TelemetryWrite => ({
     traces: [
@@ -267,11 +268,29 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
     db.exec("ROLLBACK");
   }
 
-  // Restore the exact pre-cleanup bytes to model an exit after SQLite committed.
-  await writeFile(log, Buffer.concat([sqlitePending, pending, shutdownPending]), { mode: 0o600 });
+  // Restore pre-cleanup bytes and a partial append left by an interrupted writer.
+  const tornLine = '{"id":"interrupted';
+  await writeFile(
+    log,
+    Buffer.concat([sqlitePending, Buffer.from(`${tornLine}\n`), pending, shutdownPending]),
+    { mode: 0o600 },
+  );
   const restarted = createProtectedTelemetryWriter(stateDir);
+  t.after(() => restarted.close());
+  await restarted.write(batch("after-torn"));
   await restarted.close();
   await assert.rejects(stat(log), { code: "ENOENT" });
+  assert.deepEqual(
+    (await readFile(unreadable, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line)),
+    [tornLine],
+  );
+  assert.equal(
+    db.prepare("SELECT outcome FROM traces WHERE trace_id = 'after-torn'").get()?.outcome,
+    "complete",
+  );
   assert.equal(
     db.prepare("SELECT count(*) AS n FROM events WHERE type = 'telemetry.write_failed'").get()?.n,
     0,

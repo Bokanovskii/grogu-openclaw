@@ -2294,6 +2294,10 @@ Shutdown waits for pending writes. SQLite stores a batch receipt with the
 evidence, so an exit between the commit and file removal does not create duplicates.
 Do not delete that file while it holds pending evidence.
 
+If an interrupted append leaves an unreadable line, the writer saves it to
+`telemetry/failed-writes-unreadable.jsonl` before it removes the live file.
+Readable entries still commit, and the next batch can write to SQLite.
+
 An invalid batch gets a `telemetry.write_failed` event instead. If both SQLite
 and the failure file are unavailable, the writer reports the loss to the host
 log. It does not report the batch as saved.

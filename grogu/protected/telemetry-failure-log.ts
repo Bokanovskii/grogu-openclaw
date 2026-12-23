@@ -14,14 +14,15 @@ export type FailedTelemetryWrite = z.infer<typeof failedWrite>;
 
 export function createTelemetryFailureLog(directory: string) {
   const filename = path.join(directory, "failed-writes.jsonl");
+  const unreadableFilename = path.join(directory, "failed-writes-unreadable.jsonl");
   async function checkDirectory() {
     const stat = await lstat(directory);
     if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {
       throw new Error("Protected telemetry failure log requires an owner-only directory");
     }
   }
-  async function openLog(flags: number) {
-    const file = await open(filename, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  async function openLog(target: string, flags: number) {
+    const file = await open(target, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     try {
       const stat = await file.stat();
       if (
@@ -38,32 +39,35 @@ export function createTelemetryFailureLog(directory: string) {
       throw error;
     }
   }
+  async function appendLines(target: string, lines: string) {
+    const file = await openLog(target, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+    try {
+      // A new frame never joins a partial line left by a process exit.
+      await file.writeFile(`\n${lines}\n`);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    requireDirectorySync(await syncDirectory(directory), "Protected telemetry failure log");
+  }
   return {
     async append(entry: FailedTelemetryWrite) {
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await checkDirectory();
-      const file = await openLog(constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
-      try {
-        // A new frame never joins a partial line left by a process exit.
-        await file.writeFile(`\n${JSON.stringify(entry)}\n`);
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-      requireDirectorySync(await syncDirectory(directory), "Protected telemetry failure log");
+      await appendLines(filename, JSON.stringify(entry));
     },
     async replay(commit: (entry: FailedTelemetryWrite) => Promise<void>) {
       let file;
       try {
         await checkDirectory();
-        file = await openLog(constants.O_RDONLY);
+        file = await openLog(filename, constants.O_RDONLY);
       } catch (error) {
         if (isMissingPathError(error)) {
           return;
         }
         throw error;
       }
-      let invalidLine = false;
+      const unreadable: string[] = [];
       try {
         for await (const line of file.readLines()) {
           if (!line) {
@@ -73,7 +77,7 @@ export function createTelemetryFailureLog(directory: string) {
           try {
             entry = failedWrite.parse(JSON.parse(line));
           } catch {
-            invalidLine = true;
+            unreadable.push(JSON.stringify(line));
             continue;
           }
           await commit(entry);
@@ -81,8 +85,12 @@ export function createTelemetryFailureLog(directory: string) {
       } finally {
         await file.close();
       }
-      if (invalidLine) {
-        throw new Error("Protected telemetry failure log has an unreadable entry; file retained");
+      if (unreadable.length) {
+        await appendLines(unreadableFilename, unreadable.join("\n"));
+        console.error(
+          "[protected-telemetry] unreadable failure log entries retained:",
+          unreadable.length,
+        );
       }
       await unlink(filename);
       requireDirectorySync(await syncDirectory(directory), "Protected telemetry failure log");

@@ -75,6 +75,7 @@ import {
   NativeWorkerRequestFailure,
   type NativeSession,
 } from "./member-worker-native-session.js";
+import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
@@ -110,7 +111,6 @@ import {
   type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
 import { createNativeCompactionProgress } from "./turn-progress.js";
-import { nativeClaimRefusalMarks } from "./turn-timing.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
@@ -827,6 +827,7 @@ export async function runNativeProtectedTurn(options: {
   let automationGuidanceLoaded = Boolean(turn.preloadSkill);
   let automationProposalCalled = false;
   let firstModelOutputMs: number | null = null;
+  let attemptNumber = 1;
   let emittedAnswer = false;
   let lastNativeEvent: NativeSendEvent | undefined;
   let lastNativeTool: string | undefined;
@@ -939,6 +940,7 @@ export async function runNativeProtectedTurn(options: {
       return script?.kind === "status" && !script.executionSettled;
     });
   const beginNextAttempt = (continuing: boolean) => {
+    attemptNumber++;
     recoveringFinalAnswer = continuing;
     recorded = false;
     metered = false;
@@ -1516,7 +1518,7 @@ export async function runNativeProtectedTurn(options: {
         turn.noteTiming?.("nativeSdkFirstTextMs", event.sdkFirstTextMs);
       }
       if (!emittedAnswer && !reasoning.length) {
-        turn.markTiming("firstProviderOutputMs");
+        turn.markTiming("firstProviderOutputMs", attemptNumber);
       }
       emittedAnswer = true;
       await turn.delta(event.text);
@@ -1524,7 +1526,7 @@ export async function runNativeProtectedTurn(options: {
       compaction(event.status, !emittedAnswer && !reasoning.length);
     } else if (event.type === "reasoning") {
       if (!emittedAnswer && !reasoning.length) {
-        turn.markTiming("firstProviderOutputMs");
+        turn.markTiming("firstProviderOutputMs", attemptNumber);
       }
       reasoning.push(event.text);
       reasoningOffset += event.text.length;
@@ -2130,6 +2132,7 @@ export async function runNativeProtectedTurn(options: {
       await session.close();
       throw new Error(unadmittedSdkJournal);
     }
+    turn.noteNativeSessionOpened?.(admittedJournal.opening.restore ? "reopened" : "fresh");
     if (admittedJournal.publishFirstMessage) {
       const publishFirstMessage = admittedJournal.publishFirstMessage;
       input.commitFirstMessage = async (sealed, messageId) => {

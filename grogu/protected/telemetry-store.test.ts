@@ -361,6 +361,39 @@ test("keeps both starts and one final outcome when an interrupted Research run r
             },
           ],
         });
+        if (outcome === "interrupted" || outcome === "complete") {
+          await writer.write({
+            traces: [],
+            spans: [],
+            events: [
+              {
+                event_id: `turn-${atMs}`,
+                trace_id: "one-run",
+                span_id: null,
+                at_ms: atMs,
+                recorded_at_ms: atMs,
+                source: "protected-turn",
+                type: "turn.timing",
+                schema_version: 1,
+                phase: null,
+                reason: null,
+                http_status: null,
+                facts: {
+                  ending: outcome === "interrupted" ? "stopped" : "complete",
+                  admission_ms: 2,
+                  provider_start_host_ms: 10,
+                  first_model_output_ms: null,
+                  first_output_attempt: null,
+                  first_visible_output_ms: null,
+                  completion_ms: 20,
+                  session_mode: "reopened",
+                  warm_outcome: "no_lookup",
+                  warm_miss_reason: null,
+                },
+              },
+            ],
+          });
+        }
       }
     } finally {
       await writer.close();
@@ -414,6 +447,20 @@ test("keeps both starts and one final outcome when an interrupted Research run r
         ["pending", null],
         ["running", null],
         ["complete", null],
+      ],
+    );
+    assert.deepEqual(
+      reader
+        .prepare(
+          `SELECT json_extract(facts_json, '$.turn_ordinal') AS ordinal,
+                  json_extract(facts_json, '$.ending') AS ending
+           FROM events WHERE trace_id = ? AND type = 'turn.timing' ORDER BY at_ms`,
+        )
+        .all("one-run")
+        .map(({ ordinal, ending }) => [ordinal, ending]),
+      [
+        [1, "stopped"],
+        [2, "complete"],
       ],
     );
   } finally {

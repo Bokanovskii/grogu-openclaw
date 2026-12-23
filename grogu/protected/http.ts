@@ -544,6 +544,7 @@ import {
   automationLifecycleReason,
   protectedTelemetryRetentionMs,
   type TelemetryWrite,
+  type TurnTimingFacts,
 } from "./telemetry-contract.js";
 import {
   createProtectedTelemetryWriter,
@@ -3656,7 +3657,7 @@ export function createProtectedHttp(options: {
     automationRun,
     requestId,
     isSideChat,
-    outcome,
+    turnTiming,
     readTiming,
     issue,
     modelEvents = [],
@@ -3665,7 +3666,7 @@ export function createProtectedHttp(options: {
     automationRun?: boolean;
     requestId: string | undefined;
     isSideChat: boolean;
-    outcome: TelemetryWrite["traces"][number]["outcome"];
+    turnTiming: TurnTimingFacts;
     readTiming: () => ReturnType<ProtectedTurnTimer["qualificationSpans"]>;
     issue?: ProtectedTurnIssue;
     modelEvents?: TelemetryWrite["events"];
@@ -3673,6 +3674,20 @@ export function createProtectedHttp(options: {
     writeTraceTelemetry(() => {
       const { startedAtMs, endedAtMs, spans, toolEvents } = readTiming();
       const events = [...toolEvents, ...modelEvents];
+      events.push({
+        event_id: randomUUID(),
+        trace_id: traceId,
+        span_id: null,
+        at_ms: startedAtMs + turnTiming.completion_ms,
+        recorded_at_ms: Date.now(),
+        source: "protected-turn",
+        type: "turn.timing",
+        schema_version: 1,
+        phase: null,
+        reason: null,
+        http_status: null,
+        facts: turnTiming,
+      });
       if (issue) {
         events.push({
           event_id: randomUUID(),
@@ -3704,7 +3719,7 @@ export function createProtectedHttp(options: {
             trigger: "send",
             started_at_ms: startedAtMs,
             ended_at_ms: endedAtMs,
-            outcome,
+            outcome: turnTiming.ending,
           },
         ],
         spans,
@@ -5588,6 +5603,7 @@ export function createProtectedHttp(options: {
                     revalidate: checkRun,
                     streamAuthority: { pendingValidation: () => validation },
                     markTiming: timing.mark,
+                    noteNativeSessionOpened: timing.nativeSessionOpened,
                     markStep: timing.at,
                     noteTiming: timing.note,
                     noteGithubSearchStartupTimeout: timing.noteGithubSearchStartupTimeout,
@@ -6217,7 +6233,10 @@ export function createProtectedHttp(options: {
                 automationRun: context.automationRunId !== undefined,
                 requestId: run.requestId,
                 isSideChat: Boolean(sessionEntry.protectedSideParentId),
-                outcome: outcome === "interrupted" ? "stopped" : outcome,
+                turnTiming: timing.turnTiming(
+                  outcome === "interrupted" ? "stopped" : outcome,
+                  context.automationRunId === undefined,
+                ),
                 modelEvents,
                 readTiming: () =>
                   timing.qualificationSpans(
@@ -6568,6 +6587,7 @@ export function createProtectedHttp(options: {
       const recordGrantRefusal =
         issue.status === 403 && issue.code === "model_account_grant_unavailable";
       if (replySource.validTurn && (hasAdmissionDiagnostics || recordGrantRefusal)) {
+        const turnTiming = context.timing.turnTiming("refused", false);
         const diagnostics: ProtectedTurnDiagnostics = replySource.diagnostics ?? {
           runId,
           outcome: "failed",
@@ -6600,7 +6620,7 @@ export function createProtectedHttp(options: {
           automationRun: context.automationRunId !== undefined,
           requestId: replySource.requestId,
           isSideChat: Boolean(entry.protectedSideParentId),
-          outcome: "refused",
+          turnTiming,
           readTiming: () => context.timing.qualificationSpans(runId),
           issue: diagnostics.issue && {
             ...diagnostics.issue,

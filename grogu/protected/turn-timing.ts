@@ -12,6 +12,7 @@ import {
   type ProtectedTurnIssue,
   type ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
 import {
   protectedToolCallLimit,
   type ProtectedToolCall,
@@ -20,12 +21,12 @@ import {
 import {
   maxNativeSparkyRequestToolLists,
   nativeSdkTurnOrderLimit,
-  type NativeClaimRefusal,
   type NativeGithubSearchTimeout,
   type NativeSdkTiming,
   type NativeSdkTurnOrder,
   type NativeToolExposure,
 } from "./member-worker-contract.js";
+import { nativeWarmMissMarks } from "./native-warm-marks.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import {
   appendSparkyRequestOutcome,
@@ -34,7 +35,7 @@ import {
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
-import type { TelemetryWrite } from "./telemetry-contract.js";
+import type { TelemetryWrite, TurnTimingFacts } from "./telemetry-contract.js";
 import { retainedSdkModelSchema, type RetainedSdkFailure } from "./turn-diagnostics.js";
 type Phase =
   | "admissionMs"
@@ -42,25 +43,6 @@ type Phase =
   | "firstProviderOutputMs"
   | "firstClientVisibleOutputMs";
 export type ProtectedTurnTiming = Record<Phase, number | null> & { completionMs: number };
-
-export const nativeClaimRefusalMarks = {
-  "workspace-missing": "nativeHotMissClaimWorkspaceMissing",
-  "native-job-missing": "nativeHotMissClaimNativeJobMissing",
-  "idle-expired": "nativeHotMissClaimIdleExpired",
-  "not-warm": "nativeHotMissClaimNotWarm",
-  "not-prepared": "nativeHotMissClaimNotPrepared",
-  preempted: "nativeHotMissClaimPreempted",
-  "job-mismatch": "nativeHotMissClaimJobMismatch",
-  "workspace-retired": "nativeHotMissClaimWorkspaceRetired",
-  "job-cancelled": "nativeHotMissClaimJobCancelled",
-  "job-settled": "nativeHotMissClaimJobSettled",
-  "job-expired": "nativeHotMissClaimJobExpired",
-  "engine-unavailable": "nativeHotMissClaimEngineUnavailable",
-  "channel-unavailable": "nativeHotMissClaimChannelUnavailable",
-  "conflicting-job": "nativeHotMissClaimConflictingJob",
-  "warm-authority-revoked": "nativeHotMissClaimWarmAuthorityRevoked",
-  "worker-boot-replaced": "nativeHotMissClaimWorkerBootReplaced",
-} as const satisfies Record<NativeClaimRefusal, string>;
 
 /**
  * Fixed steps of a request, in the order they normally happen. A step records milliseconds
@@ -114,27 +96,7 @@ export const protectedTurnMarks = [
   "nativeHotLeaseReady",
   "nativeHotClaimed",
   "nativeResidentClaimed",
-  "nativeHotMissNoLease",
-  "nativeHotMissNoLeaseAfterClaim",
-  "nativeHotMissNoLeaseHostBusy",
-  "nativeHotMissNoLeaseUnavailable",
-  "nativeHotMissNoLeaseCapacity",
-  "nativeHotMissNoLeaseNotReady",
-  "nativeHotMissNoLeaseStartFailed",
-  "nativeHotMissNoLeaseExpired",
-  "nativeHotMissNoLeaseRevoked",
-  "nativeHotMissNoLeaseReplaced",
-  "nativeHotMissNoLeaseNotRequested",
-  "nativeHotMissPending",
-  "nativeHotMissBindingMismatch",
-  "nativeHotMissBindingMismatchOtherChat",
-  "nativeHotMissBindingMismatchBinding",
-  "nativeHotMissBindingMismatchGithub",
-  "nativeHotMissBindingMismatchTrace",
-  "nativeHotMissBindingMismatchModel",
-  "nativeHotMissPending",
-  "nativeHotMissGuestRefused",
-  ...Object.values(nativeClaimRefusalMarks),
+  ...nativeWarmMissMarks,
   "executionQueued",
   "executionAdmitted",
   "runnerEntered",
@@ -284,6 +246,11 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     firstProviderOutputMs: null,
     firstClientVisibleOutputMs: null,
   };
+  const entryMarks: Partial<Record<Phase, number>> = {};
+  let firstOutputAttempt: number | null = null;
+  let sessionMode: TurnTimingFacts["session_mode"] = null;
+  let completedAt: number | undefined;
+  const entryOffset = (now: number) => Math.round(now - startedAt);
   // Insertion order is the order the steps first happened.
   const marks: Partial<Record<ProtectedTurnMark, number>> = {};
   const admissionSteps = new Map<AdmissionStep, { start: number; end: number }>();
@@ -470,9 +437,15 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       },
     },
     scripts,
-    elapsedMs: () => Math.round(performance.now() - startedAt),
-    mark: (phase: Phase) => {
+    elapsedMs: () => entryOffset(performance.now()),
+    mark: (phase: Phase, modelOutputAttempt?: number) => {
       const now = performance.now();
+      if (phase !== "firstProviderOutputMs" || modelOutputAttempt !== undefined) {
+        entryMarks[phase] ??= entryOffset(now);
+        if (phase === "firstProviderOutputMs") {
+          firstOutputAttempt ??= modelOutputAttempt ?? null;
+        }
+      }
       if (phase === "admissionMs") {
         if (admittedAt === undefined) {
           phases.admissionMs = Math.round(now - startedAt);
@@ -482,6 +455,32 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       } else {
         phases[phase] ??= Math.round(now - (admittedAt ?? startedAt));
       }
+    },
+    nativeSessionOpened(mode: NonNullable<TurnTimingFacts["session_mode"]>) {
+      sessionMode ??= mode;
+    },
+    turnTiming(ending: TurnTimingFacts["ending"], clientVisible: boolean): TurnTimingFacts {
+      const warm = protectedWorkerOutcome(marks);
+      const lookup = marks.nativeHotLookupStarted !== undefined;
+      const miss = lookup && warm !== "claimed" && warm !== "joined";
+      return {
+        ending,
+        admission_ms: entryMarks.admissionMs ?? null,
+        provider_start_host_ms: entryMarks.providerRequestStartMs ?? null,
+        first_model_output_ms: entryMarks.firstProviderOutputMs ?? null,
+        first_output_attempt: firstOutputAttempt,
+        first_visible_output_ms: clientVisible
+          ? (entryMarks.firstClientVisibleOutputMs ?? null)
+          : null,
+        completion_ms: entryOffset(completedAt ?? performance.now()),
+        session_mode: sessionMode,
+        warm_outcome: !lookup ? "no_lookup" : warm === "claimed" ? "hit" : miss ? "miss" : "join",
+        warm_miss_reason: miss
+          ? (nativeWarmMissMarks.find(
+              (mark) => `cold:${mark.slice("nativeHotMiss".length)}` === warm,
+            ) ?? "unrecorded")
+          : null,
+      };
     },
     at: (step: ProtectedTurnMark, observedAt = performance.now()) => {
       marks[step] ??= Math.round(observedAt - startedAt);
@@ -719,9 +718,10 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       sdkFailure?: RetainedSdkFailure,
     ) {
       finished = true;
+      completedAt ??= performance.now();
       const result = {
         ...phases,
-        completionMs: Math.round(performance.now() - (admittedAt ?? startedAt)),
+        completionMs: Math.round(completedAt - (admittedAt ?? startedAt)),
       };
       notes.finishedAtSec = Math.round(Date.now() / 1000);
       const processChange = load.since(loadAtStart);

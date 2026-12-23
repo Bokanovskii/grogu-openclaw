@@ -179,8 +179,12 @@ export type ProtectedTurn = {
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
   streamAuthority?: { pendingValidation(): Promise<void> | undefined };
-  markTiming: (phase: "providerRequestStartMs" | "firstProviderOutputMs") => void;
+  markTiming: (
+    phase: "providerRequestStartMs" | "firstProviderOutputMs",
+    modelOutputAttempt?: number,
+  ) => void;
   markStep: ProtectedTurnTimer["at"];
+  noteNativeSessionOpened?: ProtectedTurnTimer["nativeSessionOpened"];
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
   modelCallTiming?: ProtectedTurnTimer["modelCall"];

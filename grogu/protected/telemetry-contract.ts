@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ProtectedTurnIssueSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import { nativeWarmMissMarks } from "./native-warm-marks.js";
 
 const id = z.string().min(1);
 const time = z.int().nonnegative();
@@ -95,7 +96,30 @@ export const automationDeliveryReason = z.enum([
   "storage_full",
   "unavailable",
 ]);
+const turnTimingFacts = z.strictObject({
+  ending: z.enum(["complete", "failed", "stopped", "refused"]),
+  admission_ms: time.nullable(),
+  provider_start_host_ms: time.nullable(),
+  first_model_output_ms: time.nullable(),
+  first_output_attempt: z.int().positive().nullable(),
+  first_visible_output_ms: time.nullable(),
+  completion_ms: time,
+  session_mode: z.enum(["fresh", "reopened"]).nullable(),
+  warm_outcome: z.enum(["hit", "join", "miss", "no_lookup"]),
+  warm_miss_reason: z.enum([...nativeWarmMissMarks, "unrecorded"]).nullable(),
+});
+export type TurnTimingFacts = z.infer<typeof turnTimingFacts>;
+
 export const telemetryEvent = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("turn.timing"),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.null(),
+    http_status: z.null(),
+    facts: turnTimingFacts,
+  }),
   z.strictObject({ ...failureEvent, type: z.literal("model.failed"), phase: issuePhase }),
   z.strictObject({ ...failureEvent, type: z.literal("send.failed"), phase: issuePhase }),
   z.strictObject({ ...failureEvent, type: z.literal("automation.turn_failed"), phase: issuePhase }),

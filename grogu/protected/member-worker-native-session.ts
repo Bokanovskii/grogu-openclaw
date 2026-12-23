@@ -1547,6 +1547,9 @@ export async function openMemberWorkerNativeSession(options: {
               if (event.type === "reasoning" && ((!summary && !streamReasoning) || !event.text)) {
                 throw unexpected();
               }
+              if (event.type === "delta" && !event.text) {
+                break;
+              }
               replaySafe = false;
               sawSdkTool ||= event.type === "activity";
               await onEvent(event);

@@ -32,6 +32,51 @@ const request = (facts: Partial<ModelRequestFacts>): ModelRequestFacts => ({
   ...facts,
 });
 
+test("turn facts use one entry clock and identify the attempt that emitted the first model output", (t) => {
+  t.mock.method(console, "info", () => {});
+  const timing = createProtectedTurnTiming(performance.now() - 10_000);
+  timing.mark("admissionMs");
+  timing.at("nativeHotLookupStarted");
+  timing.at("nativeHotMissNoLease");
+  timing.at("nativeHotMissNoLeaseCapacity");
+  timing.nativeSessionOpened("reopened");
+  timing.mark("providerRequestStartMs");
+  timing.mark("firstProviderOutputMs", 2);
+  timing.mark("firstProviderOutputMs", 3);
+  timing.mark("firstClientVisibleOutputMs");
+  timing.finish("complete");
+  const facts = timing.turnTiming("complete", true);
+  assert.partialDeepStrictEqual(facts, {
+    first_output_attempt: 2,
+    session_mode: "reopened",
+    warm_outcome: "miss",
+    warm_miss_reason: "nativeHotMissNoLeaseCapacity",
+  });
+  const marks = [
+    facts.admission_ms,
+    facts.provider_start_host_ms,
+    facts.first_model_output_ms,
+    facts.first_visible_output_ms,
+    facts.completion_ms,
+  ];
+  const observed = marks.filter((mark) => mark !== null);
+  assert.equal(observed.length, marks.length);
+  assert.ok(observed.every((mark) => mark >= 10_000));
+  assert.deepEqual(
+    observed,
+    observed.toSorted((a, b) => a - b),
+  );
+
+  const finalOnly = createProtectedTurnTiming(performance.now());
+  finalOnly.mark("firstProviderOutputMs");
+  assert.partialDeepStrictEqual(finalOnly.turnTiming("complete", false), {
+    first_model_output_ms: null,
+    first_output_attempt: null,
+    first_visible_output_ms: null,
+    warm_outcome: "no_lookup",
+  });
+});
+
 test("the Send trace keeps tool receipts beyond the legacy limit and records an upstream gap", () => {
   const timing = createProtectedTurnTiming(performance.now());
   timing.toolCalls.retainForTrace();

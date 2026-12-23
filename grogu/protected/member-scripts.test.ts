@@ -2889,6 +2889,56 @@ test("a native workspace open fails at once on a non-capacity refusal", async (t
   assert.deepEqual(f.refusalLines, []);
 });
 
+test("the seventeenth native turn waits for guest custody instead of failing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const held = new Set<string>();
+  let refusals = 0;
+  const f = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, memoryAdmission: true };
+      case "workspace.open":
+        if (held.size >= 16) {
+          refusals++;
+          return { error: "capacity", workspaceOpenDiagnostic: "admission:workspace-custody" };
+        }
+        held.add(request.workspaceId);
+        return { opened: true };
+      case "workspace.close":
+        held.delete(request.workspaceId);
+        return undefined;
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => f.broker.shutdown());
+  const sessions = [];
+  for (let index = 0; index < 16; index++) {
+    sessions.push(await f.broker.openNativeCopilot(invocation().scope, nativeOpenFrame()));
+  }
+  const stopped = invocation();
+  const abandoned = assert.rejects(f.broker.openNativeCopilot(stopped.scope, nativeOpenFrame()), {
+    name: "AbortError",
+  });
+  let opened = false;
+  const waiting = f.broker
+    .openNativeCopilot(invocation().scope, nativeOpenFrame())
+    .finally(() => (opened = true));
+  await tickUntil(t, () => refusals >= 4);
+  stopped.controller.abort();
+  await abandoned;
+  assert.equal(opened, false);
+  await sessions.shift()?.close();
+  await tickUntil(t, () => opened);
+  sessions.push(await waiting);
+  assert.equal(held.size, 16);
+  await Promise.all(sessions.map((session) => session.close()));
+});
+
 test("native readiness exhaustion retains the worker refusal in turn diagnostics", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const refused = Promise.withResolvers<void>();

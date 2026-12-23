@@ -13,7 +13,7 @@ import {
 import { Check } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import researchPlugin from "./index.js";
+import researchPlugin, { createResearchTopicsTool } from "./index.js";
 import {
   ResearchLedger,
   type MemberMutationAdmission,
@@ -309,6 +309,45 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       details: { status: "pending-run-commit", id: "open-registration" },
     });
+  });
+
+  it("keys host check ids on the check facts so a second check is not an operation reuse", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "host-check-id.sqlite"));
+    const tool = createResearchTopicsTool(
+      { ...caller, assertInvocationCurrent: assertCurrent },
+      assertCurrent,
+      {
+        member: {
+          ledger: owner,
+          checkRunId: "synthetic-run",
+          producer: true,
+          assertCurrent,
+          withMutationAdmission: (operation) => operation(assertCurrent, admit),
+        },
+      },
+    );
+    const call = (value: object) =>
+      tool.execute("check", tool.prepareArguments ? tool.prepareArguments(value) : value);
+    await call({ action: "add", id: "fares", title: "Watch fares", completionRule: "Fare drops." });
+    const routine = {
+      action: "record_check",
+      id: "fares",
+      expectedRevision: 1,
+      observation: "No change.",
+    };
+    await expect(call(routine)).resolves.toMatchObject({ details: { serviceCount: 1 } });
+    await expect(
+      call({ observation: "No change.", expectedRevision: 1, id: "fares", action: "record_check" }),
+    ).resolves.toMatchObject({
+      details: { serviceCount: 1, replayed: true },
+    });
+    await expect(call({ ...routine, observation: "Fare dropped." })).resolves.toMatchObject({
+      details: { serviceCount: 2 },
+    });
+    await expect(call({ action: "record_check", id: "fares" })).rejects.toThrow(
+      /^Invalid research_topics record_check arguments\. Missing: expectedRevision\./u,
+    );
+    await expect(call({ action: "lookup", limit: 50 })).rejects.toThrow(/use action "list"/u);
   });
 
   it("closes an open-ended member goal on inactivity, not after routine checks", async () => {

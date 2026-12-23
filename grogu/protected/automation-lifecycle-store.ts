@@ -54,6 +54,7 @@ export type ScheduledReadStartOwner = {
 };
 type LifecycleOptions = {
   beforeRemove?(): Promise<void>;
+  observeCommit?(): void;
   startSignal?: AbortSignal;
   scheduledRead?: ScheduledOccurrenceAuthority & { owner: ScheduledReadStartOwner };
 };
@@ -383,6 +384,7 @@ async function writeLifecycle(
             if (!isDeepStrictEqual(observed, receipt)) {
               throw new Error("Protected automation lifecycle commit receipt does not match.");
             }
+            options?.observeCommit?.();
             settleStorage();
           });
           return { admission, nativeLocations: [context.admission.databasePath] };

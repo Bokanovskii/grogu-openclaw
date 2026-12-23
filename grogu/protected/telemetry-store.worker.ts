@@ -296,7 +296,19 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
       );
     for (const trace of records.traces) {
       insertRecord(reject, "trace", trace, () => {
-        executeSqliteQuerySync(database, queries.insertInto("traces").values(trace));
+        const insert = queries.insertInto("traces").values(trace);
+        executeSqliteQuerySync(
+          database,
+          trace.feature === "automation" || trace.feature === "research"
+            ? insert.onConflict((conflict) =>
+                conflict
+                  .column("trace_id")
+                  .doUpdateSet({ outcome: trace.outcome, ended_at_ms: trace.ended_at_ms })
+                  .where("traces.feature", "=", trace.feature)
+                  .where("traces.outcome", "in", ["pending", "running", "interrupted"]),
+              )
+            : insert,
+        );
       });
     }
     let remaining = records.spans;
@@ -332,9 +344,17 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
         missingParent("event", row, "span_id");
       } else {
         insertRecord(reject, "event", row, () => {
+          const insert = queries
+            .insertInto("events")
+            .values({ ...event, facts_json: JSON.stringify(facts) });
           executeSqliteQuerySync(
             database,
-            queries.insertInto("events").values({ ...event, facts_json: JSON.stringify(facts) }),
+            row.type === "automation.lifecycle" &&
+              row.reason === "member_inactive" &&
+              row.facts.outcome === "refused" &&
+              row.event_id === row.trace_id
+              ? insert.onConflict((conflict) => conflict.column("event_id").doNothing())
+              : insert,
           );
         });
       }

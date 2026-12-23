@@ -6,6 +6,7 @@ const time = z.int().nonnegative();
 const outcome = z.enum([
   "pending",
   "running",
+  "interrupted",
   "complete",
   "failed",
   "stopped",
@@ -74,9 +75,48 @@ const failureEvent = {
   }),
 } as const;
 const measuredMs = z.number().nonnegative().nullable();
+export const automationLifecycleReason = z.string().regex(/^[a-z][a-z0-9_-]{0,127}$/u);
+const automationDeliveryStage = z.enum([
+  "result_publication",
+  "inbox_write",
+  "inbox_retry",
+  "post_result",
+]);
+export const automationDeliveryReason = z.enum([
+  "busy",
+  "delivery_pending",
+  "forbidden",
+  "lifecycle_busy",
+  "lifecycle_conflict",
+  "lifecycle_result_missing",
+  "member_inactive",
+  "not_found",
+  "quota_exceeded",
+  "storage_full",
+  "unavailable",
+]);
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({ ...failureEvent, type: z.literal("model.failed"), phase: issuePhase }),
   z.strictObject({ ...failureEvent, type: z.literal("send.failed"), phase: issuePhase }),
+  z.strictObject({ ...failureEvent, type: z.literal("automation.turn_failed"), phase: issuePhase }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("automation.lifecycle"),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: automationLifecycleReason.nullable(),
+    http_status: z.null(),
+    facts: z.strictObject({ outcome }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("automation.delivery"),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: automationDeliveryReason.or(z.literal("reason_unavailable")).nullable(),
+    http_status: z.null(),
+    facts: z.strictObject({ stage: automationDeliveryStage }),
+  }),
   z.strictObject({
     ...eventIdentity,
     type: z.literal("model.request"),

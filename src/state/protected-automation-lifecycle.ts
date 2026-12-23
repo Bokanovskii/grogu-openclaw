@@ -330,7 +330,10 @@ export function prepareProtectedAutomationLifecycle(
           existing.definition_revision === command.definitionRevision &&
           existing.trigger === command.trigger &&
           existing.scheduled_at_ms === command.scheduledAtMs &&
-          existing.queued_at_ms === command.now &&
+          (existing.queued_at_ms === command.now ||
+            (command.kind === "refuse" &&
+              command.trigger === "scheduled" &&
+              command.errorCode === "member_inactive")) &&
           (command.kind === "queue" ||
             (existing.status === "skipped" && existing.error_code === command.errorCode))
             ? "unchanged"

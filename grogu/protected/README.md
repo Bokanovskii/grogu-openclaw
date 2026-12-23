@@ -1079,6 +1079,22 @@ The comparison reads SQLite without writing to it. The gate permits up to
 rule out a p95 increase greater than 150 ms. Use the live run as supporting
 evidence, not as the scored baseline.
 
+For a paired release with new worker media, add
+`--baseline-paired-release "$baseline_seal" "$baseline_host_timing"` and
+`--candidate-paired-release "$candidate_seal" "$candidate_host_timing"`.
+Save each arm's `host-timing.log` before cleanup. The reducer checks each
+arm against its own reviewed seal and scores **Send to model call start
+(derived)**: client time to first output minus SDK time to first output.
+It joins the logs and completed Send receipts by request ID and requires
+one model request without tools or fallback. Both arms must use a driver
+that records `toolOrFallback` from the Send stream, including native tool
+activity, answer resets, and the final reply's fallback markers. The SDK's
+guest-side marks rule out estimates earlier than SDK Send start, allowing
+5 ms of rounding.
+The host-side estimate is diagnostic only. This is not a measurement of
+provider egress, and it does not need the HTTP span. The p95 and transit
+limits remain 150 ms.
+
 ### Forward-only personal-automation release decision
 
 On November 30, 2026, the repository owner approved temporary downtime and a

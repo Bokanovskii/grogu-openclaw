@@ -1390,6 +1390,7 @@ export async function runNativeCopilotSocket(
         if (frame.sparky) {
           sparky = await openNativeSparkyEndpoint({
             getTurn: () => turn ?? compaction,
+            model: frame.sparky.model,
             continueFromJournal: (requestTurn) => retainedState?.journal && turn === requestTurn,
             onPublishError: (error) => socket.destroy(error),
             canCancel: (requestTurn) => requestTurn === turn,
@@ -1870,7 +1871,7 @@ export async function runNativeCopilotSocket(
         frame.traceWarmSdk !== (bufferedWarm || traceJournal ? true : undefined) ||
         (frame.recordModelCalls !== undefined && frame.recordModelCalls !== true) ||
         (frame.compactAutomation !== undefined &&
-          (frame.compactAutomation !== true || !sparkyTurn)) ||
+          (frame.compactAutomation !== true || !sparkyTurn || !retainedState?.journal)) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
         (frame.loadedPlugins !== undefined &&
@@ -1933,6 +1934,7 @@ export async function runNativeCopilotSocket(
       }
       const accepted = {
         sparkyRelayStopped: sparkyTurn ? new AbortController() : undefined,
+        compactAutomation: frame.compactAutomation,
         id: frame.turnId,
         calls: new Map(),
         slotWaiters: new Map(),

@@ -4,9 +4,10 @@ import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
-import { sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
+import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
+const automationCompactionOutputTokens = 3072;
 const automationCompactionPrompt = `Summarize this conversation for the next step of the same automation. Aim for at most 3000 tokens; use fewer when possible.
 Use these headings: Topics and decisions; Open tasks and next actions; Tool results and evidence.
 Keep task state, constraints, stable IDs, source links, and exact tool findings needed to continue. Distinguish settled work from pending work and verified results from guesses.
@@ -1045,6 +1046,16 @@ export async function createNativeCopilotSession({
   };
   const sparkyModels = sparky && [
     { id: sparky.model, provider: "sparky", maxOutputTokens: sparkyMaxOutputTokens },
+    ...(!historyOnly && retainedState?.journal
+      ? [
+          {
+            id: sparkyAutomationSummaryModel,
+            provider: "sparky",
+            modelId: sparky.model,
+            maxOutputTokens: automationCompactionOutputTokens,
+          },
+        ]
+      : []),
   ];
   try {
     if (runtime) {
@@ -1594,7 +1605,11 @@ export async function createNativeCopilotSession({
             setup.promise,
             session.rpc.history.setCompactionConfig(
               compactAutomation
-                ? { prompt: automationCompactionPrompt, reasoningEffort: "low" }
+                ? {
+                    model: `sparky/${sparkyAutomationSummaryModel}`,
+                    prompt: automationCompactionPrompt,
+                    reasoningEffort: "low",
+                  }
                 : {},
             ),
           ]);

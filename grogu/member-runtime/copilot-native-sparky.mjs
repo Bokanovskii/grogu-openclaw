@@ -4,17 +4,19 @@ import { createServer } from "node:http";
 import { StringDecoder } from "node:string_decoder";
 
 export const sparkyMaxOutputTokens = 8192;
+export const sparkyAutomationSummaryModel = "grogu-automation-summary";
 // Bound the SDK's full JSON body, including base64 image data and the prompt.
 export const sparkyMaxRequestBytes = 14 * 1024 * 1024;
 
 const chunkBytes = 48 * 1024;
 const maxWaiting = 8;
 
-function settleSparkyResponse(onToolCutoff) {
+function settleSparkyResponse(onToolCutoff, summary) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
   let reasoningOnly = true;
   let toolDeltas = [];
+  let summaryDeltas = [];
   function flushTools() {
     const lines = toolDeltas.join("");
     toolDeltas = [];
@@ -47,6 +49,27 @@ function settleSparkyResponse(onToolCutoff) {
           return line;
         }
         const [choice, other] = Array.isArray(value?.choices) ? value.choices : [];
+        if (summary && choice?.index === 0 && !other) {
+          if (choice.finish_reason === "stop") {
+            const settled = summaryDeltas.join("");
+            summaryDeltas = [];
+            return settled + line;
+          }
+          if (choice.finish_reason) {
+            summaryDeltas = [];
+            choice.delta = {};
+            if (choice.finish_reason === "length") {
+              // An empty summary keeps the original history without starting a length retry.
+              choice.finish_reason = "stop";
+            }
+            return `data: ${JSON.stringify(value)}${newline}`;
+          }
+          if (choice.delta?.content || choice.delta?.tool_calls?.length) {
+            summaryDeltas.push(`${line}${newline}`);
+            return "";
+          }
+          return line;
+        }
         const hasTools = choice?.delta?.tool_calls?.length && !other && choice.index === 0;
         if (hasTools && !choice.finish_reason) {
           // Hold arguments until we know whether the provider cut them off.
@@ -102,6 +125,7 @@ export async function openNativeSparkyEndpoint({
   getTurn,
   signal,
   continueFromJournal,
+  model,
   onPublishError = (error) => {
     throw error;
   },
@@ -185,18 +209,29 @@ export async function openNativeSparkyEndpoint({
           return;
         }
         lifetime.throwIfAborted();
-        const body = Buffer.concat(chunks, bytes);
+        let body = Buffer.concat(chunks, bytes);
+        if (model && turn.compactAutomation && body.includes(sparkyAutomationSummaryModel)) {
+          const input = JSON.parse(body);
+          if (input?.model === sparkyAutomationSummaryModel) {
+            body = Buffer.from(JSON.stringify({ ...input, model }));
+            exchange.summary = true;
+          }
+        }
+        if (body.length > sparkyMaxRequestBytes) {
+          response.writeHead(413).end();
+          return;
+        }
         exchange.published = true;
-        for (let at = 0; at < bytes; at += chunkBytes) {
+        for (let at = 0; at < body.length; at += chunkBytes) {
           signal.throwIfAborted();
-          const end = Math.min(at + chunkBytes, bytes);
+          const end = Math.min(at + chunkBytes, body.length);
           await publish(
             {
               type: "sparkyRequest",
               turnId: turn.id,
               requestId: exchange.id,
               data: body.subarray(at, end).toString("base64"),
-              last: end === bytes,
+              last: end === body.length,
             },
             signal,
           );
@@ -278,7 +313,7 @@ export async function openNativeSparkyEndpoint({
             if (turn?.id === frame.turnId) {
               turn.sparkyToolCutoff = true;
             }
-          });
+          }, active.summary);
         }
         response.writeHead(frame.status, {
           "content-type": frame.contentType,

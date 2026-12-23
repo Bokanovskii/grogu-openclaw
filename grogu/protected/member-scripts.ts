@@ -285,6 +285,7 @@ export function createProtectedScriptBroker(options: {
   const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
+  const pendingFirstChatIds = new Map<string, string>();
   // Last lease outcome per slot; a Send for another binding sees the slot as replaced.
   const hotMisses = new LruCache<{
     key: string;
@@ -1846,13 +1847,26 @@ export function createProtectedScriptBroker(options: {
     takeFirstChatId(memberId: string): string | undefined {
       const lease = hotLeases.get(hotSlot(memberId));
       const reservation = lease?.firstChat;
-      if (!reservation || reservation.taken || !lease?.accountCurrent()) {
+      if (
+        closed ||
+        failure ||
+        !options.control ||
+        pendingFirstChatIds.has(memberId) ||
+        (lease && (!reservation || reservation.taken || !lease.accountCurrent()))
+      ) {
         return;
       }
-      reservation.taken = true;
-      return reservation.id;
+      const id = reservation?.id ?? randomUUID();
+      pendingFirstChatIds.set(memberId, id);
+      if (reservation) {
+        reservation.taken = true;
+      }
+      return id;
     },
     discardUnclaimedFirstChatId(memberId: string, chatId: string): void {
+      if (pendingFirstChatIds.get(memberId) === chatId) {
+        pendingFirstChatIds.delete(memberId);
+      }
       const lease = hotLeases.get(hotSlot(memberId));
       if (lease?.firstChat?.taken && lease.firstChat.id === chatId) {
         lease.retire(true);
@@ -1973,6 +1987,7 @@ export function createProtectedScriptBroker(options: {
       }
       const lifetime = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const pendingFirstChatId = pendingFirstChatIds.get(invocation.memberId);
       const lease: HotLease = {
         key,
         keyParts,
@@ -1982,7 +1997,11 @@ export function createProtectedScriptBroker(options: {
         startedAt: performance.now(),
         prime,
         ...(journalGeneration !== undefined && { journalGeneration }),
-        ...(journal?.generation === null && { firstChat: { id: randomUUID() } }),
+        ...(journal?.generation === null && {
+          firstChat: pendingFirstChatId
+            ? { id: pendingFirstChatId, taken: true }
+            : { id: randomUUID() },
+        }),
         accountCurrent() {
           if (invocation.shutdownSignal?.aborted) {
             return false;
@@ -2323,6 +2342,12 @@ export function createProtectedScriptBroker(options: {
         return noLease();
       }
       hotLeases.delete(target);
+      if (
+        invocation.firstChatId &&
+        pendingFirstChatIds.get(invocation.memberId) === invocation.firstChatId
+      ) {
+        pendingFirstChatIds.delete(invocation.memberId);
+      }
       lease.disarm();
       const session = lease.session;
       if (noteSetup) {
@@ -2972,6 +2997,7 @@ export function createProtectedScriptBroker(options: {
     scriptsReady = false;
     hotMisses.clear();
     deferredHot.clear();
+    pendingFirstChatIds.clear();
     for (const lease of hotLeases.values()) {
       lease.retire();
     }

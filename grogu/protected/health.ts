@@ -118,6 +118,7 @@ export function buildHealthDetail({ runs, requests, lifecycle = [] }: Telemetry,
       ...(health.workerCleanupFailure && { workerCleanupFailure: health.workerCleanupFailure }),
       sdkFailure: health.sdkFailure,
       ...(health.modelCalls && { modelCalls: health.modelCalls }),
+      ...(health.sparkyGuestCloses && { sparkyGuestCloses: health.sparkyGuestCloses }),
       toolReceipts: run.toolCalls && {
         ...run.toolCalls,
         calls: run.toolCalls.calls.map((call) => {

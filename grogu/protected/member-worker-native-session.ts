@@ -190,6 +190,7 @@ type TurnInput = {
   onSparkyRequestTools?(names: string[] | null): void;
   onSparkyReply?: Parameters<typeof exchangeNativeSparkyResponse>[7];
   onSparkyRequestOutcome?: Parameters<typeof exchangeNativeSparkyResponse>[8];
+  onSparkyGuestClose?: ProtectedTurnTimer["noteSparkyGuestClose"];
   onEvent(event: Output): void | Promise<void>;
   commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
   // Opts the turn into mid-turn journal checkpoints. A failed save or commit never fails the
@@ -359,6 +360,9 @@ export async function openMemberWorkerNativeSession(options: {
   let contextTiersAvailable = false;
   let workspacePublicationAvailable = false;
   let canPark: boolean;
+  let guestCloseObserver:
+    | { turnId: string; note: NonNullable<TurnInput["onSparkyGuestClose"]> }
+    | undefined;
   const close = () => {
     lifetime.abort();
     closing ??= Promise.resolve().then(settleWorkspace);
@@ -415,6 +419,13 @@ export async function openMemberWorkerNativeSession(options: {
     signal.throwIfAborted();
     assertCurrent();
     const result = parseNativeSessionExchange(request, response, turnId);
+    if (result.frame?.type === "sparkyGuestClose") {
+      const { receipt } = result.frame;
+      if (guestCloseObserver?.turnId !== result.frame.turnId || !guestCloseObserver.note(receipt)) {
+        console.info("[protected-sparky-guest-close]", JSON.stringify(receipt));
+      }
+      return { admitted: result.admitted, frame: null };
+    }
     if (receiveOnly && result.frame) {
       await refreshAuthority();
       signal.throwIfAborted();
@@ -806,6 +817,7 @@ export async function openMemberWorkerNativeSession(options: {
         exchangeAuthority = undefined;
         resolveCredential = undefined;
         completedTurnId = undefined;
+        guestCloseObserver = undefined;
       }
       return { current, signal };
     } finally {
@@ -1034,6 +1046,10 @@ export async function openMemberWorkerNativeSession(options: {
       replyComplete = false;
       completedTurnId = undefined;
       const turnId = randomUUID();
+      guestCloseObserver =
+        opening.sparky && input.onSparkyGuestClose
+          ? { turnId, note: input.onSparkyGuestClose }
+          : undefined;
       const definitions = input.turn.tools.filter(
         ({ name }) => workspacePublicationAvailable || name !== NATIVE_WORKSPACE_PUBLICATION_TOOL,
       );

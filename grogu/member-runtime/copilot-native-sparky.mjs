@@ -130,10 +130,18 @@ export async function openNativeSparkyEndpoint({
     throw error;
   },
   canCancel = () => true,
+  onRequestClose,
 }) {
   const key = randomUUID();
   let active;
   const waiting = [];
+  const connections = new WeakMap();
+  const observeGuestStop = () => {
+    active?.observeClose("guest");
+    for (const exchange of waiting) {
+      exchange.observeClose("guest");
+    }
+  };
   const release = (exchange) => {
     if (active === exchange) {
       active = waiting.shift();
@@ -149,6 +157,8 @@ export async function openNativeSparkyEndpoint({
     exchange.finished.resolve();
   };
   const server = createServer((request, response) => {
+    const connectionRequest = (connections.get(request.socket) ?? 0) + 1;
+    connections.set(request.socket, connectionRequest);
     const turn = getTurn();
     if (
       !turn ||
@@ -160,7 +170,8 @@ export async function openNativeSparkyEndpoint({
       response.writeHead(403).end();
       return;
     }
-    if (Number(request.headers["content-length"]) > sparkyMaxRequestBytes) {
+    const declared = Number(request.headers["content-length"]);
+    if (declared > sparkyMaxRequestBytes) {
       response.writeHead(413).end();
       return;
     }
@@ -170,6 +181,10 @@ export async function openNativeSparkyEndpoint({
     }
     const close = new AbortController();
     const lifetime = AbortSignal.any([signal, close.signal]);
+    const arrived = performance.now();
+    let bytes = 0;
+    let stage = "reading_body";
+    let observed = false;
     const exchange = {
       id: randomUUID(),
       turnId: turn.id,
@@ -178,6 +193,23 @@ export async function openNativeSparkyEndpoint({
       published: false,
       admitted: Promise.withResolvers(),
       finished: Promise.withResolvers(),
+      observeClose(closer) {
+        if (observed || response.headersSent || response.writableFinished) {
+          return;
+        }
+        observed = true;
+        onRequestClose?.(turn.id, {
+          stage,
+          closer,
+          closedAtMs: Date.now(),
+          waitMs: Math.round(performance.now() - arrived),
+          bodyBytes: bytes,
+          declaredBytes: Number.isSafeInteger(declared) && declared >= 0 ? declared : null,
+          connectionRequest,
+          activeCount: Number(Boolean(active && active !== exchange)),
+          queuedCount: waiting.length - Number(waiting.includes(exchange)),
+        });
+      },
     };
     // Reserve the FIFO position at arrival, but drain the upload now. A stalled
     // upload can time out in the SDK before the preceding exchange ends.
@@ -187,7 +219,9 @@ export async function openNativeSparkyEndpoint({
       active = exchange;
       exchange.admitted.resolve();
     }
+    request.once("aborted", () => exchange.observeClose("sdk_peer"));
     response.once("close", () => {
+      exchange.observeClose("sdk_peer");
       close.abort();
       if (!exchange.published) {
         release(exchange);
@@ -195,7 +229,6 @@ export async function openNativeSparkyEndpoint({
     });
     void (async () => {
       try {
-        let bytes = 0;
         const chunks = [];
         for await (const chunk of request) {
           bytes += chunk.byteLength;
@@ -205,6 +238,7 @@ export async function openNativeSparkyEndpoint({
           }
           chunks.push(chunk);
         }
+        stage = "queued";
         await exchange.admitted.promise;
         lifetime.throwIfAborted();
         if (response.destroyed) {
@@ -228,6 +262,7 @@ export async function openNativeSparkyEndpoint({
           return;
         }
         exchange.continueFromJournal = continueFromJournal?.(turn);
+        stage = "publishing";
         exchange.published = true;
         for (let at = 0; at < body.length; at += chunkBytes) {
           signal.throwIfAborted();
@@ -243,6 +278,7 @@ export async function openNativeSparkyEndpoint({
             signal,
           );
         }
+        stage = "waiting_for_headers";
         const cancel = () => {
           if (
             active === exchange &&
@@ -262,14 +298,18 @@ export async function openNativeSparkyEndpoint({
         } else {
           close.signal.addEventListener("abort", cancel, { once: true });
         }
+      } catch (error) {
+        exchange.observeClose("guest");
+        response.destroy(error);
       } finally {
         if (!exchange.published) {
           release(exchange);
         }
       }
-    })().catch((error) => response.destroy(error));
+    })().catch(onPublishError);
   });
   const cancellation = addAbortListener(signal, () => {
+    observeGuestStop();
     server.closeAllConnections();
     active?.finished.resolve();
   });
@@ -332,6 +372,7 @@ export async function openNativeSparkyEndpoint({
         (frame.phase === "end" && (response.headersSent || response.destroyed))
       ) {
         if (frame.phase !== "end" && !response.destroyed) {
+          exchange.observeClose("host");
           // Stop the turn before the SDK sees the dropped socket and retries the request.
           getTurn()?.sparkyRelayStopped?.abort(frame.phase);
           response.destroy();
@@ -348,6 +389,7 @@ export async function openNativeSparkyEndpoint({
     },
     async close() {
       cancellation[Symbol.dispose]();
+      observeGuestStop();
       active?.finished.resolve();
       const closed = new Promise((resolve) => {
         server.close(resolve);

@@ -188,6 +188,7 @@ export type ProtectedTurn = {
   noteNativeSparkyRequestTools?: ProtectedTurnTimer["nativeSparkyRequestTools"];
   noteReplyRepeat?: ProtectedTurnTimer["noteReplyRepeat"];
   noteSparkyRequestOutcome?: ProtectedTurnTimer["noteSparkyRequestOutcome"];
+  noteSparkyGuestClose?: ProtectedTurnTimer["noteSparkyGuestClose"];
   noteSparkyWatchdog?: ProtectedTurnTimer["noteSparkyWatchdog"];
   /** Reports one finished tool call of the turn. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;

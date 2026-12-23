@@ -5595,6 +5595,7 @@ export function createProtectedHttp(options: {
                     noteNativeSparkyRequestTools: timing.nativeSparkyRequestTools,
                     noteReplyRepeat: timing.noteReplyRepeat,
                     noteSparkyRequestOutcome: timing.noteSparkyRequestOutcome,
+                    noteSparkyGuestClose: timing.noteSparkyGuestClose,
                     noteSparkyWatchdog: timing.noteSparkyWatchdog,
                     toolTiming: timing.tool,
                     toolCalls: timing.toolCalls,
@@ -6260,6 +6261,9 @@ export function createProtectedHttp(options: {
                     : {}),
                 landmarks: timingMetrics.landmarks,
                 ...(timingMetrics.modelCalls && { modelCalls: timingMetrics.modelCalls }),
+                ...(timingMetrics.sparkyGuestCloses && {
+                  sparkyGuestCloses: timingMetrics.sparkyGuestCloses,
+                }),
                 ...(contextTokens !== undefined && { contextTokens }),
                 ...(sdkIdentityFailures.length && { sdkIdentityFailures }),
                 ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),

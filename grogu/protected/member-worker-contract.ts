@@ -4,6 +4,7 @@ import { Value } from "typebox/value";
 import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
   NativeFetchFailureCodeSchema,
+  NativeSparkyGuestCloseSchema,
   NativeSdkToolFailureSchema,
   NativeSdkModelCallTimingSchema,
   ProtectedBrowserFailureEvidenceSchema,
@@ -260,6 +261,14 @@ export type SeatsResponsePhase =
   | { phase: "end" | "error" };
 
 const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
+const sparkyGuestCloseFrame = Type.Object(
+  {
+    type: Type.Literal("sparkyGuestClose"),
+    turnId: nativeId,
+    receipt: NativeSparkyGuestCloseSchema,
+  },
+  { additionalProperties: false },
+);
 const nativeWorkspaceFileChunk = {
   type: Type.Literal("workspaceFileChunk"),
   turnId: nativeId,
@@ -703,6 +712,7 @@ const nativeEvent = Type.Union([
     { type: Type.Literal("modelCall"), turnId: nativeId, call: NativeSdkModelCallTimingSchema },
     { additionalProperties: false },
   ),
+  sparkyGuestCloseFrame,
   Type.Object(
     { type: Type.Literal("sdkTiming"), turnId: nativeId, report: nativeSdkTiming },
     { additionalProperties: false },
@@ -898,6 +908,18 @@ export function parseNativeSessionExchange(
     { admitted: Type.Boolean(), frame: Type.Unknown() },
     value,
   );
+  if (
+    typeof rawFrame === "object" &&
+    rawFrame !== null &&
+    "type" in rawFrame &&
+    rawFrame.type === "sparkyGuestClose"
+  ) {
+    if (admitted && Value.Check(sparkyGuestCloseFrame, rawFrame)) {
+      return { admitted, frame: rawFrame };
+    }
+    console.warn("[protected-sparky-guest-close] Invalid guest close receipt ignored.");
+    return { admitted, frame: null };
+  }
   if (
     admitted &&
     typeof rawFrame === "object" &&

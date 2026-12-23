@@ -1421,6 +1421,12 @@ export async function runNativeCopilotSocket(
             model: frame.sparky.model,
             continueFromJournal: (requestTurn) => retainedState?.journal && turn === requestTurn,
             onPublishError: (error) => socket.destroy(error),
+            onRequestClose(turnId, receipt) {
+              const event = { type: "sparkyGuestClose", turnId, receipt };
+              if (!socket.destroyed && !socket.writableEnded && fitsExposureFrame(socket, event)) {
+                writeFrame(socket, event);
+              }
+            },
             canCancel: (requestTurn) => requestTurn === turn,
             signal: lifetime.signal,
             async publish(value, signal) {

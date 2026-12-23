@@ -3149,6 +3149,21 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   const toolLists: (string[] | null)[] = [];
   const replyEvidence: unknown[] = [];
   const requestOutcomes: unknown[] = [];
+  const guestCloses: unknown[] = [];
+  const guestClose = {
+    stage: "queued",
+    closer: "sdk_peer",
+    closedAtMs: 1_798_000_030_500,
+    waitMs: 30_500,
+    bodyBytes: 0,
+    declaredBytes: 480_000,
+    connectionRequest: 2,
+    activeCount: 1,
+    queuedCount: 0,
+  };
+  let guestCloseTurn: string | undefined;
+  let firstTurnId: string | undefined;
+  let malformedCloseSent = false;
   const statuses: number[] = [];
   const firstDelta = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "Try four useful local resources " } }] })}\n\n`;
   const nextDelta = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "four useful local resources nearby." } }] })}\n\n`;
@@ -3200,12 +3215,33 @@ test("native Sparky keeps authorization on the host and refuses a different upst
         assert.deepEqual(frame.sparky, { model: "fixture" });
         return { admitted: true, frame: { type: "ready", streamReasoning: true } };
       }
-      if (frame?.type === "turn") {
+      if (frame?.type === "turn" && requestedModel === "fixture") {
+        firstTurnId ??= frame.turnId;
+        guestCloseTurn = frame.turnId;
+        return {
+          admitted: true,
+          frame: { type: "sparkyGuestClose", turnId: firstTurnId, receipt: guestClose },
+        };
+      }
+      if (frame === null && guestCloseTurn && !malformedCloseSent) {
+        malformedCloseSent = true;
+        return {
+          admitted: true,
+          frame: {
+            type: "sparkyGuestClose",
+            turnId: guestCloseTurn,
+            receipt: { ...guestClose, bodyBytes: -1 },
+          },
+        };
+      }
+      if (frame?.type === "turn" || (frame === null && guestCloseTurn)) {
+        const turnId = frame?.type === "turn" ? frame.turnId : guestCloseTurn;
+        guestCloseTurn = undefined;
         return {
           admitted: true,
           frame: {
             type: "sparkyRequest",
-            turnId: frame.turnId,
+            turnId,
             requestId,
             data: Buffer.from(
               JSON.stringify({
@@ -3241,6 +3277,11 @@ test("native Sparky keeps authorization on the host and refuses a different upst
             reasoningTurnId = frame.turnId;
           }
           response += Buffer.from(frame.data, "base64").toString();
+        } else if (frame.phase === "disconnect") {
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: frame.turnId, text: "Relayed." },
+          };
         } else if (frame.phase === "end") {
           usageTurnId = frame.turnId;
           return {
@@ -3299,6 +3340,10 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     onSparkyRequestTools: (names) => toolLists.push(names),
     onSparkyReply: (facts) => replyEvidence.push(facts),
     onSparkyRequestOutcome: (outcome) => requestOutcomes.push(outcome),
+    onSparkyGuestClose: (receipt) => {
+      guestCloses.push(receipt);
+      return true;
+    },
     onEvent(event) {
       if (event.type === "reasoning") {
         reasoning.push(event.text);
@@ -3313,6 +3358,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     onTool: async () => assert.fail("Unexpected tool call."),
   };
   assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
+  assert.deepEqual(guestCloses, [guestClose]);
   assert.deepEqual(reasoning, ["Checking the result."]);
   assert.equal(usageEvents, 1);
   assert.equal(response, firstDelta + nextDelta + usageTail);
@@ -3321,13 +3367,14 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     { finishReason: "stop", promptTokens: 1234, completionTokens: 35 },
   ]);
   upstreamDisconnect = true;
-  await session.send(input);
+  assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
+  assert.deepEqual(guestCloses, [guestClose]);
   assert.deepEqual(statuses, [200, 502]);
   assert.equal(response, firstDelta + nextDelta + usageTail);
   assert.equal(replyEvidence.length, 1);
   assert.deepEqual(requestOutcomes, [
     { finishReason: "stop", promptTokens: 1234, completionTokens: 35 },
-    {},
+    { termination: "upstream_stream_disconnected", responseBytes: 0 },
   ]);
   requestedModel = "not-authorized";
   await assert.rejects(session.send(input), /Invalid native Sparky request/u);

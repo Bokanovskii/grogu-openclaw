@@ -3731,6 +3731,64 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
   await worker;
 });
 
+test("native worker streams tool completions throughout a long turn", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const callIds = Array.from({ length: 140 }, (_, index) => `long-run-tool-${index}`);
+  let emit;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+    sendAndWait: async () => {
+      for (const toolCallId of callIds) {
+        const start = {
+          type: "tool.execution_start",
+          data: { toolCallId, toolName: "bash", arguments: { command: "private-fixture-input" } },
+        };
+        const complete = { type: "tool.execution_complete", data: { toolCallId, success: true } };
+        emit(start);
+        emit(complete);
+        emit({ ...start, checkpoint: true });
+        emit({ ...complete, checkpoint: true });
+      }
+      const reply = { type: "assistant.message", data: { content: "Done." } };
+      emit(reply);
+      return reply;
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  send({ type: "turn", turnId: "long-run", model, prompt: "Run all checks.", tools: [] });
+  const started = [];
+  const completed = [];
+  for (let frame = await receive(); ; frame = await receive()) {
+    assert.notEqual(frame.type, "requestFailed");
+    if (frame.type === "complete") {
+      assert.deepEqual(started, callIds);
+      assert.deepEqual(completed, callIds);
+      assert.equal(frame.toolEvidenceTruncated, undefined);
+      break;
+    }
+    if (frame.type === "activity") {
+      assert.doesNotMatch(JSON.stringify(frame), /private-fixture-input/u);
+      (frame.status === "running" ? started : completed).push(frame.callId);
+    }
+  }
+  send({ type: "close" });
+  await worker;
+});
+
 test("native automation forwards per-call SDK timings without replayed or private data", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});

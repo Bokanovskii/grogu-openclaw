@@ -109,6 +109,7 @@ import {
   copyActivityFile,
   projectFileOutcome,
 } from "./tool-events.js";
+import { projectHostToolResult } from "./tool-outcomes.js";
 import {
   journalPublishFailure,
   providerTurnIssue,
@@ -1523,6 +1524,12 @@ export async function runNativeProtectedTurn(options: {
     }
     signal.throwIfAborted();
     turn.assertCurrent();
+    if (toolEvidence) {
+      const outcome = projectHostToolResult(toolName, result.details);
+      if (outcome) {
+        toolEvidence.noteResultOutcome(evidenceId, outcome);
+      }
+    }
     if (researchReadAction && isRecord(result.details) && Array.isArray(result.details.topics)) {
       toolEvidence?.note(evidenceId, { returnedCount: result.details.topics.length });
     }
@@ -1537,6 +1544,7 @@ export async function runNativeProtectedTurn(options: {
       if (page) {
         text = page.text;
         toolEvidence?.note(evidenceId, { returnedCount: page.count });
+        toolEvidence?.noteResultOutcome(evidenceId, "truncated");
       }
     }
     if (
@@ -1548,6 +1556,7 @@ export async function runNativeProtectedTurn(options: {
       if (fitted) {
         text = fitted.text;
         toolEvidence?.note(evidenceId, { returnedCount: fitted.count, fullOutputBytes });
+        toolEvidence?.noteResultOutcome(evidenceId, "truncated");
       }
     }
     if (automation && isRecord(result.details) && typeof result.details.status === "string") {

@@ -5,6 +5,7 @@ import { waitForDiagnosticEventsDrained } from "../../src/infra/diagnostic-event
 import { trackWorkerRequest } from "../../src/infra/worker-request-diagnostics.js";
 import { protectedToolCallLimit } from "../../src/state/protected-tool-telemetry.js";
 import { processLoadNotes } from "./process-load.js";
+import { projectHostToolResult } from "./tool-outcomes.js";
 import { createProtectedTurnTiming, type ModelRequestFacts } from "./turn-timing.js";
 
 function finishedRecord(
@@ -187,6 +188,35 @@ test("a live trace receives each call as it ends and the turn end sends only unw
   assert.equal(ended[0]?.event_id, live[2]?.id);
   assert.ok(ended[0]?.type === "tool.call");
   assert.equal(ended[0].facts.returned_count, 7);
+});
+
+test("stored tool outcomes describe evidence, not just whether the call returned", () => {
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.toolCalls.retainForTrace();
+  for (const [tool, details, status] of [
+    ["memory_search", { results: [] }, "done"],
+    ["sessions_history", { messages: [], truncated: true }, "done"],
+    ["file", { writeApplied: true }, "done"],
+    ["sessions_send", { status: "forbidden", error: "private target" }, "done"],
+    ["gmail_read_thread", { status: "unavailable" }, "done"],
+    ["bash", { content: "exit 1" }, "done"],
+    ["browser_navigate", undefined, "interrupted"],
+  ] as const) {
+    timing.toolCalls.start(tool, tool);
+    const outcome = projectHostToolResult(tool, details);
+    if (outcome) {
+      timing.toolCalls.noteResultOutcome(tool, outcome);
+    }
+    if (status !== "interrupted") {
+      timing.toolCalls.finish(tool, { status });
+    }
+  }
+  const events = timing.qualificationSpans("send").toolEvents;
+  assert.deepEqual(
+    events.flatMap((event) => (event.type === "tool.call" ? [event.facts.outcome] : [])),
+    ["empty", "truncated", "ok", "refused", "failed", "unknown", "interrupted"],
+  );
+  assert.doesNotMatch(JSON.stringify(events), /private target|exit 1/u);
 });
 
 test("native tool exposure records a stable hash and distinguishes unavailable metadata", (t) => {

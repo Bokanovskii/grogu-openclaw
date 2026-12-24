@@ -166,7 +166,10 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   ] as const) {
     const tool: AnyAgentTool | undefined = tools.find((entry) => entry.name === name);
     assert.ok(tool);
-    assert.deepEqual((await tool.execute("fixture-page", {})).details, { returnedCount });
+    assert.deepEqual((await tool.execute("fixture-page", {})).details, {
+      returnedCount,
+      ...(name === "search_messages" && { truncated: false }),
+    });
   }
 
   const messages = tools.find(({ name }) => name === "search_messages");

@@ -240,6 +240,13 @@ export const toolArgumentFacts = {
     .optional(),
 };
 export type ToolArgumentFacts = z.infer<z.ZodObject<typeof toolArgumentFacts>>;
+
+const messagesReadFacts = {
+  messages_mode: z.enum(["list", "search"]).optional(),
+  messages_explicit_dates: z.boolean().optional(),
+  messages_truncated: z.boolean().optional(),
+};
+export type MessagesReadFacts = z.infer<z.ZodObject<typeof messagesReadFacts>>;
 const toolOutcome = z.enum([
   "ok",
   "empty",
@@ -408,6 +415,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       argument_field: toolArgumentFacts.argument_field,
       argument_count: toolArgumentFacts.argument_count,
       argument_location: toolArgumentFacts.argument_location,
+      ...messagesReadFacts,
       browser_stage: z.enum(browserFailure.stage.anyOf.map(({ const: code }) => code)).optional(),
       browser_cause: z.enum(browserFailure.cause.anyOf.map(({ const: code }) => code)).optional(),
       browser_rpc_phase: z

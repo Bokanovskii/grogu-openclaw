@@ -37,6 +37,7 @@ import {
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
 import type {
+  MessagesReadFacts,
   TelemetryWrite,
   ToolArgumentFacts,
   ToolOutcome,
@@ -294,6 +295,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     shellExitCode?: number;
     earlierIdenticalCalls?: number;
     argumentFailure?: ToolArgumentFacts;
+    messagesRead?: MessagesReadFacts;
     hostFailure?: {
       operation: string;
       errorClass: NonNullable<ProtectedToolCall["toolFailure"]>["errorClass"];
@@ -398,6 +400,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           host_failure_frame: call.hostFailure.sourceFrame,
         }),
         ...call.argumentFailure,
+        ...call.messagesRead,
         ...(browser && {
           browser_stage: browser.stage,
           browser_cause: browser.cause,
@@ -574,6 +577,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           call.argumentFailure ??= facts;
+          call.written = false;
+        }
+      },
+      noteMessagesRead(id: string, facts: MessagesReadFacts) {
+        const call = calls.get(id);
+        if (call) {
+          call.messagesRead = { ...call.messagesRead, ...facts };
           call.written = false;
         }
       },

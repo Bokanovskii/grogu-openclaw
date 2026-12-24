@@ -137,7 +137,10 @@ export default definePluginEntry({
                     serializeMainConnectorResult({ status: "ok", text: outcome.text }, notice),
                     returnedCount === undefined && !truncated
                       ? undefined
-                      : { returnedCount, ...(truncated && { truncated }) },
+                      : {
+                          returnedCount,
+                          ...(name === "search_messages" && { truncated }),
+                        },
                   );
                 } catch {
                   throw new Error(failed);

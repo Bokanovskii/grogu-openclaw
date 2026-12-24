@@ -1384,6 +1384,14 @@ export async function runNativeProtectedTurn(options: {
       const validationParameters = proposalParameters ?? parameters;
       const admittedArguments =
         validationParameters && Value.Check(validationParameters, toolInput);
+      if (toolName === "search_messages" && admittedArguments && isRecord(toolInput)) {
+        toolEvidence?.noteMessagesRead(evidenceId, {
+          messages_mode: typeof toolInput.query === "string" ? "search" : "list",
+          messages_explicit_dates: [toolInput.day, toolInput.since, toolInput.until].some(
+            (value) => typeof value === "string",
+          ),
+        });
+      }
       if (
         proposalParameters &&
         isRecord(toolInput) &&
@@ -1673,6 +1681,11 @@ export async function runNativeProtectedTurn(options: {
     const projection = projectToolResult(toolName, result.details);
     if (isProtectedConnectorCountTool(toolName) && isRecord(result.details)) {
       const { returnedCount } = result.details;
+      if (toolName === "search_messages" && typeof result.details.truncated === "boolean") {
+        toolEvidence?.noteMessagesRead(evidenceId, {
+          messages_truncated: result.details.truncated,
+        });
+      }
       if (
         typeof returnedCount === "number" &&
         Number.isSafeInteger(returnedCount) &&

@@ -229,6 +229,7 @@ async function prepareNativeTurns(
   let messagesReads = 0;
   let nativeWorkerFailureCase: NativeWorkerFailureCase | undefined;
   const invalidToolPrompt = "Check synthetic invalid tool arguments.";
+  const syntheticMessageQuery = "synthetic private query";
   const missingFileCallId = "synthetic-missing-file";
   const missingFileId = `artifact-${randomUUID()}`;
   let pendingMissingFile:
@@ -237,6 +238,7 @@ async function prepareNativeTurns(
   const invalidToolInputs = [
     { name: "search_messages", arguments: { day: "synthetic bad day" } },
     { name: "search_messages", arguments: { since: "2999-12-30T12:15:00Z" } },
+    { name: "search_messages", arguments: { query: syntheticMessageQuery } },
     {
       name: "calendar_list_events",
       arguments: { privateTestField: "synthetic private value", secondTestField: true },
@@ -255,6 +257,28 @@ async function prepareNativeTurns(
     client: {
       async callTool(operation) {
         messagesReads++;
+        if (operation.arguments && "query" in operation.arguments) {
+          assert.deepEqual(operation, {
+            name: "search_messages",
+            arguments: { query: syntheticMessageQuery },
+          });
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  query: syntheticMessageQuery,
+                  since: null,
+                  until: "2026-09-22T00:00:00-07:00",
+                  limit: 50,
+                  next_cursor: "1:2",
+                  search_incomplete: true,
+                  messages: [],
+                }),
+              },
+            ],
+          };
+        }
         assert.deepEqual(operation, {
           name: "search_messages",
           arguments: { day: "today", ...(settledSparkyFailure === "length" && { limit: 1 }) },
@@ -4981,7 +5005,10 @@ async function prepareNativeTurns(
     const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
     assert.deepEqual(
       invalidToolEvents
-        .filter(({ tool }) => tool !== "file" && tool !== "research_topics")
+        .filter(
+          ({ tool, status }) =>
+            status === "failed" && tool !== "file" && tool !== "research_topics",
+        )
         .map(({ facts_json }) => {
           const facts = JSON.parse(String(facts_json));
           return [facts.tool, facts.argument_code, facts.argument_field, facts.argument_count];
@@ -5028,6 +5055,21 @@ async function prepareNativeTurns(
       settledToolEvents.map((event) => [event.tool, event.status]),
       [["search_messages", "done"]],
     );
+    const searchEvent = invalidToolEvents.find(
+      ({ tool, status }) => tool === "search_messages" && status === "done",
+    );
+    assert.partialDeepStrictEqual(JSON.parse(String(searchEvent?.facts_json)), {
+      messages_mode: "search",
+      messages_explicit_dates: false,
+      messages_truncated: true,
+      outcome: "truncated",
+    });
+    assert.doesNotMatch(String(searchEvent?.facts_json), /synthetic private query/u);
+    assert.partialDeepStrictEqual(JSON.parse(String(settledToolEvents[0]?.facts_json)), {
+      messages_mode: "list",
+      messages_explicit_dates: true,
+      messages_truncated: false,
+    });
     assert.doesNotMatch(
       JSON.stringify(settledToolEvents),
       /Synthetic message body|synthetic@example\.invalid|today/u,

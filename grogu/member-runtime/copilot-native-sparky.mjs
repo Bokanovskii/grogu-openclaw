@@ -279,7 +279,7 @@ export async function openNativeSparkyEndpoint({
         if (model && turn.compactAutomation && body.includes(sparkyAutomationSummaryModel)) {
           const input = JSON.parse(body);
           if (input?.model === sparkyAutomationSummaryModel) {
-            body = Buffer.from(JSON.stringify({ ...input, model }));
+            body = Buffer.from(JSON.stringify({ ...input, model, reasoning_effort: "none" }));
             exchange.summary = true;
           }
         }

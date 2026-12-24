@@ -2724,7 +2724,7 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
 });
 
-test("scheduled Sparky compaction uses a smaller budget and carries facts into the next request", (t) =>
+test("scheduled Sparky summarizes without reasoning and carries facts into the next request", (t) =>
   checkScheduledSparkyCompaction(t, false));
 
 test("scheduled Sparky can continue from its history when a capped summary returns no text", (t) =>
@@ -2855,6 +2855,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
       if (compacting) {
         assert.equal(++compactionRequests, 1, "The SDK retried the summary.");
         assert.equal(outputBudget, 3072);
+        assert.equal(request.reasoning_effort, "none");
         assert.match(input, /3000 tokens/u);
         assert.match(
           input,
@@ -2865,6 +2866,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
         }
       } else {
         assert.equal(outputBudget, 8192);
+        assert.equal(request.reasoning_effort, undefined);
         if (cutoff) {
           for (const fact of facts) {
             assert.ok(input.includes(fact), `Lost earlier fact after compaction failed: ${fact}`);

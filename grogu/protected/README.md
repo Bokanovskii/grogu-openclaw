@@ -2026,6 +2026,7 @@ with the same window and Grogubot SSH access. It reports measured SDK compaction
 p95 and maximum for interactive Sends, flags samples above 1 second, and reports
 no measurement rather than zero when there are no samples. It counts Sends
 with missing timing records separately from Sends with no SDK compaction event.
+Native turn timing counts blocking attempts, not SDK background compaction.
 The timing record uses the retained run ID when the client supplies no request ID.
 Timing records without a match in the report grant count as unmatched. They do
 not enter the Send totals. The `background` field reports the same compaction
@@ -3041,9 +3042,11 @@ observed, and only a scheduled retry carries a duration:
   scheduled a retry. `reason` is `busy` when the provider refused admission or was
   overloaded (Sparky answers HTTP 429 `prefill_budget_exceeded`), otherwise
   `unavailable`. `attempt` is the next attempt number.
-- `{phase: "compacting"}` and `{phase: "saving-memory"}`: automatic compaction, and
-  the member memory save that runs before it.
-- `{phase: "responding"}`: output began after a status was shown.
+- `{phase: "compacting"}` and `{phase: "saving-memory"}`: blocking compaction, and
+  the member memory save that can run before it. A native chat can show
+  `compacting` mid-reply without clearing text already streamed.
+- `{phase: "responding"}`: output began after a status was shown, or blocking
+  compaction settled.
 
 Each event replaces the previous status, and `done` or `error` ends it. Events hold
 only these fields, never prompt text.

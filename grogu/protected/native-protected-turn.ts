@@ -57,7 +57,7 @@ import {
 import { automationReplyFinalization } from "./automation-run-tools.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
-  parseAutomationProposalParameters,
+  automationProposalValidationParameters,
 } from "./automations-chat/contract.js";
 import { projectAutomationValidationFields } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
@@ -534,44 +534,43 @@ export function describeHostToolValidation(
   parameters: TSchema,
   input: unknown,
   noteArguments?: (facts: ToolArgumentFacts) => void,
+  offeredParameters?: TSchema,
 ): Pick<ProtectedToolFailureEvidence, "field" | "validationIssue"> {
   const branch = actionBranch(parameters, input);
   const issues = Value.Errors(branch, input).filter((error) =>
     Value.Check(ProtectedToolValidationRuleSchema, error.keyword),
   );
-  if (noteArguments) {
-    const observed = new Map<string, (typeof issues)[number]>();
-    for (const error of issues) {
-      const [property] = Value.Pointer.Indices(error.instancePath);
-      const fields =
-        error.keyword === "additionalProperties"
-          ? error.params.additionalProperties
-          : error.keyword === "required" && !property
-            ? error.params.requiredProperties
-            : property
-              ? [property]
-              : [];
-      for (const candidate of fields) {
-        if (!observed.has(candidate)) {
-          observed.set(candidate, error);
-        }
+  const fieldPathForIssue = (error: (typeof issues)[number]) => {
+    const path = hostToolSchemaFields(error.schemaPath);
+    if (error.keyword === "required") {
+      const required = error.params.requiredProperties.find((property) =>
+        /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(property),
+      );
+      if (required) {
+        path.push(required);
+      }
+    } else if (error.keyword === "additionalProperties" && offeredParameters) {
+      const container = path.reduce<unknown>(
+        (schema, key) =>
+          isRecord(schema) && isRecord(schema.properties) ? schema.properties[key] : undefined,
+        offeredParameters,
+      );
+      const declared = error.params.additionalProperties
+        .map((key) => declaredToolField(container, key))
+        .find(Boolean);
+      if (declared) {
+        path.push(declared);
       }
     }
-    const [first] = observed;
-    const issue = first?.[1] ?? issues[0];
-    const field =
-      first && issue?.keyword !== "additionalProperties"
-        ? declaredToolField(branch, first[0])
-        : undefined;
-    const location = issue && hostToolSchemaFields(issue.schemaPath).join(".");
-    noteArguments({
-      argument_code: issue?.keyword ?? "other",
-      ...(first && { argument_field: field ?? "unknown_field" }),
-      argument_location: location && location.length <= 255 ? location : (field ?? "root"),
-      ...(observed.size > 1 && { argument_count: observed.size }),
-    });
-  }
+    return path;
+  };
   const fields = issues.map((error) => {
+    if (error.keyword === "additionalProperties" && offeredParameters) {
+      const path = fieldPathForIssue(error);
+      if (path.length > hostToolSchemaFields(error.schemaPath).length) {
+        return path[0];
+      }
+    }
     const [property] = Value.Pointer.Indices(error.instancePath);
     const candidates = property
       ? [property]
@@ -590,18 +589,43 @@ export function describeHostToolValidation(
         ) ?? first)
       : first;
   const rule = error?.keyword;
+  if (noteArguments) {
+    const observed = new Map<string, (typeof issues)[number]>();
+    for (const issue of issues) {
+      const [property] = Value.Pointer.Indices(issue.instancePath);
+      const candidates =
+        issue.keyword === "additionalProperties"
+          ? issue.params.additionalProperties
+          : issue.keyword === "required" && !property
+            ? issue.params.requiredProperties
+            : property
+              ? [property]
+              : [];
+      for (const candidate of candidates) {
+        if (!observed.has(candidate)) {
+          observed.set(candidate, issue);
+        }
+      }
+    }
+    const [firstObserved] = observed;
+    const observedIssue = offeredParameters ? error : (firstObserved?.[1] ?? issues[0]);
+    const observedField = offeredParameters
+      ? field
+      : firstObserved && observedIssue?.keyword !== "additionalProperties"
+        ? declaredToolField(branch, firstObserved[0])
+        : undefined;
+    const location = observedIssue ? fieldPathForIssue(observedIssue).join(".") : "";
+    noteArguments({
+      argument_code: observedIssue?.keyword ?? "other",
+      ...(firstObserved && { argument_field: observedField ?? "unknown_field" }),
+      argument_location: location && location.length <= 255 ? location : (observedField ?? "root"),
+      ...(observed.size > 1 && { argument_count: observed.size }),
+    });
+  }
   if (!error || !Value.Check(ProtectedToolValidationRuleSchema, rule)) {
     return { validationIssue: { rule: "other" } };
   }
-  const schemaFields = hostToolSchemaFields(error.schemaPath);
-  if (error.keyword === "required" && schemaFields.length) {
-    const required = error.params.requiredProperties.find((property) =>
-      /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(property),
-    );
-    if (required) {
-      schemaFields.push(required);
-    }
-  }
+  const schemaFields = fieldPathForIssue(error);
   const fieldPath = schemaFields.join(".");
   const value = Value.Pointer.Get(input, error.instancePath);
   const size =
@@ -634,6 +658,35 @@ export function describeHostToolValidation(
       ...(limit !== undefined && { limit }),
     },
   };
+}
+
+function automationProposalRejection(
+  input: unknown,
+  validation: ReturnType<typeof describeHostToolValidation> | undefined,
+) {
+  const mode =
+    isRecord(input) && (input.mode === "create" || input.mode === "edit") ? input.mode : undefined;
+  const location = validation?.validationIssue?.fieldPath ?? validation?.field;
+  const rule = validation?.validationIssue?.rule;
+  if (!mode) {
+    return "mode: choose create for a draft or edit for a saved automation.";
+  }
+  const prefix = `${location ?? "fields"}: `;
+  if (rule === "additionalProperties") {
+    return `${prefix}remove properties not supported when mode is ${mode}.`;
+  }
+  if (rule === "required") {
+    return `${prefix}this field is required when mode is ${mode}.`;
+  }
+  if (location === "fields.model" && rule === "type") {
+    return (
+      prefix + (mode === "edit" ? "use a model object for edit." : "use a model ID for create.")
+    );
+  }
+  if (rule === "minProperties") {
+    return `${prefix}provide at least one field to edit.`;
+  }
+  return `${prefix}check the ${rule && rule !== "other" ? `${rule} rule in the` : "requirements in the"} tool schema for ${mode}.`;
 }
 
 function hostToolSchemaFields(path: string): string[] {
@@ -1335,10 +1388,20 @@ export async function runNativeProtectedTurn(options: {
         !readWorkspaceFile && tool?.prepareArguments
           ? tool.prepareArguments(event.arguments)
           : event.arguments;
+      const proposalParameters =
+        tool && toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
+          ? automationProposalValidationParameters(toolInput)
+          : undefined;
+      const validationParameters = proposalParameters ?? parameters;
       const admittedArguments =
-        toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
-          ? Boolean(parseAutomationProposalParameters(toolInput))
-          : parameters && Value.Check(parameters, toolInput);
+        validationParameters && Value.Check(validationParameters, toolInput);
+      if (
+        proposalParameters &&
+        isRecord(toolInput) &&
+        (toolInput.mode === "create" || toolInput.mode === "edit")
+      ) {
+        toolEvidence?.noteAction(evidenceId, toolInput.mode);
+      }
       if (
         toolEvidence &&
         parameters &&
@@ -1376,9 +1439,12 @@ export async function runNativeProtectedTurn(options: {
       if (!tool || !admittedArguments) {
         const validation =
           tool &&
-          parameters &&
-          describeHostToolValidation(parameters, toolInput, (facts) =>
-            toolEvidence?.noteArgumentFailure(evidenceId, facts),
+          validationParameters &&
+          describeHostToolValidation(
+            validationParameters,
+            toolInput,
+            (facts) => toolEvidence?.noteArgumentFailure(evidenceId, facts),
+            proposalParameters ? parameters : undefined,
           );
         const researchValidation =
           research && tool ? describeInvalidRequest(toolInput, "telemetry") : undefined;
@@ -1393,8 +1459,8 @@ export async function runNativeProtectedTurn(options: {
           return automationOutcome(
             "invalid",
             tool ? "invalid_arguments" : "tool_unavailable",
-            event.name === "automations_propose"
-              ? "Use create with the required fields, or edit with the saved automation ID, version, and changes."
+            proposalParameters
+              ? automationProposalRejection(toolInput, validation)
               : "Check the automation draft and the tool schema before trying again.",
           );
         }

@@ -374,6 +374,8 @@ async function prepareNativeTurns(
   const bookingConfirmation = "I already booked the synthetic workshop.";
   let savedSetup: { id: string; version: string } | undefined;
   let setupProposalJob: string | undefined;
+  let setupProposalRequestId: string | undefined;
+  let setupRejectedCreate = false;
   let onCopilotTurn: (() => Promise<void>) | undefined;
   let scheduledWorkspace: string | undefined;
   let scheduledWorkspaceClosed = false;
@@ -1575,11 +1577,13 @@ async function prepareNativeTurns(
                       frame: {
                         type: "tool",
                         turnId: frame.turnId,
-                        callId: "setup-proposal-invalid",
+                        callId: "setup-edit-invalid",
                         name: "automations_propose",
                         arguments: {
                           mode: "edit",
-                          fields: { name: setupDraft.name },
+                          automationId: randomUUID(),
+                          expectedVersion: "1",
+                          fields: { model: "synthetic-private-model-value" },
                         },
                       },
                     };
@@ -1946,8 +1950,18 @@ async function prepareNativeTurns(
                   },
                 };
               }
-              if (frame?.type === "toolResult" && frame.callId === "setup-proposal-invalid") {
-                assert.match(frame.text, /"code":"invalid_arguments"/u);
+              if (
+                frame?.type === "toolResult" &&
+                (frame.callId === "setup-edit-invalid" || frame.callId === "setup-create-invalid")
+              ) {
+                setupRejectedCreate = frame.callId === "setup-create-invalid";
+                assert.deepEqual(JSON.parse(frame.text), {
+                  status: "invalid",
+                  code: "invalid_arguments",
+                  message: setupRejectedCreate
+                    ? "fields.instructions: this field is required when mode is create."
+                    : "fields.model: use a model object for edit.",
+                });
                 setupRetryTurnId = frame.turnId;
                 return {
                   ...base,
@@ -1970,9 +1984,18 @@ async function prepareNativeTurns(
                   frame: {
                     type: "tool",
                     turnId,
-                    callId: "setup-proposal",
+                    callId: setupRejectedCreate ? "setup-proposal" : "setup-create-invalid",
                     name: "automations_propose",
-                    arguments: { mode: "create", fields: setupDraft },
+                    arguments: {
+                      mode: "create",
+                      fields: setupRejectedCreate
+                        ? setupDraft
+                        : {
+                            name: setupDraft.name,
+                            whenToNotify: setupDraft.whenToNotify,
+                            schedule: setupDraft.schedule,
+                          },
+                    },
                   },
                 };
               }
@@ -3512,9 +3535,13 @@ async function prepareNativeTurns(
         setup ? [{ requestId, finalKind: "tool_call" }] : [],
       );
       if (setup) {
+        setupProposalRequestId = requestId;
         assert.deepEqual(
           proposalFailures.filter((record) => record.requestId === requestId),
-          [{ requestId, reason: "invalid_arguments" }],
+          [
+            { requestId, reason: "invalid_arguments" },
+            { requestId, reason: "invalid_arguments" },
+          ],
         );
         assert.ok(
           events.some(
@@ -4830,6 +4857,21 @@ async function prepareNativeTurns(
       WHERE traces.request_id = ? AND events.type = 'tool.call'
     `);
     const settledToolEvents = readToolEvents.all(settledSparkyRequestId);
+    assert.ok(setupProposalRequestId);
+    const invalidProposalEvents = readToolEvents
+      .all(setupProposalRequestId)
+      .filter(({ tool, status }) => tool === "automations_propose" && status === "failed");
+    assert.deepEqual(
+      invalidProposalEvents.map(({ facts_json }) => {
+        const { action, argument_code, argument_location } = JSON.parse(String(facts_json));
+        return { action, argument_code, argument_location };
+      }),
+      [
+        { action: "edit", argument_code: "type", argument_location: "fields.model" },
+        { action: "create", argument_code: "required", argument_location: "fields.instructions" },
+      ],
+    );
+    assert.doesNotMatch(JSON.stringify(invalidProposalEvents), /synthetic-private-model-value/u);
     const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
     assert.deepEqual(
       invalidToolEvents

@@ -22,13 +22,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 
 GIB = 1024**3
 CLEANUP_FLOOR = 34 * GIB
 BUILD_FLOOR = 33_564_160 * 1024
+WARNING_DELAY = 30 * 60
+WARNING_RECOVERY = 36 * GIB
 PRUNE_RETRY = 3600
 LEGACY_GRACE = 3600
 CANDIDATE_MEDIA_TTL = 6 * 3600
@@ -44,6 +46,10 @@ LEGACY_QUARANTINE = ".grogu-legacy-sdk-quarantine-"
 P0_KINDS = ("p0-builder", "p0-overlay", "p0-qualify")
 ROOT_STATE = Path("/private/var/db/ai.grogu.host-storage")
 HOST_DB = ROOT_STATE.parent
+TMP_ROOT = Path("/private/tmp")
+TMP_SETTLEMENTS = "tmp-scratch.json"
+TMP_RETIRING = "tmp-retiring"
+TMP_SCRATCH = re.compile(r"grogu-[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 TELEMETRY = Path("/private/var/log/ai.grogu.host-storage.jsonl")
 TELEMETRY_LIMIT = 4 * 1024 * 1024
 DATA_VOLUME = Path("/System/Volumes/Data")
@@ -247,13 +253,6 @@ def sweep(home, uid, apply):
         return sweep_scratch(root, uid, apply)
 
 
-def tiers(free, sent):
-    if free >= 30 * GIB:
-        return set(), []
-    due = [threshold for threshold in (30, 20) if free < threshold * GIB and threshold not in sent]
-    return sent, due
-
-
 @contextmanager
 def release_lock(apply):
     if apply:
@@ -370,8 +369,10 @@ def media_held(path, *, directory=True):
     # macOS lsof can exit 1 even when it lists holders, so trust the listing, not the status.
     holders = {line[1:] for line in probe.stdout.decode().splitlines() if line.startswith("p")}
     holders.discard(str(os.getpid()))
-    if probe.returncode == 0 or probe.returncode == 1 and (probe.stdout or not probe.stderr):
-        return bool(holders)
+    if holders:
+        return True
+    if probe.returncode in (0, 1) and not probe.stderr:
+        return False
     raise ValueError("Could not establish whether a process holds the media open.")
 
 
@@ -905,6 +906,138 @@ def sweep_account(user, label, apply, record):
         record["failures"].append(entry(label, f"scratch sweep failed: {error}"))
 
 
+def tmp_settlements():
+    try:
+        with (ROOT_STATE / TMP_SETTLEMENTS).open() as source:
+            rows = json.loads(source.read(16_385))
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(rows, dict) or len(rows) > 64
+            or any(not TMP_SCRATCH.fullmatch(name) or not isinstance(identity, list)
+                   or len(identity) != 3 or any(type(value) is not int or value <= 0 for value in identity)
+                   for name, identity in rows.items())):
+        raise ValueError("Invalid settled temporary scratch inventory.")
+    return rows
+
+
+def tmp_identity(info):
+    return [info.st_dev, info.st_ino, info.st_ctime_ns]
+
+
+def tmp_scratch_stat(path, uid):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+            or stat.S_IMODE(info.st_mode) != 0o700 or info.st_dev != ROOT_STATE.stat().st_dev):
+        raise ValueError("Expected private operator-owned scratch on the host volume.")
+    return info
+
+
+def update_tmp_scratch(operator, action, names):
+    if any(not TMP_SCRATCH.fullmatch(name) for name in names):
+        raise ValueError("Use exact Grogu scratch basenames in /private/tmp.")
+    user = operator_account(operator)
+    ensure_root_state()
+    custody = release_lock(True) if action == "settle" else nullcontext()
+    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True), custody as acquired:
+        if action == "settle":
+            if not acquired or protected_release_pending():
+                raise ValueError("Protected release is unsettled; retry once it settles.")
+            operation, _, error = candidate_registration(time.time())
+            if error or operation:
+                raise ValueError(error or "A candidate release is registered.")
+        rows = tmp_settlements()
+        for name in names:
+            if action == "keep":
+                if name not in rows:
+                    tmp_scratch_stat(TMP_ROOT / name, user.pw_uid)
+                rows.pop(name, None)
+            else:
+                if os.path.lexists(ROOT_STATE / TMP_RETIRING / name):
+                    raise ValueError(f"Inspect quarantined scratch before settling it again: {name}")
+                rows[name] = tmp_identity(tmp_scratch_stat(TMP_ROOT / name, user.pw_uid))
+        if len(rows) > 64:
+            raise ValueError("Keep no more than 64 unsettled removal entries.")
+        save(rows, TMP_SETTLEMENTS)
+    print(f"Temporary scratch {action} recorded: {', '.join(names)}.", flush=True)
+
+
+def retire_tmp_scratch(user, apply, record):
+    try:
+        rows = tmp_settlements()
+        if not rows:
+            return
+        if not record.get("releases") or protected_release_pending():
+            raise ValueError("Installed release custody is not established.")
+        operation, _, error = candidate_registration(time.time())
+        if error:
+            raise ValueError(error)
+        if operation:
+            record["kept"] += [entry(str(TMP_ROOT / name), "a candidate release is registered")
+                               for name in sorted(rows)]
+            return
+    except (OSError, ValueError, RecursionError) as error:
+        record["failures"].append(entry("temporary release scratch", str(error)))
+        return
+    retiring = ROOT_STATE / TMP_RETIRING
+    finished = []
+    for name, identity in sorted(rows.items()):
+        source, target = TMP_ROOT / name, retiring / name
+        quarantined = os.path.lexists(target)
+        path = target if quarantined else source
+        label = str(path)
+        try:
+            original = tmp_scratch_stat(path, user.pw_uid)
+            if tmp_identity(original) != identity:
+                record["kept"].append(entry(label, "directory changed after settlement"))
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                with free_lease(fd, LEASE):
+                    if media_held(path):
+                        record["kept"].append(entry(label, "open in a running process"))
+                        continue
+                    size = tree_bytes(path, original.st_dev)
+                    if apply and not quarantined:
+                        retiring.mkdir(mode=0o700, exist_ok=True)
+                    if tmp_identity(os.fstat(fd)) != identity or tmp_identity(path.lstat()) != identity:
+                        raise ValueError("Directory changed during custody check.")
+                    if apply:
+                        if not shutil.rmtree.avoids_symlink_attacks:
+                            raise ValueError("This Python does not support symlink-safe directory removal.")
+                        if not quarantined:
+                            path.rename(target)
+                            moved = target.lstat()
+                            if not os.path.samestat(original, moved):
+                                raise ValueError("Directory changed during handoff; kept in private quarantine.")
+                            # Rename changes ctime. Without this receipt, recovery keeps the tree.
+                            rows[name] = tmp_identity(moved)
+                            save(rows, TMP_SETTLEMENTS)
+                            if media_held(target):
+                                record["kept"].append(entry(str(target), "became open during handoff"))
+                                continue
+                            if tmp_identity(target.lstat()) != rows[name]:
+                                raise ValueError("Directory changed after handoff; kept in private quarantine.")
+                        shutil.rmtree(target)
+            finally:
+                os.close(fd)
+            record["removed"].append(entry(label, "settled temporary release scratch", size))
+            finished.append(name)
+        except BlockingIOError:
+            record["kept"].append(entry(label, "lease held by a running producer"))
+        except FileNotFoundError:
+            if not os.path.lexists(path):
+                finished.append(name)
+            else:
+                record["failures"].append(entry(label, "directory changed during inspection"))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["failures"].append(entry(label, str(error)))
+    if apply and finished:
+        try:
+            save({name: identity for name, identity in rows.items() if name not in finished}, TMP_SETTLEMENTS)
+        except OSError as error:
+            record["failures"].append(entry(TMP_SETTLEMENTS, str(error)))
+
+
 def cleanup(user, apply, *, history=None, worker_aliases=None):
     """Run a normal sweep or only historical paired closeout. Return one telemetry record."""
     home = Path(user.pw_dir)
@@ -946,6 +1079,7 @@ def cleanup(user, apply, *, history=None, worker_aliases=None):
                     record[key] += media[key]
             except (OSError, ValueError) as error:
                 record["failures"].append(entry("release media", f"not retired: {error}"))
+            retire_tmp_scratch(user, apply, record)
             retire_paired_previous_inputs(apply, retiring, record)
             retire_reader_releases(apply, retiring, record)
             for name in (LEGACY_SDK_SCRATCH, LEGACY_WM_SCRATCH):
@@ -1227,8 +1361,8 @@ def driver(operator, mode):
         state = ROOT_STATE / "state.json"
         receipt = json.loads(state.read_text()) if state.exists() else {}
         receipt = {"sent": receipt.get("sent", []), **{
-            key: receipt[key] for key in ("workerSent", "pruned", "prunedAt", "protectedPruned",
-                                          "protectedActivation") if key in receipt}}
+            key: receipt[key] for key in ("workerSent", "warningSince", "pruned", "prunedAt",
+                                          "protectedPruned", "protectedActivation") if key in receipt}}
         now = record["at"]
         local = time.localtime(now)
         day = time.strftime("%Y-%m-%d", local)
@@ -1253,9 +1387,8 @@ def driver(operator, mode):
         record["freeAfter"] = shutil.disk_usage(Path(user.pw_dir)).free
         record["freedBytes"] = record["freeAfter"] - record["freeBefore"]
         if mode != "release" or "deferred" not in record:
-            sent, due = tiers(record["freeAfter"], set(receipt["sent"]))
             try:
-                if not alert(receipt, sent, due):
+                if not host_alerts(receipt, record["freeAfter"], int(time.time())):
                     record["failures"].append(entry("host storage alert", "push dispatch failed"))
             except OSError as error:
                 record["failures"].append(entry("host storage alert", f"state not saved: {error}"))
@@ -1318,6 +1451,33 @@ def closeout_legacy_worker(operator, aliases, *, apply):
         publish(record)
         if record["failures"]:
             raise SystemExit(1)
+
+
+def host_alerts(receipt, free, now):
+    sent = set(receipt["sent"])
+    legacy = "warningSince" not in receipt
+    if legacy:
+        sent.discard(30)
+    since = receipt.get("warningSince")
+    if free >= 30 * GIB:
+        sent.discard(20)
+        pending = None
+    elif 30 in sent:
+        pending = None
+    else:
+        pending = since if type(since) is int and 0 < since <= now else now
+    if free >= WARNING_RECOVERY:
+        sent.discard(30)
+    due = [20] if free < 20 * GIB and 20 not in sent else []
+    if pending is not None and now - pending >= WARNING_DELAY:
+        due.append(30)
+    if legacy:
+        save({**receipt, "sent": sorted(sent), "warningSince": pending})
+        receipt.update(sent=sorted(sent), warningSince=pending)
+    elif pending != since:
+        save({**receipt, "warningSince": pending})
+        receipt["warningSince"] = pending
+    return alert(receipt, sent, due)
 
 
 def worker_alerts(receipt):
@@ -1490,6 +1650,11 @@ def main(args):
         closeout_legacy_worker(args[1], aliases, apply=args[2] == "apply")
     elif len(args) >= 2 and args[0] == "register-candidate-media" and root:
         register_candidate_media(args[1], args[2:])
+    elif len(args) >= 4 and args[0] == "tmp-scratch" and args[2] in ("settle", "keep") and root:
+        try:
+            update_tmp_scratch(args[1], args[2], args[3:])
+        except (OSError, ValueError, RecursionError) as error:
+            raise SystemExit(f"Temporary scratch update refused: {error}") from None
     elif len(args) > 2 and args[0] == "media" and root:
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(signum, terminate)
@@ -1526,6 +1691,7 @@ def main(args):
     else:
         raise SystemExit("Use setup|apply|preview|release|closeout-paired with the operator account as root, "
                          "closeout-legacy-worker OPERATOR preview|apply, "
+                         "tmp-scratch OPERATOR settle|keep BASENAME ..., "
                          "register-candidate-media RELEASE_ID [FULL_COMMIT ...], or paired-disk-witness.")
 
 

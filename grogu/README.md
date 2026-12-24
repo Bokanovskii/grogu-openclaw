@@ -665,10 +665,15 @@ and leased run media without an age wait. Leases are the custody record:
 the job removes a directory only when no process holds its lease. Legacy
 release media has a one-hour grace period.
 
-The job sends one owner push below 30 GiB and another below 20 GiB. Each
-threshold stays claimed until free space returns to 30 GiB. The job does not
-retry an uncertain send. The job asks the running Alcove service to send the
-push through its private control socket. A failed push does not undo cleanup.
+The job sends a warning after 30 minutes of readings below 30 GiB. A reading
+of 30 GiB or more resets that timer. After a warning, free space must reach
+36 GiB before the job can start another warning timer. This prevents repeat
+warnings when a test ends and free space returns to about 35 GiB.
+
+The job sends a critical push on the first reading below 20 GiB. Free space
+must reach 30 GiB before another critical push. The job does not retry an
+uncertain send. The job asks the running Alcove service to send the push
+through its private control socket. A failed push does not undo cleanup.
 
 Run each build, measurement, or probe through the installed helper. Use
 `stage build`, `stage proof`, `stage soak`, or `stage release FULL_SOURCE_COMMIT`
@@ -689,6 +694,39 @@ Do not create scratch elsewhere. The job also retires the old
 `~/grogu-wm-096e4cf1` window-manager proof when no process has them open.
 The old proof must match its known files and pass the one-hour grace period.
 Other home directories are not adopted by name.
+
+For old release or proof directories in `/private/tmp`, only the release
+owner can mark disposable scratch as settled. The job cannot infer
+settlement from a directory name. Wait until the last consumer exits and
+the candidate registration clears. Move small logs and failure receipts
+to the release evidence location first. Do not settle anything that a
+live or future release still needs.
+
+```sh
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  tmp-scratch charlieward settle GROGU_SCRATCH_BASENAME
+```
+
+Use the exact basename of a private, operator-owned `grogu-*` directory.
+The command records its identity but does not remove it. The scheduled
+job and release cleanup remove only recorded directories that still match.
+They keep directories with an active lease or an open file. They also keep
+all these directories while a candidate is registered or custody checks fail.
+Preview lists eligible paths in `removed` without deleting them. An
+unregistered directory is not listed or touched. Use `keep` in place of
+`settle` to revoke permission before another consumer needs the directory.
+If a directory becomes open during removal, the job keeps it in
+`/private/var/db/ai.grogu.host-storage/tmp-retiring` under its original name.
+The job applies the same custody checks before it retries. `keep` also
+revokes a pending removal there, but does not move the directory back.
+New builds and proofs must still use the managed stage or media helper.
+
+For an upgrade, run the verified helper from the source checkout before
+you replace the installed copy. If the release owner records settlements
+with that copy, run `preview charlieward` with the same copy before
+installation. The old job does not read these settlements. Install only
+the helper if the LaunchDaemon already runs this job. The next scheduled
+pass uses the new code without a Gateway restart.
 
 After a release installs and passes its live checks, let the producer exit.
 If a release script holds its stage for a later consumer, signal that script

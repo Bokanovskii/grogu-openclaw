@@ -344,7 +344,7 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue(probe(1, b"p1\nf4\n"))
         self.assertTrue(probe(0, b"p1\nf4\n"))
         with self.assertRaisesRegex(ValueError, "Could not establish"):
-            probe(1, b"", b"lsof: status error")
+            probe(1, f"p{os.getpid()}\nf4\n".encode(), b"lsof: incomplete scan")
 
     def test_media_retention_fails_closed_without_a_live_manifest(self):
         db, state, retiring, roles = self.media_fixture(None)
@@ -687,6 +687,69 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue(unrelated.exists())
         self.assertTrue(all(path.exists() for path in other_proofs))
 
+    def test_scheduled_tmp_retirement_needs_settlement_and_idle_custody(self):
+        tmp = self.home / "tmp"
+        tmp.mkdir()
+        names = ("grogu-paired-finished", "grogu-release-a.open", "grogu-proof-leased",
+                 "grogu-release-b.kept", "grogu-release-b.changed", "grogu-proof-late",
+                 "grogu-proof-evidence")
+        paths = [tmp / name for name in names]
+        for path in paths:
+            path.mkdir(mode=0o700)
+        finished, opened, leased, kept, changed, late, evidence = paths
+        (evidence / "failure.log").write_text("failure receipt")
+        (leased / cleanup.LEASE).touch()
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        state = self.home / "state"
+        state.mkdir()
+        scratch = {"removed": [], "kept": [], "failures": []}
+        quarantine = state / cleanup.TMP_RETIRING / late.name
+        late_is_open = False
+
+        def holds(path):
+            if path == changed:
+                (changed / "new-artifact").touch()
+            return path == opened or path == quarantine and late_is_open
+
+        with (patch.object(cleanup, "TMP_ROOT", tmp),
+              patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "operator_account", return_value=user),
+              patch.object(cleanup, "as_user", return_value=json.dumps(scratch).encode()),
+              patch.object(cleanup, "release_commits", return_value={"live": ["a" * 40]}),
+              patch.object(cleanup, "retire_media",
+                           side_effect=lambda *_: {**scratch, "releases": {"live": ["a" * 40]}}),
+              patch.object(cleanup, "candidate_registration", return_value=(None, [], None)) as candidate,
+              patch.object(cleanup, "media_held", side_effect=holds),
+              cleanup.lease(leased / cleanup.LEASE, os.O_RDONLY)):
+            cleanup.update_tmp_scratch("operator", "settle", names[:-1])
+            candidate.return_value = ("in-flight", ["b" * 40], None)
+            with self.assertRaisesRegex(ValueError, "candidate release is registered"):
+                cleanup.update_tmp_scratch("operator", "settle", [evidence.name])
+            cleanup.update_tmp_scratch("operator", "keep", [kept.name])
+            self.assertFalse(cleanup.cleanup(user, True)["removed"])
+            candidate.return_value = (None, [], "unavailable")
+            self.assertFalse(cleanup.cleanup(user, True)["removed"])
+            candidate.return_value = (None, [], None)
+            preview = cleanup.cleanup(user, False)
+            self.assertTrue(finished.exists())
+            self.assertEqual([item["path"] for item in preview["removed"]], sorted(map(str, (finished, late))))
+            late_is_open = True
+            applied = cleanup.cleanup(user, True)
+            self.assertEqual([item["path"] for item in applied["removed"]], [str(finished)])
+            self.assertTrue(quarantine.exists())
+            late_is_open = False
+            candidate.return_value = ("in-flight", ["b" * 40], None)
+            self.assertFalse(cleanup.cleanup(user, True)["removed"])
+            self.assertTrue(quarantine.exists())
+            cleanup.update_tmp_scratch("operator", "keep", [late.name])
+            candidate.return_value = (None, [], None)
+            self.assertFalse(cleanup.cleanup(user, True)["removed"])
+        self.assertFalse(finished.exists())
+        self.assertTrue(all(path.exists() for path in (opened, leased, kept, changed, evidence, quarantine)))
+        self.assertEqual((evidence / "failure.log").read_text(), "failure receipt")
+
     def test_cleanup_retires_only_settled_paired_previous_input(self):
         state = self.home / "state"
         state.mkdir()
@@ -918,18 +981,40 @@ class HostStorageCleanup(unittest.TestCase):
             self.assertEqual(len(cleanup.retire_state(True, retiring)["removed"]), 1)
         self.assertEqual(list(retiring.iterdir()), [])
 
-    def test_tiers_alert_once_during_one_low_space_episode(self):
-        sent, due = cleanup.tiers(30 * cleanup.GIB, {20, 30})
-        self.assertEqual((sent, due), (set(), []))
-        sent, due = cleanup.tiers(30 * cleanup.GIB - 1, sent)
-        self.assertEqual(due, [30])
-        sent.update(due)
-        self.assertEqual(cleanup.tiers(20 * cleanup.GIB, sent), ({30}, []))
-        sent, due = cleanup.tiers(20 * cleanup.GIB - 1, sent)
-        self.assertEqual(due, [20])
-        sent.update(due)
-        self.assertEqual(cleanup.tiers(19 * cleanup.GIB, sent), ({30, 20}, []))
-        self.assertEqual(cleanup.tiers(19 * cleanup.GIB, set()), (set(), [30, 20]))
+    def test_host_warning_requires_sustained_pressure_and_rearms_above_test_recovery(self):
+        gib = cleanup.GIB
+        user = SimpleNamespace(pw_dir=str(self.home))
+        (self.home / "state.json").write_text('{"sent": [30]}')
+        with (patch.object(cleanup, "ROOT_STATE", self.home),
+              patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "operator_account", return_value=user),
+              patch.object(cleanup, "cleanup", side_effect=lambda *_: {
+                  "at": int(time.time()), "freeBefore": 35 * gib, "freeAfter": 35 * gib,
+                  "failures": [], "deferred": "fixture"}),
+              patch.object(cleanup, "publish"),
+              patch.object(cleanup, "worker_alerts", return_value=True),
+              patch.object(cleanup.pwd, "getpwnam"),
+              patch.object(cleanup, "as_user") as dispatch,
+              patch.object(cleanup.time, "time") as clock,
+              patch.object(cleanup.shutil, "disk_usage") as usage):
+            def sample(minute, free):
+                clock.return_value = 6000 + minute * 60
+                usage.return_value = SimpleNamespace(free=free * gib)
+                cleanup.driver("operator", "apply")
+
+            for minute, free in ((0, 29), (5, 23), (10, 35), (15, 24), (20, 35)):
+                sample(minute, free)
+            dispatch.assert_not_called()
+            sample(25, 19)
+            self.assertEqual([call.args[1][-1] for call in dispatch.call_args_list], ["20"])
+            for minute in range(30, 56, 5):
+                sample(minute, 25)
+            for minute, free in ((60, 35), (65, 25), (70, 19), (75, 36)):
+                sample(minute, free)
+            for minute in range(80, 111, 5):
+                sample(minute, 24)
+        self.assertEqual([call.args[1][-1] for call in dispatch.call_args_list],
+                         ["20", "30", "20", "30"])
 
     def test_managed_root_does_not_follow_symlinks(self):
         outside = self.home / "outside"

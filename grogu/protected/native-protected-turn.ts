@@ -59,7 +59,10 @@ import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
   automationProposalValidationParameters,
 } from "./automations-chat/contract.js";
-import { projectAutomationValidationFields } from "./automations.js";
+import {
+  projectAutomationValidationField,
+  projectAutomationValidationFields,
+} from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { alcoveFileFailureCode } from "./files/contract.js";
 import {
@@ -94,7 +97,7 @@ import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
-import type { ToolArgumentFacts } from "./telemetry-contract.js";
+import { toolArgumentFacts, type ToolArgumentFacts } from "./telemetry-contract.js";
 import {
   mergeActivityDetail,
   projectConnectorFailure,
@@ -1323,6 +1326,21 @@ export async function runNativeProtectedTurn(options: {
                     ? ["invalid_draft", "The automation proposal had invalid settings."]
                     : ["tool_failed", "The automation proposal could not be prepared."];
         if (proposal) {
+          if (Array.isArray(validationErrors)) {
+            const first = projectAutomationValidationField(validationErrors[0]);
+            if (first) {
+              // List items report the list's field; fact paths cannot hold an index.
+              const path = first.field.replace(/\.\d+$/u, "");
+              const location = toolArgumentFacts.argument_location.safeParse(path);
+              const field = toolArgumentFacts.argument_field.safeParse(path.split(".").at(-1));
+              toolEvidence?.noteArgumentFailure(evidenceId, {
+                argument_code: first.code,
+                ...(field.success && { argument_field: field.data }),
+                ...(location.success && { argument_location: location.data }),
+                ...(validationErrors.length > 1 && { argument_count: validationErrors.length }),
+              });
+            }
+          }
           const fields = projectAutomationValidationFields(validationErrors);
           console.info(
             "[protected-automation-proposal-failure]",

@@ -2299,6 +2299,9 @@ Host calls with a schema-declared action can record that action even when their
 arguments are rejected. Validation records the schema location, not the name of
 an unexpected input key; `root` means the input object itself. A generic failure
 with no more specific evidence has `cause_code: "unmapped_failure"`.
+If an automation proposal passes the input schema but contains invalid settings,
+the row records the first known error code and field path. It records the count
+if there is more than one error. It omits the submitted values and error messages.
 The shared `outcome` field distinguishes success, empty results, truncation,
 refusal, failure, and interruption. It is `unknown` when the host only knows that
 the tool call finished. Older rows can lack this field.

@@ -375,7 +375,8 @@ async function prepareNativeTurns(
   let savedSetup: { id: string; version: string } | undefined;
   let setupProposalJob: string | undefined;
   let setupProposalRequestId: string | undefined;
-  let setupRejectedCreate = false;
+  let setupRetryCallId: "setup-create-invalid" | "setup-cron-invalid" | "setup-proposal";
+  const invalidCron = "synthetic-private-invalid-cron";
   let onCopilotTurn: (() => Promise<void>) | undefined;
   let scheduledWorkspace: string | undefined;
   let scheduledWorkspaceClosed = false;
@@ -1944,16 +1945,28 @@ async function prepareNativeTurns(
               }
               if (
                 frame?.type === "toolResult" &&
-                (frame.callId === "setup-edit-invalid" || frame.callId === "setup-create-invalid")
+                (frame.callId === "setup-edit-invalid" ||
+                  frame.callId === "setup-create-invalid" ||
+                  frame.callId === "setup-cron-invalid")
               ) {
-                setupRejectedCreate = frame.callId === "setup-create-invalid";
-                assert.deepEqual(JSON.parse(frame.text), {
-                  status: "invalid",
-                  code: "invalid_arguments",
-                  message: setupRejectedCreate
-                    ? "fields.instructions: this field is required when mode is create."
-                    : "fields.model: use a model object for edit.",
-                });
+                if (frame.callId === "setup-cron-invalid") {
+                  assert.partialDeepStrictEqual(JSON.parse(frame.text), {
+                    status: "invalid",
+                    writeApplied: false,
+                    errors: [{ field: "schedule.expr", code: "invalid_value" }],
+                  });
+                  setupRetryCallId = "setup-proposal";
+                } else {
+                  const edit = frame.callId === "setup-edit-invalid";
+                  assert.deepEqual(JSON.parse(frame.text), {
+                    status: "invalid",
+                    code: "invalid_arguments",
+                    message: edit
+                      ? "fields.model: use a model object for edit."
+                      : "fields.instructions: this field is required when mode is create.",
+                  });
+                  setupRetryCallId = edit ? "setup-create-invalid" : "setup-cron-invalid";
+                }
                 setupRetryTurnId = frame.turnId;
                 return {
                   ...base,
@@ -1976,17 +1989,23 @@ async function prepareNativeTurns(
                   frame: {
                     type: "tool",
                     turnId,
-                    callId: setupRejectedCreate ? "setup-proposal" : "setup-create-invalid",
+                    callId: setupRetryCallId,
                     name: "automations_propose",
                     arguments: {
                       mode: "create",
-                      fields: setupRejectedCreate
-                        ? setupDraft
-                        : {
-                            name: setupDraft.name,
-                            whenToNotify: setupDraft.whenToNotify,
-                            schedule: setupDraft.schedule,
-                          },
+                      fields:
+                        setupRetryCallId === "setup-cron-invalid"
+                          ? {
+                              ...setupDraft,
+                              schedule: { ...setupDraft.schedule, expr: invalidCron },
+                            }
+                          : setupRetryCallId === "setup-proposal"
+                            ? setupDraft
+                            : {
+                                name: setupDraft.name,
+                                whenToNotify: setupDraft.whenToNotify,
+                                schedule: setupDraft.schedule,
+                              },
                     },
                   },
                 };
@@ -3533,6 +3552,11 @@ async function prepareNativeTurns(
           [
             { requestId, reason: "invalid_arguments" },
             { requestId, reason: "invalid_arguments" },
+            {
+              requestId,
+              reason: "invalid_draft",
+              fields: [{ field: "schedule.expr", code: "invalid_value" }],
+            },
           ],
         );
         assert.ok(
@@ -4853,17 +4877,24 @@ async function prepareNativeTurns(
     const invalidProposalEvents = readToolEvents
       .all(setupProposalRequestId)
       .filter(({ tool, status }) => tool === "automations_propose" && status === "failed");
-    assert.deepEqual(
-      invalidProposalEvents.map(({ facts_json }) => {
-        const { action, argument_code, argument_location } = JSON.parse(String(facts_json));
-        return { action, argument_code, argument_location };
-      }),
+    assert.partialDeepStrictEqual(
+      invalidProposalEvents.map(({ facts_json }) => JSON.parse(String(facts_json))),
       [
         { action: "edit", argument_code: "type", argument_location: "fields.model" },
         { action: "create", argument_code: "required", argument_location: "fields.instructions" },
+        {
+          action: "create",
+          outcome: "refused",
+          argument_code: "invalid_value",
+          argument_field: "expr",
+          argument_location: "schedule.expr",
+        },
       ],
     );
-    assert.doesNotMatch(JSON.stringify(invalidProposalEvents), /synthetic-private-model-value/u);
+    assert.doesNotMatch(
+      JSON.stringify(invalidProposalEvents),
+      /synthetic-private-model-value|synthetic-private-invalid-cron/u,
+    );
     const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
     assert.deepEqual(
       invalidToolEvents

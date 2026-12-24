@@ -533,6 +533,7 @@ export function describeHostToolValidation(
   noteArguments?: (facts: ToolArgumentFacts) => void,
   offeredParameters?: TSchema,
   noteUnsupportedFields?: (fields: string[]) => void,
+  allowSiblingActionFields = false,
 ): Pick<ProtectedToolFailureEvidence, "field" | "validationIssue"> {
   const branch = actionBranch(parameters, input);
   const issues = Value.Errors(branch, input).filter((error) =>
@@ -619,11 +620,24 @@ export function describeHostToolValidation(
     }
     const [firstObserved] = observed;
     const observedIssue = offeredParameters ? error : (firstObserved?.[1] ?? issues[0]);
+    const siblingField =
+      allowSiblingActionFields &&
+      branch !== parameters &&
+      observedIssue?.keyword === "additionalProperties" &&
+      observedIssue.instancePath === ""
+        ? observedIssue.params.additionalProperties.find((key) =>
+            findToolActionBranch(
+              parameters,
+              (candidate) => candidate !== branch && Boolean(declaredToolField(candidate, key)),
+            ),
+          )
+        : undefined;
     const observedField = offeredParameters
       ? field
-      : firstObserved && observedIssue?.keyword !== "additionalProperties"
-        ? declaredToolField(branch, firstObserved[0])
-        : undefined;
+      : (siblingField ??
+        (firstObserved && observedIssue?.keyword !== "additionalProperties"
+          ? declaredToolField(branch, firstObserved[0])
+          : undefined));
     const location = observedIssue ? fieldPathForIssue(observedIssue).join(".") : "";
     noteArguments({
       argument_code: observedIssue?.keyword ?? "other",
@@ -753,31 +767,32 @@ function actionBranch(schema: TSchema, input: unknown): TSchema {
   if (!isRecord(input) || typeof input.action !== "string") {
     return schema;
   }
-  const visit = (node: unknown): TSchema | undefined => {
-    if (!isRecord(node)) {
-      return undefined;
-    }
-    if (
-      isRecord(node.properties) &&
-      isRecord(node.properties.action) &&
-      node.properties.action.const === input.action
-    ) {
-      return node as TSchema;
-    }
-    for (const key of ["allOf", "anyOf", "oneOf"]) {
-      const children = node[key];
-      if (Array.isArray(children)) {
-        for (const child of children) {
-          const found = visit(child);
-          if (found) {
-            return found;
-          }
+  return findToolActionBranch(schema, (_branch, action) => action === input.action) ?? schema;
+}
+
+function findToolActionBranch(
+  node: unknown,
+  matches: (branch: Record<string, unknown>, action: string) => boolean,
+): TSchema | undefined {
+  if (!isRecord(node)) {
+    return undefined;
+  }
+  const action = isRecord(node.properties) && node.properties.action;
+  if (isRecord(action) && typeof action.const === "string" && matches(node, action.const)) {
+    return node as TSchema;
+  }
+  for (const key of ["allOf", "anyOf", "oneOf"]) {
+    const children = node[key];
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        const found = findToolActionBranch(child, matches);
+        if (found) {
+          return found;
         }
       }
     }
-    return undefined;
-  };
-  return visit(schema) ?? schema;
+  }
+  return undefined;
 }
 
 function declaredToolField(parameters: unknown, field: string | undefined) {
@@ -1497,6 +1512,7 @@ export async function runNativeProtectedTurn(options: {
             (facts) => toolEvidence?.noteArgumentFailure(evidenceId, facts),
             proposalParameters ? parameters : undefined,
             (fields) => (unsupportedFields = fields),
+            research,
           );
         const researchValidation =
           research && tool ? describeInvalidRequest(toolInput, "telemetry") : undefined;

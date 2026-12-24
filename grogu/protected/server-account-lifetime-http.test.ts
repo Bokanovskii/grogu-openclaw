@@ -290,3 +290,33 @@ test("invalid research arguments name the failing field of the requested action"
       }),
   );
 });
+
+test("record_check refusals name only fields declared by another Research action", () => {
+  for (const [extra, field, location] of [
+    ["reason", "reason", "reason"],
+    ["privateSubmittedKey", "unknown_field", "root"],
+  ] as const) {
+    const input = {
+      action: "record_check",
+      id: "topic",
+      expectedRevision: 1,
+      operationId: "fixture",
+      [extra]: "private",
+    };
+    assert.throws(() => parseRequest(input));
+    let recorded: unknown;
+    describeHostToolValidation(
+      memberToolSchema,
+      input,
+      (facts) => (recorded = facts),
+      undefined,
+      undefined,
+      true,
+    );
+    assert.deepEqual(recorded, {
+      argument_code: "additionalProperties",
+      argument_field: field,
+      argument_location: location,
+    });
+  }
+});

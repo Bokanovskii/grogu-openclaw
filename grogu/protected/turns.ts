@@ -48,7 +48,12 @@ export type ProtectedModelRequestRecord = TerminalModelRequestMetadata & {
 };
 export type ModelRequestTraceLink = Pick<
   ModelRequestEvent["facts"],
-  "attempt_id" | "observation" | "wire_link" | "failure_kind"
+  | "attempt_id"
+  | "observation"
+  | "wire_link"
+  | "failure_kind"
+  | "termination"
+  | "provider_error_code"
 >;
 export type ModelRequestObservation = Omit<ProtectedModelRequestRecord, "requestId"> & {
   requestId: string | null;

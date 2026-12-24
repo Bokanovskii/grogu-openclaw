@@ -95,6 +95,7 @@ import {
 } from "./member-worker-native-session.js";
 import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js";
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
+import { sparkyStreamProviderError } from "./reply-repeat-evidence.js";
 import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import { toolArgumentFacts, type ToolArgumentFacts } from "./telemetry-contract.js";
@@ -2280,6 +2281,39 @@ export async function runNativeProtectedTurn(options: {
         sparkyReachedOutputLimit = outcome.finishReason === "length";
         outputLimitStops += Number(sparkyReachedOutputLimit);
         turn.noteSparkyRequestOutcome?.(outcome, openedAt, sentAt, headersAt);
+        if (outcome.termination === sparkyStreamProviderError) {
+          turn.modelRequestObservation?.(
+            {
+              requestId: null,
+              provider: "sparky",
+              model,
+              workClass: "protected-native",
+              outcome: "failed",
+              usageSource: null,
+              httpStatus: outcome.httpStatus,
+              wallDurationMs: Math.round(performance.now() - openedAt),
+              queueWaitMs: null,
+              timeToHeadersMs: headersAt === undefined ? null : Math.round(headersAt - openedAt),
+              timeToFirstByteMs: null,
+              timeToFirstOutputMs: null,
+              timeToFirstTextMs: null,
+              timeToFirstReasoningMs: null,
+              inputTokens: null,
+              outputTokens: null,
+              cacheReadTokens: null,
+              cacheWriteTokens: null,
+              reasoningTokens: null,
+            },
+            {
+              attempt_id: attemptId,
+              observation: "host_sparky_stream_error",
+              wire_link: "unavailable",
+              failure_kind: "api",
+              termination: outcome.termination,
+              ...(outcome.providerErrorCode && { provider_error_code: outcome.providerErrorCode }),
+            },
+          );
+        }
       },
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
       onBrowserPreparationFailure: turn.noteBrowserPreparationFailure,

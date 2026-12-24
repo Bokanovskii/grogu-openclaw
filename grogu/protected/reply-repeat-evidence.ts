@@ -43,13 +43,16 @@ const sparkyFinishReasons = [
   "content_filter",
   "other",
 ] as const;
+export const sparkyStreamProviderError = "upstream_stream_provider_error";
 const sparkyTerminations = [
   "sdk_cancelled",
   "host_cancelled",
   "upstream_fetch_failed",
   "upstream_stream_disconnected",
   "upstream_stream_closed_without_finish",
+  sparkyStreamProviderError,
 ] as const;
+export const sparkyProviderErrorCodePattern = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u;
 const recentSparkyRequests = 16;
 export type SparkyRequestOutcome = {
   openedMs?: number;
@@ -60,6 +63,7 @@ export type SparkyRequestOutcome = {
   finishReason?: (typeof sparkyFinishReasons)[number];
   termination?: (typeof sparkyTerminations)[number];
   transportErrorCode?: string;
+  providerErrorCode?: string;
   responseBytes?: number;
   promptTokens?: number;
   completionTokens?: number;
@@ -103,16 +107,23 @@ export function readSparkyRequestOutcomes(value: unknown): SparkyRequestOutcomes
     const finishReason = sparkyFinishReasons.find((reason) => reason === request.finishReason);
     const termination = sparkyTerminations.find((reason) => reason === request.termination);
     const transportErrorCode = readSparkyTransportErrorCode(request.transportErrorCode);
+    const providerErrorCode = request.providerErrorCode;
     const httpStatus = tokenCount(request.httpStatus);
     requests.push({
       openedMs: tokenCount(request.openedMs),
       ...(request.sentMs !== undefined && { sentMs: tokenCount(request.sentMs) }),
       ...(request.headersMs !== undefined && { headersMs: tokenCount(request.headersMs) }),
       closedMs: tokenCount(request.closedMs),
-      ...(httpStatus !== undefined && httpStatus >= 400 && httpStatus <= 599 && { httpStatus }),
+      ...(httpStatus !== undefined &&
+        ((httpStatus >= 400 && httpStatus <= 599) ||
+          (termination === sparkyStreamProviderError && httpStatus >= 200 && httpStatus < 300)) && {
+          httpStatus,
+        }),
       finishReason,
       ...(termination && { termination, responseBytes: tokenCount(request.responseBytes) }),
       ...(transportErrorCode && { transportErrorCode }),
+      ...(typeof providerErrorCode === "string" &&
+        sparkyProviderErrorCodePattern.test(providerErrorCode) && { providerErrorCode }),
       promptTokens: tokenCount(request.promptTokens),
       completionTokens: tokenCount(request.completionTokens),
       ...(request.requestedOutputTokens !== undefined && {
@@ -184,18 +195,33 @@ export function observeSparkyReply(streaming: boolean) {
   let skipLine = false;
   let eventOrdinary = true;
   let eventHasData = false;
+  let eventData: string | undefined = "";
+  let eventDataLines = 0;
+  let providerError = false;
   const outcome: SparkyRequestOutcome = {};
-  function record(payload: string, key: "delta" | "message") {
-    let parsed: unknown;
+  function parse(payload: string): unknown {
     try {
-      parsed = JSON.parse(payload);
+      return JSON.parse(payload);
     } catch (error) {
       if (!(error instanceof SyntaxError)) {
         throw error;
       }
+    }
+  }
+  function recordProviderError(parsed: unknown) {
+    if (!isRecord(parsed) || !isRecord(parsed.error)) {
       return false;
     }
-    if (!isRecord(parsed)) {
+    providerError = true;
+    const code = parsed.error.code;
+    if (typeof code === "string" && sparkyProviderErrorCodePattern.test(code)) {
+      outcome.providerErrorCode ??= code;
+    }
+    return true;
+  }
+  function record(payload: string, key: "delta" | "message") {
+    const parsed = parse(payload);
+    if (!isRecord(parsed) || recordProviderError(parsed)) {
       return false;
     }
     if (isRecord(parsed.usage)) {
@@ -248,21 +274,43 @@ export function observeSparkyReply(streaming: boolean) {
     const body = value.endsWith("\r") ? value.slice(0, -1) : value;
     let ordinary = !skipLine && (body === "" || body.startsWith(":"));
     if (!skipLine && value.length <= maxText && value.startsWith("data:")) {
-      const data = value.slice(5);
+      const data = body.slice(5);
+      eventDataLines++;
+      if (eventData !== undefined) {
+        eventData =
+          eventData.length + data.length + 1 <= maxText ? `${eventData}\n${data}` : undefined;
+      }
       if (data.trim() === "[DONE]") {
         done = true;
       } else {
         ordinary = record(data, "delta") && !eventHasData;
       }
       eventHasData = true;
+    } else if (!skipLine && body.length <= maxText && body.trimStart().startsWith('{"error"')) {
+      // A gateway may prepend a bare JSON error to an SSE error on the same line.
+      const boundary = /\}\s*data:\s*(?=\{)/u.exec(body);
+      if (boundary) {
+        record(body.slice(0, boundary.index + 1), "delta");
+        record(body.slice(boundary.index + boundary[0].length), "delta");
+      } else {
+        record(body, "delta");
+      }
     }
     // A blank line can release data from an earlier chunk to an SSE consumer.
     ordinary &&= eventOrdinary && !body.includes("\r") && !body.includes("\uFFFD");
     if (!skipLine && body === "") {
+      if (eventDataLines > 1 && eventData !== undefined) {
+        recordProviderError(parse(eventData));
+      }
+      eventData = "";
+      eventDataLines = 0;
       eventOrdinary = true;
       eventHasData = false;
     } else {
       eventOrdinary = ordinary;
+      if (skipLine || body.length > maxText) {
+        eventData = undefined;
+      }
     }
     skipLine = false;
     return ordinary;
@@ -294,12 +342,16 @@ export function observeSparkyReply(streaming: boolean) {
       buffer += decoder.decode();
       if (streaming) {
         line(buffer);
+        if (eventDataLines > 1 && eventData !== undefined) {
+          recordProviderError(parse(eventData));
+        }
       } else if (buffer.length <= maxText) {
         record(buffer, "message");
       }
       return {
         repeat: observed ? repeatSeam(replyRepeatWords(text)) : undefined,
         finished: done || outcome.finishReason !== undefined,
+        providerError,
         outcome,
       };
     },

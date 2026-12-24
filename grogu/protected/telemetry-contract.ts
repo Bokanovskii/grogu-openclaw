@@ -28,6 +28,10 @@ import {
   sdkFailureCodes,
 } from "./native-diagnostic-codes.js";
 import { nativeWarmMissMarks } from "./native-warm-marks.js";
+import {
+  sparkyProviderErrorCodePattern,
+  sparkyStreamProviderError,
+} from "./reply-repeat-evidence.js";
 
 const id = z.string().min(1);
 const time = z.int().nonnegative();
@@ -325,9 +329,13 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     facts: z.strictObject({
       request_id: id.nullable(),
       attempt_id: id.optional(),
-      observation: z.enum(["attempt_summary", "guest_model_call"]).optional(),
+      observation: z
+        .enum(["attempt_summary", "guest_model_call", "host_sparky_stream_error"])
+        .optional(),
       wire_link: z.literal("unavailable").optional(),
       failure_kind: z.enum(["api", "transport", "unreported"]).optional(),
+      termination: z.literal(sparkyStreamProviderError).optional(),
+      provider_error_code: z.string().regex(sparkyProviderErrorCodePattern).optional(),
       provider: id.nullable(),
       model: id.nullable(),
       outcome: id.nullable(),

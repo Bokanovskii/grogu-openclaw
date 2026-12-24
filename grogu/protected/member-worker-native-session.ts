@@ -263,7 +263,6 @@ export type NativeSession = {
   park?(): Promise<string | undefined>;
   holdResident?(): Promise<boolean>;
   sealJournal?(): Promise<SealedSdkJournal>;
-  forkHistory?(eventId?: string): Promise<void>;
   importHistoryMessage?(
     input:
       | { role: "user"; text: string; images?: NativeImages }
@@ -505,10 +504,7 @@ export async function openMemberWorkerNativeSession(options: {
     }
   }
   async function mutateHistory(
-    frame: Extract<
-      NativeSessionFrame,
-      { type: "historyImport" | "historyTruncate" | "historyFork" }
-    >,
+    frame: Extract<NativeSessionFrame, { type: "historyImport" | "historyTruncate" }>,
     images: NativeImages = [],
   ) {
     const current = openingAuthority;
@@ -551,12 +547,7 @@ export async function openMemberWorkerNativeSession(options: {
         await pause(25, undefined, { signal });
         result = (await exchange(null, current, signal, frame.turnId)).frame;
       }
-      if (frame.type === "historyFork" && result.type === "historyForked") {
-        if (result.sdkSessionId === opening.sessionId) {
-          throw unexpected();
-        }
-        forkSessionId = result.sdkSessionId;
-      } else if (
+      if (
         !(
           (frame.type === "historyImport" && result.type === "historyImported") ||
           (frame.type === "historyTruncate" && result.type === "historyTruncated")
@@ -570,10 +561,12 @@ export async function openMemberWorkerNativeSession(options: {
       active = false;
     }
   }
+  let sdkSessionId = opening.sessionId;
   try {
     const authority = openingAuthority;
     if (
       (opening.historyOnly && !journal) ||
+      (opening.fork && !journal?.restore) ||
       (journal &&
         (residentAdmission ||
           traceSdk ||
@@ -773,10 +766,13 @@ export async function openMemberWorkerNativeSession(options: {
       event.type !== "ready" ||
       event.prepareSdk !== opening.prepareSdk ||
       event.traceSdk !== traceSdk ||
+      Boolean(event.forkedSessionId) !== Boolean(opening.fork) ||
+      event.forkedSessionId === opening.sessionId ||
       (journal && !event.retainedState)
     ) {
       throw unexpected();
     }
+    sdkSessionId = event.forkedSessionId ?? opening.sessionId;
     if (sdkCache && sdkCache !== "seed" && !event.retainedState) {
       throw new NativeSdkCacheMiss();
     }
@@ -884,7 +880,6 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(25, undefined, { signal });
     }
   }
-  let forkSessionId: string | undefined;
   async function readSealedJournal(current: Authority) {
     if (!journal) {
       throw unexpected();
@@ -897,7 +892,7 @@ export async function openMemberWorkerNativeSession(options: {
       assertCurrent: current.assertCurrent,
       exchange: control.exchange,
     });
-    return { manifest: await source.manifest(forkSessionId ?? opening.sessionId), source };
+    return { manifest: await source.manifest(sdkSessionId), source };
   }
   const sealJournal = !journal
     ? undefined
@@ -918,7 +913,7 @@ export async function openMemberWorkerNativeSession(options: {
         return await readSealedJournal(current);
       };
   return {
-    sessionId: opening.sessionId,
+    sessionId: sdkSessionId,
     ...(warm && {
       async probeWarmWorkspace(signal: AbortSignal) {
         return (await readStatus(options.authority, signal)).settled;
@@ -947,12 +942,6 @@ export async function openMemberWorkerNativeSession(options: {
         },
         async truncateHistory(eventId: string) {
           await mutateHistory({ type: "historyTruncate", turnId: randomUUID(), eventId });
-        },
-        async forkHistory(eventId?: string) {
-          if (!journal?.restore || forkSessionId) {
-            throw unexpected();
-          }
-          await mutateHistory({ type: "historyFork", turnId: randomUUID(), eventId });
         },
       }),
     ...(!traceSdk &&
@@ -1063,7 +1052,8 @@ export async function openMemberWorkerNativeSession(options: {
       if (
         opening.historyOnly ||
         Boolean(input.commitJournal) !== Boolean(journal) ||
-        (input.commitFirstMessage && (!journal || journal.restore || !input.turn.clientTurnId)) ||
+        (input.commitFirstMessage &&
+          (!journal || (journal.restore && !opening.fork) || !input.turn.clientTurnId)) ||
         (input.turn.resumeFirstMessage &&
           (!journal?.restore || !input.turn.clientTurnId || input.images?.length))
       ) {

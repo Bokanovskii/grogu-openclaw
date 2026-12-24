@@ -54,13 +54,42 @@ function journalDirectory(chatId: string, generation: string) {
   return `${chatSdkJournalDirectory(chatId)}/${generation}`;
 }
 
+const snapshotReaders = new Map<string, { count: number; retired: boolean }>();
+
+export function holdSdkJournalGeneration(
+  files: Pick<AuthorizedUserFiles, "remove">,
+  chatId: string,
+  generation: Pick<SdkJournalGeneration, "generation">,
+) {
+  const key = journalDirectory(chatId, generation.generation);
+  const held = snapshotReaders.get(key) ?? { count: 0, retired: false };
+  held.count++;
+  snapshotReaders.set(key, held);
+  const release = async () => {
+    if (--held.count === 0) {
+      snapshotReaders.delete(key);
+      if (held.retired) {
+        await retireSdkJournalGeneration(files, chatId, generation);
+      }
+    }
+  };
+  let released: Promise<void> | undefined;
+  return () => (released ??= release());
+}
+
 export async function retireSdkJournalGeneration(
   files: Pick<AuthorizedUserFiles, "remove">,
   chatId: string,
   generation: Pick<SdkJournalGeneration, "generation">,
 ) {
+  const key = journalDirectory(chatId, generation.generation);
+  const held = snapshotReaders.get(key);
+  if (held) {
+    held.retired = true;
+    return;
+  }
   try {
-    await files.remove(journalDirectory(chatId, generation.generation));
+    await files.remove(key);
   } catch (error) {
     if (!(error instanceof FsSafeError && error.code === "not-found")) {
       throw error;

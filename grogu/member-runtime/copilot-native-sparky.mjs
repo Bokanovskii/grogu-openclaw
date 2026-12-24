@@ -17,6 +17,22 @@ function settleSparkyResponse(onToolCutoff, summary) {
   let reasoningOnly = true;
   let toolDeltas = [];
   let summaryDeltas = [];
+  let unfinishedSummary = summary;
+  function finishIncompleteSummary() {
+    if (!unfinishedSummary) {
+      return "";
+    }
+    // Let the SDK keep the original history instead of retrying an incomplete summary.
+    unfinishedSummary = undefined;
+    summaryDeltas = [];
+    const finish = {
+      ...summary,
+      object: "chat.completion.chunk",
+      created: 0,
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+    };
+    return `\ndata: ${JSON.stringify(finish)}\n\n`;
+  }
   function flushTools() {
     const lines = toolDeltas.join("");
     toolDeltas = [];
@@ -24,7 +40,7 @@ function settleSparkyResponse(onToolCutoff, summary) {
   }
   return function rewrite(chunk) {
     pending += chunk ? decoder.write(chunk) : decoder.end();
-    const end = chunk ? pending.lastIndexOf("\n") + 1 : pending.length;
+    const end = chunk || unfinishedSummary ? pending.lastIndexOf("\n") + 1 : pending.length;
     const lines = pending.slice(0, end);
     pending = pending.slice(end);
     const rewritten = lines
@@ -35,7 +51,7 @@ function settleSparkyResponse(onToolCutoff, summary) {
           return line;
         }
         if (event[1].trim() === "[DONE]") {
-          return flushTools() + line;
+          return finishIncompleteSummary() + flushTools() + line;
         }
         const [, payload, newline = ""] = event;
         let value;
@@ -45,17 +61,22 @@ function settleSparkyResponse(onToolCutoff, summary) {
           reasoningOnly = false;
           return line;
         }
+        if (summary && value?.error) {
+          unfinishedSummary = undefined;
+        }
         if (Array.isArray(value?.choices) && !value.choices.length && value.usage) {
           return line;
         }
         const [choice, other] = Array.isArray(value?.choices) ? value.choices : [];
         if (summary && choice?.index === 0 && !other) {
           if (choice.finish_reason === "stop") {
+            unfinishedSummary = undefined;
             const settled = summaryDeltas.join("");
             summaryDeltas = [];
             return settled + line;
           }
           if (choice.finish_reason) {
+            unfinishedSummary = undefined;
             summaryDeltas = [];
             choice.delta = {};
             if (choice.finish_reason === "length") {
@@ -116,7 +137,10 @@ function settleSparkyResponse(onToolCutoff, summary) {
         return completedTools + line;
       })
       .join("");
-    return chunk ? rewritten : rewritten + flushTools();
+    const finish = chunk ? "" : finishIncompleteSummary();
+    return chunk
+      ? rewritten
+      : rewritten + finish + (finish ? "data: [DONE]\n\n" : "") + flushTools();
   };
 }
 
@@ -352,12 +376,15 @@ export async function openNativeSparkyEndpoint({
           frame.status === 200 &&
           frame.contentType === "text/event-stream"
         ) {
-          active.rewrite = settleSparkyResponse(() => {
-            const turn = getTurn();
-            if (turn?.id === frame.turnId) {
-              turn.sparkyToolCutoff = true;
-            }
-          }, active.summary);
+          active.rewrite = settleSparkyResponse(
+            () => {
+              const turn = getTurn();
+              if (turn?.id === frame.turnId) {
+                turn.sparkyToolCutoff = true;
+              }
+            },
+            exchange.summary ? { id: exchange.id, model } : undefined,
+          );
         }
         response.writeHead(frame.status, {
           "content-type": frame.contentType,

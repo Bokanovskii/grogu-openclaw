@@ -2733,6 +2733,12 @@ test("scheduled Sparky can continue from its history when a capped summary retur
 test("scheduled Sparky can continue when its summary is cut off mid-text", (t) =>
   checkScheduledSparkyCompaction(t, "text"));
 
+test("scheduled Sparky can continue when its summary stream ends without a finish", (t) =>
+  checkScheduledSparkyCompaction(t, "eof"));
+
+test("scheduled Sparky can continue when its summary stream ends in the first frame", (t) =>
+  checkScheduledSparkyCompaction(t, "first-frame-eof"));
+
 async function checkScheduledSparkyCompaction(t, cutoff) {
   const directory = await mkdtemp(join(tmpdir(), "native-automation-compact-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -2846,7 +2852,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
       assert.equal(request.model, "fixture");
       const outputBudget = request.max_completion_tokens ?? request.max_tokens;
       if (compacting) {
-        assert.ok(++compactionRequests <= 2, "Compaction kept retrying the capped summary.");
+        assert.equal(++compactionRequests, 1, "The SDK retried the summary.");
         assert.equal(outputBudget, 3072);
         assert.match(input, /3000 tokens/u);
         assert.match(
@@ -2885,16 +2891,21 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
               content: compacting ? (exhausted ? facts[0] : summary) : "Synthetic continuation.",
             };
       send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
-      for (const body of [
-        completionChunk(delta, null),
-        completionChunk(
-          {},
-          exhausted ? "length" : "stop",
-          exhausted
-            ? { prompt_tokens: 6000, completion_tokens: 3072, total_tokens: 9072 }
-            : { prompt_tokens: 6000, completion_tokens: 31, total_tokens: 6031 },
-        ) + "data: [DONE]\n\n",
-      ]) {
+      const bodyChunks = exhausted === "first-frame-eof" ? [] : [completionChunk(delta, null)];
+      if (exhausted === "eof" || exhausted === "first-frame-eof") {
+        bodyChunks.push('data: {"choices":[');
+      } else {
+        bodyChunks.push(
+          completionChunk(
+            {},
+            exhausted ? "length" : "stop",
+            exhausted
+              ? { prompt_tokens: 6000, completion_tokens: 3072, total_tokens: 9072 }
+              : { prompt_tokens: 6000, completion_tokens: 31, total_tokens: 6031 },
+          ) + "data: [DONE]\n\n",
+        );
+      }
+      for (const body of bodyChunks) {
         send({ ...frame, phase: "data", data: Buffer.from(body).toString("base64") });
       }
       send({ ...frame, phase: "end" });
@@ -2905,7 +2916,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
   send({ type: "close" });
   await worker;
   assert.ok(continued, "The real SDK must continue the turn after compaction.");
-  assert.equal(compactionRequests, 1, "The SDK must not retry the summary.");
+  assert.equal(compactionRequests, 1, "The SDK must attempt compaction.");
   const journal = await readFile(
     join(directory, "session-state", sessionId, "events.jsonl"),
     "utf8",

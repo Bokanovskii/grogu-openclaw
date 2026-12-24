@@ -1595,6 +1595,10 @@ export async function runNativeCopilotSocket(
         continue;
       }
       if (frame.type === "sparkyResponse") {
+        if (sparky && !turn && !compaction && frame.turnId === completedTurnId) {
+          // A provider frame already in transit cannot change a completed turn.
+          continue;
+        }
         if (!sparky || (turn ?? compaction)?.id !== frame.turnId) {
           throw new Error("Unbound native Sparky response.");
         }
@@ -2416,8 +2420,8 @@ export async function runNativeCopilotSocket(
         .then(
           async (text) => {
             settleToolSlots(accepted);
-            // The SDK can finish at [DONE] before the host ends its bound response.
-            await sparky?.waitForEnd(accepted.id);
+            // Drain accepted requests, but don't admit fresh background work after the answer.
+            await sparky?.waitForEnd(accepted.id, { settle: true });
             await seatsEndpoint?.waitForEnd(accepted.id);
             if (flushTiming) {
               await finishOwnerTiming(true);

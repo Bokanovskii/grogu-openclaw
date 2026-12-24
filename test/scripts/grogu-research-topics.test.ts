@@ -258,12 +258,13 @@ describe("research_topics v2", () => {
       throw new Error("Expected member research tools");
     }
     try {
-      expect(one.description).toContain("When sessions_send provides mode=post");
-      expect(one.description).toContain("Set topicIds to one Research topic ID per post.");
+      expect(one.description).toMatch(/sessions_send mode=post[^.]*exactly one topic ID/);
       expect(one.description).not.toContain("deliveryContextId");
       expect(one.description).not.toContain("contextId");
-      expect(one.description).toContain("Do not claim delivery without native evidence");
-      expect(one.description).toContain("every destination has a native receipt");
+      expect(one.description).toContain("A staged post is not a delivery receipt");
+      expect(one.description).toContain(
+        "Completion requires native receipts for all required destinations",
+      );
       expect(one.description).not.toContain("message tool");
       expect(one.description).not.toContain("then the normal message tool");
       expect(one.description).not.toContain("notify_main sends a text candidate");

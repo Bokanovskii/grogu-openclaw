@@ -9,7 +9,11 @@ import { after, before, mock as suiteMock, test as nodeTest, type TestContext } 
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
-import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
+import type {
+  ProtectedActivity,
+  ProtectedChatResponse,
+  ProtectedMessage,
+} from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
@@ -716,6 +720,17 @@ void test("native first-turn HTTP preserves the input only after journal admissi
         assert.equal(turn.automationContextAccess, "isolated");
         assert.equal(turn.input.requestId, undefined);
         scheduledChatId = turn.id;
+        const post = turn.sessionAccess.postResult;
+        assert.ok(post);
+        await assert.rejects(
+          post({
+            reference: saved.id,
+            message: "Synthetic isolated post to an ordinary chat.",
+            operationId: "isolated-ordinary-post",
+            assertCurrent: turn.assertCurrent,
+          }),
+          { code: "post_isolated_destination" },
+        );
         turn.decideNotification?.(false);
       } else {
         assert.ok(journal.onFirstMessage);
@@ -2727,13 +2742,13 @@ void test("quoted automation posts use normal turns and steering without a bindi
 
 void test("Main sends only new ledger posts plus an explicitly quoted older post", async (t) => {
   const {
+    appendJournalPost,
     call,
     ok,
     id,
     chats,
     stateDir,
     useCanonicalTurns,
-    appendJournalPost,
     usersRoot,
     encryption,
   } = await createSharingFixture(t);
@@ -2957,6 +2972,7 @@ function pauseNextNativeCommand(t: TestContext, matches: (command: unknown) => b
 }
 
 void test("chat publications drain exact ordinary recovery", async (t) => {
+  const factory = memberResearchFactory();
   const mainEntered = createDeferredCore<void>();
   const releaseMain = createDeferredCore<void>();
   const detachOrdinary = createDeferredCore<void>();
@@ -2964,33 +2980,45 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
     createDeferredCore<
       ReturnType<ReturnType<typeof createProtectedChatDisclosures>["closeTrackedAdmission"]>
     >();
-  const { app, call, ok, id, restart, chats, stateDir } = await createSharingFixture(
-    t,
-    async (turn) => {
-      if (turn.input.text === "Hold Main") {
-        mainEntered.resolve();
-        await releaseMain.promise;
-        return;
-      }
-      const post = turn.sessionAccess.postResult;
-      assert.ok(post);
-      await post({
-        reference: "main",
-        message: `Synthetic finding: ${turn.input.text}`,
-        operationId: turn.input.text,
-        assertCurrent: turn.assertCurrent,
-      });
-      if (turn.input.text === "ordinary recovery") {
-        await detachOrdinary.promise;
-        afterTurnDrain.resolve(
-          app.chatDisclosures.closeTrackedAdmission(
-            { ownerProfileId: authority.profileId, chatId: turn.id },
-            t.signal,
-          ),
-        );
-      }
-    },
-  );
+  const { app, call, ok, id, restart, stateDir } = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Hold Main") {
+      mainEntered.resolve();
+      await releaseMain.promise;
+      return;
+    }
+    const post = turn.sessionAccess.postResult;
+    assert.ok(post);
+    const research = factory.create({
+      sessionKey: turn.target.sessionKey,
+      sessionId: turn.id,
+      assertInvocationCurrent: turn.assertCurrent,
+      toolRuntimeBindings: { "research-topics": turn.researchTopics },
+    });
+    assert.ok(research && !Array.isArray(research));
+    const topicId = "ordinary-recovery";
+    const topic = await research.execute("topic-for-recovery", {
+      action: "add",
+      id: topicId,
+      title: "Synthetic ordinary recovery",
+    });
+    assert.ok(isRecord(topic.details) && topic.details.id === topicId);
+    await post({
+      reference: "main",
+      message: `Synthetic finding: ${turn.input.text}`,
+      operationId: turn.input.text,
+      topicId,
+      assertCurrent: turn.assertCurrent,
+    });
+    if (turn.input.text === "ordinary recovery") {
+      await detachOrdinary.promise;
+      afterTurnDrain.resolve(
+        app.chatDisclosures.closeTrackedAdmission(
+          { ownerProfileId: authority.profileId, chatId: turn.id },
+          t.signal,
+        ),
+      );
+    }
+  });
   const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
   await app.startAutomations(() => {});
   const invoke = (route: string, init?: { method?: string; body?: object; signal?: AbortSignal }) =>
@@ -3056,10 +3084,12 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
     releaseMain.resolve();
     await busyMain.text();
   }
-  const findings = async () =>
-    (await chats.read(authority, main)).messages
+  const findings = async () => {
+    const { chat }: ProtectedChatResponse = await ok(await invoke(`/chats/${main}`));
+    return chat.messages
       .map((message) => message.text)
       .filter((text) => text.startsWith("Synthetic finding:"));
+  };
   const target = { ownerProfileId: authority.profileId, chatId: ordinary };
   const closed = await afterTurnDrain.promise;
   assert.equal(closed.status, "closed");
@@ -3099,7 +3129,6 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
       confirmation.entered,
       recovering.then(() => assert.fail("Recovery skipped native confirmation.")),
     ]);
-    assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
     draining = app.chatDisclosures.closeTrackedAdmission(target, t.signal).then((closure) => {
       drained = true;
       return closure;
@@ -3120,6 +3149,7 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
       closure.reopen();
     }
   }
+  assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
   await restart();
   await ok(await invoke("/automations/inbox"));
   assert.deepEqual(await findings(), ["Synthetic finding: ordinary recovery"]);
@@ -3234,6 +3264,104 @@ void test("ordinary chat deletion drains through native share and side cascade c
   assert.equal((await invoke(`/chats/${unrelatedChat.id}`)).status, 404);
 });
 
+void test("a chat post is visible during the recipient reply and reaches its next turn", async (t) => {
+  const active = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const note = "Synthetic post to the recipient.";
+  const fixture = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Hold the recipient reply") {
+      assert.equal(turn.conversationLedgerPosts?.posts.length ?? 0, 0);
+      active.resolve();
+      await finish.promise;
+      return;
+    }
+    if (turn.input.text === "Check new posts") {
+      assert.deepEqual(
+        turn.conversationLedgerPosts?.posts.map(({ text }) => text),
+        [note],
+      );
+      return;
+    }
+    await withHostSessionAccess(turn.sessionAccess, async () => {
+      const send = createSessionsSendTool({ signal: turn.signal });
+      const args = { sessionKey: recipientId, message: note };
+      if (turn.input.text === "Try another member's chat") {
+        await assert.rejects(send.execute("foreign-post", args), { status: 404 });
+        return;
+      }
+      const result = await send.execute("post-call", args);
+      assert.ok(isRecord(result.details) && result.details.status === "posted");
+      assert.deepEqual((await send.execute("post-call", args)).details, result.details);
+    });
+  });
+  const { call, ok } = fixture;
+  const create = async (member: Member = "owner") =>
+    (await ok(await call(member, "/chats", { method: "POST", body: {} })))
+      .chat as ProtectedChatResponse["chat"];
+  const source = await create();
+  const recipient = await create();
+  const recipientId = recipient.id;
+  const turn = async (id: string, text: string, member: Member = "owner") => {
+    const response = await call(member, `/chats/${id}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic" },
+    });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  const pending = turn(recipient.id, "Hold the recipient reply");
+  try {
+    await Promise.race([active.promise, pending.then((stream) => assert.fail(stream))]);
+    const foreign = await create("recipient");
+    assert.match(
+      await turn(foreign.id, "Try another member's chat", "recipient"),
+      /"type":"done"/u,
+    );
+    assert.match(await turn(source.id, "Post to the recipient"), /"type":"done"/u);
+    const { chat }: ProtectedChatResponse = await ok(await call("owner", `/chats/${recipient.id}`));
+    const received = chat.messages.filter(({ text }) => text === note);
+    assert.equal(received.length, 1);
+    assert.deepEqual(received[0]?.postSource, {
+      kind: "chat",
+      chatId: source.id,
+      title: source.title,
+    });
+  } finally {
+    finish.resolve();
+    await pending;
+  }
+  assert.match(await turn(recipient.id, "Check new posts"), /"type":"done"/u);
+  const read = async (id: string): Promise<ProtectedChatResponse["chat"]> =>
+    (await ok(await call("owner", `/chats/${id}`))).chat;
+  const remove = async (id: string) => {
+    const chat = await read(id);
+    await ok(
+      await call("owner", `/chats/${id}`, {
+        method: "DELETE",
+        headers: { "if-match": chat.version },
+      }),
+    );
+  };
+  await remove(source.id);
+  assert.deepEqual(
+    (await read(recipient.id)).messages.find(({ text }) => text === note)?.postSource,
+    {
+      kind: "chat",
+      chatId: source.id,
+      title: source.title,
+    },
+  );
+  await remove(recipient.id);
+  assert.deepEqual(
+    await listProtectedMainPosts(
+      fixture.stateDir,
+      { profileId: fixture.id("owner"), assertCurrent() {}, async revalidate() {} },
+      { chatId: recipient.id, limit: 1 },
+    ),
+    [],
+  );
+});
+
 void test("chat Research completion posts settle after failure, Stop and release restart", async (t) => {
   const topicId = "chat-completion";
   const committedTopic = "committed-chat-completion";
@@ -3306,7 +3434,7 @@ void test("chat Research completion posts settle after failure, Stop and release
       turn.signal.throwIfAborted();
     }
   });
-  const { call, id, ok, restart, chats } = fixture;
+  const { call, id, ok, restart } = fixture;
   await fixture.app.startAutomations(() => {});
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const settle = async () => {
@@ -3367,11 +3495,12 @@ void test("chat Research completion posts settle after failure, Stop and release
     assert.match(await response.text(), /"code":"interrupted"/u);
   }
   const { chatId: mainId } = await ok(await call("owner", "/conversations/main"));
-  const authority = { profileId: id("owner"), assertCurrent() {} };
-  const completionPosts = async () =>
-    (await chats.read(authority, mainId)).messages
+  const completionPosts = async () => {
+    const { chat: main }: ProtectedChatResponse = await ok(await call("owner", `/chats/${mainId}`));
+    return main.messages
       .map(({ text }) => text)
       .filter((text) => text.startsWith("Synthetic completion:"));
+  };
   assert.deepEqual(await completionPosts(), ["Synthetic completion: Commit reply before release."]);
   await ok(await call("owner", "/automations/inbox"));
   assert.deepEqual(await completionPosts(), ["Synthetic completion: Commit reply before release."]);
@@ -3389,55 +3518,71 @@ void test("protected topics and result posts bind ordinary and side turns to the
   const factory = memberResearchFactory();
   const results = new Map<string, unknown>();
   let turns = 0;
-  const { app, call, ok, id, chats, stateDir, removeMember, restart, admitMember, stop } =
-    await createSharingFixture(
-      t,
-      async (turn) => {
-        turns += 1;
-        const tool = factory.create({
-          sessionKey: turn.target.sessionKey,
-          sessionId: turn.id,
-          assertInvocationCurrent: turn.assertCurrent,
-          toolRuntimeBindings: { "research-topics": turn.researchTopics },
-        });
-        assert.ok(tool && !Array.isArray(tool));
-        const topic = (
-          await tool.execute("intake", {
-            action: "add",
-            id: turn.input.text,
-            title: "Synthetic protected question",
-          })
-        ).details;
-        results.set(turn.input.text, topic);
-        if (turn.input.text === "http-side") {
-          assert.ok(isRecord(topic) && typeof topic.id === "string");
-          assert.equal("deliveryContextId" in topic, false);
-          const post = turn.sessionAccess.postResult;
-          assert.ok(post);
-          for (const reference of ["main", turn.id]) {
-            const input: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0] =
-              {
-                reference,
-                message: `Synthetic posted finding for ${reference === "main" ? "Main" : "side"}.`,
-                operationId: `native-side-post-${reference}`,
-                topicId: topic.id,
-                assertCurrent: turn.assertCurrent,
-              };
-            const staged: Awaited<
-              ReturnType<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>
-            > = await post(input);
-            assert.deepEqual(staged, {
-              status: "staged",
-              state: "pending-source-commit",
-              operationId: input.operationId,
-            });
-            assert.deepEqual(await post(input), staged);
-            assert.equal("receipt" in staged, false);
+  let sideRunId: string | undefined;
+  const {
+    app,
+    call,
+    ok,
+    id,
+    chats,
+    stateDir,
+    usersRoot,
+    encryption,
+    storageLimits,
+    appendJournalPost,
+    removeMember,
+    restart,
+    admitMember,
+    stop,
+  } = await createSharingFixture(
+    t,
+    async (turn) => {
+      turns += 1;
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      const topic = (
+        await tool.execute("intake", {
+          action: "add",
+          id: turn.input.text,
+          title: "Synthetic protected question",
+        })
+      ).details;
+      results.set(turn.input.text, topic);
+      if (turn.input.text === "http-side") {
+        sideRunId = turn.runId;
+        assert.ok(isRecord(topic) && typeof topic.id === "string");
+        assert.equal("deliveryContextId" in topic, false);
+        const post = turn.sessionAccess.postResult;
+        assert.ok(post);
+        for (const reference of ["main", turn.id]) {
+          const input: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0] = {
+            reference,
+            message: `Synthetic posted finding for ${reference === "main" ? "Main" : "side"}.`,
+            operationId: `native-side-post-${reference}`,
+            topicId: topic.id,
+            assertCurrent: turn.assertCurrent,
+          };
+          if (reference !== "main") {
+            await assert.rejects(post(input), { code: "post_self" });
+            continue;
           }
+          const staged: Awaited<
+            ReturnType<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>
+          > = await post(input);
+          assert.equal(staged.status, "staged");
+          assert.equal(staged.state, "pending-source-commit");
+          assert.deepEqual(await post(input), staged);
+          assert.equal("receipt" in staged, false);
         }
-      },
-      "second",
-    );
+      }
+    },
+    "second",
+  );
   await app.startAutomations(() => {});
   const invoke = (member: Member, route: string, init: { method?: string; body?: object } = {}) =>
     call(member, route, init);
@@ -3468,20 +3613,104 @@ void test("protected topics and result posts bind ordinary and side turns to the
     201,
   );
   await send("owner", side.id, "http-side");
-  const authority = { profileId: id("owner"), assertCurrent() {} };
+  const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
   await ok(await invoke("owner", "/automations/inbox"));
   const main = await ok(await invoke("owner", "/conversations/main"));
-  const mainMessages = (await chats.read(authority, main.chatId)).messages;
-  const sideMessages = (await chats.read(authority, side.id)).messages;
-  for (const [messages, text] of [
-    [mainMessages, "Synthetic posted finding for Main."],
-    [sideMessages, "Synthetic posted finding for side."],
-  ] as const) {
-    const posted = messages.filter((message) => message.text === text);
-    assert.equal(posted.length, 1, "A staged replay delivers one actual native message.");
-    assert.equal(posted[0]?.status, "complete");
-    assert.equal(posted[0]?.automationAlert, undefined, "Chat output is not an automation result.");
+  const sideEntry = await chats.readEntry(authority, side.id);
+  assert.ok(sideRunId && sideEntry.lifecycleRevision);
+  const source = {
+    sessionKey: chats.scope(authority, side.id).sessionKey,
+    sessionId: side.id,
+    lifecycleRevision: sideEntry.lifecycleRevision,
+  };
+  const capacity = createStorageAdmission({
+    ...protectedStorageMeasurement({ stateDir, usersRoot, encryption, chats, maxFileBytes: 4096 }),
+    limits: storageLimits,
+  });
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  const research = createProtectedResearchStorage({
+    stateDir,
+    assertCurrent() {},
+    admit: (grant, operation) =>
+      capacity(grant.profileId, grant.assertCurrent, operation, storageLimits.userBytes),
+    retireStoredData: (entries) =>
+      capacity.retiredStoredData(entries.map((removed) => ({ removed }))),
+    enrollPublication: recovery.enrollPublication,
+    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+  });
+  try {
+    const text = "Synthetic self-post saved before the cutover.";
+    const operationId = "legacy-self-post";
+    const ledger = research.ledger(authority, "member");
+    const topic = await ledger.run(
+      (scope) => scope.execute({ type: "publication", input: { id: "http-side" } }),
+      authority.assertCurrent,
+      false,
+    );
+    assert.equal(topic.status, "active");
+    const runId = sideRunId;
+    const staged = await research.mutate(authority, "member", (assertCurrent, admission) =>
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "hostStagePublication",
+            input: {
+              source: { kind: "chat", ...source, runId },
+              destination: { kind: "session", ...source },
+              topic: {
+                id: "http-side",
+                createdAtMs: topic.createdAtMs,
+                expectedRevision: topic.revision,
+                completionId: topic.completionId,
+              },
+              operationId,
+              message: text,
+              now: Date.now(),
+            },
+          }),
+        assertCurrent,
+        true,
+        admission,
+      ),
+    );
+    assert.ok(
+      isRecord(staged) && staged.status === "staged" && typeof staged.operationId === "string",
+    );
+    const stagedId = staged.operationId;
+    const prior = await appendJournalPost(
+      "owner",
+      side.id,
+      `protected-research-publication:${stagedId}`,
+      { text },
+    );
+    await ok(await invoke("owner", "/automations/inbox"));
+    const { operations } = await ledger.run(
+      (scope) =>
+        scope.execute({ type: "memberPublications", input: { limit: 10, includeConfirmed: true } }),
+      authority.assertCurrent,
+      false,
+    );
+    const recovered = operations.find((operation) => operation.operationId === stagedId);
+    assert.ok(recovered?.receiptJson);
+    assert.equal(JSON.parse(recovered.receiptJson).messageId, prior.messageId);
+    const { chat: sideView }: ProtectedChatResponse = await ok(
+      await invoke("owner", `/chats/${side.id}`),
+    );
+    assert.deepEqual(
+      sideView.messages.filter((message) => message.text === text).map((message) => message.id),
+      [prior.messageId],
+    );
+  } finally {
+    await research.close();
   }
+  const mainMessages = async (): Promise<ProtectedMessage[]> =>
+    (await ok(await invoke("owner", `/chats/${main.chatId}`))).chat.messages;
+  const posted = (await mainMessages()).filter(
+    (message) => message.text === "Synthetic posted finding for Main.",
+  );
+  assert.equal(posted.length, 1, "A staged replay delivers one actual native message.");
+  assert.equal(posted[0]?.status, "complete");
+  assert.equal(posted[0]?.automationAlert, undefined, "Chat output is not an automation result.");
   assert.equal(turns, 2, "Result delivery must not start another turn.");
   for (const [topicId, chatId] of [
     ["http-origin", chat.id],
@@ -3524,7 +3753,7 @@ void test("protected topics and result posts bind ordinary and side turns to the
   await restart();
   await ok(await invoke("owner", "/automations/inbox"));
   assert.equal(
-    (await chats.read(authority, main.chatId)).messages.filter(
+    (await mainMessages()).filter(
       (message) => message.text === "Synthetic posted finding for Main.",
     ).length,
     1,
@@ -4175,7 +4404,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
       if (notify) {
         assert.match(
           JSON.stringify(result.details),
-          /sessions_send.*mode.*post.*sessionKey.*main.*before writing/u,
+          /sessions_send.*sessionKey.*main.*before writing/u,
         );
         const post = turn.sessionAccess.postResult;
         assert.ok(post);
@@ -5169,7 +5398,6 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
   );
   const {
     app,
-    appendJournalPost,
     call,
     ok,
     restart,
@@ -5259,7 +5487,6 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
     ok,
     restart,
     canonical,
-    appendJournalPost,
     stateDir,
     id,
     main,
@@ -5773,17 +6000,15 @@ void test("one automation run delivers three topic posts without reposting its f
       const send = createSessionsSendTool({ signal: turn.signal });
       for (const { topicId, headline } of stories) {
         const post = {
-          mode: "post",
           sessionKey: "main",
           topicIds: [topicId],
-          operationId: topicId,
           message: marked(headline),
         };
         const staged = await send.execute(topicId, post);
         assert.ok(isRecord(staged.details));
         assert.equal(staged.details.state, "pending-source-commit");
-        assert.equal(staged.details.operationId, topicId);
-        assert.deepEqual((await send.execute(`${topicId}-retry`, post)).details, staged.details);
+        assert.ok(staged.details.operationId);
+        assert.deepEqual((await send.execute(topicId, post)).details, staged.details);
       }
     });
     // Even if a model marks the combined report, it must not become a fourth post.
@@ -5991,7 +6216,6 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     ok,
     restart,
     canonical,
-    appendJournalPost,
     stateDir,
     id,
     main,
@@ -6000,8 +6224,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     storageLimits,
     nativeChats,
   } = await pendingLinkedResearch(t);
-  // The tool echoes the model's operationId; delivery uses the ledger's source-bound
-  // identity. Read it before completion retires the topic and its operations.
+  // Read the staged operations before completion retires the topic and its operations.
   const ledgerAuthority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
   const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
   const ledgerReader = createProtectedResearchStorage({
@@ -6039,7 +6262,6 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     return operation.operationId;
   };
   const mainOperationId = operationFor("main");
-  const linkedOperationId = operationFor("session");
   const originalUserLimit = storageLimits.userBytes;
   storageLimits.userBytes = 0;
   try {
@@ -6222,16 +6444,14 @@ void test("native Research recovers busy and quota-deferred delivery after resul
     (message: ProtectedMessage) => message.text === "Synthetic queued linked Research finding.",
   );
   assert.equal(updates.length, 1);
-  const linkedReceipt = await appendJournalPost(
-    "owner",
-    linked.id,
-    `protected-research-publication:${linkedOperationId}`,
-    {
-      text: updates[0].text,
-    },
-  );
-  assert.equal(linkedReceipt.messageId, updates[0].id);
-  assert.equal(outcome.completedAtMs, Math.max(receipt.postedAt, linkedReceipt.completedAtMs));
+  const [linkedReceipt] = await listProtectedMainPosts(stateDir, ledgerAuthority, {
+    chatId: linked.id,
+    postId: updates[0].id,
+    limit: 1,
+  });
+  assert.ok(linkedReceipt);
+  assert.equal(linkedReceipt.message.postSource?.kind, "automation");
+  assert.equal(outcome.completedAtMs, Math.max(receipt.postedAt, linkedReceipt.postedAt));
   assert.deepEqual((await ok(await invoke("/research/topics"))).topics, []);
   await restart();
   assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, outcomes);

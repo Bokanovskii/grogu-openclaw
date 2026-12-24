@@ -1461,7 +1461,6 @@ async function exerciseMemberMemoryBoundary(
         {
           name: "sessions_send",
           arguments: {
-            mode: "post",
             sessionKey: isolationTargets?.member,
             message: "Synthetic send",
           },
@@ -1823,7 +1822,7 @@ async function exerciseMemberMemoryBoundary(
           assert.match(
             JSON.stringify(result.content),
             result.tool_call_id?.startsWith("isolationcall4")
-              ? /The tool could not confirm success\./u
+              ? /An isolated automation can post only to its member's Main chat\./u
               : /Invalid arguments for this tool\./u,
             `Forbidden tool result ${result.tool_call_id}`,
           );

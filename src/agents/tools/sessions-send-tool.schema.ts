@@ -25,59 +25,36 @@ export const SessionsSendToolSchema = Type.Object({
   ),
 });
 
-export const SessionsSendResultPostProperties = {
-  mode: Type.Optional(
-    Type.Union([
-      Type.Literal("notify"),
-      Type.Literal("steer"),
-      Type.Literal("followup"),
-      Type.Literal("resume"),
-      Type.Literal("post"),
-    ]),
-  ),
-  operationId: Type.Optional(
-    Type.String({
-      minLength: 1,
-      maxLength: 128,
-      description: "Optional for post. If omitted, the host uses the tool call ID.",
+export const HostSessionsPostSchema = Type.Object(
+  {
+    sessionKey: Type.String({
+      pattern: "\\S",
+      maxLength: 512,
+      description: 'Use "main" for Main or the exact session key returned by sessions_list.',
     }),
-  ),
-  topicIds: Type.Optional(
-    Type.Array(Type.String({ pattern: "\\S", maxLength: 96 }), {
-      minItems: 1,
-      maxItems: 1,
-      description: "One topic ID per post.",
-    }),
-  ),
-};
+    message: Type.String({ pattern: "\\S", maxLength: 8_000 }),
+    topicIds: Type.Optional(
+      Type.Array(Type.String({ pattern: "\\S", maxLength: 96 }), {
+        minItems: 1,
+        maxItems: 1,
+        description: "One topic ID for a Research post; otherwise omit.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
 
-export function createSessionsSendToolContract(placed: boolean, canPostResult: boolean) {
-  const baseSchema = placed ? PlacedSessionsSendSchema : SessionsSendToolSchema;
+export function createSessionsSendToolContract(placed: boolean, hostScoped: boolean) {
+  if (hostScoped) {
+    return {
+      description:
+        'Post once to another chat you own. Use "main" for Main. The post never starts or steers a reply; it becomes context on the next turn. For a Research post, pass one topic ID and use Main or a chat linked to that topic. A staged post is not a delivery receipt.',
+      parameters: HostSessionsPostSchema,
+    };
+  }
   return {
-    description:
-      (placed ? PLACED_SESSIONS_SEND_DESCRIPTION : describeSessionsSendTool()) +
-      (canPostResult
-        ? ' For mode=post, set sessionKey to "main" for Main or to the exact host-authorized linked-chat reference. Posting stages a result without starting a model turn or steering a reply. Omit operationId to use the tool call ID. pending-source-commit is not a saved-message receipt. The host delivers after your actual response commits.'
-        : ""),
-    parameters: canPostResult
-      ? Type.Object(
-          {
-            ...baseSchema.properties,
-            ...SessionsSendResultPostProperties,
-            sessionKey: Type.Optional(
-              Type.String({
-                description:
-                  'Required for mode=post. Use "main" for Main or the exact permitted linked-chat reference.',
-              }),
-            ),
-          },
-          {
-            if: Type.Object({ mode: Type.Literal("post") }),
-            // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema conditional keyword.
-            then: Type.Object({ sessionKey: Type.String({ pattern: "\\S", maxLength: 512 }) }),
-          },
-        )
-      : baseSchema,
+    description: placed ? PLACED_SESSIONS_SEND_DESCRIPTION : describeSessionsSendTool(),
+    parameters: placed ? PlacedSessionsSendSchema : SessionsSendToolSchema,
   };
 }
 
@@ -95,6 +72,10 @@ export const SessionsSendOutputSchema = Type.Union([
       state: Type.Literal("pending-source-commit"),
       operationId: Type.String(),
     },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { status: Type.Literal("posted"), messageId: Type.String(), sessionKey: Type.String() },
     { additionalProperties: false },
   ),
   Type.Object(

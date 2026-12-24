@@ -19,7 +19,9 @@ import {
 import {
   automationConversationPost,
   readProtectedConversationPosts,
+  retireProtectedConversationPosts,
   sealProtectedConversationPost,
+  writeProtectedChatPost,
 } from "./protected-conversation-posts.js";
 import type {
   WorkerOperationHandlers,
@@ -71,6 +73,19 @@ export const protectedAutomationLifecycleOperations = {
     );
     return { ciphertext, message };
   },
+  "protectedAutomationLifecycle.sealChatPost": (
+    input: { profileId: string; chatId: string; message: ProtectedMessage },
+    { open },
+  ) => sealProtectedConversationPost(open().db, input.profileId, input.chatId, input.message).value,
+  "protectedAutomationLifecycle.writeChatPost": (
+    input: Parameters<typeof writeProtectedChatPost>[1],
+    { writeAdmitted },
+  ) => writeAdmitted((database) => writeProtectedChatPost(database, input), { receipt: "result" }),
+  "protectedAutomationLifecycle.retireChatPosts": (
+    input: { profileId: string; chatId: string },
+    { writeAdmitted },
+  ) =>
+    writeAdmitted(({ db }) => retireProtectedConversationPosts(db, input.profileId, input.chatId)),
   "protectedAutomationLifecycle.markInboxRead": (
     input: Parameters<typeof markProtectedAutomationInboxRead>[1],
     { writeAdmitted },

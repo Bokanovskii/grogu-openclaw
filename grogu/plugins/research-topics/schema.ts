@@ -1117,7 +1117,7 @@ const memberCheckDescription =
   "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
   sourceBudgetDescription;
 const memberResultDescription =
-  "When offered, use sessions_send mode=post for Main or a recorded linked chat, with exactly one topic ID. " +
+  "When offered, use sessions_send for Main or a recorded linked chat, with exactly one topic ID. " +
   "A staged post is not a delivery receipt. Completion requires native receipts for all required destinations. ";
 
 export const memberToolDescription =

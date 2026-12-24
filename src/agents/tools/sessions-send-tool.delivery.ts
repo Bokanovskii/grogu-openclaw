@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { resolveGatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store-lookup.js";
@@ -35,7 +36,7 @@ import {
 } from "../embedded-agent-runner/runs.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
-import { jsonResult, readNonNegativeIntegerParam, readToolStringParam } from "./common.js";
+import { jsonResult } from "./common.js";
 import {
   captureGatewayToolCallerAssertion,
   resolveGatewayToolOperatorSelection,
@@ -48,6 +49,7 @@ import {
 } from "./in-process-gateway.js";
 import { getHostSessionAccess } from "./scoped-session-access.js";
 import { sendFailure } from "./sessions-send-helpers.js";
+import { HostSessionsPostSchema } from "./sessions-send-tool.schema.js";
 import { queueSessionsSendSteeringWithCustody } from "./sessions-send-tool.steering.js";
 
 // Bind at dispatch: child followup custody installs its context after tool construction.
@@ -69,7 +71,6 @@ export function readSessionsSendSession(cfg: OpenClawConfig, key: string, agentI
 
 export async function postSessionsSendResult(
   params: Record<string, unknown>,
-  message: string,
   toolCallId: string,
   signal?: AbortSignal,
 ): Promise<ReturnType<typeof jsonResult>> {
@@ -78,40 +79,11 @@ export async function postSessionsSendResult(
   if (!hostScope || !postResult) {
     return sendFailure("forbidden", "Result posting requires an admitted host capability.");
   }
-  if (
-    params.label !== undefined ||
-    params.agentId !== undefined ||
-    params.watch === true ||
-    (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 0) > 0
-  ) {
-    throw new ToolInputError(
-      "post uses only a host-authorized sessionKey reference; omit label, agentId, watch, and timeoutSeconds.",
-    );
+  if (!Value.Check(HostSessionsPostSchema, params)) {
+    throw new ToolInputError("Use sessionKey, message, and optional topicIds to post.");
   }
-  const reference = readToolStringParam(params, "sessionKey", { required: true });
-  const operationId =
-    params.operationId === undefined
-      ? toolCallId
-      : readToolStringParam(params, "operationId", { required: true });
-  const { topicIds } = params;
-  let topicId: string | undefined;
-  if (topicIds !== undefined) {
-    if (
-      !Array.isArray(topicIds) ||
-      topicIds.length !== 1 ||
-      typeof topicIds[0] !== "string" ||
-      !topicIds[0].trim() ||
-      topicIds[0].length > 96
-    ) {
-      throw new ToolInputError("Set topicIds to an array with one current topic ID.");
-    }
-    topicId = topicIds[0];
-  }
-  if (reference.length > 512) {
-    throw new ToolInputError("Post references must contain at most 512 characters.");
-  }
-  if (!operationId.trim() || operationId.length > 128) {
-    throw new ToolInputError("Use an operationId of at most 128 characters or omit it.");
+  if (!toolCallId.trim() || toolCallId.length > 128) {
+    throw new Error("Session post is missing its host call identity.");
   }
   const selection = resolveGatewayToolOperatorSelection();
   const assertSourceCurrent = captureAgentToolSourceExecutionGuard(signal);
@@ -122,10 +94,16 @@ export async function postSessionsSendResult(
   };
   await hostScope.revalidate();
   assertCurrent();
-  const staged = await postResult({ reference, message, operationId, topicId, assertCurrent });
+  const result = await postResult({
+    reference: params.sessionKey.trim(),
+    message: params.message,
+    operationId: toolCallId,
+    topicId: params.topicIds?.[0],
+    assertCurrent,
+  });
   await hostScope.revalidate();
   assertCurrent();
-  return jsonResult(staged);
+  return jsonResult(result);
 }
 
 export async function notifySessionsSendSession(params: {

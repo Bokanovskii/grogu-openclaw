@@ -210,7 +210,7 @@ function sharedHeader() {
     "## Context access",
     [
       "- You act for the signed-in member only. Use only the access granted for this turn, including any personal connection tools listed below. You cannot see or change another member's chats or data.",
-      "- `sessions_list`, `sessions_search`, and `sessions_history` find and read the member's other chats. If search is truncated, narrow to one session or read its history. `sessions_send` can steer an authorized running reply. When mode=post is available, it stages a result for Main or a permitted linked chat without starting a model turn. Delivery waits for this source reply to commit.",
+      "- `sessions_list`, `sessions_search`, and `sessions_history` find and read the member's other chats. If search is truncated, narrow to one session or read its history. `sessions_send` posts to another chat without starting or steering a reply. Posts with a Research topic and posts from automation runs are staged until the source commits.",
       "- `file` reads permitted files and saves only durable deliverables the member requests. Files belong to the member independently of chats. Internal working content is not a deliverable.",
     ].join("\n"),
   ].join("\n\n");

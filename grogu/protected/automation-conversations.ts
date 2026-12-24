@@ -42,6 +42,7 @@ type ConversationPost = {
   expectedLifecycleRevision?: string | null;
   allowRoutineAlert?: true;
   alert?: ProtectedAutomationAlert;
+  researchPublication?: ResearchPublication;
   creationIntent?: ProtectedAutomationStartRequest;
   creationReceipt?: ProtectedAutomationCreationReceipt;
   automationProposal?: ProtectedAutomationProposal;
@@ -460,7 +461,8 @@ export function createProtectedAutomationConversations(input: {
             operationId: `protected-research-publication:${publication.operationId}`,
             text: publication.message,
             expectedLifecycleRevision: publication.destinationLifecycleRevision,
-            ...(publication.kind === "main" && publication.automationId !== null
+            researchPublication: publication,
+            ...(publication.automationId !== null
               ? {
                   alert: {
                     automationId: publication.automationId,

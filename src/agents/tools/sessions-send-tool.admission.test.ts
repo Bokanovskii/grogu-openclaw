@@ -108,9 +108,28 @@ describe("sessions_send dispatch admission", () => {
   });
 
   const callerKeys = [requesterSessionKey, "agent:main:telegram:direct:peer-1"];
+  it.each([{ topicIds: ["topic"] }, { contextId: "old-topic" }])(
+    "refuses a topic selector before unscoped dispatch",
+    async (selector) => {
+      const callGateway = vi.fn();
+      const tool = createSessionsSendTool({
+        agentSessionKey: requesterSessionKey,
+        config,
+        callGateway,
+      });
+      await expect(
+        tool.execute("unscoped-selector", {
+          sessionKey: targetSessionKey,
+          message: "Finding",
+          ...selector,
+        }),
+      ).rejects.toThrow(/Topic selectors/u);
+      expect(callGateway).not.toHaveBeenCalled();
+    },
+  );
   it.each([false, true])("requires an explicit destination for post (placed: %s)", (placed) => {
     const { parameters } = createSessionsSendToolContract(placed, true);
-    const post = { mode: "post", message: "A synthetic finding." };
+    const post = { message: "A synthetic finding." };
     expect(Value.Check(parameters, post)).toBe(false);
     expect(Value.Check(parameters, { ...post, sessionKey: "  " })).toBe(false);
     expect(Value.Check(parameters, { ...post, sessionKey: "main" })).toBe(true);
@@ -118,13 +137,15 @@ describe("sessions_send dispatch admission", () => {
       expect(Value.Check(parameters, { ...post, sessionKey: "main", topicIds })).toBe(false);
     }
     expect(Value.Check(parameters, { ...post, sessionKey: "main", topicIds: ["one"] })).toBe(true);
-    expect(Value.Check(parameters, { message: "A synthetic steer.", mode: "steer" })).toBe(true);
+    for (const retired of [{ mode: "post" }, { mode: "steer" }, { operationId: "model-id" }]) {
+      expect(Value.Check(parameters, { ...post, sessionKey: "main", ...retired })).toBe(false);
+    }
   });
 
   it.each([
     { sessionKey: targetSessionKey, mode: "followup" },
     { label: "private-label", mode: "steer" },
-    { sessionKey: "main", mode: "post", operationId: "post-without-grant" },
+    { sessionKey: "main" },
   ])("rejects host-scoped sends before unscoped dispatch", async (target) => {
     const callGateway = vi.fn(async () => {
       throw new Error("Unexpected unscoped Gateway dispatch");
@@ -152,53 +173,48 @@ describe("sessions_send dispatch admission", () => {
     expect(callGateway).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, "same-source-operation"])(
-    "stages a host result with operationId %s without dispatching or claiming a saved receipt",
-    async (operationId) => {
-      const callGateway = vi.fn(async () => {
-        throw new Error("Result posting must not dispatch a model turn");
-      });
-      const postResult = vi.fn(async () => ({
-        status: "staged" as const,
-        state: "pending-source-commit" as const,
-        operationId: "host-publication",
-      }));
-      const result = await withHostSessionAccess(
-        {
-          creatorProfileId: "alice",
-          assertCurrent: () => {},
-          revalidate: async () => {},
-          resolve: async () => undefined,
-          postResult,
-        },
-        () =>
-          createSessionsSendTool({
-            agentSessionKey: requesterSessionKey,
-            config,
-            callGateway,
-          }).execute("host-result", {
-            sessionKey: "main",
-            mode: "post",
-            message: "A synthetic finding.",
-            ...(operationId === undefined ? {} : { operationId }),
-            topicIds: ["host-topic"],
-          }),
-      );
-      expect(result.details).toEqual({
-        status: "staged",
-        state: "pending-source-commit",
-        operationId: "host-publication",
-      });
-      expect(postResult).toHaveBeenCalledWith({
-        reference: "main",
-        message: "A synthetic finding.",
-        operationId: operationId ?? "host-result",
-        topicId: "host-topic",
-        assertCurrent: expect.any(Function),
-      });
-      expect(callGateway).not.toHaveBeenCalled();
-    },
-  );
+  it("stages a host result using the call ID without dispatching or claiming a saved receipt", async () => {
+    const callGateway = vi.fn(async () => {
+      throw new Error("Result posting must not dispatch a model turn");
+    });
+    const postResult = vi.fn(async () => ({
+      status: "staged" as const,
+      state: "pending-source-commit" as const,
+      operationId: "host-publication",
+    }));
+    const result = await withHostSessionAccess(
+      {
+        creatorProfileId: "alice",
+        assertCurrent: () => {},
+        revalidate: async () => {},
+        resolve: async () => undefined,
+        postResult,
+      },
+      () =>
+        createSessionsSendTool({
+          agentSessionKey: requesterSessionKey,
+          config,
+          callGateway,
+        }).execute("host-result", {
+          sessionKey: "main",
+          message: "A synthetic finding.",
+          topicIds: ["host-topic"],
+        }),
+    );
+    expect(result.details).toEqual({
+      status: "staged",
+      state: "pending-source-commit",
+      operationId: "host-publication",
+    });
+    expect(postResult).toHaveBeenCalledWith({
+      reference: "main",
+      message: "A synthetic finding.",
+      operationId: "host-result",
+      topicId: "host-topic",
+      assertCurrent: expect.any(Function),
+    });
+    expect(callGateway).not.toHaveBeenCalled();
+  });
 
   it("rejects malformed or legacy topic selectors before staging a Main post", async () => {
     const postResult = vi.fn();
@@ -215,7 +231,6 @@ describe("sessions_send dispatch admission", () => {
         for (const selector of [{ contextId: "old-handle" }, { topicIds: ["one", "two"] }]) {
           await expect(
             tool.execute("invalid-selector", {
-              mode: "post",
               sessionKey: "main",
               message: "Synthetic topic finding.",
               ...selector,
@@ -253,7 +268,7 @@ describe("sessions_send dispatch admission", () => {
         () =>
           createSessionsSendTool({ agentSessionKey: requesterSessionKey, config }).execute(
             "retired-result",
-            { sessionKey: "main", mode: "post", message: "A finding.", operationId: "same-source" },
+            { sessionKey: "main", message: "A finding." },
           ),
       ),
     ).rejects.toThrow("The source authority retired");
@@ -293,9 +308,7 @@ describe("sessions_send dispatch admission", () => {
               "retired-child-result",
               {
                 sessionKey: "main",
-                mode: "post",
                 message: "A finding.",
-                operationId: "same-source",
               },
             ),
           ),

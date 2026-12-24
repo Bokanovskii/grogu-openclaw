@@ -1362,10 +1362,11 @@ export function createProtectedChats(options: {
         run: write,
       });
     },
-    withExistingMainTarget<T>(
+    withExistingConversationPostTarget<T>(
       authority: ProtectedChatAuthority,
       chatId: string,
       signal: AbortSignal,
+      target: { kind: "main" } | { kind: "linked"; lifecycleRevision: string | null },
       use: (lifecycleRevision: string, assertNativeCurrent: () => void) => Promise<T>,
     ) {
       if (!validId(chatId)) {
@@ -1388,11 +1389,82 @@ export function createProtectedChats(options: {
               if (
                 entry.archivedAt !== undefined ||
                 !entry.lifecycleRevision ||
-                !isExactProtectedMainChat(entry, authority.profileId)
+                (target.kind === "main"
+                  ? !isExactProtectedMainChat(entry, authority.profileId)
+                  : entry.lifecycleRevision !== target.lifecycleRevision ||
+                    entry.protectedAuthoringKind !== undefined ||
+                    entry.protectedAutomationRunId !== undefined)
               ) {
                 return missing();
               }
-              return await use(entry.lifecycleRevision, assertCurrent);
+              return await use(entry.lifecycleRevision, () => {
+                authority.assertCurrent();
+                signal.throwIfAborted();
+                assertCurrent();
+              });
+            },
+          ),
+      });
+    },
+    withConversationPostTarget<T>(
+      authority: ProtectedChatAuthority,
+      sourceId: string,
+      targetId: string,
+      signal: AbortSignal,
+      use: (
+        entries: { sourceRevision: string; sourceTitle: string; targetRevision: string },
+        assertCurrent: () => void,
+      ) => Promise<T>,
+    ) {
+      if (!validId(sourceId) || !validId(targetId) || sourceId === targetId) {
+        return missing();
+      }
+      const sourceKey = scope(authority, sourceId).sessionKey;
+      const targetKey = scope(authority, targetId).sessionKey;
+      return runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [sourceId, sourceKey, targetId, targetKey],
+        signal,
+        run: () =>
+          withSessionEntriesFromStoreInWorker(
+            { agentId, env, storePath, projection: "exact", sessionKeys: [sourceKey, targetKey] },
+            async ({ result, assertCurrent: assertNativeCurrent }) => {
+              const source = check(
+                authority,
+                sourceId,
+                result.entries.find(({ sessionKey }) => sessionKey === sourceKey)?.entry,
+              );
+              const target = check(
+                authority,
+                targetId,
+                result.entries.find(({ sessionKey }) => sessionKey === targetKey)?.entry,
+              );
+              if (
+                source.archivedAt !== undefined ||
+                target.archivedAt !== undefined ||
+                !source.lifecycleRevision ||
+                !target.lifecycleRevision ||
+                source.protectedAuthoringKind ||
+                target.protectedAuthoringKind ||
+                source.protectedAutomationRunId ||
+                target.protectedAutomationRunId
+              ) {
+                return missing();
+              }
+              const assertCurrent = () => {
+                signal.throwIfAborted();
+                authority.assertCurrent();
+                assertNativeCurrent();
+              };
+              assertCurrent();
+              return await use(
+                {
+                  sourceRevision: source.lifecycleRevision,
+                  sourceTitle: summary(source).title,
+                  targetRevision: target.lifecycleRevision,
+                },
+                assertCurrent,
+              );
             },
           ),
       });
@@ -1444,13 +1516,14 @@ export function createProtectedChats(options: {
       id: string,
       operationId: string,
     ) {
-      const { chat, entry } = await readWithUsage(authority, id);
+      const entry = await readEntry(authority, id);
       const identity = entry.protectedSdkJournal?.importedIdentities?.find(
         ([, item]) => item.delivery?.operationId === operationId,
       )?.[1];
       if (!identity?.delivery) {
         return undefined;
       }
+      const { chat } = await readWithUsage(authority, id, entry);
       const message = chat.messages.find((candidate) => candidate.id === identity.id);
       if (!message && !isHiddenSdkJournalOperation(identity)) {
         throw new Error("The stored journal delivery receipt does not resolve to a message.");
@@ -1822,6 +1895,10 @@ export function createProtectedChats(options: {
               await expected.continuation?.authority.revalidate();
               expected.mark?.("journalVerified");
               replyRepeatEvidence = projected.replyRepeatEvidence;
+              const receivedPostSequence = hasAdmittedFirstMessage
+                ? (previous?.importedIdentities ?? []).find(([key]) => key === nativeUser)?.[1]
+                    .mainPostSequence
+                : expected.mainPostSequence;
               return [
                 ...(previous?.importedIdentities ?? []),
                 ...(!hasAdmittedFirstMessage
@@ -1834,9 +1911,6 @@ export function createProtectedChats(options: {
                           native: true,
                           runId: expected.runId,
                           attachments: expected.attachments,
-                          ...(expected.mainPostSequence !== undefined && {
-                            mainPostSequence: expected.mainPostSequence,
-                          }),
                           ...(expected.ownerTestSessionHash && {
                             ownerTestSessionHash: expected.ownerTestSessionHash,
                           }),
@@ -1854,6 +1928,9 @@ export function createProtectedChats(options: {
                       continuationOfRequestId: expected.requestId,
                     }),
                     runId: expected.runId,
+                    ...(receivedPostSequence !== undefined && {
+                      mainPostSequence: receivedPostSequence,
+                    }),
                     ...(expected.loadedPlugins && { loadedPlugins: expected.loadedPlugins }),
                     ...(expected.ownerTestSessionHash && {
                       ownerTestSessionHash: expected.ownerTestSessionHash,

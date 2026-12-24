@@ -249,10 +249,8 @@ export async function canonicalProtectedTurns(
                   function: {
                     name: "sessions_send",
                     arguments: JSON.stringify({
-                      mode: "post",
                       sessionKey: "main",
                       topicIds: [completed.id],
-                      operationId: "native-main-finding",
                       message:
                         "[[GROGU_NOTIFICATION]]\nSynthetic queued Research finding.\n[[/GROGU_NOTIFICATION]]",
                     }),
@@ -267,9 +265,7 @@ export async function canonicalProtectedTurns(
                         function: {
                           name: "sessions_send",
                           arguments: JSON.stringify({
-                            mode: "post",
                             topicIds: [completed.id],
-                            operationId: "native-linked-finding",
                             sessionKey: destination.sessionId,
                             message: "Synthetic queued linked Research finding.",
                           }),

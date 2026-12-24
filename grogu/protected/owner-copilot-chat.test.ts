@@ -1012,9 +1012,7 @@ async function prepareNativeTurns(
                     callId: "cutoff-post",
                     name: "sessions_send",
                     arguments: {
-                      mode: "post",
                       sessionKey: "main",
-                      operationId: "cutoff-fixture",
                       message: `[[GROGU_NOTIFICATION]]\n${cutoffPost}\n[[/GROGU_NOTIFICATION]]`,
                     },
                   },

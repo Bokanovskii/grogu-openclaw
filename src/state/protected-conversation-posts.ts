@@ -39,6 +39,8 @@ CREATE INDEX IF NOT EXISTS idx_protected_conversation_posts_recipient
 export const conversationPostStorageId = (postId: string) =>
   `protected-conversation-post:${postId}`;
 
+type ConversationPostAddress = { profileId: string; chatId: string; lifecycleRevision: string };
+
 function postStorageContext(profileId: string, chatId: string, postId: string) {
   return {
     table: "protected_conversation_posts",
@@ -170,6 +172,90 @@ export function readProtectedConversationPosts(
       return { sequence, postedAt: posted_at_ms, message };
     },
   );
+}
+
+export function writeProtectedChatPost(
+  { db }: OpenClawStateDatabase,
+  input: {
+    source: ConversationPostAddress;
+    target: ConversationPostAddress;
+    postId: string;
+    ciphertext: string;
+    postedAt: number;
+    overheadBytes: number;
+  },
+) {
+  const { source, target, postId, ciphertext, postedAt, overheadBytes } = input;
+  if (
+    !db.isTransaction ||
+    source.profileId !== target.profileId ||
+    source.chatId === target.chatId ||
+    !source.lifecycleRevision ||
+    !target.lifecycleRevision
+  ) {
+    throw new Error("Conversation post requires different chats under the same member.");
+  }
+  const { profileId, chatId } = target;
+  const message = openProtectedConversationPost(db, profileId, chatId, postId, ciphertext);
+  if (
+    message.postSource?.kind !== "chat" ||
+    message.postSource.chatId !== source.chatId ||
+    message.automationAlert
+  ) {
+    throw new Error("Conversation post does not match the admitted source chat.");
+  }
+  const bytes = overheadBytes + Buffer.byteLength(ciphertext);
+  const k = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db);
+  const created = executeSqliteQuerySync(
+    db,
+    k
+      .insertInto("protected_conversation_posts")
+      .values({
+        profile_id: profileId,
+        chat_id: chatId,
+        lifecycle_revision: target.lifecycleRevision,
+        post_id: postId,
+        result_id: null,
+        posted_at_ms: postedAt,
+        charged_bytes: bytes,
+        message_ciphertext: ciphertext,
+      })
+      .onConflict((conflict) => conflict.columns(["profile_id", "post_id"]).doNothing())
+      .returning("post_id"),
+  ).rows[0];
+  if (!created) {
+    const stored = executeSqliteQuerySync(
+      db,
+      k
+        .selectFrom("protected_conversation_posts")
+        .select(["chat_id", "lifecycle_revision", "message_ciphertext", "posted_at_ms"])
+        .where("profile_id", "=", profileId)
+        .where("post_id", "=", postId),
+    ).rows[0];
+    if (stored?.chat_id !== chatId || stored.lifecycle_revision !== target.lifecycleRevision) {
+      return { status: "conflict" as const };
+    }
+    const original = openProtectedConversationPost(
+      db,
+      profileId,
+      chatId,
+      postId,
+      stored.message_ciphertext,
+    );
+    if (
+      original.postSource?.kind !== "chat" ||
+      original.postSource.chatId !== source.chatId ||
+      original.text !== message.text
+    ) {
+      return { status: "conflict" as const };
+    }
+    return { status: "unchanged" as const, postedAt: stored.posted_at_ms };
+  }
+  return {
+    status: "posted" as const,
+    postedAt,
+    entry: { id: conversationPostStorageId(postId), profileId, bytes },
+  };
 }
 
 export function retireProtectedConversationPosts(

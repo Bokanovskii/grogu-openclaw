@@ -5158,8 +5158,8 @@ test("native reply recovery settles stale notification calls without repeating w
         callId: "main-post",
         name: "sessions_send",
         arguments: {
-          mode: "post",
           sessionKey: scenario === "other-chat" ? "side" : "main",
+          message: "Synthetic finding.",
           ...(resumeAutomation && { topicIds: ["fixture-topic"] }),
         },
       };
@@ -5174,19 +5174,18 @@ test("native reply recovery settles stale notification calls without repeating w
         ...(resumeAutomation
           ? [
               {
-                ...post,
-                callId: "repeat-post-spaced",
-                arguments: { mode: " post ", sessionKey: "main" },
-              },
-              {
                 callId: "padded-main-post",
                 name: "sessions_send",
-                arguments: { mode: "post", sessionKey: " main ", topicIds: ["fixture-topic"] },
+                arguments: { ...post.arguments, sessionKey: " main ", topicIds: ["fixture-topic"] },
               },
               {
                 callId: "linked-post",
                 name: "sessions_send",
-                arguments: { mode: "post", sessionKey: "linked-chat", topicIds: ["fixture-topic"] },
+                arguments: {
+                  ...post.arguments,
+                  sessionKey: "linked-chat",
+                  topicIds: ["fixture-topic"],
+                },
               },
             ]
           : []),
@@ -5389,9 +5388,6 @@ test("native reply recovery settles stale notification calls without repeating w
       if (resumeAutomation) {
         assert.deepEqual(loaded, ["research"]);
         assert.match(replies[4] ?? "", /No Main post remains due/u);
-        const reply = replies[5];
-        assert.ok(reply);
-        assert.match(JSON.parse(reply).reason, /use mode "post"/u);
       }
       assert.deepEqual(
         committed,

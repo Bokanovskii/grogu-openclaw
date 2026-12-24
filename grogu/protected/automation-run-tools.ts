@@ -70,23 +70,17 @@ export function automationReplyFinalization(
       if (
         (!automationReply && !resumeAutomation) ||
         event.name !== "sessions_send" ||
-        !isRecord(args) ||
-        typeof args.mode !== "string" ||
-        args.mode.trim() !== "post"
+        !isRecord(args)
       ) {
         return resumeAutomation ? ("execute" as const) : undefined;
       }
       if (
         !resumeAutomation &&
-        (args.mode !== "post" ||
-          args.sessionKey !== "main" ||
-          args.contextId !== undefined ||
+        (typeof args.sessionKey !== "string" ||
+          args.sessionKey.trim() !== "main" ||
           args.topicIds !== undefined)
       ) {
         return undefined;
-      }
-      if (args.mode !== "post") {
-        return skip('During recovery, use mode "post" for the post.');
       }
       // A resumed run keeps its full tools: Research posts carry one topic ID, and
       // linked-chat posts rely on the host's destination and duplicate-staging checks. The host

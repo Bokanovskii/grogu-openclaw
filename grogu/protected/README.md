@@ -2302,6 +2302,8 @@ with no more specific evidence has `cause_code: "unmapped_failure"`.
 The shared `outcome` field distinguishes success, empty results, truncation,
 refusal, failure, and interruption. It is `unknown` when the host only knows that
 the tool call finished. Older rows can lack this field.
+For native calls, `attempt_id` identifies the `model.attempt` event that owned
+the call. It does not change if another model takes over the run.
 
 For Bash, `exit_code` is the number that the SDK reports when the shell command
 ends. Zero sets `outcome` to `ok`. Any other recorded code sets it to `failed`.

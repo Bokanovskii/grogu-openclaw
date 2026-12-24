@@ -358,6 +358,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       status: z.enum(["done", "failed", "interrupted"]),
       outcome: toolOutcome.optional(),
       exit_code: z.int().min(0).max(255).optional(),
+      attempt_id: id.optional(),
       action: z
         .string()
         .regex(/^[a-z_]{1,40}$/u)

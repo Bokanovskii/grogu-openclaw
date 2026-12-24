@@ -4936,6 +4936,10 @@ async function prepareNativeTurns(
       ["primary", 1, "reported", "failed", "timeout"],
       ["continuation", 2, "reported", "completed", null],
     ]);
+    assert.equal(
+      JSON.parse(String(settledToolEvents[0]?.facts_json)).attempt_id,
+      readAttempts.all(settledSparkyRequestId)[0]?.event_id,
+    );
     assert.deepEqual(attemptSummary(cachedFallbackRequestId), [
       ["primary", null, "skipped", null, "cached_outage"],
       ["fallback", 1, "reported", "failed", "timeout"],

@@ -5251,9 +5251,17 @@ export function createProtectedHttp(options: {
               events,
             }));
           };
-          timing.toolCalls.writeLive(traceId, (event) => writeLiveEvents([event]));
           const attempts = new Map<string, ModelAttemptEvent>();
           const unwrittenAttempts = new Set<string>();
+          timing.toolCalls.writeLive(traceId, (event) => {
+            const attemptId = event.facts.attempt_id;
+            const attempt =
+              attemptId && unwrittenAttempts.has(attemptId) ? attempts.get(attemptId) : undefined;
+            if (attempt) {
+              unwrittenAttempts.delete(attempt.event_id);
+            }
+            writeLiveEvents(attempt ? [attempt, event] : [event]);
+          });
           const modelAttempt: NonNullable<ProtectedTurn["modelAttempt"]> = (attempt) => {
             const existing = attempts.get(attempt.id);
             const now = Date.now();
@@ -5285,7 +5293,7 @@ export function createProtectedHttp(options: {
               },
             };
             attempts.set(attempt.id, event);
-            // An attempt still in progress is written when it reports or when the turn ends.
+            // Write a running attempt with its first tool row, or when the attempt reports.
             if (event.facts.report_status === "unreported") {
               unwrittenAttempts.add(attempt.id);
             } else {

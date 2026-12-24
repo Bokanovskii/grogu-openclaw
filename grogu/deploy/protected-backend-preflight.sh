@@ -50,7 +50,7 @@ require_candidate
   cd -- "$checkout"
   run_guard 'fresh and reopened warm workers|cold, refused, and cancelled|native web and Playwright activity crosses|native SDK loads Automations guidance' \
     grogu/member-runtime/copilot-native-auth.test.mjs
-  run_guard 'a warm-claimed new chat Send|a warm-claimed reopened chat Send|base tools and connectors load eagerly' \
+  run_guard 'a warm-claimed new chat Send|a warm-claimed reopened chat Send|native turn types share the same base tool prefix' \
     grogu/member-runtime/send-path-invariants.test.mjs --import ./scripts/tsx.mjs
   # Automation orchestration: GitHub MCP web_search, eager base tools and a scheduled run.
   run_guard 'register the host catalog with GitHub MCP web_search|a scheduled run searches, fetches, updates a topic and saves its result' \

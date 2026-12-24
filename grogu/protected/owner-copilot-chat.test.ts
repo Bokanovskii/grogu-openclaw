@@ -34,6 +34,7 @@ import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
   type MemberWorkerRequest,
+  type NativeSessionEvent,
   type NativeSessionFrame,
 } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
@@ -254,7 +255,10 @@ async function prepareNativeTurns(
     client: {
       async callTool(operation) {
         messagesReads++;
-        assert.deepEqual(operation, { name: "search_messages", arguments: { day: "today" } });
+        assert.deepEqual(operation, {
+          name: "search_messages",
+          arguments: { day: "today", ...(settledSparkyFailure === "length" && { limit: 1 }) },
+        });
         const reply = {
           source: "live_chat_db",
           newest_source_ts: 1_790_000_000,
@@ -439,6 +443,7 @@ async function prepareNativeTurns(
   let settledSparkyFailure: 400 | 502 | 503 | "length" | undefined;
   const cutoffPost = "The fixture library reopens on Friday.";
   let stagedCutoffPosts = 0;
+  const cutoffToolEvents = new Map<string, NativeSessionEvent[]>();
   const providerInvalidArguments = 'Invalid request: {"address":"synthetic private address"}';
   let settledToolResults = 0;
   const privateContinuationDetail = "Synthetic private continuation detail.";
@@ -986,6 +991,10 @@ async function prepareNativeTurns(
                   frame: { type: "delta", turnId: frame.turnId, text: provisionalSparkyText },
                 };
               }
+              const queuedCutoffEvent = !frame && cutoffToolEvents.get(request.jobId)?.shift();
+              if (queuedCutoffEvent) {
+                return { ...base, admitted: true, frame: queuedCutoffEvent };
+              }
               if (!frame && settledToolPending.delete(request.jobId)) {
                 const turnId = job.input?.frame.turnId;
                 assert.ok(turnId);
@@ -997,9 +1006,52 @@ async function prepareNativeTurns(
                     turnId,
                     callId: "settled-sparky-tool",
                     name: "search_messages",
-                    arguments: { day: "today" },
+                    arguments:
+                      settledSparkyFailure === "length"
+                        ? { day: "today", limit: 1 }
+                        : { day: "today" },
                   },
                 };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "cutoff-repeat-before") {
+                assertMessagesResult(frame.text);
+                cutoffToolEvents.set(request.jobId, [
+                  { type: "compaction", turnId: frame.turnId, status: "done" },
+                  {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "cutoff-repeat-after",
+                    name: "search_messages",
+                    arguments: { day: "today", limit: 1 },
+                  },
+                ]);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "compaction", turnId: frame.turnId, status: "running" },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "cutoff-repeat-after") {
+                assertMessagesResult(frame.text);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "cutoff-notify",
+                    name: "notification_decision",
+                    arguments: { notify: true },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "cutoff-repeat-luna") {
+                assertMessagesResult(frame.text);
+                const events = cutoffToolEvents.get(request.jobId);
+                cutoffToolEvents.delete(request.jobId);
+                const complete = events?.shift();
+                assert.equal(complete?.type, "complete");
+                return { ...base, admitted: true, frame: complete };
               }
               if (frame?.type === "toolResult" && frame.callId === "cutoff-notify") {
                 assert.equal(JSON.parse(frame.text).notify, true);
@@ -1047,9 +1099,9 @@ async function prepareNativeTurns(
                     frame: {
                       type: "tool",
                       turnId: frame.turnId,
-                      callId: "cutoff-notify",
-                      name: "notification_decision",
-                      arguments: { notify: true },
+                      callId: "cutoff-repeat-before",
+                      name: "search_messages",
+                      arguments: { limit: 1, day: "today" },
                     },
                   };
                 }
@@ -1197,19 +1249,30 @@ async function prepareNativeTurns(
                   ),
                   journalEvent("assistant.turn_end", { turnId: frame.turnId }),
                 ]);
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "complete",
-                    turnId: frame.turnId,
-                    text:
-                      afterTools && failSettledContinuation === "journal"
-                        ? privateContinuationDetail
-                        : finishedByLuna,
-                    continuationReplyEventId,
-                  },
+                const complete = {
+                  type: "complete" as const,
+                  turnId: frame.turnId,
+                  text:
+                    afterTools && failSettledContinuation === "journal"
+                      ? privateContinuationDetail
+                      : finishedByLuna,
+                  continuationReplyEventId,
                 };
+                if (settledSparkyFailure === "length") {
+                  cutoffToolEvents.set(request.jobId, [complete]);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "cutoff-repeat-luna",
+                      name: "search_messages",
+                      arguments: { day: "today", limit: 1 },
+                    },
+                  };
+                }
+                return { ...base, admitted: true, frame: complete };
               }
               if (frame?.type === "sparkyResponse" && automationOutageJobs.has(request.jobId)) {
                 const afterOutput = automationOutageJobs.get(request.jobId) === "after-output";
@@ -4335,6 +4398,26 @@ async function prepareNativeTurns(
       await call("admin", `/chats/${cutoffRuns[0].runChatId}`, {}),
     );
     assert.ok(cutoffChat.messages.some(({ text }) => text === finishedByLuna));
+    const cutoffRunId = cutoffChat.messages.find(({ role }) => role === "assistant")?.runId;
+    assert.ok(cutoffRunId);
+    await waitForTelemetry(stateDir, cutoffRunId);
+    {
+      using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+        readOnly: true,
+      });
+      const repeats = telemetry
+        .prepare(
+          `SELECT json_extract(facts_json, '$.earlier_identical_calls') AS earlier
+           FROM events WHERE trace_id = ? AND type = 'tool.call'
+             AND json_extract(facts_json, '$.tool') = 'search_messages'
+           ORDER BY at_ms, earlier`,
+        )
+        .all(cutoffRunId);
+      assert.deepEqual(
+        repeats.map(({ earlier }) => earlier),
+        [0, 1, 2, 3],
+      );
+    }
     const { diagnostics: cutoffDiagnostics }: { diagnostics: ProtectedTurnDiagnostics[] } =
       await ok(await call("admin", `/chats/${cutoffChat.id}/turn-diagnostics`));
     assert.deepEqual(

@@ -1779,6 +1779,9 @@ export async function runNativeProtectedTurn(options: {
       Buffer.byteLength(JSON.stringify(event.arguments ?? null)),
       attemptId,
     );
+    if (turn.automationTrigger) {
+      turn.toolCalls?.noteHostInvocation(id, event.arguments);
+    }
     const result = await dispatchHost(...args);
     turn.toolCalls?.finish(
       id,

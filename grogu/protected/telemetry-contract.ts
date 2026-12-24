@@ -367,6 +367,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
         .optional(),
       cause_code: z.literal("unmapped_failure").optional(),
       duration_ms: time,
+      earlier_identical_calls: time.nullable().optional(),
       input_bytes: time.nullable(),
       output_bytes: time.nullable(),
       full_output_bytes: time.nullable(),

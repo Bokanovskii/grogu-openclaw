@@ -559,7 +559,7 @@ export async function listProtectedMainPosts(
     context,
     (scope) =>
       scope.execute({
-        type: "protectedAutomationLifecycle.mainPosts",
+        type: "protectedAutomationLifecycle.conversationPosts",
         input: { ...input, profileId: authority.profileId },
       }),
     { assertCurrent },
@@ -606,11 +606,11 @@ export async function publishProtectedMainPost(
     context.admission.assertCurrent();
     authority.assertCurrent();
   };
-  const ciphertext = await runOpenClawStateWorkerOperation(
+  const sealed = await runOpenClawStateWorkerOperation(
     context,
     (scope) =>
       scope.execute({
-        type: "protectedAutomationLifecycle.sealMainPost",
+        type: "protectedAutomationLifecycle.sealAutomationPost",
         input: { profileId: authority.profileId, chatId, message },
       }),
     { assertCurrent },
@@ -619,7 +619,7 @@ export async function publishProtectedMainPost(
   const result = await writeProtectedAutomationLifecycle(
     stateDir,
     {
-      kind: "publish-main-post",
+      kind: "publish-automation-post",
       profileId: authority.profileId,
       automationId: alert.automationId,
       runId: alert.runId,
@@ -627,7 +627,7 @@ export async function publishProtectedMainPost(
       chatId,
       lifecycleRevision,
       postId: message.id,
-      ciphertext,
+      ciphertext: sealed.ciphertext,
       now,
     },
     authority,
@@ -640,7 +640,7 @@ export async function publishProtectedMainPost(
     postId: message.id,
     limit: 1,
   });
-  if (!post || !isDeepStrictEqual(post.message, message)) {
+  if (!post || !isDeepStrictEqual(post.message, sealed.message)) {
     throw new Error("The committed Main post does not match its publication request.");
   }
   return { status: "published" as const, post };

@@ -56,9 +56,18 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       created_at_ms: number;
       charged_bytes: number;
       read_at_ms: Generated<number | null>;
-      main_chat_id: Generated<string | null>;
-      main_lifecycle_revision: Generated<string | null>;
-      main_post_ciphertext: Generated<string | null>;
+    };
+    protected_conversation_posts: {
+      sequence: Generated<number>;
+      profile_id: string;
+      chat_id: string;
+      lifecycle_revision: string;
+      post_id: string;
+      result_id: string | null;
+      posted_at_ms: number;
+      read_at_ms: Generated<number | null>;
+      charged_bytes: number;
+      message_ciphertext: string;
     };
   };
 
@@ -165,7 +174,7 @@ export type ProtectedAutomationLifecycleCommand = {
       skipRecipients?: string[];
     }
   | {
-      kind: "publish-main-post";
+      kind: "publish-automation-post";
       runId: string;
       resultId: string;
       now: number;

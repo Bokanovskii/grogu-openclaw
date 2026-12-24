@@ -10,7 +10,6 @@ import {
   protectedAutomationCheckColumns,
   readProtectedAutomationCheck,
 } from "./protected-automation-pacing.js";
-import { mainPostLedgerKey } from "./protected-automation-results-encryption.js";
 import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
 
@@ -111,27 +110,25 @@ export function applyProtectedAutomationLifecycleWrite(
   const { db } = database;
   const k = typed(db);
   const { command } = write;
-  if (command.kind === "publish-main-post") {
-    const ledgerKey = mainPostLedgerKey(command.postId);
+  if (command.kind === "publish-automation-post") {
     const changed = executeSqliteQuerySync(
       db,
       k
-        .insertInto("protected_automation_owner_inbox")
+        .insertInto("protected_conversation_posts")
         .values({
-          run_id: ledgerKey,
-          automation_id: command.automationId,
+          post_id: command.postId,
           profile_id: command.profileId,
           result_id: command.resultId,
-          created_at_ms: command.now,
-          main_chat_id: command.chatId,
-          main_lifecycle_revision: command.lifecycleRevision,
-          main_post_ciphertext: command.ciphertext,
+          posted_at_ms: command.now,
+          chat_id: command.chatId,
+          lifecycle_revision: command.lifecycleRevision,
+          message_ciphertext: command.ciphertext,
           charged_bytes: write.entries[0]!.bytes,
         })
-        .returning("run_id"),
+        .returning("post_id"),
     ).rows[0];
-    if (changed?.run_id !== ledgerKey) {
-      throw new Error("Main post ledger publication did not settle.");
+    if (changed?.post_id !== command.postId) {
+      throw new Error("Conversation post ledger publication did not settle.");
     }
     return;
   }
@@ -141,8 +138,7 @@ export function applyProtectedAutomationLifecycleWrite(
       k
         .deleteFrom("protected_automation_owner_inbox")
         .where("profile_id", "=", profileId)
-        .where("run_id", "=", runId)
-        .where("main_chat_id", "is", null),
+        .where("run_id", "=", runId),
     );
   }
   for (const removed of write.retired.filter((row) =>

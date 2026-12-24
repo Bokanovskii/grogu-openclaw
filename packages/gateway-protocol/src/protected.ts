@@ -266,6 +266,17 @@ export const ProtectedMessageSchema = node({
   // Set on a parent-chat message a member sent back from a side chat.
   sideNote: Type.Optional(node({ chatId: id, title: Type.String() })),
   automationAlert: Type.Optional(ProtectedAutomationAlertSchema),
+  postSource: Type.Optional(
+    Type.Union([
+      node({ kind: Type.Literal("chat"), chatId: id, title: Type.String() }),
+      node({
+        kind: Type.Literal("automation"),
+        automationId: ProtectedAutomationIdSchema,
+        runId: id,
+        name: Type.Optional(Type.String()),
+      }),
+    ]),
+  ),
   automationCreated: Type.Optional(ProtectedAutomationCreationReceiptSchema),
   automationProposal: Type.Optional(ProtectedAutomationProposalSchema),
 });

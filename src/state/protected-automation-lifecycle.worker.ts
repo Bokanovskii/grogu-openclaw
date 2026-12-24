@@ -1,3 +1,4 @@
+import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import {
   isProtectedScheduledAutomationOccurrenceCurrent,
   markProtectedAutomationInboxRead,
@@ -5,7 +6,6 @@ import {
   readProtectedAutomationLifecycle,
   readProtectedAutomationLifecycleStorageUsage,
   readProtectedAutomationOwnerInbox,
-  readProtectedMainPosts,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationRunState,
   readProtectedAutomationUsage,
@@ -16,7 +16,11 @@ import {
   commitProtectedAutomationLifecycle,
   prepareProtectedAutomationLifecycle,
 } from "./protected-automation-lifecycle.js";
-import { sealProtectedMainPost } from "./protected-automation-results-encryption.js";
+import {
+  automationConversationPost,
+  readProtectedConversationPosts,
+  sealProtectedConversationPost,
+} from "./protected-conversation-posts.js";
 import type {
   WorkerOperationHandlers,
   WorkerOperations,
@@ -50,14 +54,23 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedAutomationOwnerInbox>[1],
     { open },
   ) => readProtectedAutomationOwnerInbox(open(), input),
-  "protectedAutomationLifecycle.mainPosts": (
-    input: Parameters<typeof readProtectedMainPosts>[1],
+  "protectedAutomationLifecycle.conversationPosts": (
+    input: Parameters<typeof readProtectedConversationPosts>[1],
     { open },
-  ) => readProtectedMainPosts(open(), input),
-  "protectedAutomationLifecycle.sealMainPost": (
-    input: Parameters<typeof sealProtectedMainPost>[1],
+  ) => readProtectedConversationPosts(open(), input),
+  "protectedAutomationLifecycle.sealAutomationPost": (
+    input: { profileId: string; chatId: string; message: ProtectedMessage },
     { open },
-  ) => sealProtectedMainPost(open(), input),
+  ) => {
+    const message = automationConversationPost(input.message);
+    const { value: ciphertext } = sealProtectedConversationPost(
+      open().db,
+      input.profileId,
+      input.chatId,
+      message,
+    );
+    return { ciphertext, message };
+  },
   "protectedAutomationLifecycle.markInboxRead": (
     input: Parameters<typeof markProtectedAutomationInboxRead>[1],
     { writeAdmitted },

@@ -4590,14 +4590,19 @@ void test("unfollowing or unpublishing removes receipts and they never come back
 
   await r.unfollow(leaver);
   assert.deepEqual(await r.inbox(leaver.id), []);
-  assert.equal((await r.receipts(leaver.id)).length, 1);
+  assert.deepEqual(await r.receipts(leaver.id), []);
   const posts = await listProtectedMainPosts(r.f.stateDir, leaver.auth.admission, {
     chatId,
     limit: 10,
   });
   assert.deepEqual(
     posts.map(({ message }) => message),
-    [mainPost],
+    [
+      {
+        ...mainPost,
+        postSource: { kind: "automation", automationId: r.f.automationId, runId: first.runId },
+      },
+    ],
   );
   assert.deepEqual(
     await listProtectedMainPosts(r.f.stateDir, stayer.auth.admission, {

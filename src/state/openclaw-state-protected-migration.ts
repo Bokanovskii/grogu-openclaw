@@ -31,6 +31,7 @@ import {
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
   PROTECTED_RUN_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
@@ -55,6 +56,10 @@ import {
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 import { migrateProtectedAutomationsToEncryptedStorageInDatabase } from "./protected-automation-storage-codec.js";
 import { initializeProtectedAutomationUsage } from "./protected-automation-usage.js";
+import {
+  migrateProtectedConversationPostsInTransaction,
+  PROTECTED_CONVERSATION_POSTS_SCHEMA,
+} from "./protected-conversation-posts.js";
 import { isActiveMember } from "./protected-sharing.js";
 import { readSelectedUserModelAccountInDatabase } from "./user-model-accounts.js";
 
@@ -133,7 +138,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION
     | typeof PROTECTED_MODEL_GRANTS_SCHEMA_VERSION
     | typeof PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION
-    | typeof PROTECTED_RUN_CHAT_SCHEMA_VERSION,
+    | typeof PROTECTED_RUN_CHAT_SCHEMA_VERSION
+    | typeof PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -238,6 +244,14 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "protected_feedback_runs",
   ]);
   db.exec("DROP TABLE IF EXISTS protected_owner_private_chats");
+  if (previousVersion < PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+    migrateProtectedConversationPostsInTransaction(db);
+  }
+  assertSqliteSchemaContains(
+    db,
+    "Protected conversation posts",
+    PROTECTED_CONVERSATION_POSTS_SCHEMA,
+  );
   const updated = db
     .prepare(
       `UPDATE schema_meta SET schema_version = ?, updated_at = ?

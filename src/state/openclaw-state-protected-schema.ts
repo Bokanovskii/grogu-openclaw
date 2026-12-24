@@ -20,6 +20,7 @@ import {
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
   PROTECTED_RUN_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
@@ -28,6 +29,7 @@ import {
   PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { PROTECTED_CONVERSATION_POSTS_SCHEMA } from "./protected-conversation-posts.js";
 
 const scratchSchema = extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "cron_job_scratch", {
   errorMessage: "Canonical Cron scratch schema is missing.",
@@ -155,13 +157,14 @@ if (modelOnlyGrants.includes("auth_profile_id")) {
 }
 const toolReceiptsSchema = copilotTokenAlertsSchema.replace(tokenBoundModelGrants, modelOnlyGrants);
 const toolReceiptsLifecycle = extractSqliteTableSchema(toolReceiptsSchema, lifecycleTable);
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = toolReceiptsSchema.replace(
+const prePostsSchema = toolReceiptsSchema.replace(
   toolReceiptsLifecycle,
   toolReceiptsLifecycle.replace(
     "  provider_http_status INTEGER,\n",
     `  provider_http_status INTEGER,\n${runChatColumn}`,
   ),
 );
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${prePostsSchema}\n${PROTECTED_CONVERSATION_POSTS_SCHEMA}`;
 const modelGrantsSchema = toolReceiptsSchema.replace(",\n  tool_calls_json TEXT", "");
 
 export function detachProtectedModelGrantCredentialsInTransaction(
@@ -245,11 +248,14 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
     return OPENCLAW_STATE_SCHEMA_SQL;
   }
   const version = getAdmittedStateSchemaVersion(db);
+  if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+    return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+  }
   if (
-    version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
+    version === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION ||
     version === PROTECTED_RUN_CHAT_SCHEMA_VERSION
   ) {
-    return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+    return prePostsSchema;
   }
   if (version === PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION) {
     return toolReceiptsSchema;
@@ -288,6 +294,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
     version === PROTECTED_MODEL_GRANTS_SCHEMA_VERSION ||
     version === PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION ||
     version === PROTECTED_RUN_CHAT_SCHEMA_VERSION ||
+    version === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

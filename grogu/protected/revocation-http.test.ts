@@ -1819,7 +1819,7 @@ void test("standalone foreground recent Messages releases only approved metadata
         }
         ++calls;
         assert.deepEqual(operation, {
-          name: "recent_messages",
+          name: "search_messages",
           arguments: { since, until, limit: 1, include_text: false },
         });
         if (hold) {

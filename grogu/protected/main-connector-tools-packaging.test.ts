@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
+import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import {
   createPluginCache,
   retirePluginCache,
@@ -22,6 +23,7 @@ import {
   type MainConnectorBindings,
 } from "./main-connector-tools/contract.js";
 import { bindPersonalConnectionsSources } from "./personal-connections-source.js";
+import { projectHostToolResult } from "./tool-outcomes.js";
 
 void test("the captured connector package supplies Calendar, Messages, and Gmail tools", async (t) => {
   const dirs = createTempDirTracker();
@@ -79,7 +81,6 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
       "count_messages",
       "gmail_read_thread",
       "gmail_search_threads",
-      "recent_messages",
       "search_messages",
     ],
     async read(name, args) {
@@ -107,11 +108,22 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
           text: JSON.stringify({ threads: [{ subject: "One" }, { subject: "Two" }] }),
         };
       }
-      if (name === "recent_messages" && rejectMessagesWindow) {
+      if (name === "search_messages" && rejectMessagesWindow) {
         return {
           status: "unavailable",
           message: "Messages rejected the arguments.",
           messagesReadFailure: "invalid-arguments",
+        };
+      }
+      if (name === "search_messages" && "query" in args && args.query === "door code") {
+        return {
+          status: "ok",
+          text: JSON.stringify({
+            messages: [],
+            next_cursor: "1:2",
+            search_incomplete: true,
+            undecodable: 2,
+          }),
         };
       }
       return { status: "ok", text: JSON.stringify({ messages: [] }) };
@@ -150,14 +162,14 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   });
   for (const [name, returnedCount] of [
     ["gmail_search_threads", 2],
-    ["recent_messages", 0],
+    ["search_messages", 0],
   ] as const) {
     const tool: AnyAgentTool | undefined = tools.find((entry) => entry.name === name);
     assert.ok(tool);
     assert.deepEqual((await tool.execute("fixture-page", {})).details, { returnedCount });
   }
 
-  const messages = tools.find(({ name }) => name === "recent_messages");
+  const messages = tools.find(({ name }) => name === "search_messages");
   assert.ok(messages);
   lastReadArgs = undefined;
   const rejected = await messages.execute("fixture-window", { day: "today", since: "2026-12-21" });
@@ -189,6 +201,23 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     });
   }
   rejectMessagesWindow = false;
+  const search = await messages.execute("fixture-search", { query: "door code", day: "today" });
+  assert.deepEqual(lastReadArgs, { query: "door code", day: "today" });
+  assert.equal(projectHostToolResult(messages.name, search.details), "truncated");
+  const page = search.content[0];
+  assert.ok(page?.type === "text");
+  assert.partialDeepStrictEqual(JSON.parse(page.text), {
+    status: "ok",
+    notice: "Search unfinished; continue with next_cursor. 2 messages could not be read.",
+  });
+  const noMatches = await messages.execute("fixture-no-matches", { query: "no match" });
+  assert.equal(projectHostToolResult(messages.name, noMatches.details), "empty");
+  const manifest = loadPluginManifest(packageRoot);
+  assert.ok(manifest.ok);
+  assert.deepEqual(
+    manifest.manifest.contracts?.tools?.toSorted(),
+    tools.map(({ name }) => name).toSorted(),
+  );
   await messages.execute("fixture-handle", { handle: " +15550100 " });
   assert.deepEqual(lastReadArgs, { handle: "+15550100" });
 
@@ -232,8 +261,8 @@ void test("a late topic lookup cannot replace the citation from a newer exact re
   const sources = bindPersonalConnectionsSources(Buffer.alloc(32), "fixture-run", async () =>
     lookupCount++ === 0 ? firstLookup.promise : topic,
   );
-  const first = sources.prepare(topic.id, "recent_messages");
-  const second = await sources.prepare(topic.id, "recent_messages");
+  const first = sources.prepare(topic.id, "search_messages");
+  const second = await sources.prepare(topic.id, "search_messages");
   second(JSON.stringify({ messages: [{ message_id: 2, ts: Date.UTC(2026, 8, 2) / 1000 }] }));
   firstLookup.resolve(topic);
   const bindFirst = await first;

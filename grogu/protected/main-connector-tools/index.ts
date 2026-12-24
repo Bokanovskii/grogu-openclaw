@@ -12,7 +12,7 @@ import {
   rejectedMessagesWindow,
   type MainConnectorReadOutcome,
 } from "./contract.ts";
-import { countMainConnectorResult, serializeMainConnectorResult } from "./result.ts";
+import { describeMainConnectorResult, serializeMainConnectorResult } from "./result.ts";
 
 const connectorDeclarations = MAIN_CONNECTOR_TOOL_NAMES.map((name) => ({
   name,
@@ -129,10 +129,15 @@ export default definePluginEntry({
                   // This check also binds released data to the private transport's revocation guard.
                   assertReleaseCurrent(name);
                   context.assertInvocationCurrent();
-                  const returnedCount = countMainConnectorResult(name, outcome.text);
+                  const { returnedCount, truncated, notice } = describeMainConnectorResult(
+                    name,
+                    outcome.text,
+                  );
                   return textResult(
-                    serializeMainConnectorResult({ status: "ok", text: outcome.text }),
-                    returnedCount === undefined ? undefined : { returnedCount },
+                    serializeMainConnectorResult({ status: "ok", text: outcome.text }, notice),
+                    returnedCount === undefined && !truncated
+                      ? undefined
+                      : { returnedCount, ...(truncated && { truncated }) },
                   );
                 } catch {
                   throw new Error(failed);

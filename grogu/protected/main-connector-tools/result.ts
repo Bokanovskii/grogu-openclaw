@@ -1,28 +1,25 @@
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import type { MainConnectorReadOutcome, MainConnectorToolName } from "./contract.ts";
 
-export function countMainConnectorResult(
-  name: MainConnectorToolName,
-  text: string,
-): number | undefined {
+export function describeMainConnectorResult(name: MainConnectorToolName, text: string) {
   const collection =
     name === "gmail_search_threads"
       ? "threads"
-      : name === "gmail_read_thread" || name === "recent_messages" || name === "search_messages"
+      : name === "gmail_read_thread" || name === "search_messages"
         ? "messages"
         : undefined;
   if (!collection) {
-    return undefined;
+    return {};
   }
   let page: unknown;
   try {
     page = JSON.parse(text);
   } catch {
     // An unstructured result has no measurable row count.
-    return undefined;
+    return {};
   }
   if (!page || typeof page !== "object") {
-    return undefined;
+    return {};
   }
   const rows =
     collection === "threads"
@@ -32,13 +29,34 @@ export function countMainConnectorResult(
       : "messages" in page
         ? page.messages
         : undefined;
-  return Array.isArray(rows) && rows.length <= 50 ? rows.length : undefined;
+  const truncated =
+    name === "search_messages" && "search_incomplete" in page && page.search_incomplete === true;
+  const notes =
+    name === "search_messages"
+      ? [
+          truncated && "Search unfinished; continue with next_cursor.",
+          "undecodable" in page &&
+            typeof page.undecodable === "number" &&
+            Number.isSafeInteger(page.undecodable) &&
+            page.undecodable > 0 &&
+            `${page.undecodable} ${page.undecodable === 1 ? "message" : "messages"} could not be read.`,
+        ].filter(Boolean)
+      : [];
+  return {
+    returnedCount: Array.isArray(rows) && rows.length <= 50 ? rows.length : undefined,
+    truncated,
+    notice: notes.length ? notes.join(" ") : undefined,
+  };
 }
 
-export function serializeMainConnectorResult(outcome: MainConnectorReadOutcome) {
+export function serializeMainConnectorResult(outcome: MainConnectorReadOutcome, notice?: string) {
   return JSON.stringify(
     outcome.status === "ok"
-      ? { status: "ok", result: wrapExternalContent(outcome.text, { source: "api" }) }
+      ? {
+          status: "ok",
+          result: wrapExternalContent(outcome.text, { source: "api" }),
+          notice,
+        }
       : {
           status: "unavailable",
           message:

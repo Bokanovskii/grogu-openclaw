@@ -45,7 +45,11 @@ const status: Project = (details) => {
   }
 };
 const connector: Project = (details) =>
-  details.status === "unavailable" ? "failed" : counted(details.returnedCount);
+  details.status === "unavailable"
+    ? "failed"
+    : details.truncated === true
+      ? "truncated"
+      : counted(details.returnedCount);
 const file: Project = (details) =>
   details.writeApplied === true
     ? "ok"

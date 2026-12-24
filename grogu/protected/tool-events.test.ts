@@ -192,7 +192,7 @@ void test("live connector activity uses fixed labels without copying inputs or r
   for (const [name, label, tool] of [
     ["recent_messages", "Reading Messages", "Messages"],
     ["count_messages", "Counting Messages", "Messages"],
-    ["search_messages", "Searching Messages", "Messages"],
+    ["search_messages", "Reading Messages", "Messages"],
     ["gmail_search_threads", "Searching Gmail", "Gmail"],
     ["calendar_list_events", "Reading calendar events", "Calendar"],
     ["provider_recent_messages", "Using a tool", undefined],

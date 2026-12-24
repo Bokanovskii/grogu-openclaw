@@ -14,7 +14,7 @@ const timestamp = Type.Optional(
   Type.Union([Type.Refine(Type.Number(), Number.isFinite), Type.Null()]),
 );
 const chatId = Type.Integer({ minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER });
-const limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 50 }));
+const readLimit = Type.Optional(Type.Integer({ minimum: 1, maximum: 50 }));
 const closed = { additionalProperties: false } as const;
 const instant = Type.Optional(Type.String({ minLength: 1, maxLength: 40 }));
 // Windows resolve in the Mac's local time zone; a date-only until includes that day.
@@ -25,15 +25,16 @@ const selection = {
   chat_id: Type.Optional(chatId),
   handle: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
 };
-const cursor = Type.Optional(Type.String({ pattern: "^-?[0-9]{1,19}:[0-9]{1,19}$" }));
+const messageCursor = Type.String({ pattern: "^-?[0-9]{1,19}:[0-9]{1,19}$" });
+const cursor = Type.Optional(messageCursor);
 const oneWindow = (args: { day?: string; since?: string; until?: string }) =>
   args.day === undefined || (args.since === undefined && args.until === undefined);
 
-export const seaglassRecentMessagesTool = {
+const seaglassRecentMessagesTool = {
   name: "recent_messages",
   arguments: Type.Refine(
     Type.Object(
-      { ...selection, limit, cursor, include_text: Type.Optional(Type.Boolean()) },
+      { ...selection, limit: readLimit, cursor, include_text: Type.Optional(Type.Boolean()) },
       closed,
     ),
     oneWindow,
@@ -49,21 +50,26 @@ export const seaglassSearchMessagesTool = {
   name: "search_messages",
   arguments: Type.Refine(
     Type.Object(
-      { ...selection, query: Type.String({ minLength: 1, maxLength: 256 }), limit, cursor },
+      {
+        ...selection,
+        query: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+        limit: readLimit,
+        cursor,
+        include_text: Type.Optional(Type.Literal(false)),
+      },
       closed,
     ),
-    oneWindow,
+    (args) => oneWindow(args) && (args.query === undefined || args.include_text === undefined),
   ),
 } satisfies PersonalMcpReadTool;
 
 export const seaglassConversationTool = {
   name: "get_conversation",
-  arguments: Type.Object({ chat_id: chatId, around_ts: timestamp, limit }, closed),
+  arguments: Type.Object({ chat_id: chatId, around_ts: timestamp, limit: readLimit }, closed),
 } satisfies PersonalMcpReadTool;
 
 /** Every operation the signed reader serves to its owner. */
 export const seaglassOwnerReadTools = [
-  seaglassRecentMessagesTool,
   seaglassCountMessagesTool,
   seaglassSearchMessagesTool,
   seaglassConversationTool,
@@ -87,8 +93,7 @@ export const seaglassMessagesOnlyPolicy = {
   ]),
 };
 
-// Reply shapes of the signed reader (grogu/protected/seaglass-reader/reader.py) and of the
-// messages-only MCP server, which also returns sender and count context.
+// Reply shapes of the signed Seaglass reader.
 const finite = Type.Refine(Type.Number(), Number.isFinite);
 const nullableText = Type.Union([Type.String(), Type.Null()]);
 const handle = Type.Union([Type.String({ maxLength: 512 }), Type.Null()]);
@@ -114,7 +119,7 @@ const page = {
   since: Type.String(),
   until: Type.String(),
   limit: Type.Integer({ minimum: 1, maximum: 50 }),
-  next_cursor: Type.Union([Type.String(), Type.Null()]),
+  next_cursor: Type.Union([messageCursor, Type.Null()]),
   chats: Type.Optional(
     Type.Array(Type.Object({ chat_id: chatId, name: chatName }, closed), { maxItems: 50 }),
   ),
@@ -128,7 +133,16 @@ const recentReply = Type.Object(
   },
   closed,
 );
-const searchReply = Type.Object({ ...page, query: Type.String() }, closed);
+const searchReply = Type.Object(
+  {
+    ...page,
+    since: Type.Union([Type.String(), Type.Null()]),
+    query: Type.String(),
+    search_incomplete: Type.Optional(Type.Literal(true)),
+    undecodable: Type.Optional(Type.Integer({ minimum: 1 })),
+  },
+  closed,
+);
 const count = Type.Integer({ minimum: 0 });
 const countReply = Type.Object(
   {
@@ -175,20 +189,21 @@ const pageOrdered = (data: PageReply) =>
   data.messages.every(({ ts }, index, rows) => index === 0 || ts <= rows[index - 1]!.ts);
 
 /** Checks one owner read against the reader's reply shape and returns it unchanged. */
-export function checkSeaglassOwnerReply(name: string, text: string) {
+export function checkSeaglassOwnerReply(name: string, text: string, query?: string) {
   const data: unknown = JSON.parse(text);
   const valid =
-    name === seaglassRecentMessagesTool.name
-      ? Value.Check(recentReply, data) && pageOrdered(data)
-      : name === seaglassSearchMessagesTool.name
-        ? Value.Check(searchReply, data) &&
-          pageOrdered(data) &&
-          data.messages.every((message) => message.text !== undefined)
-        : name === seaglassCountMessagesTool.name
-          ? Value.Check(countReply, data) && data.total === data.incoming + data.outgoing
-          : name === seaglassConversationTool.name &&
-            Value.Check(conversationReply, data) &&
-            data.n_messages === data.messages.length;
+    name === seaglassSearchMessagesTool.name
+      ? (Value.Check(recentReply, data) || Value.Check(searchReply, data)) &&
+        ("query" in data
+          ? data.query === query && (!data.search_incomplete || data.next_cursor !== null)
+          : query === undefined) &&
+        pageOrdered(data) &&
+        data.messages.every((message) => message.text !== undefined)
+      : name === seaglassCountMessagesTool.name
+        ? Value.Check(countReply, data) && data.total === data.incoming + data.outgoing
+        : name === seaglassConversationTool.name &&
+          Value.Check(conversationReply, data) &&
+          data.n_messages === data.messages.length;
   if (!valid) {
     throw new Error("Seaglass returned an invalid Messages reply.");
   }

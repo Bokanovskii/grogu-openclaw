@@ -12,13 +12,11 @@ export const MAIN_CONNECTOR_TOOL_NAMES = [
   "calendar_list_events",
   "gmail_search_threads",
   "gmail_read_thread",
-  "recent_messages",
   "count_messages",
   "search_messages",
 ] as const;
 export type MainConnectorToolName = (typeof MAIN_CONNECTOR_TOOL_NAMES)[number];
 export const MAIN_CONNECTOR_MESSAGES_TOOL_NAMES = [
-  "recent_messages",
   "count_messages",
   "search_messages",
 ] as const satisfies readonly MainConnectorToolName[];
@@ -32,9 +30,9 @@ export const MAIN_CONNECTOR_DESCRIPTIONS = {
     "Search the owner's Gmail when a question depends on their own records, even if they do not say email. For a personal order, shipment, or card delivery, search Gmail for the merchant and shipping or tracking terms before guessing from the public web or asking for a tracking number. Open a matching thread with gmail_read_thread to verify tracking details. If the user asks to check tracking in a browser, use those details only on the official carrier site. Search returns up to 10 threads per page with sender, date, subject, snippet, and thread ID. Use Gmail query terms such as from:, subject:, or before:. An explicit query searches beyond the Inbox unless it includes in:inbox. With no query, list Inbox threads from the past 7 days. For another page pass nextPageToken as pageToken with the same query. For recent emails, show one row per thread in returned order with Sender, Subject, and Date. Mark missing fields as unavailable. Keep thread IDs and page tokens out of the reply.",
   gmail_read_thread:
     "Read the plain-text messages in one Gmail thread. Use a thread ID returned by gmail_search_threads. When asked to open recent emails without a selection, start with the first listed thread.",
-  recent_messages: `Read the owner's Apple Messages in a time window, newest first: text, time, direction and chat_id; incoming messages carry the sender's handle and their Contacts name in sender, and chats names each chat_id by its group name or its members' Contacts names. Refer to people by sender and to chats by name; show a handle only when no name is given, and never show chat_id. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same filters for the next page.`,
   count_messages: `Count the owner's Apple Messages in a time window: total, incoming and outgoing. ${window} Filter by chat_id or handle. Use this for questions such as how many texts arrived today.`,
-  search_messages: `Find the owner's Apple Messages whose text contains query (case-insensitive), newest first, with handle, sender and chats as in recent_messages. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same arguments for the next page.`,
+  search_messages:
+    "Leave query out to list recent Apple Messages. Use query only for exact words to match in message text (case-insensitive); add dates, chat_id, or handle when known. With no dates, listing covers the past 24 hours and a query searches all history. Use day for a whole local calendar day, or since/until for a custom range. Results are newest first. Refer to people by sender and chats by name; show a handle only when no name is given, and never show chat_id. Pass next_cursor as cursor with the same filters to continue.",
 } satisfies Record<MainConnectorToolName, string>;
 
 const selection = {
@@ -98,11 +96,12 @@ export const MAIN_CONNECTOR_PARAMETERS = {
     { threadId: Type.String({ minLength: 1, maxLength: GMAIL_THREAD_ID_MAX_LENGTH }) },
     closed,
   ),
-  recent_messages: Type.Object({ ...selection, ...page }, closed),
   count_messages: Type.Object(selection, closed),
   search_messages: Type.Object(
     {
-      query: Type.String({ minLength: 1, maxLength: 256, description: "Text to find." }),
+      query: Type.Optional(
+        Type.String({ minLength: 1, maxLength: 256, description: "Exact text to find." }),
+      ),
       ...selection,
       ...page,
     },
@@ -110,15 +109,12 @@ export const MAIN_CONNECTOR_PARAMETERS = {
   ),
 } satisfies Record<MainConnectorToolName, TObject>;
 
-export type PersonalConnectionsSourceTool =
-  | "gmail_read_thread"
-  | "recent_messages"
-  | "search_messages";
+export type PersonalConnectionsSourceTool = "gmail_read_thread" | "search_messages";
 
 export function isPersonalConnectionsSourceTool(
   name: string,
 ): name is PersonalConnectionsSourceTool {
-  return name === "gmail_read_thread" || name === "recent_messages" || name === "search_messages";
+  return name === "gmail_read_thread" || name === "search_messages";
 }
 
 export const personalConnectionsTopicIds = Type.Array(

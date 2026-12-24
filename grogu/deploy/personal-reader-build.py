@@ -21,7 +21,7 @@ LABEL = "ai.grogu.personal-reader"
 CALENDAR_ID = "ai.grogu.calendar-reader"
 APP = "Grogu Calendar Reader.app"
 ARTIFACT = "personal-reader"
-SEAGLASS_REVISION = "138d346514598a2293e273fe1468cdb38e0a5b75"
+SEAGLASS_REVISION = "92151bb6cb2bc3b30a9354f142bd32f986b863ec"
 SEAGLASS_ENTRY = "bin/ai.grogu.seaglass-reader"
 SEAGLASS_NATIVE = {
     SEAGLASS_ENTRY, "lib/libpython3.13.dylib", "lib/python3.13/lib-dynload/_sqlite3.so",
@@ -129,9 +129,9 @@ def check_seaglass_payload(payload, manifest, expected, *, signed=False, source_
     required = {
         SEAGLASS_ENTRY, f"lib/libpython{version}.dylib", f"{stdlib}/encodings/__init__.py",
         f"{stdlib}/sqlite3/__init__.py",
-        f"{deps}/seaglass/mcp_server.py", f"{deps}/seaglass/imessage/source.py",
+        f"{deps}/seaglass/imessage/source.py",
         f"{deps}/seaglass/imessage/window.py",
-        f"{deps}/mcp/server/__init__.py", f"{deps}/pydantic/__init__.py", f"{deps}/typedstream/stream.py",
+        f"{deps}/typedstream/stream.py",
     }
     sqlite_extensions = {
         f"{extensions}/_sqlite3.so", f"{extensions}/_sqlite3.cpython-{version.replace('.', '')}-darwin.so",

@@ -6,7 +6,7 @@ import { buildProtectedTurnToolNames } from "./turn-runner-context.js";
 void test("chat, Main, side, and automation sessions keep the same native base tools", () => {
   const agent = createProtectedAgentCatalog().resolveStoredAgent().native;
   const expected = ["web_search", "web_fetch", "file"];
-  const connections = ["gmail_read_thread", "recent_messages"] as const;
+  const connections = ["gmail_read_thread", "search_messages"] as const;
   for (const [id, automationContextAccess] of [
     ["chat", undefined],
     ["main", undefined],

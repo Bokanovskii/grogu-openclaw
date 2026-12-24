@@ -234,8 +234,8 @@ async function prepareNativeTurns(
     | { jobId: string; turnId: string; phase: "dispatch" | "finish" }
     | undefined;
   const invalidToolInputs = [
-    { name: "recent_messages", arguments: { day: "synthetic bad day" } },
-    { name: "recent_messages", arguments: { since: "2999-12-30T12:15:00Z" } },
+    { name: "search_messages", arguments: { day: "synthetic bad day" } },
+    { name: "search_messages", arguments: { since: "2999-12-30T12:15:00Z" } },
     {
       name: "calendar_list_events",
       arguments: { privateTestField: "synthetic private value", secondTestField: true },
@@ -254,7 +254,7 @@ async function prepareNativeTurns(
     client: {
       async callTool(operation) {
         messagesReads++;
-        assert.deepEqual(operation, { name: "recent_messages", arguments: { day: "today" } });
+        assert.deepEqual(operation, { name: "search_messages", arguments: { day: "today" } });
         const reply = {
           source: "live_chat_db",
           newest_source_ts: 1_790_000_000,
@@ -526,7 +526,6 @@ async function prepareNativeTurns(
   const connectionTools = new Set([
     "calendar_list_events",
     "gmail_search_threads",
-    "recent_messages",
     "count_messages",
     "search_messages",
   ]);
@@ -967,7 +966,7 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "turn" && frame.prompt === settledSparkyPrompt) {
                 assert.equal(frame.model, "sparky/synthetic");
-                assert.ok(frame.tools.some(({ name }) => name === "recent_messages"));
+                assert.ok(frame.tools.some(({ name }) => name === "search_messages"));
                 settledToolPending.add(request.jobId);
                 if (settledSparkyFailure) {
                   return { ...base, admitted: true, frame: null };
@@ -996,7 +995,7 @@ async function prepareNativeTurns(
                     type: "tool",
                     turnId,
                     callId: "settled-sparky-tool",
-                    name: "recent_messages",
+                    name: "search_messages",
                     arguments: { day: "today" },
                   },
                 };
@@ -1858,12 +1857,7 @@ async function prepareNativeTurns(
                     .toSorted(),
                   memberTurn || isolatedTurn
                     ? []
-                    : [
-                        "calendar_list_events",
-                        "count_messages",
-                        "recent_messages",
-                        "search_messages",
-                      ],
+                    : ["calendar_list_events", "count_messages", "search_messages"],
                 );
                 if (memberTurn || isolatedTurn) {
                   sawIsolatedTurn ||= isolatedTurn;
@@ -1910,7 +1904,7 @@ async function prepareNativeTurns(
                       type: "tool",
                       turnId: frame.turnId,
                       callId: "scheduled-private-request",
-                      name: "recent_messages",
+                      name: "search_messages",
                       arguments: { day: "today" },
                     },
                   };
@@ -1933,7 +1927,7 @@ async function prepareNativeTurns(
                       type: "tool",
                       turnId: frame.turnId,
                       callId: "interactive-private-request",
-                      name: "recent_messages",
+                      name: "search_messages",
                       arguments: { day: "today" },
                     },
                   };
@@ -4881,8 +4875,8 @@ async function prepareNativeTurns(
           return [facts.tool, facts.argument_code, facts.argument_field, facts.argument_count];
         }),
       [
-        ["recent_messages", "pattern", "day", undefined],
-        ["recent_messages", "future_window", "since", undefined],
+        ["search_messages", "pattern", "day", undefined],
+        ["search_messages", "future_window", "since", undefined],
         ["calendar_list_events", "additionalProperties", "unknown_field", 2],
       ],
     );
@@ -4920,7 +4914,7 @@ async function prepareNativeTurns(
     assert.doesNotMatch(String(browserToolEvent.facts_json), /example\.com|Log in/u);
     assert.deepEqual(
       settledToolEvents.map((event) => [event.tool, event.status]),
-      [["recent_messages", "done"]],
+      [["search_messages", "done"]],
     );
     assert.doesNotMatch(
       JSON.stringify(settledToolEvents),

@@ -77,7 +77,7 @@ const diagnosticFields = new Set([
   "pacing.minMs",
   "pacing.maxMs",
 ]);
-const diagnosticCodes = new Set([
+export const automationValidationCodes = [
   "catalog_unavailable",
   "invalid_value",
   "requires_member_context",
@@ -88,23 +88,27 @@ const diagnosticCodes = new Set([
   "unsupported_model",
   "unsupported_schedule",
   "unsupported_thinking",
-]);
+] as const;
+
+export function projectAutomationValidationField(issue: unknown) {
+  if (
+    !isRecord(issue) ||
+    typeof issue.field !== "string" ||
+    (!diagnosticFields.has(issue.field) && !/^researchTopicIds\.[0-9]{1,2}$/u.test(issue.field))
+  ) {
+    return undefined;
+  }
+  const code = automationValidationCodes.find((candidate) => candidate === issue.code);
+  return code ? { field: issue.field, code } : undefined;
+}
 
 export function projectAutomationValidationFields(value: unknown) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value
-    .slice(0, 16)
-    .flatMap((issue: unknown) =>
-      isRecord(issue) &&
-      typeof issue.field === "string" &&
-      (diagnosticFields.has(issue.field) || /^researchTopicIds\.[0-9]{1,2}$/u.test(issue.field)) &&
-      typeof issue.code === "string" &&
-      diagnosticCodes.has(issue.code)
-        ? [{ field: issue.field, code: issue.code }]
-        : [],
-    );
+  return Array.isArray(value)
+    ? value
+        .slice(0, 16)
+        .map(projectAutomationValidationField)
+        .filter((issue) => issue !== undefined)
+    : [];
 }
 
 function isProtectedAutomationDraft(value: unknown): value is ProtectedAutomationDraft {
@@ -120,7 +124,7 @@ export function protectedAutomationAgents<T extends { id: string }>(agents: read
   return agents.filter((agent) => agent.id === protectedAutomationAgentId);
 }
 
-function error(field: string, code: string, message: string) {
+function error(field: string, code: (typeof automationValidationCodes)[number], message: string) {
   return { field, code, message };
 }
 

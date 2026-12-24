@@ -16,6 +16,7 @@ import {
   workerCleanupFailureCodes,
 } from "../../src/state/protected-run-details.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
+import { automationValidationCodes } from "./automations.js";
 import { messagesWindowFailureFields } from "./main-connector-tools/contract.js";
 import {
   nativeWorkerFailureCodesSchema,
@@ -214,10 +215,11 @@ const turnDiagnosticFacts = z.strictObject({
 });
 export type TurnDiagnosticFacts = Omit<z.infer<typeof turnDiagnosticFacts>, "timing_event_id">;
 
-const toolArgumentFacts = {
+export const toolArgumentFacts = {
   argument_code: z.enum([
     ...ProtectedToolValidationRuleSchema.enum,
     ...Object.keys(messagesWindowFailureFields),
+    ...automationValidationCodes,
     "invalid_arguments",
     "empty_object",
     "malformed_json",

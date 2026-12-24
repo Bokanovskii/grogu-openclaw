@@ -28,6 +28,12 @@ fi
 if [ "${2-}" = --tests ]; then
   [ ! -e "$stage/member-worker-tests" ] && [ ! -L "$stage/member-worker-tests" ] &&
     [ ! -e "$stage/main.swift" ] && [ ! -L "$stage/main.swift" ] || exit 73
+  for media in root.img kernel initrd seed.iso control.iso; do
+    if [[ ! -f "$stage/$media" || ! -r "$stage/$media" ]]; then
+      printf 'Swift tests require prepared boot media: %s is missing or unreadable.\n' "$stage/$media" >&2
+      exit 66
+    fi
+  done
   cp "$source_dir/member-worker-tests.swift" "$stage/main.swift"
   trap 'if [ "$?" -eq 0 ]; then rm -f "$stage/main.swift"; fi' EXIT
   xcrun swiftc -warnings-as-errors -D MEMBER_WORKER_TEST \

@@ -975,6 +975,14 @@ func checkNativeReplyIsolation() throws {
   ] {
     expectRefusal { _ = try timingExchange(credentialTurn.merging(["github": github]) { _, new in new }) }
   }
+  let forkOpen: [String: Any] = [
+    "type": "open", "sessionId": jobID, "model": "grogu-journal", "github": NSNull(),
+    "sparky": NSNull(), "historyOnly": true,
+  ]
+  _ = try timingExchange(forkOpen.merging(["fork": ["eventId": requestID]]) { _, new in new })
+  expectRefusal {
+    _ = try timingExchange(forkOpen.merging(["fork": ["eventId": "not-an-id"]]) { _, new in new })
+  }
   let request = try ControlRequest(json(binding.merging(["frame": NSNull()]) { _, new in new }))
   let response = binding.merging(["admitted": true]) { _, new in new }
   let identityRefusal: [String: Any] = [
@@ -1006,7 +1014,7 @@ func checkNativeReplyIsolation() throws {
     ["type": "historyImported", "turnId": jobID],
     ["type": "historyTruncated", "turnId": jobID, "eventsRemoved": 1],
     ["type": "historyCompacted", "turnId": jobID],
-    ["type": "historyForked", "turnId": jobID, "sdkSessionId": requestID],
+    ["type": "ready", "forkedSessionId": requestID],
     ["type": "firstMessageSaved", "turnId": jobID, "messageId": requestID, "futureField": 1],
     ["type": "journalOpenFailed", "phase": "resume", "reason": "journal_state"],
     ["type": "workspaceFileChunk", "turnId": jobID, "callId": requestID, "offset": 0, "refusal": true],

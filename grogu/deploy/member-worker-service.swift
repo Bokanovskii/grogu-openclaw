@@ -575,7 +575,6 @@ struct ControlRequest {
             "historyImport": ["turnId", "text", "message"],
             "historyImportChunk": ["turnId", "data", "last"],
             "historyCompact": ["turnId"],
-            "historyFork": ["turnId"],
             "historyTruncate": ["turnId", "eventId"],
             "firstMessageCommitted": ["turnId", "messageId"],
             "continueSettledTurn": ["turnId", "selection"],
@@ -584,8 +583,13 @@ struct ControlRequest {
           ][type]
         else { throw WorkerError.refused("Invalid native session frame.") }
         var keys = Set(fields + ["type"])
-        if type == "historyFork", frame["eventId"] != nil {
-          keys.insert("eventId")
+        if type == "open", let fork = frame["fork"] {
+          keys.insert("fork")
+          guard let fields = fork as? [String: Any],
+            fields.keys.allSatisfy({ $0 == "eventId" }),
+            fields["eventId"] == nil || canonicalUUID(fields["eventId"]),
+            frame["historyCompaction"] == nil
+          else { throw WorkerError.refused("Invalid native journal fork.") }
         }
         if type == "open", let prepare = frame["prepareSdk"] {
           keys.insert("prepareSdk")
@@ -754,11 +758,6 @@ struct ControlRequest {
         if type == "historyTruncate" {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["eventId"]),
             "Invalid native journal truncate binding.")
-        }
-        if type == "historyFork" {
-          try require(canonicalUUID(frame["turnId"])
-            && (frame["eventId"] == nil || canonicalUUID(frame["eventId"])),
-            "Invalid native journal fork binding.")
         }
         if type == "historyCompact" {
           try require(canonicalUUID(frame["turnId"]), "Invalid native journal compaction binding.")
@@ -1208,13 +1207,12 @@ struct ControlRequest {
               canonicalUUID(frame["turnId"]) && canonicalUUID(frame["messageId"]),
               "Invalid native first-message save receipt.")
           }
-          if type == "historyImported" || type == "historyTruncated" || type == "historyCompacted"
-              || type == "historyForked" {
+          if let forked = frame["forkedSessionId"] {
+            try require(type == "ready" && canonicalUUID(forked), "Invalid native journal fork receipt.")
+          }
+          if type == "historyImported" || type == "historyTruncated" || type == "historyCompacted" {
             if type == "historyTruncated" {
               _ = try boundedInteger(frame["eventsRemoved"], maximum: Int.max, minimum: 1)
-            }
-            if type == "historyForked" {
-              try require(canonicalUUID(frame["sdkSessionId"]), "Invalid native journal fork ID.")
             }
             try require(canonicalUUID(frame["turnId"]),
               "Invalid native journal mutation receipt.")

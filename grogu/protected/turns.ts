@@ -130,6 +130,8 @@ export type ProtectedTurn = {
   ) => Promise<{ failed: boolean; text: string }>;
   prepareMainJournal?: {
     generation: string | null;
+    sideDraftWarmGeneration?: string;
+    onWorkerOpened?(): Promise<void>;
     prepare(
       fence: Pick<
         Parameters<PrepareMainSdkTurn>[0],

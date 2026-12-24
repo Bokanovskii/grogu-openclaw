@@ -387,23 +387,24 @@ class Relay:
                         raise Refused("not-ready")
                 if (job.journal is None and outbound is not None and
                         (outbound["type"] in ("historyImport", "historyImportChunk",
-                                              "historyCompact", "historyTruncate", "historyFork",
+                                              "historyCompact", "historyTruncate",
                                               "firstMessageCommitted", "continueSettledTurn")
-                         or "historyOnly" in outbound or "clientTurnId" in outbound)):
+                         or "historyOnly" in outbound or "clientTurnId" in outbound
+                         or "fork" in outbound)):
                     raise Refused("not-ready")
                 if job.journal is not None and outbound is not None:
                     kind = outbound["type"]
-                    if job.journal_fork_turn is not None and (
-                            not job.journal_forked or kind != "close"):
+                    if job.journal_fork_pending:
                         raise Refused("not-ready")
-                    if kind == "historyFork":
-                        if not job.journal.restored or job.journal.phase != "running":
-                            raise Refused("not-ready")
-                        job.journal_fork_turn = outbound["turnId"]
                     if (kind == "park" or kind == "open" and
                             (outbound["sessionId"] != job.journal.session_id
                              or (outbound.get("prepareSdk") is True) != (warm is not None))):
                         raise Refused("not-ready")
+                    if kind == "open" and "fork" in outbound:
+                        if (not job.journal.restored or job.journal.phase != "running"
+                                or job.journal_forked):
+                            raise Refused("not-ready")
+                        job.journal_fork_pending = True
                     if kind == "firstMessageCommitted":
                         if (outbound["turnId"] != job.first_journal_turn
                                 or outbound["messageId"] != job.first_journal_message):
@@ -412,8 +413,12 @@ class Relay:
                         job.first_journal_message = None
                     elif job.first_journal_message is not None:
                         raise Refused("not-ready")
+                    if (kind == "turn" and job.journal_forked and job.first_journal_turn is None
+                            and outbound.get("commitFirstMessage") is not True):
+                        raise Refused("not-ready")
                     if kind == "turn" and outbound.get("commitFirstMessage") is True:
-                        if job.first_journal_turn is not None or job.journal.restored:
+                        if (job.first_journal_turn is not None
+                                or (job.journal.restored and not job.journal_forked)):
                             raise Refused("not-ready")
                         job.first_journal_turn = outbound["turnId"]
                     if kind == "turn" and outbound.get("resumeFirstMessage") is True:
@@ -498,13 +503,13 @@ class Relay:
                 message_id = handle(frame["messageId"])
                 job.journal.seal()
                 job.first_journal_message = message_id
-            if isinstance(frame, dict) and frame.get("type") == "historyForked":
-                if (job.journal is None or job.journal_fork_turn is None or job.journal_forked
-                        or set(frame) != {"type", "turnId", "sdkSessionId"}
-                        or frame["turnId"] != job.journal_fork_turn):
+            if isinstance(frame, dict) and frame.get("type") == "ready":
+                if ("forkedSessionId" in frame) != job.journal_fork_pending:
                     raise Refused("invalid-request")
-                job.journal.select_fork(frame["sdkSessionId"])
-                job.journal_forked = True
+                if job.journal_fork_pending:
+                    job.journal.select_fork(frame["forkedSessionId"])
+                    job.journal_fork_pending = False
+                    job.journal_forked = True
             if isinstance(frame, dict) and frame.get("type") in ("parked", "parkSkipped"):
                 if (job.sdk_park_turn is None or job.sdk_parked
                         or set(frame) != {"type", "turnId"} or frame["turnId"] != job.sdk_park_turn):

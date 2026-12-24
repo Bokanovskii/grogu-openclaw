@@ -141,6 +141,7 @@ type NativeInvocation = Pick<
     typeof openMemberWorkerNativeSession
   >[0]["authority"]["streamAuthority"];
   firstChatId?: string;
+  sideDraft?: true;
   chatWorkspace?: NativeChatWorkspace;
   prepareChatWorkspace?: (signal: AbortSignal) => Promise<{
     workspace: NativeChatWorkspace;
@@ -160,6 +161,7 @@ type PrepareNativeJournal = (
 ) => Promise<
   Omit<NativeJournalOptions, "jobId"> & {
     sdkSessionId?: string;
+    fork?: NativeOpening["fork"];
     lease?: import("./sdk-journal-snapshot.js").SdkJournalLease;
   }
 >;
@@ -167,6 +169,7 @@ type WarmNativeJournal =
   | { generation: null }
   | {
       generation: string;
+      sideDraft?: true;
       withRestore<T>(
         open: (prepareJournal: PrepareNativeJournal) => Promise<T>,
         signal: AbortSignal,
@@ -210,6 +213,7 @@ type HotLease = {
   prime?: true | "idle" | "startup";
   journalGeneration?: string;
   firstChat?: { id: string; taken?: true };
+  sideDraftChatId?: string;
   chatWorkspaceId?: string;
   accountCurrent(): boolean;
   refill(): void;
@@ -225,10 +229,16 @@ function hotKeyParts(
   github: NativeOpening["github"],
   traceSdk?: true,
   journalGeneration?: string,
+  sideDraft?: true,
 ): HotKeyParts {
   // An untraced worker serves any model, provider or grant of its member; the Send's own admission
   // checks the grant. See "a warm worker is claimable for any model".
-  return { binding: traceSdk ? binding : undefined, github, traceSdk, journalGeneration };
+  return {
+    binding: traceSdk || sideDraft ? binding : undefined,
+    github,
+    traceSdk,
+    journalGeneration,
+  };
 }
 // A Copilot turn installs its own credential. Sparky inference uses the Sparky key and its Luna
 // fallback installs its own credential, so the warm credential only backs GitHub search.
@@ -1890,7 +1900,8 @@ export function createProtectedScriptBroker(options: {
       if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration, prime)) {
         return warming.get(target);
       }
-      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
+      const sideDraft = journal?.generation ? journal.sideDraft : undefined;
+      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration, sideDraft);
       const key = hotLeaseKey(keyParts);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
@@ -1999,6 +2010,7 @@ export function createProtectedScriptBroker(options: {
         startedAt: performance.now(),
         prime,
         ...(journalGeneration !== undefined && { journalGeneration }),
+        ...(sideDraft && { sideDraftChatId: invocation.sessionId }),
         ...(journal?.generation === null && {
           firstChat: pendingFirstChatId
             ? { id: pendingFirstChatId, taken: true }
@@ -2128,7 +2140,11 @@ export function createProtectedScriptBroker(options: {
             ...(workspaceId &&
               prepareWarmChatWorkspace && {
                 prepareChatWorkspace: (signal: AbortSignal) =>
-                  prepareWarmChatWorkspace(workspaceId, journalGeneration === undefined, signal),
+                  prepareWarmChatWorkspace(
+                    workspaceId,
+                    sideDraft === true || journalGeneration === undefined,
+                    signal,
+                  ),
               }),
           },
           {
@@ -2236,6 +2252,12 @@ export function createProtectedScriptBroker(options: {
           }
           if (hotLeases.get(target) === lease) {
             if (
+              sideDraft &&
+              error instanceof ProtectedError &&
+              (error.code === "chat_history_changed" || error.code === "side_unavailable")
+            ) {
+              noteMiss("replaced");
+            } else if (
               error instanceof MemberWorkerFailure &&
               (error.reason === "not-ready" || error.reason === "capacity")
             ) {
@@ -2293,7 +2315,13 @@ export function createProtectedScriptBroker(options: {
       | { outcome: "ready"; session: NativeSession; workerFailure?: ProtectedWorkerStartFailure }
     > {
       const target = hotSlot(invocation.memberId, journalGeneration);
-      const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
+      const keyParts = hotKeyParts(
+        binding,
+        github,
+        traceSdk,
+        journalGeneration,
+        invocation.sideDraft,
+      );
       const key = hotLeaseKey(keyParts);
       const noLease = (reason?: HotMissReason) => {
         if (reason) {
@@ -2351,8 +2379,10 @@ export function createProtectedScriptBroker(options: {
       }
       const reservedForAnotherChat = (candidate: HotLease) =>
         Boolean(
+          (invocation.sideDraft && candidate.sideDraftChatId !== invocation.sessionId) ||
           candidate.chatWorkspaceId !== invocation.chatWorkspace?.chatId ||
-          ((invocation.firstChatId || candidate.firstChat?.taken) &&
+          (!invocation.sideDraft &&
+            (invocation.firstChatId || candidate.firstChat?.taken) &&
             candidate.firstChat?.id !== invocation.firstChatId),
         );
       if (reservedForAnotherChat(lease)) {
@@ -2365,6 +2395,9 @@ export function createProtectedScriptBroker(options: {
           ? model !== `sparky/${lease.sparkyModel ?? ""}`
           : lease.sparkyOnly)
       ) {
+        if (lease.sideDraftChatId === invocation.sessionId) {
+          lease.retire(true);
+        }
         return { outcome: "binding-mismatch", mismatch: hotMismatch(lease.keyParts, claimParts) };
       }
       if (!lease.accountCurrent()) {
@@ -2594,6 +2627,7 @@ export function createProtectedScriptBroker(options: {
         }
         let chatWorkspace = invocation.chatWorkspace;
         let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
+        let fork: NativeOpening["fork"];
         let restoredJournal: NativeSession["restoredJournal"];
         let freshJournal: NativeSession["freshJournal"];
         try {
@@ -2605,12 +2639,22 @@ export function createProtectedScriptBroker(options: {
               return { bootGeneration, workspaceId: scope.workspaceId, jobId };
             };
             const worker = fence();
-            const { lease, ...journalOptions } = await prepareJournal(worker, fence);
+            const {
+              lease,
+              fork: journalFork,
+              ...journalOptions
+            } = await prepareJournal(worker, fence);
+            fork = journalFork;
             journal = { ...journalOptions, jobId };
             if (warm) {
               if (journal.restore && journal.sdkSessionId && lease) {
                 restoredJournal = { worker, readWorkerFence: fence, restoredLease: lease };
-              } else if (!journal.restore && !journal.sdkSessionId && !lease) {
+              } else if (
+                !lease &&
+                (fork
+                  ? journal.restore && journal.sdkSessionId
+                  : !journal.restore && !journal.sdkSessionId)
+              ) {
                 freshJournal = { worker, readWorkerFence: fence, preparedLeaseId: journal.leaseId };
               } else {
                 throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
@@ -2645,6 +2689,7 @@ export function createProtectedScriptBroker(options: {
             ...frame,
             ...(native.sdkCache && { sdkCache }),
             ...(journal?.sdkSessionId && { sessionId: journal.sdkSessionId }),
+            ...(fork && { fork }),
           },
           relayContextTiers: native.contextTiers === true,
           warm: warm ? true : undefined,

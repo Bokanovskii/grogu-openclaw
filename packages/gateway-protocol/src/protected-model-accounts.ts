@@ -10,7 +10,11 @@ const chatWarmModel = {
 };
 export const ProtectedChatWarmRequestSchema = Type.Union([
   node({ chatId: ProtectedAutomationIdSchema, ...chatWarmModel }),
-  node({ draftRequestId: ProtectedAutomationIdSchema, ...chatWarmModel }),
+  node({
+    draftRequestId: ProtectedAutomationIdSchema,
+    sideParentId: Type.Optional(ProtectedAutomationIdSchema),
+    ...chatWarmModel,
+  }),
 ]);
 export type ProtectedChatWarmRequest = Static<typeof ProtectedChatWarmRequestSchema>;
 export const isProtectedChatWarmRequest = (value: unknown): value is ProtectedChatWarmRequest =>

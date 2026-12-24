@@ -775,8 +775,8 @@ async function verifyNativeToolCatalog(t, model) {
   const agent = createProtectedAgentCatalog().resolveStoredAgent().native;
   const workerOwned = new Set(["exec", "bash", "web_search", "web_fetch"]);
   const unmapped = (names) => [...names].filter((name) => toolOutcomeMapping(name) === undefined);
-  for (const model of ["gpt-6", "claude-haiku-5.5", "sparky/qwen3.8-flash-next"]) {
-    assert.deepEqual(unmapped(nativeBaseToolNames(model)), [], `${model} lacks outcome mappings`);
+  for (const name of ["gpt-6", "claude-haiku-5.5", "sparky/qwen3.8-flash-next"]) {
+    assert.deepEqual(unmapped(nativeBaseToolNames(name)), [], `${name} lacks outcome mappings`);
   }
   const workspaceDir = join(stateDir, "workspace");
   await mkdir(workspaceDir);

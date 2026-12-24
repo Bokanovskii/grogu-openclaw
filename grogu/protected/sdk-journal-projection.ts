@@ -165,7 +165,12 @@ export function isHiddenSdkJournalOperation({
   return operation?.kind === "binding" || operation?.kind === "creationIntent";
 }
 
-type ProjectionScope = { profileId: string; chatId: string; lifecycleRevision: string };
+type ProjectionScope = {
+  profileId: string;
+  chatId: string;
+  lifecycleRevision: string;
+  finalReplyOnly?: boolean;
+};
 
 export function createSdkJournalProjectionCache() {
   const cache = new LruCache<{ projection: SdkJournalProjection; bytes: number }>(32, {
@@ -186,10 +191,13 @@ export function createSdkJournalProjectionCache() {
         scope.chatId,
         scope.lifecycleRevision,
         generation,
+        scope.finalReplyOnly === true,
       ]);
       let entry = cache.get(key);
       if (!entry) {
-        const projection = await projectSdkJournal(scope.chatId, events(), imported);
+        const projection = await projectSdkJournal(scope.chatId, events(), imported, undefined, {
+          finalReplyOnly: scope.finalReplyOnly,
+        });
         assertCurrent();
         entry = {
           projection,
@@ -233,8 +241,9 @@ export async function projectSdkJournal(
   events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
   imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
   checkpoint?: { firstMessageId: string },
-  observeReplyRequestId?: string,
+  options?: { observeReplyRequestId?: string; finalReplyOnly?: boolean },
 ): Promise<SdkJournalProjection> {
+  const { observeReplyRequestId, finalReplyOnly } = options ?? {};
   const messages: ProtectedMessage[] = [];
   const append = (message: ProtectedMessage, timestamp: unknown) => {
     const time = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
@@ -275,6 +284,15 @@ export async function projectSdkJournal(
     }
   }
   let activeTurn: { userId: string; turnId: string } | undefined;
+  const discardReplyText = (userId: string) => {
+    const reply = replyByUserId.get(userId);
+    if (reply) {
+      reply.text = "";
+      if (reply.status === "complete") {
+        delete reply.status;
+      }
+    }
+  };
   const markOutcome = (
     userId: string,
     id: string,
@@ -510,6 +528,8 @@ export async function projectSdkJournal(
     } else if (event.type === "abort" && activeTurn) {
       markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
       activeTurn = undefined;
+    } else if (finalReplyOnly && event.type === "tool.execution_start" && currentUserId) {
+      discardReplyText(currentUserId);
     } else if (
       event.type === "assistant.reasoning" &&
       typeof data.turnId === "string" &&
@@ -537,7 +557,7 @@ export async function projectSdkJournal(
               activeTurn.turnId === turnId
             ? activeTurn.userId
             : undefined;
-      if (!userId || !userEventByMessageId.has(userId) || !data.content.trim()) {
+      if (!userId || !userEventByMessageId.has(userId)) {
         continue;
       }
       if (
@@ -548,12 +568,21 @@ export async function projectSdkJournal(
       ) {
         continue;
       }
+      if (!data.content.trim()) {
+        if (finalReplyOnly) {
+          discardReplyText(userId);
+        }
+        continue;
+      }
       lastNativeReplyText = data.content;
       if (userId === observedUserId) {
         repeats?.append(data.content);
       }
       const prior = replyByUserId.get(userId);
       const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
+      const narration =
+        finalReplyOnly && Array.isArray(data.toolRequests) && data.toolRequests.length > 0;
+      const text = narration ? "" : data.content;
       // A watchdog can record an empty abort/failure before the host-approved reply.
       const superseded =
         approvedContinuation &&
@@ -563,7 +592,11 @@ export async function projectSdkJournal(
           : -1;
       if (prior && superseded === -1) {
         recordTail(prior.id);
-        prior.text = joinCopilotAssistantText(prior.text, data.content);
+        if (narration) {
+          discardReplyText(userId);
+        } else {
+          prior.text = finalReplyOnly ? text : joinCopilotAssistantText(prior.text, text);
+        }
         if (thought) {
           prior.reasoning = [prior.reasoning, thought].filter(Boolean).join("\n");
         }
@@ -575,7 +608,7 @@ export async function projectSdkJournal(
           ...(legacy?.native && publicImportedMessage(legacy, data.content)),
           id: event.id,
           role: "assistant",
-          text: data.content,
+          text,
           ...(thought ? { reasoning: thought } : {}),
         };
         append(reply, event.timestamp);
@@ -592,7 +625,7 @@ export async function projectSdkJournal(
       reasoning.delete(data.turnId);
       if (data.turnId === activeTurn?.turnId) {
         const reply = replyByUserId.get(activeTurn.userId);
-        if (reply && !reply.status) {
+        if (reply && !reply.status && (!finalReplyOnly || reply.text)) {
           reply.status = "complete";
         }
         activeTurn = undefined;

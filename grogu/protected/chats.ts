@@ -792,6 +792,7 @@ export function createProtectedChats(options: {
     id: string,
     files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
     entry: SessionEntry,
+    finalReplyOnly = entry.protectedAutomationRunId !== undefined,
   ) => {
     const journal = entry.protectedSdkJournal;
     if (!journal) {
@@ -805,7 +806,12 @@ export function createProtectedChats(options: {
       files.assertCurrent();
     };
     return sdkProjection.read(
-      { profileId: authority.profileId, chatId: id, lifecycleRevision: journal.lifecycleRevision },
+      {
+        profileId: authority.profileId,
+        chatId: id,
+        lifecycleRevision: journal.lifecycleRevision,
+        finalReplyOnly,
+      },
       journal.generation,
       assertCurrent,
       async function* () {
@@ -1099,6 +1105,7 @@ export function createProtectedChats(options: {
     authority: ProtectedChatAuthority,
     id: string,
     admitted?: SessionEntry,
+    finalReplyOnly?: boolean,
   ) => {
     const entry = admitted ?? (await readEntry(authority, id));
     if (entry.protectedSdkJournal) {
@@ -1110,7 +1117,13 @@ export function createProtectedChats(options: {
         maxBytes: options.maxFileBytes,
       });
       try {
-        const projection = await projectSdkJournalEntry(authority, id, files, entry);
+        const projection = await projectSdkJournalEntry(
+          authority,
+          id,
+          files,
+          entry,
+          finalReplyOnly,
+        );
         if (!projection) {
           throw new Error("The committed SDK journal could not be projected.");
         }
@@ -1835,13 +1848,10 @@ export function createProtectedChats(options: {
                 }
                 identities.set(continuationId, continuation);
               }
-              const projected = await projectSdkJournal(
-                chatId,
-                records,
-                identities,
-                undefined,
-                expected.noteReplyRepeat ? expected.requestId : undefined,
-              );
+              const projected = await projectSdkJournal(chatId, records, identities, undefined, {
+                observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
+                finalReplyOnly: entry.protectedAutomationRunId !== undefined,
+              });
               const [user, assistant] = projected.messages.slice(-2);
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
               const nativeReply = assistant && projected.replyEventByMessageId.get(assistant.id);
@@ -1865,7 +1875,10 @@ export function createProtectedChats(options: {
               if (assistant?.role !== "assistant" || assistant.status !== "complete") {
                 throw new JournalProjectionMismatch("reply");
               }
-              if (projected.lastNativeReplyText !== expected.answer) {
+              const terminalText = entry.protectedAutomationRunId
+                ? assistant.text
+                : projected.lastNativeReplyText;
+              if (terminalText !== expected.answer) {
                 throw new JournalProjectionMismatch("terminal_text");
               }
               if (
@@ -2613,8 +2626,13 @@ export function createProtectedChats(options: {
       if (reference.source !== "sdk-journal" || !current.protectedSdkJournal) {
         return undefined;
       }
-      const { chat } = await readWithUsage(authority, id, current);
-      const events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
+      let { chat } = await readWithUsage(authority, id, current);
+      let events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
+      if (!events && current.protectedAutomationRunId) {
+        // Older reports pin the transcript with narration. Return it only if the digest matches.
+        ({ chat } = await readWithUsage(authority, id, current, false));
+        events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
+      }
       if (!events) {
         return undefined;
       }

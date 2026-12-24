@@ -1,12 +1,13 @@
 import {
   ProtectedAutomationCreateRequestSchema,
   ProtectedAutomationIdSchema,
+  ProtectedAutomationModelSchema,
   ProtectedAutomationPatchRequestSchema,
   type ProtectedAutomationDraft,
   type ProtectedAutomationDraftValidation,
   type ProtectedAutomationRecord,
 } from "@openclaw/gateway-protocol/protected";
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
 const node = <T extends import("typebox").TProperties>(properties: T) =>
@@ -90,41 +91,46 @@ const AutomationsChatProposalEditSchema = node({
   expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
   patch: AutomationsChatProposalPatchSchema,
 });
-export const AutomationsChatProposeParametersSchema = node({
-  draft: Type.Optional(AutomationsChatDraftSchema),
-  edit: Type.Optional(AutomationsChatProposalEditSchema),
-});
 const fallbackPatchModel = AutomationsChatProposalPatchSchema.properties.fallbackModel;
-const nativeProposalEdit = node({
-  ...AutomationsChatProposalEditSchema.properties,
-  patch: node({
-    ...AutomationsChatProposalPatchSchema.properties,
-    // The native worker allows 16 JSON containers. Flatten the nullable object
-    // here without changing the validator used for submitted proposals.
-    fallbackModel: Type.Optional(
-      Type.Unsafe<Static<typeof fallbackPatchModel>>({
-        ...fallbackPatchModel.anyOf[0],
-        type: ["object", "null"],
-      }),
-    ),
-  }),
-});
-export function automationProposalParameters(modelIds: readonly string[]) {
+const createModel = Type.String({ minLength: 1, maxLength: 256 });
+const automationProposalEnvelope = {
+  mode: Type.Enum(["create", "edit"]),
+  automationId: Type.Optional(AutomationsChatProposalEditSchema.properties.automationId),
+  expectedVersion: Type.Optional(AutomationsChatProposalEditSchema.properties.expectedVersion),
+};
+const proposalEnvelopeSchema = node({ ...automationProposalEnvelope, fields: Type.Unknown() });
+function proposalParameters(model: TSchema) {
   return node({
-    draft: Type.Optional(
-      node({
-        ...automationCreateFields,
-        model: Type.Optional(
-          modelIds.length
-            ? Type.Enum([...modelIds], {
-                description: "Scheduled model ID. Omit to use the member's automation default.",
-              })
-            : Type.Never(),
-        ),
-      }),
-    ),
-    edit: Type.Optional(nativeProposalEdit),
+    ...automationProposalEnvelope,
+    fields: node({
+      ...AutomationsChatProposalPatchSchema.properties,
+      contextAccess: automationCreateFields.contextAccess,
+      model: Type.Optional(model),
+      // The native worker allows 16 JSON containers. Flatten the nullable object
+      // here without changing the validator used for submitted proposals.
+      fallbackModel: Type.Optional(
+        Type.Unsafe<Static<typeof fallbackPatchModel>>({
+          ...fallbackPatchModel.anyOf[0],
+          type: ["object", "null"],
+        }),
+      ),
+    }),
   });
+}
+export const AutomationsChatProposeParametersSchema = proposalParameters(
+  Type.Union([createModel, ProtectedAutomationModelSchema]),
+);
+export function automationProposalParameters(modelIds: readonly string[]) {
+  return proposalParameters(
+    modelIds.length
+      ? Type.Union([
+          Type.Enum([...modelIds], {
+            description: "Scheduled model ID for create. Omit to use the member's default.",
+          }),
+          ProtectedAutomationModelSchema,
+        ])
+      : ProtectedAutomationModelSchema,
+  );
 }
 
 export type AutomationsChatListParameters = Static<typeof AutomationsChatListParametersSchema>;
@@ -193,10 +199,23 @@ export function isAutomationsChatReadParameters(
   return Value.Check(AutomationsChatReadParametersSchema, value);
 }
 
-export function isAutomationsChatProposeParameters(
-  value: unknown,
-): value is Static<typeof AutomationsChatProposeParametersSchema> {
-  return Value.Check(AutomationsChatProposeParametersSchema, value);
+export function parseAutomationProposalParameters(value: unknown) {
+  if (!Value.Check(proposalEnvelopeSchema, value)) {
+    return undefined;
+  }
+  const { mode, automationId, expectedVersion, fields } = value;
+  if (mode === "create") {
+    return automationId === undefined &&
+      expectedVersion === undefined &&
+      Value.Check(AutomationsChatDraftSchema, fields)
+      ? { mode, draft: fields }
+      : undefined;
+  }
+  const edit = { automationId, expectedVersion, patch: fields };
+  return Value.Check(AutomationsChatProposalEditSchema, edit) &&
+    isAutomationsChatProposalPatch(fields)
+    ? { mode, edit }
+    : undefined;
 }
 
 export function isAutomationsChatProposalPatch(

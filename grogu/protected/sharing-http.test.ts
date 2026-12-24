@@ -2510,7 +2510,10 @@ void test("Main proposes an edit to an enabled automation while its writes drain
             function: {
               name: "automations_propose",
               arguments: JSON.stringify({
-                edit: { automationId: enabled.id, expectedVersion: enabled.version, patch },
+                mode: "edit",
+                automationId: enabled.id,
+                expectedVersion: enabled.version,
+                fields: patch,
               }),
             },
           },

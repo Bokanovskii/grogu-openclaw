@@ -2736,7 +2736,7 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
 });
 
-test("scheduled Sparky summarizes without reasoning and carries facts into the next request", (t) =>
+test("scheduled Sparky summarizes with the normal reasoning setting and carries facts into the next request", (t) =>
   checkScheduledSparkyCompaction(t, false));
 
 test("scheduled Sparky can continue from its history when a capped summary returns no text", (t) =>
@@ -2865,8 +2865,8 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
       const outputBudget = request.max_completion_tokens ?? request.max_tokens;
       if (compacting) {
         assert.equal(++compactionRequests, 1, "The SDK retried the summary.");
-        assert.equal(outputBudget, 3072);
-        assert.equal(request.reasoning_effort, "none");
+        assert.equal(request.reasoning_effort, undefined);
+        assert.equal(outputBudget, 8192);
         assert.match(input, /3000 tokens/u);
         assert.match(
           input,
@@ -2915,7 +2915,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
             {},
             exhausted ? "length" : "stop",
             exhausted
-              ? { prompt_tokens: 6000, completion_tokens: 3072, total_tokens: 9072 }
+              ? { prompt_tokens: 6000, completion_tokens: 8192, total_tokens: 14192 }
               : { prompt_tokens: 6000, completion_tokens: 31, total_tokens: 6031 },
           ) + "data: [DONE]\n\n",
         );

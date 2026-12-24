@@ -2193,6 +2193,7 @@ const workerModules = new Set([
   "src/state/github-personal-publication-lifecycle.ts", // Receipt SQL runs in shared-state worker dispatch; host helper enqueues commands.
   "src/state/openclaw-state-lease-worker.ts", // Lease transaction dispatch is called only by the shared-state worker backend.
   "src/state/openclaw-state-worker-runtime.ts",
+  "src/state/protected-conversation-posts.ts", // Runtime SQL runs only in lifecycle and user-profile worker operations; migration is startup-only.
   "src/state/session-repository-workspaces.kernel.ts", // SQL callers are shared-state workspace dispatch and the state read worker.
 
   "src/transcripts/store-sqlite-read.ts", // SQL callers are transcript worker read/write dispatchers only.

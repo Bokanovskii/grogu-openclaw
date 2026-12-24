@@ -1141,8 +1141,14 @@ struct ControlRequest {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String, !type.isEmpty
           else { throw InvalidNativeSessionReply() }
-          // Only custody receipts need extra bridge checks. The host runtime owns
-          // the event catalog and ignores unknown events without using their data.
+          // The host runtime owns the event catalog. Check bounded evidence and
+          // custody receipts without restricting additive events.
+          if type == "activity", let exitCode = frame["shellExitCode"] {
+            try require(frame["name"] as? String == "bash"
+              && ["done", "failed"].contains(frame["status"] as? String ?? ""),
+              "Invalid shell completion evidence.")
+            _ = try boundedInteger(exitCode, maximum: 255)
+          }
           if type == "continuationReady" {
             try require(canonicalUUID(frame["turnId"]),
               "Invalid native reply continuation receipt.")

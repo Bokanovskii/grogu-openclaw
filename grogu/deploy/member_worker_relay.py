@@ -26,7 +26,8 @@ from member_worker_relay_engine import (
 from member_worker_relay_files import NativeJournalTransfer
 from member_worker_relay_protocol import (
     BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
-    handle, receive, response, send, validate_boot_request, validate_boot_response, validate_request,
+    handle, integer, receive, response, send, validate_boot_request, validate_boot_response,
+    validate_request,
 )
 
 
@@ -458,6 +459,10 @@ class Relay:
                     raise
                 raise Refused("execution-failed", admission_termination=(
                     job.native_admission_termination or {"stage": "early-exit"})) from error
+        if isinstance(frame, dict) and frame.get("type") == "activity" and "shellExitCode" in frame:
+            if frame.get("name") != "bash" or frame.get("status") not in ("done", "failed"):
+                raise Refused("invalid-request")
+            integer(frame["shellExitCode"], 0, 255)
         with self.lock, job.lock:
             if outbound is not None and outbound["type"] == "close":
                 # Normal exit can settle the job immediately after the close write.

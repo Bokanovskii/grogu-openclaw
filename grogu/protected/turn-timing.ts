@@ -289,6 +289,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     evidence: ProtectedToolCall;
     action?: string;
     resultOutcome?: ToolOutcome;
+    shellExitCode?: number;
     argumentFailure?: ToolArgumentFacts;
     hostFailure?: {
       operation: string;
@@ -322,25 +323,30 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     const browser = evidence.browserFailure;
     const reason = evidence.toolFailure?.reason ?? evidence.failure ?? null;
     const outcome: ToolOutcome =
-      reason === "interrupted" || evidence.status === "interrupted"
-        ? "interrupted"
-        : call.resultOutcome === "refused" ||
-            reason === "permission_denied" ||
-            reason === "invalid_arguments" ||
-            evidence.fetchOutcome === "blocked" ||
-            evidence.httpStatus === 401 ||
-            evidence.httpStatus === 403
-          ? "refused"
-          : evidence.status === "failed"
-            ? "failed"
-            : (call.resultOutcome ??
-              (evidence.fetchOutcome === "empty" || evidence.fetchOutcome === "javascript_shell"
-                ? "empty"
-                : evidence.fetchOutcome === "raw_html"
-                  ? "ok"
-                  : "unknown"));
+      call.shellExitCode !== undefined
+        ? call.shellExitCode === 0
+          ? "ok"
+          : "failed"
+        : reason === "interrupted" || evidence.status === "interrupted"
+          ? "interrupted"
+          : call.resultOutcome === "refused" ||
+              reason === "permission_denied" ||
+              reason === "invalid_arguments" ||
+              evidence.fetchOutcome === "blocked" ||
+              evidence.httpStatus === 401 ||
+              evidence.httpStatus === 403
+            ? "refused"
+            : evidence.status === "failed"
+              ? "failed"
+              : (call.resultOutcome ??
+                (evidence.fetchOutcome === "empty" || evidence.fetchOutcome === "javascript_shell"
+                  ? "empty"
+                  : evidence.fetchOutcome === "raw_html"
+                    ? "ok"
+                    : "unknown"));
     const unmapped =
       evidence.status === "failed" &&
+      call.shellExitCode === undefined &&
       [null, "unknown", "exception", "error_result", "sdk_error", "tool_error"].includes(reason) &&
       (!call.hostFailure?.code || call.hostFailure.code === "unexpected_error") &&
       (evidence.httpStatus === undefined ||
@@ -365,6 +371,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         tool: evidence.tool,
         status: evidence.status,
         outcome,
+        ...(call.shellExitCode !== undefined && { exit_code: call.shellExitCode }),
         ...(call.action && { action: call.action }),
         ...(unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
@@ -489,9 +496,19 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           },
         });
       },
-      finish(id: string, { toolFailure, ...fact }: Partial<Omit<ProtectedToolCall, "tool">>) {
+      finish(
+        id: string,
+        {
+          toolFailure,
+          shellExitCode,
+          ...fact
+        }: Partial<Omit<ProtectedToolCall, "tool">> & {
+          shellExitCode?: number;
+        },
+      ) {
         const call = calls.get(id);
         if (call) {
+          call.shellExitCode ??= shellExitCode;
           Object.assign(call.evidence, fact, {
             durationMs: fact.durationMs ?? Math.round(performance.now() - call.started),
           });

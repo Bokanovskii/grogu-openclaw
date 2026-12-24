@@ -216,11 +216,15 @@ export const requestSchema = Type.Union([
 
 // Keep an object root without flattening away each action's allowed fields.
 export const toolSchema = Type.Intersect([Type.Object({}), requestSchema], { type: "object" });
+const topicFollowRequest = Type.Union([
+  object({ action: Type.Literal("follow"), id }),
+  object({ action: Type.Literal("unfollow"), id }),
+]);
 export const memberToolSchema = Type.Intersect(
   [
     Type.Object({}),
-    Type.Union(
-      requestSchema.anyOf.filter(
+    Type.Union([
+      ...requestSchema.anyOf.filter(
         (schema) =>
           ![
             "post_update",
@@ -229,9 +233,11 @@ export const memberToolSchema = Type.Intersect(
             "confirm_completion",
             "finalize",
             "forget",
+            "merge",
           ].includes(schema.properties.action.const),
       ),
-    ),
+      ...topicFollowRequest.anyOf,
+    ]),
   ],
   { type: "object" },
 );
@@ -244,11 +250,9 @@ export function requireShortResearchTitle(request: Request): void {
   const titles =
     request.action === "add"
       ? [request.title]
-      : request.action === "merge"
-        ? [request.changes.title]
-        : request.action === "update"
-          ? request.updates.map((update) => update.changes.title)
-          : [];
+      : request.action === "update"
+        ? request.updates.map((update) => update.changes.title)
+        : [];
   for (const title of titles) {
     if (title !== undefined) {
       requireShortTitle(title);
@@ -370,28 +374,8 @@ export const producerActions: ReadonlySet<Request["action"]> = new Set([
   "source_attempt",
   "source_result",
 ]);
-const topicFollowRequest = Type.Union([
-  object({ action: Type.Literal("follow"), id }),
-  object({ action: Type.Literal("unfollow"), id }),
-]);
 export function parseTopicFollowRequest(value: unknown) {
   return Check(topicFollowRequest, value) ? value : undefined;
-}
-export function producerToolSchema(canComplete: boolean, canFollow: boolean) {
-  return Type.Intersect(
-    [
-      Type.Object({}),
-      Type.Union<TObject[]>([
-        ...requestSchema.anyOf.filter(
-          ({ properties }) =>
-            producerActions.has(properties.action.const) ||
-            (canComplete && properties.action.const === "complete"),
-        ),
-        ...(canFollow ? topicFollowRequest.anyOf : []),
-      ]),
-    ],
-    { type: "object" },
-  );
 }
 export const researchReadActions: ReadonlySet<Request["action"]> = new Set([
   "get",
@@ -1121,48 +1105,31 @@ export const toolDescription =
   "deletion only for an explicit owner request, never a completion-verification workaround. " +
   "No archives, source fetches, or per-topic jobs are created.";
 
-export const memberToolDescription =
-  toolIntroduction +
-  `${shortTitleGuidance} ` +
-  lookupDescription +
-  "Use list/get/due; category filters lookup/due by exact tag. " +
-  "Get the full brief before adding a distinct goal or updating a matching goal. If duplicate goals already exist, use the best match, leave the others unchanged, and do not report skipped consolidation. " +
-  "When the member says they already booked in the current chat message, use lookup to find the matching active topic before replying, including in replies to alerts. " +
-  "Read its full goal and confirm the same item and dates; a quoted post is context, not confirmation by the member. " +
-  "If the booking satisfies the completion rule, use complete with the member's confirmation as evidence. If it only makes the watch unnecessary, set expiresAtMs to now and record why. " +
-  "If the match is ambiguous, ask which topic they mean and leave the topics unchanged. " +
-  sharedEditingDescription +
-  "New sessionRefs must be the host-bound originating conversation; existing refs survive updates. " +
-  "Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
-  "No claims: overlapping research is allowed. " +
-  sharedSchedulingDescription("add, update, or record_check", true) +
-  "Use the shared web tools directly for public search and fetch. They need no Research source budget. " +
-  sourceBudgetDescription +
-  "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
-  "Set topicIds to one Research topic ID per post. " +
-  "A staged pending-source-commit result is not a delivery receipt and starts no model turn. " +
-  "Do not claim delivery without native evidence. Complete only when the host can support the required destinations; " +
-  "The host finalizes only after every destination has a native receipt. If delivery is unavailable, report the blocker " +
-  "and leave the topic active or pending. For an explicit owner correction, reopen with expectedRevision, " +
-  "then update the returned revision; this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
-  "forget is unavailable in MEMBER mode; only the host's confirmed Close operation can remove a goal without completion. " +
-  "No archives, source fetches, or per-topic jobs are created.";
+const memberEditingDescription =
+  "Batch related searches or exact IDs in lookup. Read the full brief before adding or editing a goal. " +
+  "On add, use a stable slug, a title of 2–5 words, and a real deadline or completion rule. " +
+  `Use ${updateShape} in update. The batch is atomic. Reread on conflict. ` +
+  "Replace notes with a short summary. Put details in brief. " +
+  `${observationGuidance} `;
+const memberCheckDescription =
+  "Use record_check with the current revision. Put the result and next step in observation, not in edit fields. " +
+  "Set newInformation only for a new finding. For monitoring, give a reason and a next due time. Omit those fields to keep an existing monitoring schedule. " +
+  "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
+  sourceBudgetDescription;
+const memberResultDescription =
+  "When offered, use sessions_send mode=post for Main or a recorded linked chat, with exactly one topic ID. " +
+  "A staged post is not a delivery receipt. Completion requires native receipts for all required destinations. ";
 
-export const memberProducerToolDescription =
-  "Bounded intake into this member's encrypted Research lane. Use list or lookup to find goals, then get, add, or update with new evidence, sources, and uncertainty. " +
-  lookupDescription +
-  "Topics this automation added or updated record its automation id; when your instructions give this automation's id, start with one lookup with that automationId and status active, and review those topics against the new evidence. " +
-  `${shortTitleGuidance} ` +
-  sharedEditingDescription +
-  "Read, update, check, or request completion for any member topic. Follows are only for coordination. " +
-  "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
-  "Use the goal's actual deadline or a concrete completionRule. The member ledger supplies a 14-day inactivity rule when a new goal has neither. Do not invent a deadline. " +
-  `${observationGuidance} Record what this run checked, what it found, and when Research can usefully check again. For update, put the observation inside the item's changes. The host records the automation identity and time. ` +
-  checkInputDescription(true) +
-  "Only set newInformation:true alongside an observation with a new finding. If get shows workState monitoring, send workState monitoring to keep its schedule. Do not send monitoringReason or nextDueAtMs unless changing the schedule. " +
-  "Use the shared web tools directly for public search and fetch. " +
-  sourceBudgetDescription +
-  "Record actual outcomes, never invent evidence. " +
-  "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, change source budgets, or retire topics. " +
-  "When supplied, sessions_send mode=post requests host-owned Main or linked delivery without granting these Research actions. " +
-  "Make one bounded source-intake pass, not another deep research loop. Native automation settlement owns the run result and any alert.";
+export const memberToolDescription =
+  "Find and maintain shared Research topics. " +
+  memberEditingDescription +
+  "If duplicate goals exist, update the best match and leave the others. " +
+  "Use link_session only for the current chat. Scheduled runs cannot add links. " +
+  "If the member says they already booked, use lookup for the matching active topic before replying. Match the item and dates. A quoted post is not confirmation. " +
+  "In that case, complete only if the booking meets the goal. Expire an obsolete watch and record why. Ask if the match is unclear. " +
+  "Reopen only on an explicit member correction, then use the returned revision. " +
+  "In automations, make one bounded intake pass. If given your automation ID, look up its active topics. Read existing observations and preserve conversation links. " +
+  "Only automations can follow or unfollow topics; leave due-queue selection to managed Research. " +
+  memberCheckDescription +
+  memberResultDescription +
+  "If delivery is unavailable, report the blocker and leave the topic active or pending.";

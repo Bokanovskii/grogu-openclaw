@@ -195,10 +195,8 @@ describe("encrypted MEMBER research owner", () => {
       sourceRevision: 1,
       changes: { title: target.title, brief: "Watch for registration dates." },
     };
-    expect(Check(tool.parameters, merge)).toBe(true);
-    await expect(tool.execute("stale-merge", merge)).resolves.toMatchObject({
-      details: { status: "skipped" },
-    });
+    expect(Check(tool.parameters, merge)).toBe(false);
+    await expect(tool.execute("unadmitted-merge", merge)).rejects.toThrow(/owned by the host/u);
     for (const { id, title } of [target, duplicate]) {
       await expect(tool.execute(`get-${id}`, { action: "get", id })).resolves.toMatchObject({
         details: { id, title, revision: 1 },
@@ -233,6 +231,15 @@ describe("encrypted MEMBER research owner", () => {
     if (!producer || Array.isArray(producer)) {
       throw new Error("Expected the registered automation Research tool");
     }
+    expect(
+      JSON.stringify({ description: producer.description, parameters: producer.parameters }),
+    ).toBe(JSON.stringify({ description: tool.description, parameters: tool.parameters }));
+    await expect(tool.execute("chat-follow", { action: "follow", id: target.id })).rejects.toThrow(
+      /only available to automations/u,
+    );
+    await expect(producer.execute("automation-due", { action: "due" })).rejects.toThrow(
+      /due-queue selection to managed Research/u,
+    );
     await expect(
       producer.execute("follow", { action: "follow", id: "different-member" }),
     ).rejects.toThrow(/from this member's topic list/u);

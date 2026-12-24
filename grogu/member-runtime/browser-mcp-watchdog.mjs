@@ -296,6 +296,22 @@ export function createPageWatchdog({
         clearTimeout(closing.get(message.id));
         closing.delete(message.id);
         armPing();
+        const crash = message.result?.isError && message.result.content?.[0];
+        if (
+          restart &&
+          request.method === "tools/call" &&
+          crash?.type === "text" &&
+          /^### Error\n(?:Error: )?(?:[\w]+\.[\w]+: )?(?:(?:Page(?: has)?|Target) crashed[!.]?|Navigation failed because page crashed!)\s*(?:\n|$)/iu.test(
+            crash.text,
+          )
+        ) {
+          // A crash reply can arrive without Playwright recovering the current tab.
+          restart();
+          watched.delete(message.id);
+          toClient(line);
+          failPending(() => "Playwright transport closed after a page crash.");
+          return;
+        }
         if (request.method === "tools/call" && request.name === "browser_navigate") {
           const recovery = navigationRecoveryReply(message);
           if (recovery) {

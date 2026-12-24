@@ -245,7 +245,7 @@ test("a slow page on a responsive server keeps loading without a cap", (t) => {
   watchdog.close();
 });
 
-test("discovery is local, a cancelled startup call is not replayed, and a dead server can reopen", async (t) => {
+test("the browser endpoint stays lazy and recovers from exit or page crash without replay", async (t) => {
   let startups = 0;
   const firstStartup = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -268,6 +268,7 @@ test("discovery is local, a cancelled startup call is not replayed, and a dead s
     args: [
       "-e",
       `const { createInterface } = require("node:readline");
+    let crashed = false;
     const send = (packet) => console.log(JSON.stringify({ jsonrpc: "2.0", ...packet }));
     createInterface({ input: process.stdin }).on("line", async (line) => {
       const { id, method, params } = JSON.parse(line);
@@ -277,6 +278,11 @@ test("discovery is local, a cancelled startup call is not replayed, and a dead s
           const ready = await fetch(${JSON.stringify(`http://127.0.0.1:${gate.address().port}`)});
           if (!ready.ok) process.exit(4);
           send({ id, result: { isError: true, content: [{ type: "text", text: "Either time, text or textGone must be provided" }] } });
+          return;
+        }
+        if (params.name === "browser_navigate") crashed = true;
+        if (crashed) {
+          send({ id, result: { isError: true, content: [{ type: "text", text: "### Error\\nError: browserBackend.callTool: Target crashed " }] } });
           return;
         }
         if (params.name !== "browser_snapshot") process.exit(3);
@@ -351,4 +357,16 @@ test("discovery is local, a cancelled startup call is not replayed, and a dead s
   const recovered = await client.callTool({ name: "browser_snapshot" });
   assert.equal(recovered.content[0].text, "browser_snapshot".repeat(20000));
   assert.equal(startups, 3);
+  const crash = await client.callTool({
+    name: "browser_navigate",
+    arguments: { url: "about:blank" },
+  });
+  assert.equal(crash.isError, true);
+  assert.deepEqual(crash.content, [
+    { type: "text", text: "### Error\nError: browserBackend.callTool: Target crashed " },
+  ]);
+  assert.equal(startups, 3, "the crash must not replay the failed action");
+  const next = await client.callTool({ name: "browser_snapshot" });
+  assert.equal(next.content[0].text, "browser_snapshot".repeat(20000));
+  assert.equal(startups, 4);
 });

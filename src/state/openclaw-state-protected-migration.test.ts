@@ -33,6 +33,7 @@ import {
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   LEGACY_PROTECTED_STATE_V24,
   PROTECTED_RUN_CHAT_SCHEMA_VERSION,
@@ -46,6 +47,8 @@ import {
 } from "./openclaw-state-protected-migration.js";
 import { inspectStateDatabaseSchema } from "./openclaw-state-schema-preflight.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { prepareProtectedAutomationResultText } from "./protected-automation-results-encryption.js";
+import { openProtectedConversationPost } from "./protected-conversation-posts.js";
 import { ensureProtectedFeedbackSchema } from "./protected-feedback.js";
 
 it.each([
@@ -468,6 +471,19 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
   });
 });
 
+const legacyMainPost = {
+  id: "kept-post",
+  role: "assistant",
+  status: "complete",
+  text: "Synthetic delivered Main post.",
+  automationAlert: {
+    automationId: "00000000-0000-4000-8000-000000000001",
+    runId: "kept-run",
+    resultId: "kept-result",
+    audience: "owner",
+  },
+} as const;
+
 const predecessors = [
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
@@ -482,6 +498,7 @@ const predecessors = [
   PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
   PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
   PROTECTED_RUN_CHAT_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -559,6 +576,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
+        DROP TABLE protected_conversation_posts;
         ${
           previousVersion < PROTECTED_MODEL_GRANTS_SCHEMA_VERSION
             ? `DROP TABLE IF EXISTS user_model_account_grants;
@@ -594,7 +612,8 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         UPDATE config_machine_state SET value_json = '${previousVersion}'
          WHERE state_key = 'state.schema.contentVersion';
         ${
-          previousVersion >= LEGACY_PROTECTED_STATE_V24
+          previousVersion >= LEGACY_PROTECTED_STATE_V24 &&
+          previousVersion < PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION
             ? `CREATE TABLE protected_owner_private_chats (
                  owner_profile_id TEXT NOT NULL,
                  chat_id TEXT NOT NULL,
@@ -662,6 +681,42 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       }
       oldDefinition = migrated.prepare("SELECT * FROM protected_automations").get();
       oldChat = migrated.prepare("SELECT * FROM protected_automation_run_chats").get();
+      if (previousVersion === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION) {
+        registerSqliteStorageValueEncryption(
+          migrated,
+          createStorageValueEncryption(Buffer.alloc(32, 7)),
+        );
+        expect(assertSupportedStateSchemaVersion(migrated, pathname)).toBe(previousVersion);
+        const { value } = prepareProtectedAutomationResultText(
+          migrated,
+          JSON.stringify(legacyMainPost),
+          {
+            table: "protected_automation_owner_inbox",
+            column: "main_post_ciphertext",
+            identity: ["member", "kept-main", `main-post:${legacyMainPost.id}`],
+          },
+        );
+        migrated
+          .prepare(`
+          INSERT INTO protected_automation_owner_inbox
+            (sequence, run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes,
+             read_at_ms, main_chat_id, main_lifecycle_revision, main_post_ciphertext)
+          VALUES (7, ?, ?, 'member', 'kept-result', 23, 512, 24, 'kept-main', 'life', ?)
+        `)
+          .run(
+            `main-post:${legacyMainPost.id}`,
+            legacyMainPost.automationAlert.automationId,
+            value,
+          );
+        migrated.exec(
+          "UPDATE sqlite_sequence SET seq = 11 WHERE name = 'protected_automation_owner_inbox'",
+        );
+        migrated.exec(`
+          INSERT INTO protected_automation_owner_inbox
+            (sequence, run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes)
+          VALUES (8, 'main-post:damaged', 'automation', 'member', 'kept-result', 24, 512);
+        `);
+      }
       if (previousVersion === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION) {
         const owner = "00000000-0000-4000-8000-000000000010";
         const account = `personal:${owner}:00000000-0000-4000-8000-000000000011`;
@@ -750,6 +805,26 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
     writeFileSync(wrongKey, Buffer.alloc(32, 9), { mode: 0o600 });
     const refused = runStartup(wrongKey);
     expect(refused.status).not.toBe(0);
+    if (previousVersion === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION) {
+      const damaged = runStartup();
+      expect(damaged.status).not.toBe(0);
+      expect(damaged.stderr).toContain("Conversation post migration found an incomplete Main post");
+      using afterFailure = new DatabaseSync(pathname);
+      expect(afterFailure.prepare("PRAGMA user_version").get()?.user_version).toBe(previousVersion);
+      const posts = afterFailure
+        .prepare(`
+        SELECT run_id FROM protected_automation_owner_inbox WHERE sequence IN (7, 8) ORDER BY sequence
+      `)
+        .all();
+      expect(posts).toEqual([{ run_id: "main-post:kept-post" }, { run_id: "main-post:damaged" }]);
+      const ledger = afterFailure
+        .prepare(`
+        SELECT name FROM sqlite_schema WHERE name = 'protected_conversation_posts'
+      `)
+        .get();
+      expect(ledger).toBeUndefined();
+      afterFailure.exec("DELETE FROM protected_automation_owner_inbox WHERE sequence = 8");
+    }
     const resumed = runStartup();
     expect(resumed.status, resumed.stderr).toBe(0);
     const reader = new DatabaseSync(pathname);
@@ -760,6 +835,46 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       expect(reader.prepare("PRAGMA user_version").get()).toEqual({
         user_version: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
       });
+      if (previousVersion === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION) {
+        registerSqliteStorageValueEncryption(
+          reader,
+          createStorageValueEncryption(Buffer.alloc(32, 7)),
+        );
+        assertSupportedStateSchemaVersion(reader, pathname);
+        const stored = reader.prepare("SELECT * FROM protected_conversation_posts").get();
+        expect(stored).toMatchObject({
+          sequence: 7,
+          profile_id: "member",
+          chat_id: "kept-main",
+          lifecycle_revision: "life",
+          post_id: "kept-post",
+          result_id: "kept-result",
+          posted_at_ms: 23,
+          read_at_ms: 24,
+          charged_bytes: 512,
+        });
+        const ciphertext = String(stored?.message_ciphertext);
+        expect(ciphertext).not.toContain(legacyMainPost.text);
+        expect(
+          openProtectedConversationPost(reader, "member", "kept-main", "kept-post", ciphertext),
+        ).toEqual({
+          ...legacyMainPost,
+          postSource: {
+            kind: "automation",
+            automationId: legacyMainPost.automationAlert.automationId,
+            runId: "kept-run",
+          },
+        });
+        expect(reader.prepare("SELECT run_id FROM protected_automation_owner_inbox").all()).toEqual(
+          [{ run_id: "kept-run" }],
+        );
+        expect(
+          reader
+            .prepare("SELECT seq FROM sqlite_sequence WHERE name = 'protected_conversation_posts'")
+            .get(),
+        ).toEqual({ seq: 11 });
+        disposeSqliteStorageValueEncryption(reader);
+      }
       expect(reader.prepare("SELECT * FROM protected_seats_aero_usage").all()).toEqual([]);
       expect(reader.prepare("SELECT * FROM protected_copilot_token_alerts").all()).toEqual([]);
       if (previousVersion === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION) {

@@ -29,7 +29,6 @@ type Database = ProtectedAutomationDatabase & {
     automation_id: string;
     profile_id: string;
     charged_bytes: number;
-    main_chat_id: string | null;
   };
 };
 
@@ -200,7 +199,6 @@ function deleteFollowerReceipts(
       .deleteFrom("protected_automation_owner_inbox")
       .where("automation_id", "=", automationId)
       .where("profile_id", comparator, recipient)
-      .where("main_chat_id", "is", null)
       .returning(["run_id", "profile_id", "charged_bytes"]),
   ).rows.map((row) => ({
     id: `protected-automation-inbox:${row.run_id}`,

@@ -8,6 +8,7 @@ import type {
   ProtectedAutomationDatabase,
   ProtectedAutomationStorageUsage,
 } from "./protected-automations.js";
+import { retireProtectedConversationPosts } from "./protected-conversation-posts.js";
 import type { ProtectedTopicOutcomeDatabase } from "./protected-topic-outcomes.types.js";
 
 export function retireProtectedAutomationMemberDefinitions(
@@ -138,6 +139,7 @@ export function retireProtectedAutomationMemberStorage(
     ProtectedAutomationLifecycleDatabase & ProtectedTopicOutcomeDatabase
   >(db);
   const retired: ProtectedAutomationResultStorageEntry[] = [];
+  retired.push(...retireProtectedConversationPosts(db, profileId));
   if (tables.has("protected_topic_outcomes")) {
     retired.push(
       ...executeSqliteQuerySync(

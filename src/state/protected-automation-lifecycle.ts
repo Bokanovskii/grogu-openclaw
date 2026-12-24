@@ -42,7 +42,6 @@ import {
   resolveFinishedAutomationCheck,
   resolveProtectedAutomationCheck,
 } from "./protected-automation-pacing.js";
-import { mainPostLedgerKey } from "./protected-automation-results-encryption.js";
 import { admitResults, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import {
@@ -50,6 +49,7 @@ import {
   readProtectedAutomationSharingStorageUsage,
 } from "./protected-automation-sharing.js";
 import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
+import { conversationPostStorageId } from "./protected-conversation-posts.js";
 
 type RunRow = Selectable<
   ProtectedAutomationLifecycleDatabase["protected_automation_run_lifecycle"]
@@ -135,7 +135,7 @@ export function prepareProtectedAutomationLifecycle(
   admit(database);
   const access = input.access ?? { kind: "member" };
   const automation = readProtectedAutomationLifecycleAuthority(database, command, access);
-  if (command.kind === "publish-main-post") {
+  if (command.kind === "publish-automation-post") {
     const follower = automation
       ? undefined
       : readProtectedAutomationFollowerGrant(database, {
@@ -146,21 +146,19 @@ export function prepareProtectedAutomationLifecycle(
       return { status: "not-owner" };
     }
     const k = typed(database.db);
-    const ledgerKey = mainPostLedgerKey(command.postId);
     const post = executeSqliteQuerySync(
       database.db,
       k
-        .selectFrom("protected_automation_owner_inbox")
-        .select(["main_chat_id", "main_lifecycle_revision", "automation_id", "result_id"])
+        .selectFrom("protected_conversation_posts")
+        .select(["chat_id", "lifecycle_revision", "result_id"])
         .where("profile_id", "=", command.profileId)
-        .where("run_id", "=", ledgerKey),
+        .where("post_id", "=", command.postId),
     ).rows[0];
     if (post) {
       return {
         status:
-          post.main_chat_id === command.chatId &&
-          post.main_lifecycle_revision === command.lifecycleRevision &&
-          post.automation_id === command.automationId &&
+          post.chat_id === command.chatId &&
+          post.lifecycle_revision === command.lifecycleRevision &&
           post.result_id === command.resultId
             ? "unchanged"
             : "conflict",
@@ -178,14 +176,13 @@ export function prepareProtectedAutomationLifecycle(
           .where("profile_id", "=", command.profileId)
           .where("run_id", "=", command.runId)
           .where("automation_id", "=", command.automationId)
-          .where("result_id", "=", command.resultId)
-          .where("main_chat_id", "is", null),
+          .where("result_id", "=", command.resultId),
       ).rows.length
     ) {
       return { status: "result-missing" };
     }
     const current = {
-      id: `protected-automation-inbox:${ledgerKey}`,
+      id: conversationPostStorageId(command.postId),
       profileId: command.profileId,
       bytes: entryOverheadBytes + Buffer.byteLength(command.ciphertext),
     };

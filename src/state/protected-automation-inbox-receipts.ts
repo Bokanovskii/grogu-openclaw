@@ -38,7 +38,6 @@ export function prepareProtectedAutomationInboxReceipts(
         .selectFrom("protected_automation_owner_inbox")
         .selectAll()
         .where("profile_id", "=", profileId)
-        .where("main_chat_id", "is", null)
         .orderBy("sequence", "desc"),
     ).rows;
     write.pruneInbox.push(

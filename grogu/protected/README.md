@@ -5984,7 +5984,10 @@ roll back migrated state. Use forward recovery, keep connector execution off,
 and do not trust grants from older writers or restored state without independent
 revocation continuity. Release qualification is separate from this source change.
 
-Protected schema 35 removes the unused owner-private chat markers at startup.
+Protected schema 36 moves delivered Main posts from the automation inbox to the
+encrypted conversation post ledger at startup. It keeps existing posts, IDs,
+read markers, and turn cursors. Schema 35 builds refuse schema 36; recover with a
+compatible build. Schema 35 removed unused owner-private chat markers at startup.
 The migration does not change chats, sharing, or reports. Older protected
 builds refuse schema 35. Use a compatible build for forward recovery.
 

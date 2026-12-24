@@ -49,10 +49,20 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 27      | Grogu protected only: owner consent for Messages reads in Main                                                                                                                                                                                                                                                                  | `Unreleased`        |
 | 28      | Grogu protected only: scheduled run and result disclosure fields                                                                                                                                                                                                                                                                | `Unreleased`        |
 | 35      | Grogu protected only: remove unused owner-private chat markers                                                                                                                                                                                                                                                                  | `Unreleased`        |
+| 36      | Grogu protected only: move Main posts to a recipient-scoped conversation post ledger                                                                                                                                                                                                                                            | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
 `v2026.7.2-beta.4`, and schema 6 in `v2026.7.2-beta.5`.
+
+### Grogu protected state schema 36
+
+Protected startup moves Main posts out of the automation inbox in one
+transaction. It preserves message IDs and content, read markers, and sequence
+numbers, including the high-water mark used by turn cursors. Post content stays
+encrypted and is bound to the recipient profile, chat, and post ID. Ordinary
+automation inbox entries do not move. Schema 35 builds refuse schema 36; use a
+compatible build for forward recovery. The personal shared-state schema stays at 20.
 
 ### Grogu protected state schema 35
 

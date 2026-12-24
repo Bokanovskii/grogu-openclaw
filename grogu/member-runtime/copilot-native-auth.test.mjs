@@ -2839,7 +2839,6 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
     clientTurnId: randomUUID(),
     model: opened.model,
     compactAutomation: true,
-    contextSize: 16_384,
     prompt: "Continue the automation.",
     tools: [],
   });
@@ -2950,6 +2949,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
   assert.ok(settled);
   if (!cutoff) {
     assert.equal(settled.data.compactionTokensUsed?.outputTokens, 31);
+    assert.equal(settled.data.tokenLimit, 262_144 - 8192);
   }
   assert.ok(
     events.some(

@@ -13,7 +13,11 @@ import {
   nativeAutomationAuthoringTools,
   nativeBuiltinToolFilter,
 } from "./copilot-base-tools.mjs";
-import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
+import {
+  sparkyAutomationSummaryModel,
+  sparkyContextWindow,
+  sparkyMaxOutputTokens,
+} from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
 const automationCompactionOutputTokens = 3072;
@@ -1059,14 +1063,24 @@ export async function createNativeCopilotSession({
       return sparky.key;
     },
   };
+  const sparkyLimits = {
+    maxContextWindowTokens: sparkyContextWindow,
+    maxPromptTokens: sparkyContextWindow - sparkyMaxOutputTokens,
+  };
   const sparkyModels = sparky && [
-    { id: sparky.model, provider: "sparky", maxOutputTokens: sparkyMaxOutputTokens },
+    {
+      id: sparky.model,
+      provider: "sparky",
+      ...sparkyLimits,
+      maxOutputTokens: sparkyMaxOutputTokens,
+    },
     ...(!historyOnly && retainedState?.journal
       ? [
           {
             id: sparkyAutomationSummaryModel,
             provider: "sparky",
             modelId: sparky.model,
+            ...sparkyLimits,
             maxOutputTokens: automationCompactionOutputTokens,
           },
         ]

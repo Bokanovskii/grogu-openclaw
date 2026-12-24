@@ -142,8 +142,10 @@ The watchdog also checks the server itself. When a request has had no server
 output for 15 s, it sends an MCP `ping`. If the server does not answer within
 20 s, the watchdog kills the server and every process it started, including
 Chromium's process group. Each stuck request then fails with "The browser stopped
-responding", and the next action starts a fresh server. A server
-that keeps answering pings is never restarted, however slow its pages are.
+responding", and the next action starts a fresh server. Slow pages alone do
+not restart a responsive server. If Playwright reports a page crash, the
+watchdog preserves that error and retires the server. The next browser call
+starts a fresh browser; the failed action is not replayed.
 
 Browser failure receipts keep a known cause when the SDK supplies one. Otherwise,
 they distinguish an exception, an error result, and a failure with no error

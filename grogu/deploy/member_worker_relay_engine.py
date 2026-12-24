@@ -573,7 +573,7 @@ class Job:
         self.journal_close_requested = False
         self.first_journal_turn = None
         self.first_journal_message = None
-        self.journal_fork_pending = False
+        self.journal_fork_turn = None
         self.journal_forked = False
         self.sdk_park_turn = None
         self.sdk_park_resident = False

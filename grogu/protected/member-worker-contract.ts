@@ -184,7 +184,6 @@ export type NativeSessionFrame =
       sparky: { model: string } | null;
       prepareSdk?: true;
       historyOnly?: true;
-      fork?: { eventId?: string };
       githubSearchStartup?: "bounded" | "disabled";
     }
   | {
@@ -241,6 +240,7 @@ export type NativeSessionFrame =
       message: NativeHistoryImportMessage;
     }
   | { type: "historyImportChunk"; turnId: string; data: string; last: boolean }
+  | { type: "historyFork"; turnId: string; eventId?: string }
   | { type: "historyTruncate"; turnId: string; eventId: string }
   | { type: "firstMessageCommitted"; turnId: string; messageId: string }
   | { type: "continueSettledTurn"; turnId: string; selection: NativeSettledTurnSelection | null }
@@ -559,7 +559,6 @@ const nativeEvent = Type.Union([
   Type.Object(
     {
       type: Type.Literal("ready"),
-      forkedSessionId: Type.Optional(nativeId),
       retainedState: Type.Optional(Type.Literal(true)),
       reasoningSummaries: Type.Optional(Type.Literal(true)),
       streamReasoning: Type.Optional(Type.Literal(true)),
@@ -619,6 +618,10 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     { type: Type.Literal("historyImported"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("historyForked"), turnId: nativeId, sdkSessionId: nativeId },
     { additionalProperties: false },
   ),
   Type.Object(

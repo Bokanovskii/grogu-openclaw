@@ -1351,17 +1351,13 @@ export async function runNativeCopilotSocket(
         process.stderr.write("Native SDK timing scratch is unavailable.\n");
       }
     }
-    runtime = prepareNativeCopilotRuntime(
-      directory,
-      sdkTiming?.telemetry,
-      retainedState?.journal ? retainedState.directory : undefined,
-    );
+    runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry);
     let journalClosing = false;
     let journalFlushedForTiming = false;
     let historyOnly = false;
-    let forkedJournal = false;
     let compaction;
     let compacted = false;
+    let forked = false;
     let pendingHistory;
     for await (let frame of readFrames(socket)) {
       if (!frame || typeof frame !== "object") {
@@ -1383,6 +1379,9 @@ export async function runNativeCopilotSocket(
         journalClosing = true;
         break;
       }
+      if (forked) {
+        throw new Error("A forked journal can only be sealed.");
+      }
       if (admissionFailed) {
         throw new Error("The native session could not open.");
       }
@@ -1394,15 +1393,6 @@ export async function runNativeCopilotSocket(
           frame.type !== "open" ||
           !isId(frame.sessionId) ||
           !isModel(frame.model) ||
-          (frame.fork !== undefined &&
-            (!retainedState?.journal ||
-              !retainedState.resume ||
-              frame.historyCompaction ||
-              !frame.fork ||
-              typeof frame.fork !== "object" ||
-              Array.isArray(frame.fork) ||
-              Object.keys(frame.fork).some((key) => key !== "eventId") ||
-              (Object.hasOwn(frame.fork, "eventId") && !isId(frame.fork.eventId)))) ||
           (frame.historyOnly !== undefined &&
             (frame.historyOnly !== true ||
               !retainedState?.journal ||
@@ -1477,12 +1467,10 @@ export async function runNativeCopilotSocket(
             retainedState,
             historyOnly,
             historyCompaction: frame.historyCompaction,
-            fork: frame.fork,
             onOpenTiming: (timing) => (openTiming = timing),
           });
         try {
           session = await admit();
-          forkedJournal = frame.fork !== undefined;
         } catch (error) {
           if (lifetime.signal.aborted) {
             throw error;
@@ -1572,7 +1560,6 @@ export async function runNativeCopilotSocket(
             },
           }),
           ...(frame.prepareSdk && { prepareSdk: true }),
-          ...(frame.fork && { forkedSessionId: session.sessionId }),
           ...(traceSdk && { traceSdk: true }),
           ...(retainedState && { retainedState: true }),
         });
@@ -1817,6 +1804,22 @@ export async function runNativeCopilotSocket(
         writeFrame(socket, { type: "historyImported", turnId });
         continue;
       }
+      if (frame.type === "historyFork" && historyOnly) {
+        if (
+          pendingImages ||
+          !isId(frame.turnId) ||
+          (frame.eventId !== undefined && !isId(frame.eventId))
+        ) {
+          throw new Error("Invalid native journal fork.");
+        }
+        const sdkSessionId = await session.forkHistory(frame.eventId);
+        if (!isId(sdkSessionId)) {
+          throw new Error("The SDK did not create a new session.");
+        }
+        forked = true;
+        writeFrame(socket, { type: "historyForked", turnId: frame.turnId, sdkSessionId });
+        continue;
+      }
       if (frame.type === "historyTruncate" && historyOnly) {
         if (pendingImages || !isId(frame.turnId) || !isId(frame.eventId)) {
           throw new Error("Invalid native journal truncate.");
@@ -1938,11 +1941,8 @@ export async function runNativeCopilotSocket(
         !isId(frame.turnId) ||
         (frame.clientTurnId !== undefined &&
           (!retainedState?.journal || !isId(frame.clientTurnId))) ||
-        (forkedJournal && frame.commitFirstMessage !== true) ||
         (frame.commitFirstMessage !== undefined &&
-          (frame.commitFirstMessage !== true ||
-            !frame.clientTurnId ||
-            (retainedState?.resume && !forkedJournal))) ||
+          (frame.commitFirstMessage !== true || !frame.clientTurnId || retainedState?.resume)) ||
         (frame.resumeFirstMessage !== undefined &&
           (frame.resumeFirstMessage !== true ||
             !frame.clientTurnId ||
@@ -1982,7 +1982,6 @@ export async function runNativeCopilotSocket(
       ) {
         throw new Error("Invalid native session turn.");
       }
-      forkedJournal = false;
       if (frame.github) {
         reboundGithubToken = frame.github.token;
       }

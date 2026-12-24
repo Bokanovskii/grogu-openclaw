@@ -4431,14 +4431,16 @@ omit later snapshots; a guest that exits without a terminal frame cannot
 report them. These snapshots show the SDK catalog, not the exact tools sent to
 the provider. Native Copilot uses the same builtin allow-list across inference
 sessions and skips SDK instruction-file discovery. SDK Tool Search is disabled, so
-every model family loads the same host tools eagerly; the SDK still picks each
-family's own builtin file tools. Plugins load through `load_plugin`. Playwright
+every model family starts with the shared host base; the SDK still picks each
+family's own builtin file tools. `load_plugin` appends admitted plugin tools.
+Unloaded authoring tools are not counted as missing. Playwright
 tools are available on the first request and start the browser on demand.
 
 The shared system message is the same on every route. Selected agent guidance
 and needed turn data such as attachments, reply context, or new Main posts go
 before the member's message. The model sees no trailing Alcove reminder. Tool
-guidance belongs to the tool that uses it; `load_plugin` lists available plugins.
+guidance belongs to the tool that uses it. `load_plugin` lists the shared
+plugins; turn context lists additional granted plugins.
 
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.
@@ -4447,8 +4449,8 @@ saved anything. Otherwise `clarification` means the text ended in a question;
 this is a diagnostic hint. Other replies are `narration` or `empty`.
 
 The first-response snapshot also carries `promptProfile`, without a trace or
-sampling flag. It counts Alcove's UTF-8 prompt inputs (the plugin catalog lives
-in the `load_plugin` description), SDK-attributed context tokens, and each
+sampling flag. It counts Alcove's UTF-8 prompt inputs (including the shared and
+turn-specific plugin catalog), SDK-attributed context tokens, and each
 catalog tool's description and JSON schema bytes. These are not provider-wire
 bytes or billed tokens. The SDK does not expose byte counts for the assembled
 system message or SDK-rendered skills list. Null fields mean unavailable, not

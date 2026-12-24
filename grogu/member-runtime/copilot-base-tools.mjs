@@ -3,6 +3,11 @@ const traditional = ["create", "edit", "grep"];
 const patch = ["apply_patch", "rg"];
 
 export const githubSearchToolName = "web_search";
+export const nativeAutomationAuthoringTools = new Set([
+  "automations_list",
+  "automations_read",
+  "automations_propose",
+]);
 export const nativeBuiltinToolFilter = [...common, ...traditional, ...patch, "skill"].map(
   (name) => `builtin:${name}`,
 );

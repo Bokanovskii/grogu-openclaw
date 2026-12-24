@@ -8,7 +8,11 @@ import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
 import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json" };
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
-import { githubSearchToolName, nativeBuiltinToolFilter } from "./copilot-base-tools.mjs";
+import {
+  githubSearchToolName,
+  nativeAutomationAuthoringTools,
+  nativeBuiltinToolFilter,
+} from "./copilot-base-tools.mjs";
 import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
@@ -154,7 +158,7 @@ const nativePlugins = {
   [automationsManifest.name]: {
     ...automationsManifest,
     directory: automationsDirectory,
-    hostTools: new Set(["automations_propose"]),
+    hostTools: nativeAutomationAuthoringTools,
   },
   [systemAdminManifest.name]: {
     ...systemAdminManifest,
@@ -178,6 +182,9 @@ const formatPluginCatalog = (names) =>
       ),
     )
     .join("; ");
+const sharedPluginCatalog = formatPluginCatalog(
+  pluginNames.filter((name) => !nativePlugins[name].requiresHostTools),
+);
 
 function selectPluginSkill(plugin, id) {
   return id === undefined && plugin.skills.size === 1
@@ -226,10 +233,7 @@ function nativeBrowserServerConfig(directory, outputDirectory) {
 const alcoveIdentity =
   "Alcove is a private agent harness for Grogu, an always-on personal assistant. Answer directly in plain language. Always try to finish the request thoroughly before you respond.";
 
-const alcoveInstructions = [
-  "## Tool guidance",
-  "Load plugins that match the goal of the current turn. Link to the exact source, not a guessed URL.",
-].join("\n\n");
+const alcoveInstructions = "Link to the exact source, not a guessed URL.";
 
 // Replace mode sends only Alcove's text. Customize mode kept SDK templates that differ by model family.
 const systemMessage = {
@@ -1140,7 +1144,7 @@ export async function createNativeCopilotSession({
           tools: {
             availableTools,
             excludedTools: ["semantic_code_search"],
-            // Every model family gets the same eager host tools; plugins load through load_plugin.
+            // Host tools are explicit; plugin tools use load_plugin rather than SDK tool search.
             search: { enabled: false },
             ...(allowCopilotInference && { imageGeneration: { enabled: true, saveToDisk: false } }),
           },
@@ -1524,11 +1528,15 @@ export async function createNativeCopilotSession({
       let firstResponseSnapshot;
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const boundTools = [];
+      let offeredTools;
       const availablePlugins = pluginNames.filter((name) => {
         const plugin = nativePlugins[name];
         return !plugin.requiresHostTools || tools.some((tool) => plugin.hostTools.has(tool.name));
       });
       const pluginCatalog = formatPluginCatalog(availablePlugins);
+      const scopedPluginCatalog = formatPluginCatalog(
+        availablePlugins.filter((name) => nativePlugins[name].requiresHostTools),
+      );
       const snapshot = async (phase) => {
         const firstResponse = phase === "first-response";
         if (
@@ -1602,7 +1610,10 @@ export async function createNativeCopilotSession({
             );
           }
         }
-        const promptContext = turn.promptContext ? [turn.promptContext] : [];
+        const promptContext = [
+          ...(scopedPluginCatalog ? [`## Additional plugins\n${scopedPluginCatalog}`] : []),
+          ...(turn.promptContext ? [turn.promptContext] : []),
+        ];
         if (Boolean(compactAutomation) !== automationCompaction) {
           await Promise.race([
             setup.promise,
@@ -1735,11 +1746,11 @@ export async function createNativeCopilotSession({
         const activeCapabilities = new Map();
         const loadPlugin = {
           name: "load_plugin",
-          description: `Load the skill matching the current request and preceding turns. Call again for a loaded skill's guidance.\n\nAvailable plugins:\n${pluginCatalog}`,
+          description: `Load a skill that matches the request. Call again for a loaded skill's guidance.\n\nAvailable plugins:\n${sharedPluginCatalog}`,
           parameters: {
             type: "object",
             properties: {
-              name: { type: "string", enum: availablePlugins },
+              name: { type: "string" },
               skill: {
                 type: "string",
                 description:
@@ -1764,11 +1775,20 @@ export async function createNativeCopilotSession({
             }
             const key = `${name}/${selected.id}`;
             if (!loads.has(key)) {
+              const pluginTools = boundTools.filter((tool) => plugin.hostTools?.has(tool.name));
+              if (name === automationsManifest.name && pluginTools.length === 0) {
+                return invalidPluginSelection("Automation authoring is unavailable in this turn.");
+              }
               loads.set(
                 key,
                 (async () => {
                   const started = performance.now();
-                  const timing = { status: "failed", connectMs: null, listMs: null, toolCount: 0 };
+                  const timing = {
+                    status: "failed",
+                    connectMs: null,
+                    listMs: null,
+                    toolCount: pluginTools.length,
+                  };
                   onPluginLoad?.({ plugin: name, skill: selected.id, phase: "requested" });
                   try {
                     const skill = selected.text;
@@ -1776,10 +1796,13 @@ export async function createNativeCopilotSession({
                       const body = readFileSync(new URL(asset, selected.directory), "utf8");
                       return `${asset}:\n\`\`\`${asset.endsWith(".html") ? "html" : ""}\n${body}\n\`\`\``;
                     });
-                    if (plugin.hostTools) {
-                      timing.toolCount = boundTools.filter((tool) =>
-                        plugin.hostTools.has(tool.name),
-                      ).length;
+                    if (name === automationsManifest.name) {
+                      const append = pluginTools.filter((tool) => !offeredTools.includes(tool));
+                      if (append.length) {
+                        const expanded = [...offeredTools, ...append];
+                        await session.setTools(expanded);
+                        offeredTools = expanded;
+                      }
                     }
                     timing.status = "loaded";
                     let connection;
@@ -1866,7 +1889,8 @@ export async function createNativeCopilotSession({
             },
           });
         }
-        await Promise.race([setup.promise, session.setTools(boundTools)]);
+        offeredTools = boundTools.filter(({ name }) => !nativeAutomationAuthoringTools.has(name));
+        await Promise.race([setup.promise, session.setTools(offeredTools)]);
         const restore = new Map(installedSkills);
         for (const entry of loadedPlugins) {
           restore.set(`${entry.plugin}/${entry.skill}`, entry);
@@ -1999,12 +2023,16 @@ export async function createNativeCopilotSession({
                     finishToolNames.add("notification_decision");
                   }
                 }
-                const finishTools = boundTools.filter(({ name }) => finishToolNames.has(name));
-                const mainPost = finishTools.find(({ name }) => name === "sessions_send");
-                if (mainPost) {
-                  mainPost.description =
-                    'After a positive notification decision, post the marked report once to "main" without topicIds.';
-                }
+                const finishTools = offeredTools
+                  .filter(({ name }) => finishToolNames.has(name))
+                  .map((tool) =>
+                    tool.name === "sessions_send"
+                      ? Object.assign({}, tool, {
+                          description:
+                            'After a positive notification decision, post the marked report once to "main" without topicIds.',
+                        })
+                      : tool,
+                  );
                 if (finishTools.length !== finishToolNames.size) {
                   throw new Error(
                     "The automation recovery tools were not admitted for this turn.",

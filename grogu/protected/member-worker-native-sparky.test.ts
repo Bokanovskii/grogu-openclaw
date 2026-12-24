@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:https";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import {
   PROXY_FIXTURE_CERTIFICATE,
@@ -19,6 +20,95 @@ import {
   readSparkyRequestOutcomes,
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
+
+for (const scenario of ["outage", "blip", "slow-recovery"] as const) {
+  void test(`Sparky outage recovery: ${scenario}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const receipts: unknown[] = [];
+    const headers = Promise.withResolvers<Response>();
+    let attempts = 0;
+    const answer = () =>
+      new Response('{"choices":[{"message":{"content":"Recovered"}}]}', {
+        headers: { "content-type": "application/json" },
+      });
+    t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+      attempts++;
+      if (attempts === 1) {
+        return new Response(null, { status: 530, headers: { "retry-after": "120" } });
+      }
+      if (scenario === "outage") {
+        if (attempts === 2) {
+          throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+        }
+        return new Response(null, { status: 503 });
+      }
+      if (scenario === "slow-recovery") {
+        const signal = init.signal;
+        assert.ok(signal);
+        signal.addEventListener("abort", () => headers.reject(signal.reason), { once: true });
+        return headers.promise;
+      }
+      return answer();
+    });
+    const frames = exchangeNativeSparkyResponse(
+      prepareNativeSparkyRelay({
+        baseUrl: "https://provider.test/v1",
+        model: "fixture",
+        resolveCredential: async () => "synthetic",
+      }),
+      JSON.stringify({ model: "fixture", messages: [] }),
+      { assertCurrent() {}, async revalidate() {} },
+      new AbortController().signal,
+      "turn",
+      "request",
+      undefined,
+      undefined,
+      (outcome) => receipts.push(outcome),
+      true,
+    );
+    let settled = false;
+    const first = frames.next().then((result) => {
+      settled = true;
+      return result.value;
+    });
+    await setImmediate();
+    assert.equal(attempts, 1);
+    assert.equal(settled, false, "The relay must not hand the first 5xx back to the SDK");
+    if (scenario === "outage") {
+      for (let retry = 0; retry < 5; retry++) {
+        t.mock.timers.tick(10_000);
+        await setImmediate();
+      }
+      t.mock.timers.tick(9_999);
+      assert.equal(settled, false);
+      t.mock.timers.tick(1);
+      assert.partialDeepStrictEqual(await first, { phase: "disconnect", outageStatus: 503 });
+      assert.ok((await frames.next()).done);
+      assert.deepEqual(
+        readSparkyRequestOutcomes({ requests: receipts, truncated: false })?.requests.map(
+          ({ httpStatus, termination, transportErrorCode }) =>
+            httpStatus ?? [termination, transportErrorCode],
+        ),
+        [530, ["upstream_fetch_failed", "ECONNREFUSED"], 503, 503, 503, 503],
+      );
+    } else {
+      t.mock.timers.tick(10_000);
+      await setImmediate();
+      assert.equal(attempts, 2);
+      if (scenario === "slow-recovery") {
+        t.mock.timers.tick(224_000);
+        assert.equal(settled, false, "No deadline applies while waiting on a retry's response");
+        headers.resolve(answer());
+      }
+      assert.partialDeepStrictEqual(await first, { phase: "status", status: 200 });
+      const { value: data } = await frames.next();
+      assert.equal(data?.phase, "data");
+      assert.match(Buffer.from(data.data, "base64").toString(), /Recovered/u);
+      assert.equal((await frames.next()).value?.phase, "end");
+      assert.equal(receipts.length, 2);
+    }
+  });
+}
 
 void test("Sparky diagnostics keep all early failures and cancellations after later requests", () => {
   const evidence: SparkyRequestOutcomes = { requests: [], truncated: false };
@@ -187,6 +277,7 @@ void test("the Sparky guest and host admit a 14 MiB request, but not another byt
     continueFromJournal: undefined,
     getTurn: () => turn,
     model: "fixture",
+    onRequestClose: undefined,
     signal: lifetime.signal,
     async publish({
       data,

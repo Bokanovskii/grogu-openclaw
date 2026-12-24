@@ -57,11 +57,16 @@ or per-member grant. Only the current owner-selected model works with this
 account, and automation runs cannot use it.
 
 Members' regular chats, including Main, use the replacement automatically when Sparky is
-selected and its cached health is down. A server or connection failure or an
-HTTP 429 rate limit can also switch the current turn, but only after the
-original attempt has settled and before any output or tool work. Rate limits
-and server failures mark health down. Auth errors make health unknown and do
-not trigger fallback.
+selected and its cached health is down. A replay-safe first Sparky request
+with a full fallback still switches immediately on HTTP 5xx or a failed
+fetch. Where the SDK would otherwise retry, the Sparky relay retries these
+failures for about one minute. It stops retrying at the deadline, but does
+not cut off a request already waiting for a response. If Sparky recovers,
+the turn stays on Sparky. Otherwise the fallback continues from the same
+SDK journal without repeating completed tools. A saved Copilot model takes
+precedence over the default Luna continuation. HTTP 429 keeps its immediate
+fallback behavior. Rate limits and server failures mark health down; auth
+errors make health unknown and do not trigger fallback.
 
 The native Sparky bridge accepts up to 14 MiB of SDK request JSON, including
 the prompt and base64-encoded images. This is separate from the chat upload

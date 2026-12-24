@@ -1123,7 +1123,8 @@ export async function runNativeProtectedTurn(options: {
       );
     }
     record(
-      selection.provider === "sparky" && (status === 429 || status === 503 || status === 530)
+      selection.provider === "sparky" &&
+        (failure.sparkyOutage || status === 429 || status === 503 || status === 530)
         ? "provider_unavailable"
         : failureReason,
       issue,
@@ -2635,7 +2636,10 @@ export async function runNativeProtectedTurn(options: {
               if (!target) {
                 return;
               }
-              if (target.provider !== "github-copilot" || target.model !== "gpt-6-luna") {
+              if (
+                target.provider !== "github-copilot" ||
+                (target.model !== "gpt-6-luna" && !failure.sparkyOutage)
+              ) {
                 noteSkipped(target, "continuation", "fallback_not_started");
                 return;
               }
@@ -2671,7 +2675,7 @@ export async function runNativeProtectedTurn(options: {
               return {
                 ...finalization,
                 selection: {
-                  model: "gpt-6-luna" as const,
+                  model: target.model,
                   github,
                   reasoningEffort,
                   ...(automationReply && { automationReply }),

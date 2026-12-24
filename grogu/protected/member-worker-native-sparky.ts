@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Dispatcher } from "undici";
+import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { readResponseWithLimit } from "../../src/infra/http-body.js";
 import { loadUndiciGlobalDispatcherDeps } from "../../src/infra/net/undici-runtime.js";
 import { sparkyMaxRequestBytes } from "../member-runtime/copilot-native-sparky.mjs";
@@ -27,6 +28,8 @@ import {
 } from "./reply-repeat-evidence.js";
 
 const maxResponseBytes = 4 * 1024 * 1024;
+const sparkyOutageBudgetMs = 60_000;
+const sparkyOutageRetryMs = 10_000;
 export const sparkySdkClosed = Symbol("Sparky SDK request closed");
 type ProviderFrame = Extract<NativeSessionFrame, { type: "sparkyResponse" }>;
 type ObserveTools = (names: string[] | null) => void;
@@ -414,47 +417,95 @@ export async function* exchangeNativeSparkyResponse(
     sentAt?: number,
     headersAt?: number,
   ) => void,
-): AsyncGenerator<ProviderFrame & { ordinaryStreamData?: true }> {
+  retryOutage = false,
+): AsyncGenerator<ProviderFrame & { ordinaryStreamData?: true; outageStatus?: number }> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
   let openedAt: number | undefined;
   let sentAt: number | undefined;
   let requestedOutputTokens: number | undefined;
-  let upstream: Awaited<ReturnType<typeof relay>>;
   const cancelledBy = () =>
     signal.aborted
       ? signal.reason === sparkySdkClosed
         ? ("sdk_cancelled" as const)
         : ("host_cancelled" as const)
       : undefined;
-  try {
-    upstream = await relay(
-      body,
-      authority,
-      signal,
-      observeTools,
-      (budget) => {
-        openedAt = performance.now();
-        requestedOutputTokens = budget;
-      },
-      observeOutcome
-        ? () => {
-            sentAt ??= performance.now();
-          }
-        : undefined,
-    );
-  } catch (error) {
-    if (openedAt !== undefined) {
-      const termination = cancelledBy();
-      observeOutcome?.(
-        {
-          ...(requestedOutputTokens !== undefined && { requestedOutputTokens }),
-          ...(termination && { termination }),
+  const outage = new AbortController();
+  let outageTimer: ReturnType<typeof setTimeout> | undefined;
+  let upstream: Awaited<ReturnType<typeof relay>>;
+  const attempt = async () => {
+    openedAt = sentAt = requestedOutputTokens = undefined;
+    try {
+      return await relay(
+        body,
+        authority,
+        signal,
+        observeTools,
+        (budget) => {
+          openedAt = performance.now();
+          requestedOutputTokens = budget;
         },
-        openedAt,
-        sentAt,
+        observeOutcome
+          ? () => {
+              sentAt ??= performance.now();
+            }
+          : undefined,
       );
+    } catch (error) {
+      if (openedAt !== undefined) {
+        const termination = cancelledBy();
+        observeOutcome?.(
+          {
+            ...(requestedOutputTokens !== undefined && { requestedOutputTokens }),
+            ...(termination && { termination }),
+          },
+          openedAt,
+          sentAt,
+        );
+      }
+      throw error;
     }
-    throw error;
+  };
+  try {
+    upstream = await attempt();
+    if (retryOutage) {
+      const retrySignal = AbortSignal.any([signal, outage.signal]);
+      while (upstream.response.status >= 500) {
+        const { response, fetchFailure } = upstream;
+        // Only known failures consume this budget. Do not time out an in-flight reply.
+        outageTimer ??= setTimeout(() => outage.abort(), sparkyOutageBudgetMs);
+        if (openedAt !== undefined) {
+          const transportErrorCode = sparkyTransportErrorCode(fetchFailure);
+          observeOutcome?.(
+            {
+              ...(requestedOutputTokens !== undefined && { requestedOutputTokens }),
+              ...(fetchFailure
+                ? { termination: "upstream_fetch_failed" as const }
+                : { httpStatus: response.status }),
+              ...(transportErrorCode && { transportErrorCode }),
+            },
+            openedAt,
+            sentAt,
+            fetchFailure ? undefined : performance.now(),
+          );
+        }
+        await response.body?.cancel();
+        // Probe 5xx recovery within the budget rather than giving the SDK a longer retry sleep.
+        try {
+          await sleepWithAbort(sparkyOutageRetryMs, retrySignal);
+          retrySignal.throwIfAborted();
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!outage.signal.aborted) {
+            throw error;
+          }
+          yield { ...envelope, phase: "disconnect", outageStatus: response.status };
+          return;
+        }
+        upstream = await attempt();
+      }
+    }
+  } finally {
+    clearTimeout(outageTimer);
   }
   const { response, fetchFailure } = upstream;
   const headersAt = fetchFailure ? undefined : performance.now();
@@ -550,9 +601,7 @@ export async function* exchangeNativeSparkyResponse(
           : reachedEof && contentType === "text/event-stream" && facts && !facts.finished
             ? "upstream_stream_closed_without_finish"
             : cancelledBy();
-      const transportErrorCode = collectNestedErrorCandidates(fetchFailure ?? readFailure)
-        .map((error) => readSparkyTransportErrorCode(extractErrorCode(error)))
-        .find((code) => code !== undefined);
+      const transportErrorCode = sparkyTransportErrorCode(fetchFailure ?? readFailure);
       observeOutcome?.(
         {
           ...facts?.outcome,
@@ -593,6 +642,12 @@ export async function* exchangeNativeSparkyResponse(
     }
   }
   yield { ...envelope, phase: disconnected ? "disconnect" : "end" };
+}
+
+function sparkyTransportErrorCode(error: unknown) {
+  return collectNestedErrorCandidates(error)
+    .map((candidate) => readSparkyTransportErrorCode(extractErrorCode(candidate)))
+    .find((code) => code !== undefined);
 }
 
 export function appendNativeSparkyRequest(

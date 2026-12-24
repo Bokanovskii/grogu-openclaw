@@ -171,7 +171,8 @@ export function isRevokedNativeWarmAuthority(error: unknown): boolean {
 type RequestFailure = Pick<
   Extract<NativeSessionEvent, { type: "requestFailed" }>,
   "reason" | "status" | "diagnostic" | "timeoutMs" | "sparkyExchangeInFlight"
->;
+> &
+  ({ sparkyOutage?: never } | { sparkyOutage: true; reason: "overloaded" | "server_error" });
 type NativeImages = readonly { mimeType: string; bytes: Uint8Array }[];
 type WorkspaceFileRead = (offset: number) => Promise<{ bytes: Buffer; totalBytes: number }>;
 type SealedSdkJournal = {
@@ -1058,7 +1059,7 @@ export async function openMemberWorkerNativeSession(options: {
       return completedClose;
     },
     async send(input, fallback) {
-      // An implicit continuation must not change who handles a provider refusal.
+      // An implicit fallback may only continue the existing journal.
       const fullFallback = fallback?.continuationOnly ? undefined : fallback;
       if (
         opening.historyOnly ||
@@ -1187,6 +1188,7 @@ export async function openMemberWorkerNativeSession(options: {
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
       let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
       let sparkyExchange: { id: string; abort: AbortController } | undefined;
+      let sparkyOutage: RequestFailure | undefined;
       type SparkyFrame = Awaited<ReturnType<NonNullable<typeof sparkyOutput>["next"]>>;
       type SparkyRead = { result?: { next: SparkyFrame } | { error: unknown } };
       let sparkyRead: SparkyRead | undefined;
@@ -1195,6 +1197,10 @@ export async function openMemberWorkerNativeSession(options: {
       let continuationOffered = false;
       let continuing: SettledContinuation | undefined;
       let firstMessagePending = input.commitFirstMessage !== undefined;
+      const canReplaySparkyRequest = () =>
+        !firstMessagePending && replaySafe && sparkyRequests.size === 1;
+      const canFallbackImmediately = () =>
+        fullFallback !== undefined && !input.turn.resumeFirstMessage && canReplaySparkyRequest();
       const {
         reasoningSummary,
         streamReasoning: requestedReasoning,
@@ -1258,9 +1264,30 @@ export async function openMemberWorkerNativeSession(options: {
                 sparkyOutput = undefined;
                 sparkyExchange = undefined;
               } else {
+                const {
+                  outageStatus,
+                  ordinaryStreamData: streamData,
+                  ...providerFrame
+                } = next.value;
+                if (outageStatus !== undefined) {
+                  sparkyOutage = {
+                    reason: outageStatus === 503 ? "overloaded" : "server_error",
+                    status: outageStatus,
+                    sparkyOutage: true,
+                  };
+                  const canReplay = !input.turn.resumeFirstMessage && canReplaySparkyRequest();
+                  if (
+                    canFallbackImmediately() ||
+                    !journal ||
+                    !input.turn.clientTurnId ||
+                    firstMessagePending
+                  ) {
+                    throw new NativeWorkerRequestFailure(sparkyOutage, canReplay);
+                  }
+                }
                 if (next.value.phase === "status") {
                   const { status } = next.value;
-                  const canReplay = !firstMessagePending && replaySafe && sparkyRequests.size === 1;
+                  const canReplay = canReplaySparkyRequest();
                   const reason =
                     status === 429
                       ? "rate_limit"
@@ -1270,11 +1297,7 @@ export async function openMemberWorkerNativeSession(options: {
                         ? undefined // The SDK owns settlement and can continue in this journal.
                         : status === 503
                           ? "overloaded"
-                          : status === 530 ||
-                              (fullFallback &&
-                                canReplay &&
-                                !input.turn.resumeFirstMessage &&
-                                status >= 500)
+                          : status === 530 || (status >= 500 && canFallbackImmediately())
                             ? "server_error"
                             : undefined;
                   if (reason) {
@@ -1289,7 +1312,8 @@ export async function openMemberWorkerNativeSession(options: {
                   sparkyOutput = undefined;
                   sparkyExchange = undefined;
                 }
-                ({ ordinaryStreamData, ...outbound } = next.value);
+                ordinaryStreamData = streamData;
+                outbound = providerFrame;
               }
             }
           }
@@ -1498,7 +1522,8 @@ export async function openMemberWorkerNativeSession(options: {
               continuing = input.prepareContinuation
                 ? input.prepareContinuation(current)
                 : await fallback?.prepareContinuation?.(
-                    event.failure ?? { reason: "no_response", status: null },
+                    (event.failure?.reason === "stream_disconnected" && sparkyOutage) ||
+                      event.failure || { reason: "no_response", status: null },
                   );
               if (continuing) {
                 await continuing.authority.revalidate();
@@ -1519,7 +1544,7 @@ export async function openMemberWorkerNativeSession(options: {
               await closeSeatsOutput();
               const emptySparkyResponse = opening.sparky != null && event.reason === "no_response";
               throw new NativeWorkerRequestFailure(
-                {
+                (!continuing && event.reason === "stream_disconnected" && sparkyOutage) || {
                   reason: event.reason,
                   status: event.status,
                   ...(event.timeoutMs !== undefined && { timeoutMs: event.timeoutMs }),
@@ -1632,6 +1657,7 @@ export async function openMemberWorkerNativeSession(options: {
                   input.onSparkyRequestTools,
                   input.onSparkyReply,
                   input.onSparkyRequestOutcome,
+                  Boolean(fallback?.prepareContinuation) && !canFallbackImmediately(),
                 );
               }
               break;

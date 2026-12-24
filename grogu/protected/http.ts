@@ -5064,7 +5064,8 @@ export function createProtectedHttp(options: {
           ) => {
             if (
               canUseAutomationFallback &&
-              (!continueFromJournal || failure?.reason !== "no_response")
+              (!continueFromJournal ||
+                (failure?.reason !== "no_response" && !failure?.sparkyOutage))
             ) {
               return undefined;
             }

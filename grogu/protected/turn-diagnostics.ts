@@ -180,11 +180,19 @@ export class ProtectedTurnAdmissionError extends ProtectedError {
 }
 
 export function providerTurnIssue(
-  { reason, status, timeoutMs }: NativeWorkerRequestFailure["failure"],
+  { reason, status, timeoutMs, sparkyOutage }: NativeWorkerRequestFailure["failure"],
   recoveringFinalAnswer = false,
 ): Issue {
   const provider = "provider_request";
   const http = status === null ? {} : { httpStatus: status };
+  if (sparkyOutage) {
+    return {
+      phase: provider,
+      reason,
+      summary: "Sparky stayed unavailable for one minute.",
+      ...http,
+    };
+  }
   switch (reason) {
     case "rate_limit":
       return { phase: provider, reason, summary: "The model was rate limited.", ...http };

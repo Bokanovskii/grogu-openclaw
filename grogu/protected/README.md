@@ -2378,8 +2378,9 @@ field name from the tool's schema. An undeclared field is stored as
 `unknown_field`; a failure without a field omits it. If several fields failed,
 the event keeps the field count. It never keeps the submitted values or browser
 target.
-If the worker reports that it cut short its tool evidence, the trace records
-`tool.capture_incomplete`. It does not claim that it saw those missing calls.
+The native worker streams these events as calls start and finish. The worker
+does not cap the number of calls it reports per turn. If an older worker
+reports a gap, the trace records `tool.capture_incomplete`.
 
 An automation or Research run uses its lifecycle run ID as its trace ID.
 The listener records queue, start, interruption, and final outcome as they

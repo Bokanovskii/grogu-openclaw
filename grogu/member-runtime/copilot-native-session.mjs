@@ -16,7 +16,7 @@ const relayEnvelopeReserveBytes = 1024;
 const maxToolDefinitions = 64;
 const maxPendingToolCalls = 32;
 const maxAbandonedToolCalls = 2 * maxPendingToolCalls;
-const maxActivity = 128;
+const maxToolFinishHints = 128;
 const maxImageChunkBytes = 48 * 1024;
 const maxHistoryRecordBytes = 8 * 1024 * 1024;
 const maxWorkspaceFileBytes = 8 * 1024 * 1024;
@@ -971,7 +971,6 @@ function observeTools(
   publish,
   sources,
   missingPages,
-  overflow,
   credentials,
   classifyNativeFetchText,
   definitions,
@@ -1005,7 +1004,10 @@ function observeTools(
     }
   };
   return ({ type, data, agentId, checkpoint }) => {
-    if (type === "assistant.usage" && !checkpoint) {
+    if (checkpoint) {
+      return;
+    }
+    if (type === "assistant.usage") {
       const { apiCallId, finishReason } = data;
       lastUsage =
         typeof apiCallId === "string" && typeof finishReason === "string" && finishReason
@@ -1021,12 +1023,9 @@ function observeTools(
           : undefined;
     }
     if (type === "assistant.message") {
-      if (checkpoint) {
-        return;
-      }
       if (lastUsage && lastUsage.apiCallId === data.apiCallId && lastUsage.agentId === agentId) {
-        for (const { toolCallId } of data.toolRequests?.slice(0, maxActivity) ?? []) {
-          if (toolFinishes.size >= maxActivity) {
+        for (const { toolCallId } of data.toolRequests?.slice(0, maxToolFinishHints) ?? []) {
+          if (toolFinishes.size >= maxToolFinishHints) {
             break;
           }
           if (isId(toolCallId)) {
@@ -1065,10 +1064,6 @@ function observeTools(
       let searches = hostedSearches.get(agentId);
       let callId = searches?.get(outputIndex);
       if (callId === undefined) {
-        if (calls.size >= maxActivity) {
-          overflow();
-          return;
-        }
         if (!searches) {
           searches = new Map();
           hostedSearches.set(agentId, searches);
@@ -1080,7 +1075,7 @@ function observeTools(
       }
       if (status === "completed" && calls.get(callId)?.name === kind) {
         const call = calls.get(callId);
-        calls.set(callId, undefined);
+        calls.delete(callId);
         publish({
           type: "activity",
           turnId,
@@ -1104,10 +1099,6 @@ function observeTools(
         !toolNamePattern.test(name) ||
         calls.has(callId)
       ) {
-        return;
-      }
-      if (calls.size >= maxActivity) {
-        overflow();
         return;
       }
       const nativeFetch =
@@ -1171,7 +1162,7 @@ function observeTools(
       if (!call || typeof success !== "boolean") {
         return;
       }
-      calls.set(callId, undefined);
+      calls.delete(callId);
       const browserCall = browserCalls.get(callId);
       browserCalls.delete(callId);
       if (success && browserCall?.stage === "navigate") {
@@ -2001,7 +1992,6 @@ export async function runNativeCopilotSocket(
         seatsAero: frame.seatsAero,
       };
       const exposure = [];
-      let toolEvidenceTruncated = false;
       let orderStarted = performance.now();
       const orderEvents = [];
       const toolOrdinals = new Map();
@@ -2079,7 +2069,6 @@ export async function runNativeCopilotSocket(
           : [current];
         let terminal = {
           ...event,
-          ...(toolEvidenceTruncated && { toolEvidenceTruncated: true }),
           ...(browserPreparationFailure && { browserPreparationFailure }),
         };
         for (let count = 128; count > 0; count = Math.floor(count / 2)) {
@@ -2191,9 +2180,6 @@ export async function runNativeCopilotSocket(
         (event) => writeFrame(socket, event),
         sources,
         missingPages,
-        () => {
-          toolEvidenceTruncated = true;
-        },
         [githubToken, reboundGithubToken, sparky?.key, seatsEndpoint?.config.headers.authorization],
         classifyNativeFetchText,
         frame.tools,

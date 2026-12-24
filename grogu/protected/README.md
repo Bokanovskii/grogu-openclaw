@@ -5360,6 +5360,13 @@ When the signed reader emits a recognized database failure code, owner health
 retains that code for the failed Messages read without retaining stderr.
 If the reader rejects the arguments, the tool reply gives the model the time
 window and paging rules without repeating the rejected values.
+
+Owner `recent_messages` and `search_messages` telemetry records host wall time in
+`messages_queue_ms`, `messages_admission_ms` (launch through readiness),
+`messages_rpc_ms` (including native reader startup and query), and
+`messages_retirement_ms`. An attempted phase includes time until success,
+failure, or cancellation; skipped phases are absent. If cancellation returns
+before retirement settles, the same tool-call row is updated afterward.
 An older reader still returns an unclassified database failure.
 The foreground broker also requires confirmed host retirement and current
 owner authority before returning metadata. The trusted `messagesReader`

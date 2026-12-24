@@ -33,6 +33,7 @@ import { connectionFixtureCertificates as certificates } from "./local-connectio
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
   connectorReadFailureStage,
+  messagesReadPhaseObserver,
   type ConnectorReadStage,
 } from "./personal-mcp-foreground-admission.js";
 import {
@@ -57,6 +58,8 @@ import {
   sealedSeaglassReadTools,
 } from "./personal-reader-seaglass.js";
 import { writeSyntheticSeaglassReader } from "./personal-reader-seaglass.test-support.js";
+import { telemetryEvent } from "./telemetry-contract.js";
+import { createProtectedTurnTiming } from "./turn-timing.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
@@ -114,11 +117,16 @@ process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not
       });
       const read = source.prepareOwnerRead(authority);
       assert.ok(read);
+      const phases = new Map<string, number>();
       await assert.rejects(
-        read.read({
-          tool: "search_messages",
-          args: invalidArguments ? { since: "last Tuesday" } : {},
-        }),
+        messagesReadPhaseObserver.run(
+          (phase, ms) => phases.set(phase, ms),
+          () =>
+            read.read({
+              tool: "search_messages",
+              args: invalidArguments ? { since: "last Tuesday" } : {},
+            }),
+        ),
         (error: unknown) => {
           assert.equal(
             connectorReadFailureStage(error),
@@ -128,6 +136,7 @@ process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not
                 ? "invalid-arguments"
                 : "database-locked",
           );
+          assert.ok(Number.isSafeInteger(phases.get("messages_rpc_ms")));
           if (invalidArguments) {
             assert.ok(error instanceof Error);
             assert.match(error.message, /Use day|ISO 8601/u);
@@ -148,6 +157,9 @@ void test("concurrent Messages reads on one login wait their turn instead of fai
     const events: string[] = [];
     const firstAdmitted = createDeferredCore<void>();
     const releaseFirst = createDeferredCore<void>();
+    const firstRetiring = createDeferredCore<void>();
+    const releaseRetirement = createDeferredCore<void>();
+    const firstInvocation = new AbortController();
     let admits = 0;
     const source = createForegroundRecentMessages({
       id: "messages",
@@ -172,6 +184,10 @@ void test("concurrent Messages reads on one login wait their turn instead of fai
         },
         async retire() {
           events.push(`retire ${admits}`);
+          if (admits === 1 && !retireFails) {
+            firstRetiring.resolve();
+            await releaseRetirement.promise;
+          }
           if (retireFails) {
             throw new Error("fixture retire not confirmed");
           }
@@ -186,13 +202,29 @@ void test("concurrent Messages reads on one login wait their turn instead of fai
         return connectorReadFailureStage(error);
       }
     };
-    const first = stageOf(
-      source.prepareOwnerRead(authority)!.read({ tool: "search_messages", args: {} }),
-    );
+    const timing = createProtectedTurnTiming(performance.now());
+    timing.toolCalls.retainForTrace();
+    const written: ReturnType<typeof timing.qualificationSpans>["toolEvents"] = [];
+    timing.toolCalls.writeLive("fixture", (event) => written.push(event));
+    const read = async (id: string, invocation?: AbortSignal) => {
+      timing.toolCalls.start(id, "search_messages");
+      const stage = await stageOf(
+        messagesReadPhaseObserver.run(
+          (phase, ms) => timing.toolCalls.noteMessagesReadPhase(id, phase, ms),
+          () =>
+            source
+              .prepareOwnerRead(authority)!
+              .read({ tool: "search_messages", args: {} }, invocation),
+        ),
+      );
+      if (!invocation?.aborted) {
+        timing.toolCalls.finish(id, { status: "failed" });
+      }
+      return stage;
+    };
+    const first = read("first", firstInvocation.signal);
     await firstAdmitted.promise;
-    const second = stageOf(
-      source.prepareOwnerRead(authority)!.read({ tool: "search_messages", args: {} }),
-    );
+    const second = read("second");
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -205,8 +237,28 @@ void test("concurrent Messages reads on one login wait their turn instead of fai
       ]);
       assert.deepEqual(events, ["admit 1", "retire 1"]);
     } else {
-      assert.deepEqual(await Promise.all([first, second]), ["control-failed", "control-failed"]);
+      await firstRetiring.promise;
+      firstInvocation.abort();
+      assert.equal(await first, "run-ended");
+      const firstRow = timing.qualificationSpans("fixture").toolEvents[0];
+      assert.ok(firstRow?.type === "tool.call");
+      assert.equal(firstRow.facts.messages_retirement_ms, undefined);
+      assert.deepEqual(events, ["admit 1", "retire 1"]);
+      releaseRetirement.resolve();
+      assert.equal(await second, "control-failed");
       assert.deepEqual(events, ["admit 1", "retire 1", "admit 2", "retire 2"]);
+      const updated = written.findLast((event) => event.event_id === firstRow.event_id);
+      assert.ok(updated?.type === "tool.call");
+      assert.equal(updated.facts.duration_ms, firstRow.facts.duration_ms);
+      assert.ok(Number.isSafeInteger(updated.facts.messages_retirement_ms));
+      const secondRow = written.at(-1);
+      assert.ok(secondRow?.type === "tool.call");
+      assert.notEqual(secondRow.event_id, firstRow.event_id);
+      assert.ok(Number.isSafeInteger(secondRow.facts.messages_queue_ms));
+      assert.ok(Number.isSafeInteger(secondRow.facts.messages_admission_ms));
+      assert.ok(Number.isSafeInteger(secondRow.facts.messages_retirement_ms));
+      assert.equal(secondRow.facts.messages_rpc_ms, undefined);
+      assert.ok(telemetryEvent.safeParse(secondRow).success);
     }
   }
 });

@@ -95,6 +95,7 @@ import {
 } from "./member-worker-native-session.js";
 import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js";
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
+import { messagesReadPhaseObserver } from "./personal-mcp-foreground-admission.js";
 import { sparkyStreamProviderError } from "./reply-repeat-evidence.js";
 import { compactResearchLookupReply } from "./research-lookup-reply.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
@@ -1856,7 +1857,14 @@ export async function runNativeProtectedTurn(options: {
     if (turn.automationTrigger) {
       turn.toolCalls?.noteHostInvocation(id, event.arguments);
     }
-    const result = await dispatchHost(...args);
+    const toolCalls = turn.toolCalls;
+    const result = await (toolCalls &&
+    (event.name === "recent_messages" || event.name === "search_messages")
+      ? messagesReadPhaseObserver.run(
+          (phase, ms) => toolCalls.noteMessagesReadPhase(id, phase, ms),
+          () => dispatchHost(...args),
+        )
+      : dispatchHost(...args));
     turn.toolCalls?.finish(
       id,
       result.type === "reply"

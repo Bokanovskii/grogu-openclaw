@@ -247,6 +247,14 @@ const messagesReadFacts = {
   messages_truncated: z.boolean().optional(),
 };
 export type MessagesReadFacts = z.infer<z.ZodObject<typeof messagesReadFacts>>;
+
+const messagesReadPhaseFacts = {
+  messages_queue_ms: time.optional(),
+  messages_admission_ms: time.optional(),
+  messages_rpc_ms: time.optional(),
+  messages_retirement_ms: time.optional(),
+};
+export type MessagesReadPhase = keyof typeof messagesReadPhaseFacts;
 const toolOutcome = z.enum([
   "ok",
   "empty",
@@ -383,6 +391,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       cause_code: z.literal("unmapped_failure").optional(),
       duration_ms: time,
       earlier_identical_calls: time.nullable().optional(),
+      ...messagesReadPhaseFacts,
       input_bytes: time.nullable(),
       output_bytes: time.nullable(),
       full_output_bytes: time.nullable(),

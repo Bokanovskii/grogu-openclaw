@@ -38,6 +38,7 @@ import {
 } from "./reply-repeat-evidence.js";
 import type {
   MessagesReadFacts,
+  MessagesReadPhase,
   TelemetryWrite,
   ToolArgumentFacts,
   ToolOutcome,
@@ -296,6 +297,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     earlierIdenticalCalls?: number;
     argumentFailure?: ToolArgumentFacts;
     messagesRead?: MessagesReadFacts;
+    messagesReadPhases?: Partial<Record<MessagesReadPhase, number>>;
+    reportedEnd?: number;
     hostFailure?: {
       operation: string;
       errorClass: NonNullable<ProtectedToolCall["toolFailure"]>["errorClass"];
@@ -325,6 +328,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     ended: number,
     recordedAtMs: number,
   ): ToolCallEvent => {
+    call.reportedEnd = ended;
     const evidence = toolEvidence(call, ended);
     const browser = evidence.browserFailure;
     const reason = evidence.toolFailure?.reason ?? evidence.failure ?? null;
@@ -383,6 +387,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...(unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
         earlier_identical_calls: call.earlierIdenticalCalls ?? null,
+        ...call.messagesReadPhases,
         input_bytes: evidence.inputBytes ?? null,
         output_bytes: evidence.outputBytes ?? null,
         full_output_bytes: evidence.fullOutputBytes ?? null,
@@ -585,6 +590,26 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         if (call) {
           call.messagesRead = { ...call.messagesRead, ...facts };
           call.written = false;
+        }
+      },
+      noteMessagesReadPhase(id: string, phase: MessagesReadPhase, ms: number) {
+        const call = calls.get(id);
+        if (!call) {
+          return;
+        }
+        (call.messagesReadPhases ??= {})[phase] = ms;
+        // Cancellation can return before retirement. Update the same event without
+        // extending its duration or waiting for cleanup on the reply path.
+        if (liveTrace && call.reportedEnd !== undefined) {
+          liveTrace.write(
+            toolCallEvent(
+              liveTrace.traceId,
+              call,
+              call.reportedEnd,
+              Math.round(performance.timeOrigin + performance.now()),
+            ),
+          );
+          call.written = true;
         }
       },
       noteAction(id: string, action: string) {

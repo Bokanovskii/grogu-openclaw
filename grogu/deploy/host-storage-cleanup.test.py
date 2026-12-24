@@ -344,7 +344,7 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue(probe(1, b"p1\nf4\n"))
         self.assertTrue(probe(0, b"p1\nf4\n"))
         with self.assertRaisesRegex(ValueError, "Could not establish"):
-            probe(1, b"", b"lsof: status error")
+            probe(1, f"p{os.getpid()}\nf4\n".encode(), b"lsof: incomplete scan")
 
     def test_media_retention_fails_closed_without_a_live_manifest(self):
         db, state, retiring, roles = self.media_fixture(None)
@@ -545,7 +545,8 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(record["failures"], [])
         self.assertFalse((releases / ("d" * 40)).exists())
         self.assertTrue(all((releases / (revision * 40)).exists() for revision in "abcef"))
-        self.assertEqual({item["reason"] for item in record["kept"]},
+        self.assertEqual({item["reason"] for item in record["kept"]
+                          if item["path"].startswith(f"{releases.name}/")},
                          {"installed reader launcher pins", "newest rollback reader launcher pins",
                           "installed and newest rollback reader launcher pins",
                           "open in a running process", "reader release grace period"})
@@ -686,6 +687,75 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertFalse(warm_proof.exists())
         self.assertTrue(unrelated.exists())
         self.assertTrue(all(path.exists() for path in other_proofs))
+
+    def test_scheduled_tmp_retirement_requires_keeps_and_checks_the_entire_tree(self):
+        tmp = self.home / "tmp"
+        tmp.mkdir()
+        names = ("grogu-paired-finished", "grogu-release-a.open", "grogu-proof-leased",
+                 "grogu-release-b.kept", "grogu-release-b.changed", "grogu-proof-untrusted",
+                 "grogu-proof-qualification")
+        paths = [tmp / name for name in names]
+        for path in paths:
+            path.mkdir(mode=0o700)
+        finished, opened, leased, kept, changed, untrusted, qualification = paths
+        finished.chmod(0o711)
+        untrusted.chmod(0o722)
+        (kept / "failure.log").write_text("failure receipt")
+        (leased / cleanup.LEASE).touch()
+        deep = changed / "output" / "logs"
+        deep.mkdir(parents=True)
+        recent = deep / "latest.log"
+        recent.touch()
+        now = int(time.time()) + 2 * 86400
+        os.utime(recent, (now - 60, now - 60))
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        state = self.home / "state"
+        state.mkdir()
+        scratch = {"removed": [], "kept": [], "failures": []}
+        lstat = Path.lstat
+
+        def with_fixture_owner(path):
+            info = lstat(path)
+            if path not in (finished, qualification):
+                return info
+            return SimpleNamespace(st_uid=0 if path == finished else 551, st_ino=info.st_ino,
+                                   st_dev=info.st_dev, st_mode=info.st_mode, st_ctime=info.st_ctime,
+                                   st_ctime_ns=info.st_ctime_ns, st_mtime=info.st_mtime)
+
+        with (patch.object(cleanup, "TMP_ROOT", tmp),
+              patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "operator_account", return_value=user),
+              patch.object(cleanup, "as_user", return_value=json.dumps(scratch).encode()),
+              patch.object(cleanup, "retire_media",
+                           side_effect=lambda *_: {**scratch, "releases": {
+                               "live": ["a" * 40], "registered candidate": ["b" * 40]}}),
+              patch.object(cleanup.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=551)),
+              patch.object(cleanup.time, "time", return_value=now),
+              patch.object(Path, "lstat", with_fixture_owner),
+              patch.object(cleanup, "media_held", side_effect=lambda path: path == opened),
+              cleanup.lease(leased / cleanup.LEASE, os.O_RDONLY)):
+            uninitialized = cleanup.cleanup(user, True)
+            self.assertFalse(uninitialized["removed"])
+            self.assertIn(cleanup.entry(str(tmp), "temporary scratch keep file is missing"),
+                          uninitialized["kept"])
+            cleanup.update_tmp_scratch("operator", "keep", [kept.name])
+            preview = cleanup.cleanup(user, False)
+            self.assertTrue(finished.exists())
+            applied = cleanup.cleanup(user, True)
+            self.assertEqual(applied["removed"], preview["removed"])
+            self.assertEqual([item["path"] for item in applied["removed"]],
+                             sorted(map(str, (finished, qualification))))
+            self.assertEqual(applied["failures"], [])
+            (state / cleanup.TMP_KEEPS).write_text('["../not-a-basename"]')
+            malformed = cleanup.cleanup(user, True)
+            self.assertFalse(malformed["removed"])
+            self.assertIn(cleanup.entry(str(tmp), "Invalid temporary scratch keep list."),
+                          malformed["failures"])
+        self.assertFalse(finished.exists())
+        self.assertTrue(all(path.exists() for path in (opened, leased, kept, changed, untrusted)))
+        self.assertEqual((kept / "failure.log").read_text(), "failure receipt")
 
     def test_cleanup_retires_only_settled_paired_previous_input(self):
         state = self.home / "state"
@@ -918,18 +988,51 @@ class HostStorageCleanup(unittest.TestCase):
             self.assertEqual(len(cleanup.retire_state(True, retiring)["removed"]), 1)
         self.assertEqual(list(retiring.iterdir()), [])
 
-    def test_tiers_alert_once_during_one_low_space_episode(self):
-        sent, due = cleanup.tiers(30 * cleanup.GIB, {20, 30})
-        self.assertEqual((sent, due), (set(), []))
-        sent, due = cleanup.tiers(30 * cleanup.GIB - 1, sent)
-        self.assertEqual(due, [30])
-        sent.update(due)
-        self.assertEqual(cleanup.tiers(20 * cleanup.GIB, sent), ({30}, []))
-        sent, due = cleanup.tiers(20 * cleanup.GIB - 1, sent)
-        self.assertEqual(due, [20])
-        sent.update(due)
-        self.assertEqual(cleanup.tiers(19 * cleanup.GIB, sent), ({30, 20}, []))
-        self.assertEqual(cleanup.tiers(19 * cleanup.GIB, set()), (set(), [30, 20]))
+    def test_host_warning_requires_sustained_pressure_and_rearms_above_test_recovery(self):
+        gib = cleanup.GIB
+        user = SimpleNamespace(pw_dir=str(self.home))
+        (self.home / "state.json").write_text('{"sent": [30]}')
+        alerts_at_sweep = []
+
+        def sweep(_user, _apply):
+            alerts_at_sweep.append([call.args[1][-1] for call in dispatch.call_args_list])
+            return {"at": int(time.time()), "freeBefore": 35 * gib, "freeAfter": 35 * gib,
+                    "failures": [], "deferred": "fixture"}
+
+        with (patch.object(cleanup, "ROOT_STATE", self.home),
+              patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "operator_account", return_value=user),
+              patch.object(cleanup, "cleanup", side_effect=sweep),
+              patch.object(cleanup, "publish"),
+              patch.object(cleanup, "worker_alerts", return_value=True),
+              patch.object(cleanup.pwd, "getpwnam"),
+              patch.object(cleanup, "as_user") as dispatch,
+              patch.object(cleanup.time, "time") as clock,
+              patch.object(cleanup.shutil, "disk_usage") as usage):
+            def sample(minute, free):
+                clock.return_value = 6000 + minute * 60
+                usage.return_value = SimpleNamespace(free=free * gib)
+                cleanup.driver("operator", "apply")
+
+            for minute, free in ((0, 29), (5, 23), (10, 35), (15, 24), (20, 35)):
+                sample(minute, free)
+            for minute in (*range(25, 86, 5), 87):
+                sample(minute, 25)
+            sample(90, 35)
+            dispatch.assert_not_called()
+            sample(95, 19)
+            self.assertEqual(alerts_at_sweep[-1], ["20"])
+            self.assertEqual([call.args[1][-1] for call in dispatch.call_args_list], ["20"])
+            for minute in range(100, 215, 5):
+                sample(minute, 25)
+            self.assertEqual([call.args[1][-1] for call in dispatch.call_args_list], ["20"])
+            sample(215, 25)
+            for minute, free in ((220, 35), (225, 25), (230, 19), (235, 36)):
+                sample(minute, free)
+            for minute in range(240, 361, 5):
+                sample(minute, 24)
+        self.assertEqual([call.args[1][-1] for call in dispatch.call_args_list],
+                         ["20", "30", "20", "30"])
 
     def test_managed_root_does_not_follow_symlinks(self):
         outside = self.home / "outside"

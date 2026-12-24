@@ -665,10 +665,16 @@ and leased run media without an age wait. Leases are the custody record:
 the job removes a directory only when no process holds its lease. Legacy
 release media has a one-hour grace period.
 
-The job sends one owner push below 30 GiB and another below 20 GiB. Each
-threshold stays claimed until free space returns to 30 GiB. The job does not
-retry an uncertain send. The job asks the running Alcove service to send the
-push through its private control socket. A failed push does not undo cleanup.
+The job sends a warning after two hours of readings below 30 GiB. A reading
+of 30 GiB or more resets that timer. After a warning, free space must reach
+36 GiB before the job can start another warning timer. This prevents repeat
+warnings when a test ends and free space returns to about 35 GiB.
+
+The scheduled job makes its first critical check before cleanup. It sends a
+critical push on the first reading below 20 GiB. Free space must reach
+30 GiB before another critical push. The job does not retry an uncertain
+send. The job asks the running Alcove service to send the push through its
+private control socket. A failed push does not undo cleanup.
 
 Run each build, measurement, or probe through the installed helper. Use
 `stage build`, `stage proof`, `stage soak`, or `stage release FULL_SOURCE_COMMIT`
@@ -689,6 +695,39 @@ Do not create scratch elsewhere. The job also retires the old
 `~/grogu-wm-096e4cf1` window-manager proof when no process has them open.
 The old proof must match its known files and pass the one-hour grace period.
 Other home directories are not adopted by name.
+
+The job also removes top-level `grogu-*` scratch directories in
+`/private/tmp`. It requires 24 hours without changes anywhere in the tree.
+It keeps directories with a held lease or open files. The directory must
+belong to root, the operator, `groguProtected`, or `groguQualification`.
+Group and other users must not have write access to the directory.
+
+Before a live release, candidate, or proof needs an old scratch directory,
+record its exact basename in the keep list. Keep the directory or copy
+small logs and failure receipts to the release evidence location within
+24 hours. A registered candidate does not pause cleanup of unrelated
+temporary scratch.
+
+```sh
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  tmp-scratch charlieward keep GROGU_SCRATCH_BASENAME
+```
+
+Use `unkeep` when the last consumer no longer needs the directory. If the
+keep file is missing or invalid, the job does not remove temporary scratch.
+If a tree becomes open or changes during the removal handoff, the job
+reports its private path under `/private/var/db/ai.grogu.host-storage/tmp-retiring`.
+It keeps that tree for inspection and does not retry the removal there.
+Continue to use the managed stage or media helper for new work.
+
+For the first upgrade, run the verified helper from the source checkout.
+Record all live and candidate keeps in one `keep` command before installation.
+Use `keep` with no basenames only when there are no paths to keep.
+Export the failure receipts and logs. Run `preview charlieward` with the
+same source helper. Preview lists eligible temporary paths in `removed`
+without deleting them. Make sure that all required paths appear in `kept`.
+Then replace only the installed helper if the LaunchDaemon already runs.
+The next scheduled pass uses the new code without a Gateway restart.
 
 After a release installs and passes its live checks, let the producer exit.
 If a release script holds its stage for a later consumer, signal that script

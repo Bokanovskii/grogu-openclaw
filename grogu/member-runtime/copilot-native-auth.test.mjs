@@ -3301,7 +3301,7 @@ async function checkSparkyLunaContinuation(
   );
 }
 
-test("native Copilot registers every host tool eagerly without tool search", async (t) => {
+test("native Copilot registers base host tools eagerly without tool search", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const registered = [];
   const session = new CopilotSession("fixture", {
@@ -3352,7 +3352,7 @@ test("native Copilot registers every host tool eagerly without tool search", asy
   assert.equal((await receive()).type, "complete");
   assert.deepEqual(
     registered.filter(({ name }) => names.includes(name)).map(({ name }) => name),
-    names,
+    names.filter((name) => name !== "automations_list"),
   );
   assert.ok(registered.every(({ defer }) => defer === undefined));
   disconnect();
@@ -4796,10 +4796,18 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
     data: { content: "The messages check is complete." },
   };
   let emit;
+  let preTool;
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const setTools = t.mock.fn(async () => {});
-  const sendMessages = t.mock.fn(async () => emit(finalReply));
+  const updateOptions = t.mock.fn(async () => {});
+  const sendMessages = t.mock.fn(async () => {
+    assert.equal(preTool({ toolName: "load_plugin" }).permissionDecision, "deny");
+    if (automation) {
+      assert.equal(preTool({ toolName: "automation_state" }).permissionDecision, "deny");
+    }
+    return emit(finalReply);
+  });
   const sendAndWait = t.mock.fn(async () => {
     const narration = {
       type: "assistant.message",
@@ -4816,20 +4824,23 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
     });
     return narration;
   });
-  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setTools,
-    disconnect: async () => {},
-    on(listener) {
-      emit = listener;
-      return () => {};
-    },
-    sendAndWait,
-    rpc: {
-      metadata: { activity: async () => ({ hasActiveWork: false }) },
-      options: { update: async () => {} },
-      sendMessages,
-    },
-  }));
+  t.mock.method(CopilotClient.prototype, "createSession", async (config) => {
+    preTool = config.hooks.onPreToolUse;
+    return {
+      setTools,
+      disconnect: async () => {},
+      on(listener) {
+        emit = listener;
+        return () => {};
+      },
+      sendAndWait,
+      rpc: {
+        metadata: { activity: async () => ({ hasActiveWork: false }) },
+        options: { update: updateOptions },
+        sendMessages,
+      },
+    };
+  });
   const { send, receive, worker, disconnect } = await nativeSocketFixture(
     t,
     retained ? { retainedState: { directory, resume: false, journal: true } } : undefined,
@@ -4884,7 +4895,15 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
         sendMessages.mock.calls.map(({ arguments: args }) => args),
         [[{ messages: [], clientTurnId, wait: true, maxToolTurns: 1 }]],
       );
+      assert.equal(setTools.mock.callCount(), 2);
+      assert.deepEqual(
+        setTools.mock.calls[0].arguments[0].map(({ name }) => name),
+        automation ? ["load_plugin", "automation_state"] : ["load_plugin"],
+      );
       assert.deepEqual(setTools.mock.calls.at(-1).arguments, [[]]);
+      assert.deepEqual(updateOptions.mock.calls.at(-1).arguments, [
+        { tools: { availableTools: [] } },
+      ]);
     } else {
       assert.equal(frame.reason, "no_response");
       assert.equal(frame.sdkTurnOrder?.length, 1);
@@ -5493,12 +5512,22 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         assert.ok(next, "Loading the skill must expose the review-card tool directly.");
         args = { name: "Top award deals" };
       } else if (!result) {
-        assert.ok(tools.some(({ name }) => name === "automations_propose"));
+        assert.ok(!tools.some(({ name }) => name === "automations_propose"));
         next = loader;
         args = { name: "automations" };
       }
+    } else if (userText.includes("Attempt authoring in a scheduled run")) {
+      assert.ok(tools.some(({ name }) => name === "automation_state"));
+      assert.ok(!tools.some(({ name }) => name.startsWith("automations_")));
+      if (!result) {
+        next = loader;
+        args = { name: "automations" };
+      } else {
+        assert.match(toolResult, /Automation authoring is unavailable in this turn/u);
+        assert.doesNotMatch(toolResult, /Loaded plugin skill:/u);
+      }
     } else if (userText.includes("Read the System Admin guidance")) {
-      assert.match(loader.description, /system-admin\/system-admin/u);
+      assert.match(userText, /system-admin\/system-admin/u);
       assert.ok(tools.some(({ name }) => name === "admin_telemetry_sql"));
       if (!result) {
         next = loader;
@@ -5508,7 +5537,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         assert.match(toolResult, /SELECT trace_id, at_ms, reason, http_status/u);
       }
     } else if (userText.includes("No System Admin access")) {
-      assert.doesNotMatch(loader.description, /system-admin/u);
+      assert.doesNotMatch(userText, /system-admin\/system-admin/u);
       assert.ok(!tools.some(({ name }) => name === "admin_telemetry_sql"));
     } else if (userText.includes("Best flights to France")) {
       if (!result) {
@@ -5877,6 +5906,8 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         },
       ],
     });
+    const adminOffer = catalogs.at(-1);
+    assert.equal(adminOffer.at(-1).name, "admin_telemetry_sql");
     assert.ok(
       timings.some(
         ({ plugin, phase, status }) =>
@@ -5890,6 +5921,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       onPluginLoad,
       loadedPlugins: [{ plugin: "system-admin", skill: "system-admin" }],
     });
+    assert.deepEqual(adminOffer.slice(0, -1), catalogs.at(-1));
     assert.ok(
       !timings.slice(beforeDeniedLoad).some(({ plugin }) => plugin === "system-admin"),
       "An old skill receipt does not grant access.",
@@ -5953,6 +5985,36 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     assert.equal(modelPluginLoads, loadCount + 1);
   } finally {
     await resumed.close();
+  }
+  const scheduled = await createNativeCopilotSession({
+    ...sessionOptions,
+    sessionId: randomUUID(),
+  });
+  try {
+    const priorEvents = timings.length;
+    const priorLoads = modelPluginLoads;
+    await scheduled.send({
+      prompt: "Attempt authoring in a scheduled run.",
+      signal,
+      onPluginLoad: (event) => timings.push(event),
+      tools: [
+        {
+          name: "automation_state",
+          description: "Read synthetic run state.",
+          parameters: { type: "object" },
+          handler: () => "Synthetic run state.",
+        },
+      ],
+    });
+    assert.equal(modelPluginLoads, priorLoads + 1);
+    assert.ok(
+      !timings
+        .slice(priorEvents)
+        .some(({ plugin, status }) => plugin === "automations" && status === "loaded"),
+      "A run with no authoring tools must not issue an Automations load receipt.",
+    );
+  } finally {
+    await scheduled.close();
   }
 });
 

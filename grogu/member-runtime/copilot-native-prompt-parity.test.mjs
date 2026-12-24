@@ -13,9 +13,7 @@ import { runNativeCopilotSocket } from "./copilot-native-session.mjs";
 const families = ["qwen3.8-flash-next", "gpt-5.4", "gpt-6-luna", "claude-haiku-5.5"];
 const expectedSystem = `Alcove is a private agent harness for Grogu, an always-on personal assistant. Answer directly in plain language. Always try to finish the request thoroughly before you respond.
 
-## Tool guidance
-
-Load plugins that match the goal of the current turn. Link to the exact source, not a guessed URL.`;
+Link to the exact source, not a guessed URL.`;
 
 async function captureRequests(t, model) {
   const directory = await mkdtemp(join(tmpdir(), "native-prompt-parity-"));
@@ -68,6 +66,7 @@ async function captureRequests(t, model) {
         .join("")}data: [DONE]\n\n`,
     ).toString("base64");
   const requests = [];
+  const proposals = [];
   for (const [index, replies] of turns.entries()) {
     const turnId = randomUUID();
     send({
@@ -86,6 +85,12 @@ async function captureRequests(t, model) {
         break;
       }
       assert.ok(!["requestFailed", "error"].includes(frame.type), JSON.stringify(frame));
+      if (frame.type === "tool") {
+        assert.equal(frame.name, "automations_propose");
+        proposals.push(frame.arguments);
+        send({ type: "toolResult", turnId, callId: frame.callId, text: "Proposal created." });
+        continue;
+      }
       if (frame.type !== "sparkyRequest") {
         continue;
       }
@@ -102,6 +107,7 @@ async function captureRequests(t, model) {
   }
   send({ type: "close" });
   await worker;
+  assert.deepEqual(proposals, [{ query: "new draft" }]);
   return requests;
 }
 
@@ -109,26 +115,20 @@ const answer = (text) => [
   [{ role: "assistant", content: text }, null],
   [{}, "stop"],
 ];
-// The first turn loads a plugin, so the second turn proves loading does not change the tool set.
+const toolCall = (id, name, args) => [
+  [
+    {
+      role: "assistant",
+      tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: args } }],
+    },
+    null,
+  ],
+  [{}, "tool_calls"],
+];
 const turns = [
   [
-    [
-      [
-        {
-          role: "assistant",
-          tool_calls: [
-            {
-              index: 0,
-              id: "call_parity",
-              type: "function",
-              function: { name: "load_plugin", arguments: '{"name":"automations"}' },
-            },
-          ],
-        },
-        null,
-      ],
-      [{}, "tool_calls"],
-    ],
+    toolCall("call_parity", "load_plugin", '{"name":"automations"}'),
+    toolCall("call_proposal", "automations_propose", '{"query":"new draft"}'),
     answer("Loaded."),
   ],
   [answer("Second answer.")],
@@ -164,7 +164,7 @@ test("every model family receives one identical Alcove system prompt and host to
   const hostCatalogs = [];
   for (const model of families) {
     const requests = await captureRequests(t, model);
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 4);
     const [{ body }] = requests;
     const system = body.messages.filter(({ role }) => role === "system");
     assert.equal(system.length, 1, `${model} received ${system.length} system messages.`);
@@ -185,20 +185,27 @@ test("every model family receives one identical Alcove system prompt and host to
     for (const name of nativeBaseToolNames(model)) {
       assert.ok(names.has(name), `${model} lacks base tool ${name}.`);
     }
+    assert.ok(!names.has("automations_propose"), `${model} eagerly offered the proposal tool.`);
+    const expanded = requests[1].body.tools;
+    assert.equal(toolName(expanded.at(-1)), "automations_propose");
+    assert.deepEqual(expanded.slice(0, -1), body.tools);
     for (const request of requests.slice(1)) {
       assert.deepEqual(
         request.body.messages.filter(({ role }) => role === "system"),
         system,
         `${model} prompt drifted.`,
       );
-      assert.deepEqual(request.body.tools, body.tools, `${model} tools drifted.`);
+      assert.deepEqual(request.body.tools, expanded, `${model} lost the loaded plugin tools.`);
     }
     // The SDK may choose each family's builtins, but every family needs search and edit tools.
     assert.ok(names.has("grep") || names.has("rg"), `${model} lacks a search tool.`);
     assert.ok(names.has("edit") || names.has("apply_patch"), `${model} lacks an edit tool.`);
     assert.ok(!names.has("tool_search_tool"), `${model} received tool search.`);
     assert.ok(!names.has("open_alcove_browser"), `${model} received a separate browser opener.`);
-    const host = new Set([...hostTools.map(({ name }) => name), ...guestTools]);
+    const host = new Set([
+      ...hostTools.map(({ name }) => name).filter((name) => name !== "automations_propose"),
+      ...guestTools,
+    ]);
     hostCatalogs.push(
       body.tools.filter((tool) => {
         const name = toolName(tool);

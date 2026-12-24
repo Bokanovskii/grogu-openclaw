@@ -22,7 +22,10 @@ import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
 import { captureEnv } from "../../src/test-utils/env.js";
-import { nativeBaseToolNames } from "../member-runtime/copilot-base-tools.mjs";
+import {
+  nativeAutomationAuthoringTools,
+  nativeBaseToolNames,
+} from "../member-runtime/copilot-base-tools.mjs";
 import { ProtectedError } from "./errors.js";
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { managedResearchId } from "./managed-research.js";
@@ -1370,6 +1373,9 @@ async function prepareNativeTurns(
                 }
                 await onCopilotTurn?.();
                 onCopilotTurn = undefined;
+                if (frame.prompt.includes(missingToolsPrompt)) {
+                  assert.ok(frame.tools.some(({ name }) => name === "automations_propose"));
+                }
                 copilotPending.set(request.jobId, {
                   id: frame.turnId,
                   reasoning: frame.reasoningSummary === "concise",
@@ -1383,7 +1389,9 @@ async function prepareNativeTurns(
                       ...nativeBaseToolNames(frame.model),
                       ...frame.tools.map(({ name }) => name),
                     ]
-                      .filter((name) => name !== "view")
+                      .filter(
+                        (name) => name !== "view" && !nativeAutomationAuthoringTools.has(name),
+                      )
                       .map((name) => ({ name, deferLoading: name === "research_topics" })),
                   }),
                 });

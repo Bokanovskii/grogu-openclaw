@@ -17,10 +17,11 @@ import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { nativeBaseToolNames } from "./copilot-base-tools.mjs";
 
 // Start the real SDK before the host enrollment fixture and mocked SDK cases.
-test(
-  "base tools and connectors load eagerly in chats, Main, side chats and automations",
-  verifyNativeToolCatalog,
-);
+test("native turn types share the same base tool prefix for each model family", async (t) => {
+  for (const model of ["qwen3.8-flash-next", "gpt-6-luna", "claude-haiku-5.5"]) {
+    await t.test(model, (subtest) => verifyNativeToolCatalog(subtest, model));
+  }
+});
 
 test(
   "native SDK entrypoint protects its process before opening the relay",
@@ -686,7 +687,7 @@ for (const [reopened, label, selected] of warmClaimSends) {
   });
 }
 
-async function verifyNativeToolCatalog(t) {
+async function verifyNativeToolCatalog(t, model) {
   const [
     { buildProtectedTurnToolNames },
     { createProtectedAgentCatalog },
@@ -777,7 +778,6 @@ async function verifyNativeToolCatalog(t) {
   for (const model of ["gpt-6", "claude-haiku-5.5", "sparky/qwen3.8-flash-next"]) {
     assert.deepEqual(unmapped(nativeBaseToolNames(model)), [], `${model} lacks outcome mappings`);
   }
-  const model = "qwen3.8-flash-next";
   const workspaceDir = join(stateDir, "workspace");
   await mkdir(workspaceDir);
   // The embedded SDK stores the eager MCP catalog under its base directory.
@@ -963,11 +963,15 @@ async function verifyNativeToolCatalog(t) {
           const body = JSON.parse(Buffer.concat(chunks.splice(0)));
           const providerTools = body.tools.map((tool) => tool.function ?? tool.custom);
           const offered = new Set(providerTools.map(({ name }) => name));
-          assert.deepEqual(unmapped(offered), [], `${kind} lacks outcome mappings`);
-          const firstExtra = providerTools.findIndex(({ name }) =>
-            (controls?.names ?? automations.AUTOMATIONS_CHAT_TOOL_NAMES).includes(name),
+          assert.deepEqual(
+            unmapped(new Set([...offered, ...admitted])),
+            [],
+            `${kind} lacks outcome mappings`,
           );
-          assert.ok(firstExtra > 0, `${kind} is missing the automation extras`);
+          const firstExtra = controls
+            ? providerTools.findIndex(({ name }) => controls.names.includes(name))
+            : providerTools.length;
+          assert.ok(firstExtra > 0, `${kind} has an invalid base offer`);
           if (id === "chat") {
             const firstPersonal = providerTools.findIndex(({ name }) => name === "sessions_search");
             assert.ok(firstPersonal > 0 && firstPersonal < firstExtra);
@@ -988,7 +992,11 @@ async function verifyNativeToolCatalog(t) {
             `${kind} exposes retired script tools`,
           );
           assert.deepEqual(
-            admitted.filter((name) => !offered.has(name)),
+            admitted.filter(
+              (name) =>
+                !offered.has(name) &&
+                (controls || !automations.AUTOMATIONS_CHAT_TOOL_NAMES.includes(name)),
+            ),
             [],
             "Missing provider tools",
           );

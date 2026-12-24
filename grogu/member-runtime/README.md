@@ -47,12 +47,14 @@ No package installation is permitted during member runs.
 
 The image contains the bundled Travel and Automations plugins. Native chats
 load the Automations skill on demand through `load_plugin`. This makes the
-current turn's admitted proposal tools directly available to the model after
+current turn's admitted list, read, and proposal tools available to the model after
 loading, without adding tools to the shared first-request catalog or granting
-network access.
+network access. The worker appends them during that turn and restores them in a
+reopened chat. Scheduled runs start with their allowed run controls after the
+base. They cannot load the authoring skill without authoring tools.
 
-The image also contains the System Admin skill. `load_plugin` lists and restores
-it only when the host offers `admin_telemetry_sql` in an interactive owner
+The image also contains the System Admin skill. The turn's catalog includes it,
+and `load_plugin` can restore it, only when the host offers `admin_telemetry_sql` in an interactive owner
 chat, including Main and side chats. Unattended runs do not receive the tool.
 That tool reads the host's telemetry database without giving the guest a mount
 or network access to the host. It cannot reach the application database or logs.

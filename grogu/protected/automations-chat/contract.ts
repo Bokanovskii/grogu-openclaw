@@ -99,6 +99,30 @@ const automationProposalEnvelope = {
   expectedVersion: Type.Optional(AutomationsChatProposalEditSchema.properties.expectedVersion),
 };
 const proposalEnvelopeSchema = node({ ...automationProposalEnvelope, fields: Type.Unknown() });
+const createProposalSchema = node({
+  mode: Type.Literal("create"),
+  fields: AutomationsChatDraftSchema,
+});
+const editProposalSchema = node({
+  mode: Type.Literal("edit"),
+  automationId: AutomationsChatProposalEditSchema.properties.automationId,
+  expectedVersion: AutomationsChatProposalEditSchema.properties.expectedVersion,
+  fields: Type.Object(AutomationsChatProposalPatchSchema.properties, {
+    additionalProperties: false,
+    minProperties: 1,
+  }),
+});
+
+export function automationProposalValidationParameters(value: unknown) {
+  const mode =
+    typeof value === "object" && value !== null && "mode" in value ? value.mode : undefined;
+  return mode === "create"
+    ? createProposalSchema
+    : mode === "edit"
+      ? editProposalSchema
+      : proposalEnvelopeSchema;
+}
+
 function proposalParameters(model: TSchema) {
   return node({
     ...automationProposalEnvelope,
@@ -200,22 +224,15 @@ export function isAutomationsChatReadParameters(
 }
 
 export function parseAutomationProposalParameters(value: unknown) {
-  if (!Value.Check(proposalEnvelopeSchema, value)) {
-    return undefined;
+  const schema = automationProposalValidationParameters(value);
+  if (schema === createProposalSchema && Value.Check(createProposalSchema, value)) {
+    return { mode: value.mode, draft: value.fields };
   }
-  const { mode, automationId, expectedVersion, fields } = value;
-  if (mode === "create") {
-    return automationId === undefined &&
-      expectedVersion === undefined &&
-      Value.Check(AutomationsChatDraftSchema, fields)
-      ? { mode, draft: fields }
-      : undefined;
+  if (schema === editProposalSchema && Value.Check(editProposalSchema, value)) {
+    const { mode, automationId, expectedVersion, fields: patch } = value;
+    return { mode, edit: { automationId, expectedVersion, patch } };
   }
-  const edit = { automationId, expectedVersion, patch: fields };
-  return Value.Check(AutomationsChatProposalEditSchema, edit) &&
-    isAutomationsChatProposalPatch(fields)
-    ? { mode, edit }
-    : undefined;
+  return undefined;
 }
 
 export function isAutomationsChatProposalPatch(

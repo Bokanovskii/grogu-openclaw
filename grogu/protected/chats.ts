@@ -90,7 +90,6 @@ import {
   publishSdkJournalSnapshot,
   readCommittedSdkJournalImage,
   readCommittedSdkJournalRecords,
-  holdSdkJournalGeneration,
   retireSdkJournalGeneration,
 } from "./sdk-journal-storage.js";
 import { composeSideReturnText } from "./side-return.js";
@@ -477,16 +476,6 @@ export function createProtectedChats(options: {
     storePath,
     sessionKey: `${prefix(authority.profileId)}${id}`,
   });
-  const withSideParentWrite = <T>(
-    authority: ProtectedChatAuthority,
-    parentId: string,
-    run: () => Promise<T>,
-  ) =>
-    runExclusiveSessionLifecycle({
-      scope: storePath,
-      identities: [parentId, scope(authority, parentId).sessionKey],
-      run,
-    });
   const summary = (entry: SessionEntry) =>
     summarizeChat(entry, options.agentCatalog.resolveStoredAgent(entry.protectedAgentId).id);
   const visibleChatMessages = (entry: SessionEntry, history: ProtectedMessage[]) => {
@@ -655,7 +644,6 @@ export function createProtectedChats(options: {
         "assertCurrent" | "read" | "create" | "remove" | "removeFile" | "sync"
       >;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
-      withCommit?(commit: () => Promise<void>): Promise<void>;
       preparedLeaseId?: string;
       firstEntry?: SessionEntry;
       truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
@@ -777,21 +765,19 @@ export function createProtectedChats(options: {
             console.info("[protected-journal-transfer]", JSON.stringify(transfer));
           },
           maxFileBytes: options.maxFileBytes,
-          commit: (next, acknowledge) => {
-            const commit = () =>
-              commitSdkJournal(
-                authority,
-                lease,
-                next,
-                () => {
-                  assertCurrent();
-                  continuationAuthority?.assertCurrent();
-                  return readWorkerFence();
-                },
-                acknowledge,
-                input.firstEntry,
-              );
-            return input.withCommit ? input.withCommit(commit) : commit();
+          commit: async (next, acknowledge) => {
+            await commitSdkJournal(
+              authority,
+              lease,
+              next,
+              () => {
+                assertCurrent();
+                continuationAuthority?.assertCurrent();
+                return readWorkerFence();
+              },
+              acknowledge,
+              input.firstEntry,
+            );
           },
           retainForRecovery: input.retainForRecovery,
         });
@@ -806,7 +792,6 @@ export function createProtectedChats(options: {
     id: string,
     files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
     entry: SessionEntry,
-    immutableSnapshot = false,
   ) => {
     const journal = entry.protectedSdkJournal;
     if (!journal) {
@@ -825,9 +810,6 @@ export function createProtectedChats(options: {
       assertCurrent,
       async function* () {
         yield* readCommittedSdkJournalRecords({ chatId: id, journal, files });
-        if (immutableSnapshot) {
-          return;
-        }
         const current = await readEntry(authority, id);
         if (
           current.protectedSdkJournal?.generation !== journal.generation ||
@@ -1175,159 +1157,6 @@ export function createProtectedChats(options: {
       type: "message",
       message: { role, content: text, status },
     }));
-  const resolveSideParent = async (authority: ProtectedChatAuthority, id: string) => {
-    const requested = await readEntry(authority, id);
-    const parent = requested.protectedSideParentId
-      ? await readEntry(authority, requested.protectedSideParentId)
-      : requested;
-    if (
-      parent.archivedAt !== undefined ||
-      parent.protectedAutomationRunId ||
-      parent.protectedAuthoringKind
-    ) {
-      throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
-    }
-    return parent;
-  };
-  const prepareSideFork = async (input: {
-    authority: ProtectedChatAuthority & { revalidate(): Promise<void> };
-    parent: SessionEntry;
-    files: AuthorizedUserFiles;
-  }) => {
-    const { authority, files } = input;
-    const parentId = input.parent.sessionId;
-    const parentUnavailable = () =>
-      new ProtectedError(409, "side_unavailable", "The parent chat is no longer available.");
-    const readParent = async () => {
-      try {
-        const current = await readEntry(authority, parentId);
-        if (
-          current.archivedAt !== undefined ||
-          current.lifecycleRevision !== input.parent.lifecycleRevision
-        ) {
-          throw parentUnavailable();
-        }
-        return current;
-      } catch (error) {
-        if (error instanceof ProtectedError && error.status === 404) {
-          throw parentUnavailable();
-        }
-        throw error;
-      }
-    };
-    let candidate = input.parent;
-    while (candidate.protectedSdkJournal) {
-      const release = holdSdkJournalGeneration(files, parentId, candidate.protectedSdkJournal);
-      try {
-        const current = await readParent();
-        if (current.protectedSdkJournal?.generation === candidate.protectedSdkJournal.generation) {
-          return await prepare(candidate, release);
-        }
-        candidate = current;
-      } catch (error) {
-        await release();
-        throw error;
-      }
-      await release();
-    }
-    throw new ProtectedError(
-      422,
-      "side_unavailable",
-      "Send a message in this chat before starting a side chat.",
-    );
-
-    async function prepare(parent: SessionEntry, release: () => Promise<void>) {
-      const source = parent.protectedSdkJournal;
-      if (!source) {
-        throw new Error("Missing admitted side snapshot.");
-      }
-      const projection = await projectSdkJournalEntry(authority, parentId, files, parent, true);
-      const messages = projection?.messages;
-      const boundary =
-        messages?.findLastIndex(
-          ({ role, status }) => role === "assistant" && status === "complete",
-        ) ?? -1;
-      const anchor = messages?.[boundary];
-      if (!projection || !messages || !anchor) {
-        throw new ProtectedError(
-          422,
-          "side_unavailable",
-          "Send a message in this chat before starting a side chat.",
-        );
-      }
-      const omitted = messages[boundary + 1];
-      const cut = omitted && projection.userEventByMessageId.get(omitted.id);
-      if (omitted && !cut) {
-        throw new Error("The SDK journal has no event at the side-chat boundary.");
-      }
-      const messagesBeforeFork = messages.slice(0, boundary + 1);
-      return {
-        release,
-        [Symbol.asyncDispose]: release,
-        generation: source.generation,
-        boundary: { messageId: anchor.id, messageCount: messagesBeforeFork.length, eventCount: 0 },
-        prefix: messagesBeforeFork,
-        opening: {
-          fork: cut === undefined ? {} : { eventId: cut },
-          sdkSessionId: source.sdkSessionId,
-          restore: {
-            files: source.files,
-            read: openCommittedSdkJournal({ chatId: parent.sessionId, journal: source, files }),
-          },
-        },
-        withCommit(entry: SessionEntry, commit: () => Promise<void>) {
-          return withSideParentWrite(authority, parentId, async () => {
-            await readParent();
-            const owned = await ownedEntries(authority);
-            if (
-              owned.some((chat) => chat.protectedSideRequestId === entry.protectedSideRequestId)
-            ) {
-              throw new ProtectedError(
-                409,
-                "turn_already_admitted",
-                "This side chat was already created.",
-              );
-            }
-            assertChatCountAvailable(authority, owned);
-            await authority.revalidate();
-            await commit();
-          });
-        },
-        async project(records: Parameters<typeof projectSdkJournal>[1], firstMessageId?: string) {
-          const identities = new Map(source.importedIdentities);
-          const retained: typeof identities = new Map();
-          async function* bind() {
-            for await (const record of records) {
-              const { event } = record;
-              if (isRecord(event) && typeof event.id === "string") {
-                const identity = identities.get(event.id);
-                if (identity) {
-                  retained.set(event.id, identity);
-                }
-              }
-              yield record;
-            }
-          }
-          // Compare SDK-generated image IDs in the source namespace.
-          const projected = await projectSdkJournal(
-            parent.sessionId,
-            bind(),
-            identities,
-            firstMessageId === undefined ? undefined : { firstMessageId },
-          );
-          if (
-            !isDeepStrictEqual(
-              firstMessageId === undefined ? projected.messages : projected.messages.slice(0, -1),
-              messagesBeforeFork,
-            )
-          ) {
-            throw new Error("The SDK fork did not preserve the admitted history prefix.");
-          }
-          return { projected, retained: [...retained] };
-        },
-      };
-    }
-  };
   const forkSdkJournal = async (input: {
     authority: ProtectedChatAuthority & { revalidate(): Promise<void>; signal: AbortSignal };
     parent: SessionEntry;
@@ -1336,17 +1165,51 @@ export function createProtectedChats(options: {
     scripts: Pick<ProtectedScriptBroker, "openNativeCopilot">;
   }) => {
     const { authority, parent, entry, files, scripts } = input;
-    await using fork = await prepareSideFork({ authority, parent, files });
-    entry.protectedSideForkedAt = fork.boundary;
+    const source = parent.protectedSdkJournal;
+    const projection = await projectSdkJournalEntry(authority, parent.sessionId, files, parent);
+    const parentMessages = projection?.messages;
+    const boundary =
+      parentMessages?.findLastIndex(
+        ({ role, status }) => role === "assistant" && status === "complete",
+      ) ?? -1;
+    const anchor = parentMessages?.[boundary];
+    if (!source || !projection || !parentMessages || !anchor) {
+      throw new ProtectedError(
+        422,
+        "side_unavailable",
+        "Send a message in this chat before starting a side chat.",
+      );
+    }
+    const omitted = parentMessages[boundary + 1];
+    const cut = omitted && projection.userEventByMessageId.get(omitted.id);
+    if (omitted && !cut) {
+      throw new Error("The SDK journal has no event at the side-chat boundary.");
+    }
+    entry.protectedSideForkedAt = {
+      messageId: anchor.id,
+      messageCount: boundary + 1,
+      eventCount: 0,
+    };
+    const assertParentCurrent = async () => {
+      const current = await readEntry(authority, parent.sessionId);
+      await authority.revalidate();
+      if (current.protectedSdkJournal?.generation !== source.generation) {
+        throw new ProtectedError(
+          409,
+          "chat_history_changed",
+          "The parent chat changed. Retry the fork.",
+        );
+      }
+    };
+    const restore = openCommittedSdkJournal({ chatId: parent.sessionId, journal: source, files });
     let target: Awaited<ReturnType<typeof prepareSdkJournal>> | undefined;
     const session = await scripts.openNativeCopilot(
       { ...authority, memberId: authority.profileId, sessionId: entry.sessionId },
       {
         type: "open",
         historyOnly: true,
-        fork: fork.opening.fork,
         model: "grogu-journal",
-        sessionId: fork.opening.sdkSessionId,
+        sessionId: source.sdkSessionId,
         github: null,
         sparky: null,
       },
@@ -1355,6 +1218,7 @@ export function createProtectedChats(options: {
       undefined,
       undefined,
       async (worker, readWorkerFence) => {
+        await assertParentCurrent();
         target = await prepareSdkJournal({
           authority,
           chatId: entry.sessionId,
@@ -1362,28 +1226,46 @@ export function createProtectedChats(options: {
           worker,
           readWorkerFence,
           files,
-          withCommit: (commit) => fork.withCommit(entry, commit),
           retainForRecovery() {
             process.stderr.write("Side journal publication requires reconciliation.\n");
           },
         });
         return {
           leaseId: target.admission.leaseId,
-          sdkSessionId: fork.opening.sdkSessionId,
-          restore: fork.opening.restore,
+          sdkSessionId: source.sdkSessionId,
+          restore: { files: source.files, read: restore },
         };
       },
     );
     let committed = false;
     try {
-      await fork.release();
-      if (!target || !session.sealJournal) {
+      if (!target || !session.forkHistory || !session.sealJournal) {
         throw new Error("The admitted SDK worker cannot fork chat history.");
       }
+      await session.forkHistory(cut);
       const sealed = await session.sealJournal();
       await target.publish(sealed.manifest, sealed.source.read, async (records) => {
-        const { retained } = await fork.project(records);
-        return retained;
+        const identities = new Map(source.importedIdentities);
+        const retained: typeof identities = new Map();
+        async function* bind() {
+          for await (const record of records) {
+            const { event } = record;
+            if (isRecord(event) && typeof event.id === "string") {
+              const identity = identities.get(event.id);
+              if (identity) {
+                retained.set(event.id, identity);
+              }
+            }
+            yield record;
+          }
+        }
+        // Project with the parent ID so SDK-generated image IDs compare in the source namespace.
+        const fork = await projectSdkJournal(parent.sessionId, bind(), identities);
+        if (!isDeepStrictEqual(fork.messages, parentMessages.slice(0, boundary + 1))) {
+          throw new Error("The SDK fork did not preserve the admitted history prefix.");
+        }
+        await assertParentCurrent();
+        return [...retained];
       });
       committed = true;
     } finally {
@@ -1410,9 +1292,6 @@ export function createProtectedChats(options: {
     agentId,
     storePath,
     scope,
-    resolveSideParent,
-    prepareSideFork,
-    withSideParentWrite,
     prewarmEntryCreation(authority: ProtectedChatAuthority, id: string) {
       return prewarmSessionEntryCreation(
         { ...scope(authority, id), path: storePath },
@@ -1636,11 +1515,10 @@ export function createProtectedChats(options: {
       readWorkerFence(): SdkJournalWorkerFence;
       restoredLease?: SdkJournalLease;
       preparedLeaseId?: string;
-      sideFork?: Awaited<ReturnType<typeof prepareSideFork>>;
       files: AuthorizedUserFiles;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
     }) {
-      const { authority, chatId, files, firstEntry, sideFork, ...fence } = input;
+      const { authority, chatId, files, firstEntry, ...fence } = input;
       const entry = firstEntry
         ? check(authority, chatId, firstEntry)
         : await readEntry(authority, chatId);
@@ -1667,12 +1545,11 @@ export function createProtectedChats(options: {
       }
       let before = await projectSdkJournalEntry(authority, chatId, files, entry);
       if (input.resumeFirstRequestId !== undefined) {
-        const prefixLength = entry.protectedSideForkedAt?.messageCount ?? 0;
-        const user = before?.messages[prefixLength];
+        const [user] = before?.messages ?? [];
         const eventId = user && before?.userEventByMessageId.get(user.id);
         const receipt = previous?.importedIdentities?.find(([id]) => id === eventId)?.[1];
         if (
-          before?.messages.length !== prefixLength + 1 ||
+          before?.messages.length !== 1 ||
           user?.role !== "user" ||
           user.requestId !== input.resumeFirstRequestId ||
           receipt?.nativeFirstMessage !== true
@@ -1686,13 +1563,7 @@ export function createProtectedChats(options: {
       }
       const hasAdmittedFirstMessage =
         checkpointsFirstMessage || input.resumeFirstRequestId !== undefined;
-      let custody = await prepareSdkJournal(
-        {
-          ...input,
-          ...(sideFork && { withCommit: (commit) => sideFork.withCommit(entry, commit) }),
-        },
-        input.restoredLease,
-      );
+      let custody = await prepareSdkJournal(input, input.restoredLease);
       let publishingReply = false;
       if (
         custody.admission.expectedGeneration !== input.expectedGeneration ||
@@ -1709,7 +1580,6 @@ export function createProtectedChats(options: {
       return {
         opening: {
           leaseId: custody.admission.leaseId,
-          ...sideFork?.opening,
           ...(custody.snapshot &&
             custody.read && {
               sdkSessionId: custody.admission.sdkSessionId,
@@ -1729,8 +1599,6 @@ export function createProtectedChats(options: {
               modelImages?: readonly AdmittedJournalImageInput[];
               ownerTestSessionHash?: string;
               mainPostSequence?: number;
-              markSidePrefixVerificationStarted?(): void;
-              markSidePrefixVerified?(): void;
             },
           ) {
             if (previous || !entry.lifecycleRevision) {
@@ -1738,21 +1606,13 @@ export function createProtectedChats(options: {
             }
             try {
               previous = await custody.publish(manifest, readFile, async (records) => {
-                if (sideFork) {
-                  expected.markSidePrefixVerificationStarted?.();
-                }
-                const { projected, retained } = sideFork
-                  ? await sideFork.project(records, expected.messageId)
-                  : {
-                      projected: await projectSdkJournal(chatId, records, undefined, {
-                        firstMessageId: expected.messageId,
-                      }),
-                      retained: [],
-                    };
-                const user = projected.messages.at(-1);
+                const projected = await projectSdkJournal(chatId, records, undefined, {
+                  firstMessageId: expected.messageId,
+                });
+                const [user] = projected.messages;
                 const event = user && projected.userEventByMessageId.get(user.id);
                 if (
-                  projected.messages.length !== (sideFork?.prefix.length ?? 0) + 1 ||
+                  projected.messages.length !== 1 ||
                   user?.role !== "user" ||
                   user.id !== expected.messageId ||
                   user.requestId !== expected.requestId ||
@@ -1773,13 +1633,8 @@ export function createProtectedChats(options: {
                     },
                   );
                 }
-                if (sideFork) {
-                  expected.markSidePrefixVerified?.();
-                } else {
-                  await authority.revalidate();
-                }
+                await authority.revalidate();
                 return [
-                  ...retained,
                   [
                     event,
                     {
@@ -2990,47 +2845,56 @@ export function createProtectedChats(options: {
       journal: Pick<Parameters<typeof forkSdkJournal>[0], "authority" | "files" | "scripts">,
     ): Promise<{ chat: ProtectedChatSummary; created: boolean }> {
       authority.assertCurrent();
+      const requested = await readEntry(authority, parentId);
       // One level only: a side chat branches from the chat it was forked from.
-      const parent = await resolveSideParent(authority, parentId);
-      const owned = await ownedEntries(authority);
-      const replay = owned.find((entry) => entry.protectedSideRequestId === input.requestId);
-      if (replay) {
-        if (replay.protectedSideParentId !== parent.sessionId) {
-          throw new ProtectedError(
-            409,
-            "request_conflict",
-            "This request already created a side chat for another chat.",
-          );
+      const parent = requested.protectedSideParentId
+        ? await readEntry(authority, requested.protectedSideParentId)
+        : requested;
+      return await withTrackedChatWrite(authority, parent, async () => {
+        if (parent.protectedAutomationRunId || parent.protectedAuthoringKind) {
+          throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
         }
-        return { chat: summary(replay), created: false };
-      }
-      assertChatCountAvailable(authority, owned);
-      const parentAgentId = summary(parent).selectedAgentId;
-      const selectedAgentId =
-        input.selectedAgentId ??
-        (parentAgentId && options.agentCatalog.getSelectable(parentAgentId)
-          ? parentAgentId
-          : options.agentCatalog.defaultAgentId);
-      if (!options.agentCatalog.getSelectable(selectedAgentId)) {
-        throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
-      }
-      authority.assertCurrent();
-      const id = randomUUID();
-      const now = Date.now();
-      const entry: SessionEntry = {
-        sessionId: id,
-        lifecycleRevision: randomUUID(),
-        updatedAt: now,
-        createdAt: now,
-        displayName: input.title ?? "Side chat",
-        protectedAgentId: selectedAgentId,
-        protectedSideParentId: parent.sessionId,
-        protectedSideRequestId: input.requestId,
-        createdVia: "plugin",
-        createdActor: { type: "human", source: "profile", id: authority.profileId },
-      };
-      await forkSdkJournal({ ...journal, entry, parent });
-      return { chat: summary(entry), created: true };
+        const owned = await ownedEntries(authority);
+        const replay = owned.find((entry) => entry.protectedSideRequestId === input.requestId);
+        if (replay) {
+          if (replay.protectedSideParentId !== parent.sessionId) {
+            throw new ProtectedError(
+              409,
+              "request_conflict",
+              "This request already created a side chat for another chat.",
+            );
+          }
+          return { chat: summary(replay), created: false };
+        }
+        assertChatCountAvailable(authority, owned);
+        const parentAgentId = summary(parent).selectedAgentId;
+        const selectedAgentId =
+          input.selectedAgentId ??
+          (parentAgentId && options.agentCatalog.getSelectable(parentAgentId)
+            ? parentAgentId
+            : options.agentCatalog.defaultAgentId);
+        if (!options.agentCatalog.getSelectable(selectedAgentId)) {
+          throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
+        }
+        const liveParent = await readEntry(authority, parent.sessionId);
+        authority.assertCurrent();
+        const id = randomUUID();
+        const now = Date.now();
+        const entry: SessionEntry = {
+          sessionId: id,
+          lifecycleRevision: randomUUID(),
+          updatedAt: now,
+          createdAt: now,
+          displayName: input.title ?? "Side chat",
+          protectedAgentId: selectedAgentId,
+          protectedSideParentId: parent.sessionId,
+          protectedSideRequestId: input.requestId,
+          createdVia: "plugin",
+          createdActor: { type: "human", source: "profile", id: authority.profileId },
+        };
+        await forkSdkJournal({ ...journal, entry, parent: liveParent });
+        return { chat: summary(entry), created: true };
+      });
     },
     /** Copies chosen side replies into the parent as one message; no model call. */
     async returnSide(

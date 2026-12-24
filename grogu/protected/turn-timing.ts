@@ -119,8 +119,6 @@ export const protectedTurnMarks = [
   "firstReasoning",
   "nativeFirstMessageCommitStarted",
   "nativeFirstMessageJournalPublishStarted",
-  "nativeSideForkPrefixVerificationStarted",
-  "nativeSideForkPrefixVerified",
   "nativeFirstMessageJournalPublishSettled",
   "nativeFirstMessageCommitSettled",
   "journalPublishStarted",

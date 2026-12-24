@@ -226,6 +226,7 @@ def validate_request(value):
                 "historyImport": {"turnId", "text", "message"},
                 "historyImportChunk": {"turnId", "data", "last"},
                 "historyCompact": {"turnId"},
+                "historyFork": {"turnId"},
                 "historyTruncate": {"turnId", "eventId"},
                 "firstMessageCommitted": {"turnId", "messageId"},
                 "continueSettledTurn": {"turnId", "selection"},
@@ -238,6 +239,8 @@ def validate_request(value):
                          "seatsAero", "loadedPlugins", "commitFirstMessage",
                          "resumeFirstMessage", "displayPrompt", "github"}
                         if frame["type"] == "turn" else set())
+            if frame["type"] == "historyFork":
+                optional.add("eventId")
             github = None
             if frame["type"] == "continueSettledTurn":
                 selection = frame.get("selection")
@@ -272,13 +275,7 @@ def validate_request(value):
                 if not pattern or not re.fullmatch(pattern, token):
                     raise Refused("invalid-request")
             if frame["type"] == "open":
-                optional = {"prepareSdk", "historyOnly", "historyCompaction", "githubSearchStartup", "fork"}
-                if "fork" in frame:
-                    fork = frame["fork"]
-                    if not isinstance(fork, dict) or set(fork) - {"eventId"} or "historyCompaction" in frame:
-                        raise Refused("invalid-request")
-                    if "eventId" in fork:
-                        handle(fork["eventId"])
+                optional = {"prepareSdk", "historyOnly", "historyCompaction", "githubSearchStartup"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
                     raise Refused("invalid-request")
                 if "githubSearchStartup" in frame and (
@@ -345,7 +342,7 @@ def validate_request(value):
                 raise Refused("invalid-request")
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
                                  "historyImport", "historyImportChunk", "historyCompact",
-                                 "historyTruncate", "workspaceFileRead",
+                                 "historyTruncate", "historyFork", "workspaceFileRead",
                                  "firstMessageCommitted", "continueSettledTurn"):
                 handle(frame["turnId"])
             if frame["type"] == "firstMessageCommitted":
@@ -354,7 +351,7 @@ def validate_request(value):
                 if not isinstance(frame["callId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"]):
                     raise Refused("invalid-request")
                 integer(frame["offset"], 0, 8 * 1024 * 1024 - 1)
-            if frame["type"] == "historyTruncate":
+            if frame["type"] == "historyTruncate" or (frame["type"] == "historyFork" and "eventId" in frame):
                 handle(frame["eventId"])
             if frame["type"] == "historyImportChunk" and (
                     type(frame["last"]) is not bool or not decode_chunk(frame["data"])):

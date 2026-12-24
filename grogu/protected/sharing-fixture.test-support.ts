@@ -208,7 +208,6 @@ async function openSyntheticJournal({
         truncate(eventId);
       }
       sdkSessionId = randomUUID();
-      return sdkSessionId;
     },
     manifest,
     read,
@@ -234,12 +233,11 @@ export function createSyntheticJournalWorker(
     async openNativeCopilot(authority, opening, _sparky, _mark, _warm, _note, prepare) {
       assert.ok(prepare && (opening.historyOnly || respond));
       const worker = syntheticJournalWorker();
-      const journal = await prepare(worker, () => worker);
-      const { append, fork, history, manifest, read, truncate } =
-        await openSyntheticJournal(journal);
-      const forkRequest = opening.fork ?? journal.fork;
+      const { append, fork, history, manifest, read, truncate } = await openSyntheticJournal(
+        await prepare(worker, () => worker),
+      );
       const session: NativeSession = {
-        sessionId: forkRequest ? fork(forkRequest.eventId) : opening.sessionId,
+        sessionId: opening.sessionId,
         async claim() {
           assert.fail("Synthetic history sessions cannot be claimed.");
         },
@@ -291,6 +289,10 @@ export function createSyntheticJournalWorker(
           authority.assertCurrent();
           assert.equal(message.role, "assistant");
           append("assistant.message", { messageId: message.messageId, content: message.text });
+        },
+        async forkHistory(eventId) {
+          authority.assertCurrent();
+          fork(eventId);
         },
         async truncateHistory(eventId) {
           authority.assertCurrent();

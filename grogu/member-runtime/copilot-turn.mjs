@@ -882,8 +882,8 @@ function nativeClient(directory, telemetry, mode, journalDirectory) {
   });
 }
 
-export function prepareNativeCopilotRuntime(directory, telemetry, journalDirectory) {
-  const client = nativeClient(directory, telemetry, undefined, journalDirectory);
+export function prepareNativeCopilotRuntime(directory, telemetry) {
+  const client = nativeClient(directory, telemetry);
   const startedAt = performance.now();
   const readiness = client.start().then(
     () => ({ ready: true, elapsed: performance.now() - startedAt }),
@@ -907,7 +907,7 @@ export function prepareNativeCopilotRuntime(directory, telemetry, journalDirecto
 
 export async function createNativeCopilotSession({
   directory,
-  sessionId: sourceSessionId,
+  sessionId,
   model: initialModel,
   github,
   sparky,
@@ -919,10 +919,8 @@ export async function createNativeCopilotSession({
   retainedState,
   historyOnly,
   historyCompaction,
-  fork,
   onOpenTiming,
 }) {
-  let sessionId = sourceSessionId;
   sessionSignal.throwIfAborted();
   const token = nativeGithubCredentialToken(github);
   let inferenceToken = token;
@@ -1192,37 +1190,22 @@ export async function createNativeCopilotSession({
         ? { ...config, mcp: { ...config.mcp, disabledServers: [nativeGithubServer] } }
         : config;
     const sessionStarted = performance.now();
-    const resume = (id) =>
-      client.resumeSession(id, {
-        ...sessionConfig,
-        inference: {
-          ...config.inference,
-          // Omission preserves the previous BYOK default, which is invalid with CAPI.
-          defaultProvider:
-            sparky && !dualProvider
-              ? "sparky"
-              : historyOnly && !allowCopilotInference
-                ? journalProvider.name
-                : null,
-        },
-        continuePendingWork: false,
-        allowTranscriptRecovery: false,
-      });
-    if (fork) {
-      if (!runtime) {
-        await client.start();
-      }
-      const child = await client.rpc.sessions.fork({
-        sessionId: sourceSessionId,
-        toEventId: fork.eventId,
-      });
-      if (child.sessionId === sourceSessionId) {
-        throw new Error("The SDK did not create a new session.");
-      }
-      sessionId = child.sessionId;
-    }
     session = retainedState?.resume
-      ? await resume(sessionId)
+      ? await client.resumeSession(sessionId, {
+          ...sessionConfig,
+          inference: {
+            ...config.inference,
+            // Omission preserves the previous BYOK default, which is invalid with CAPI.
+            defaultProvider:
+              sparky && !dualProvider
+                ? "sparky"
+                : historyOnly && !allowCopilotInference
+                  ? journalProvider.name
+                  : null,
+          },
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        })
       : await client.createSession({ ...sessionConfig, sessionId });
     sessionSignal.throwIfAborted();
     if (browser) {
@@ -1446,7 +1429,6 @@ export async function createNativeCopilotSession({
     ],
   ]);
   return {
-    sessionId,
     ...(historyOnly && {
       async importMessage(event) {
         sessionSignal.throwIfAborted();
@@ -1455,6 +1437,15 @@ export async function createNativeCopilotSession({
       async truncateHistory(eventId) {
         sessionSignal.throwIfAborted();
         return await session.rpc.history.truncate({ eventId });
+      },
+      async forkHistory(eventId) {
+        sessionSignal.throwIfAborted();
+        const fork = await client.rpc.sessions.fork({ sessionId, toEventId: eventId });
+        if (fork.sessionId === sessionId) {
+          throw new Error("The SDK did not create a new session.");
+        }
+        await client.rpc.sessions.save({ sessionId: fork.sessionId });
+        return fork.sessionId;
       },
     }),
     ...(historyCompaction && {
@@ -1896,16 +1887,13 @@ export async function createNativeCopilotSession({
         }
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
-        const compactImage =
+        if (
           !turn.resumeFirstMessage &&
           !turn.finishWithCurrentHistory &&
           turn.attachments?.some(
             ({ type, mimeType }) => type === "blob" && mimeType?.startsWith("image/"),
-          );
-        const prepareImageContext = async () => {
-          if (!compactImage) {
-            return;
-          }
+          )
+        ) {
           let compacting = false;
           try {
             await compactBeforeImageTurn(session, model ?? initialModel, signal, (phase) => {
@@ -1920,9 +1908,6 @@ export async function createNativeCopilotSession({
               turn.onCompaction?.("done");
             }
           }
-        };
-        if (compactImage && !onFirstMessage) {
-          await prepareImageContext();
         }
         let observedDispatch = false;
         const reply = await sendTurn(session, {
@@ -1937,10 +1922,6 @@ export async function createNativeCopilotSession({
               await client.rpc.sessions.save({ sessionId });
               checkpointSignal.throwIfAborted();
               await onFirstMessage(messageId, checkpointSignal);
-              // Compaction can call the model, so wait for the durable first-message receipt.
-              if (compactImage) {
-                await prepareImageContext();
-              }
             },
           }),
           onEvent(event) {

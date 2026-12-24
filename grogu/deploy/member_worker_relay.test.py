@@ -152,35 +152,20 @@ class FramingTest(unittest.TestCase):
             job.state = "running"
             job.native_channel = SimpleNamespace(
                 admitted=True, exchange=MagicMock(side_effect=[
-                    {"type": "ready", "forkedSessionId": child},
-                    {"type": "firstMessageSaved", "turnId": TRANSFER_ID, "messageId": child},
-                    None,
+                    {"type": "historyForked", "turnId": TRANSFER_ID, "sdkSessionId": child},
                     None,
                 ]))
             def send(frame):
                 return relay.dispatch(request("native.exchange", **scope, frame=frame))
-            fork = {"type": "open", "sessionId": WORKSPACE_ID, "fork": {},
-                    "model": "sparky/test", "github": None, "sparky": {"model": "test"}}
-            forked = send(fork)
-            self.assertEqual(forked["frame"]["forkedSessionId"], child)
+            forked = send({"type": "historyFork", "turnId": TRANSFER_ID})
+            self.assertEqual(forked["frame"]["sdkSessionId"], child)
             self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
-            self.assertEqual(send(fork)["error"], "not-ready")
+            self.assertEqual(send({"type": "historyFork", "turnId": TRANSFER_ID})["error"], "not-ready")
             directory = job.journal.root / "session-state" / child
             directory.mkdir()
             inputs["events.jsonl"] = inputs["events.jsonl"][:-3] + b"new"
             for name, data in inputs.items():
                 (directory / name).write_bytes(data)
-            turn = {"type": "turn", "turnId": TRANSFER_ID, "clientTurnId": child,
-                    "model": "sparky/test", "prompt": "Synthetic side Send", "tools": []}
-            self.assertEqual(send(turn)["error"], "not-ready")
-            checkpoint = send({**turn, "commitFirstMessage": True})
-            self.assertEqual(checkpoint["frame"]["type"], "firstMessageSaved")
-            self.assertEqual(relay.dispatch(manifest)["sdkSessionId"], child)
-            self.assertEqual(send({"type": "firstMessageCommitted", "turnId": TRANSFER_ID,
-                                   "messageId": WORKSPACE_ID})["error"], "not-ready")
-            self.assertIsNone(send({"type": "firstMessageCommitted", "turnId": TRANSFER_ID,
-                                    "messageId": child})["frame"])
-            self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
             self.assertIsNone(send({"type": "close"})["frame"])
             job.journal.seal()
             self.assertEqual(relay.dispatch(read)["error"], "not-ready")

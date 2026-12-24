@@ -2191,7 +2191,6 @@ export async function runNativeProtectedTurn(options: {
     turn.markStep("nativePromptReady");
     const mountedWorkspace = turn.nativeChatWorkspace;
     const holdMount = turn.holdNativeChatWorkspace;
-    const sideDraftWarmGeneration = turn.prepareMainJournal.sideDraftWarmGeneration;
     const invocation = {
       ...attemptAuthority,
       memberId: turn.profileId,
@@ -2207,7 +2206,6 @@ export async function runNativeProtectedTurn(options: {
       ...(turn.sessionEntry?.protectedFirstTurnRequestId === turn.input.requestId &&
         turn.sessionEntry?.protectedFirstTurnRequestId !== undefined && { firstChatId: turn.id }),
       ...(turn.automationTrigger && { backgroundRun: true as const }),
-      ...(sideDraftWarmGeneration && { sideDraft: true as const }),
     };
     const sparkyRoute =
       sparky && options.sparkyBaseUrl
@@ -2254,7 +2252,7 @@ export async function runNativeProtectedTurn(options: {
           model,
           github,
           undefined,
-          sideDraftWarmGeneration ?? generation ?? undefined,
+          generation ?? undefined,
           turn.noteTiming,
           turn.markStep,
         )
@@ -2365,14 +2363,6 @@ export async function runNativeProtectedTurn(options: {
       }
     };
     const session = claimed ?? (await openWithIdentityRecovery());
-    if (turn.prepareMainJournal.onWorkerOpened) {
-      try {
-        await turn.prepareMainJournal.onWorkerOpened();
-      } catch (error) {
-        await session.close();
-        throw error;
-      }
-    }
     if (claimed) {
       try {
         const prepared = generation === null ? claimed.freshJournal : claimed.restoredJournal;
@@ -2405,11 +2395,6 @@ export async function runNativeProtectedTurn(options: {
             modelImages,
             ownerTestSessionHash: turn.ownerTestSessionHash,
             mainPostSequence: turn.mainAutomationLedgerPosts?.through,
-            ...(sideDraftWarmGeneration && {
-              markSidePrefixVerificationStarted: () =>
-                turn.markStep("nativeSideForkPrefixVerificationStarted"),
-              markSidePrefixVerified: () => turn.markStep("nativeSideForkPrefixVerified"),
-            }),
           });
         } catch (error) {
           journalFailure = journalPublishFailure(error);

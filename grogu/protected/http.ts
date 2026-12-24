@@ -1899,10 +1899,18 @@ export function createProtectedHttp(options: {
                 : "gmail-read-not-confirmed"
             : undefined;
           const messagesFailure = stage === "invalid-request" ? "invalid-arguments" : stage;
+          const gmailHttpStatus =
+            gmailReadFailure &&
+            error instanceof Error &&
+            "gmailHttpStatus" in error &&
+            typeof error.gmailHttpStatus === "number"
+              ? error.gmailHttpStatus
+              : undefined;
           return {
             status: "unavailable",
             message,
             ...(gmailReadFailure && { gmailReadFailure }),
+            ...(gmailHttpStatus !== undefined && { gmailHttpStatus }),
             ...(isMessagesReadTool(name) &&
               isMessagesReadFailureCode(messagesFailure) && {
                 messagesReadFailure: messagesFailure,

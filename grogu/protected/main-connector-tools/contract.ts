@@ -171,6 +171,7 @@ export type MainConnectorReadOutcome =
       status: "unavailable";
       message: string;
       gmailReadFailure?: string;
+      gmailHttpStatus?: number;
       messagesReadFailure?: MessagesReadFailureCode;
     }>;
 export type MainConnectorBindings = Readonly<{

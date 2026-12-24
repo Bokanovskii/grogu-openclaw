@@ -28,8 +28,6 @@ import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback-contract.js";
 import {
-  isGmailReadFailureCode,
-  isGmailReadTool,
   isMessagesReadFailureCode,
   isMessagesReadTool,
   isProtectedConnectorCountTool,
@@ -102,6 +100,7 @@ import { toolArgumentFacts, type ToolArgumentFacts } from "./telemetry-contract.
 import {
   mergeActivityDetail,
   projectConnectorFailure,
+  projectGmailReadFailure,
   projectNativeToolActivity,
   projectToolInput,
   projectToolOutcome,
@@ -1773,13 +1772,17 @@ export async function runNativeProtectedTurn(options: {
         isMessagesReadFailureCode(result.details.messagesReadFailure)
           ? result.details.messagesReadFailure
           : undefined;
-      const gmailReason =
-        isGmailReadTool(toolName) &&
-        isRecord(result.details) &&
-        result.details.status === "unavailable" &&
-        isGmailReadFailureCode(result.details.gmailReadFailure)
-          ? result.details.gmailReadFailure
-          : undefined;
+      const gmailFailure = projectGmailReadFailure(toolName, result.details);
+      if (gmailFailure) {
+        toolEvidence?.noteHostFailure(evidenceId, {
+          operation: toolName,
+          errorClass: "Error",
+          code: gmailFailure.code,
+        });
+        if (gmailFailure.httpStatus !== undefined) {
+          toolEvidence?.note(evidenceId, { httpStatus: gmailFailure.httpStatus });
+        }
+      }
       if (messagesReason === "invalid-arguments" && isRecord(result.details)) {
         const code = result.details.messagesWindowFailureCode;
         const count = result.details.messagesWindowFailureCount;
@@ -1803,7 +1806,7 @@ export async function runNativeProtectedTurn(options: {
         "error_result",
         undefined,
         undefined,
-        gmailReason ?? messagesReason,
+        gmailFailure?.code ?? messagesReason,
         resultPost
           ? isRecord(result.details) && result.details.status === "forbidden"
             ? "post_unavailable"

@@ -53,10 +53,18 @@ export default definePluginEntry({
               label: name,
               async execute(_id, args, signal) {
                 context.assertInvocationCurrent();
+                const gmail = name === "gmail_read_thread" || name === "gmail_search_threads";
                 const topicProblem = connectorTopicSelectionProblem(name, args, bindTopicReads);
                 if (topicProblem) {
-                  const unavailable = { status: "unavailable", message: topicProblem };
-                  return textResult(JSON.stringify(unavailable), unavailable);
+                  const unavailable = {
+                    status: "unavailable" as const,
+                    message: topicProblem,
+                    ...(gmail && { gmailReadFailure: "gmail-invalid-request" }),
+                  };
+                  return textResult(
+                    gmail ? serializeMainConnectorResult(unavailable) : JSON.stringify(unavailable),
+                    unavailable,
+                  );
                 }
                 if (!Value.Check(parameters, args)) {
                   throw new Error(`Invalid ${name} arguments.`);
@@ -110,6 +118,11 @@ export default definePluginEntry({
                       ...("gmailReadFailure" in outcome && {
                         gmailReadFailure: outcome.gmailReadFailure,
                       }),
+                      ...(gmail &&
+                        "gmailHttpStatus" in outcome &&
+                        typeof outcome.gmailHttpStatus === "number" && {
+                          gmailHttpStatus: outcome.gmailHttpStatus,
+                        }),
                       ...("messagesReadFailure" in outcome && {
                         messagesReadFailure: outcome.messagesReadFailure,
                       }),
@@ -143,6 +156,16 @@ export default definePluginEntry({
                         },
                   );
                 } catch {
+                  signal?.throwIfAborted();
+                  context.assertInvocationCurrent();
+                  if (gmail) {
+                    const unavailable = {
+                      status: "unavailable" as const,
+                      message: failed,
+                      gmailReadFailure: "gmail-read-not-confirmed",
+                    };
+                    return textResult(serializeMainConnectorResult(unavailable), unavailable);
+                  }
                   throw new Error(failed);
                 }
               },

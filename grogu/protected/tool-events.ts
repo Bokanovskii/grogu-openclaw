@@ -12,6 +12,10 @@ import { isAutoLinkedMarkdownLink } from "../../packages/markdown-core/src/ir-sp
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { formatSingleUnitDuration } from "../../src/infra/format-time/format-duration-internal.js";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
+import {
+  isGmailReadFailureCode,
+  isGmailReadTool,
+} from "../../src/state/protected-tool-telemetry.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { NativeBrowserFailureSchema, type NativeBrowserFailure } from "./member-worker-contract.js";
 
@@ -424,6 +428,22 @@ export function projectConnectorFailure(
     return "unavailable";
   }
   return undefined;
+}
+
+export function projectGmailReadFailure(name: string, details: unknown) {
+  if (!isGmailReadTool(name) || !projectConnectorFailure(name, details) || !isRecord(details)) {
+    return;
+  }
+  const code = isGmailReadFailureCode(details.gmailReadFailure)
+    ? details.gmailReadFailure
+    : "gmail-read-not-confirmed";
+  const encodedStatus = /^gmail-(?:read|refresh)-http-([45]\d{2})$/u.exec(code)?.[1];
+  const status = encodedStatus ? Number(encodedStatus) : details.gmailHttpStatus;
+  const httpStatus =
+    typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599
+      ? status
+      : undefined;
+  return { code, ...(httpStatus !== undefined && { httpStatus }) };
 }
 
 // Saved and live rows keep the artifact behind a file name server-side, so reads can drop

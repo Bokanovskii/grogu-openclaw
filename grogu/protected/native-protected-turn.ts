@@ -64,7 +64,7 @@ import {
   projectAutomationValidationFields,
 } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
-import { alcoveFileFailureCode } from "./files/contract.js";
+import { alcoveFileDefinition, alcoveFileFailureCode } from "./files/contract.js";
 import {
   connectorTopicSelectionProblem,
   isMessagesWindowFailureCode,
@@ -1381,7 +1381,9 @@ export async function runNativeProtectedTurn(options: {
         tool && toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
           ? automationProposalValidationParameters(toolInput)
           : undefined;
-      const validationParameters = proposalParameters ?? parameters;
+      const validationParameters =
+        proposalParameters ??
+        (toolName === "file" && !readWorkspaceFile ? alcoveFileDefinition.parameters : parameters);
       const admittedArguments =
         validationParameters && Value.Check(validationParameters, toolInput);
       if (
@@ -1398,7 +1400,7 @@ export async function runNativeProtectedTurn(options: {
         typeof toolInput.action === "string" &&
         /^[a-z_]{1,40}$/u.test(toolInput.action)
       ) {
-        const branch: unknown = actionBranch(parameters, toolInput);
+        const branch: unknown = actionBranch(validationParameters ?? parameters, toolInput);
         const action = isRecord(branch) && isRecord(branch.properties) && branch.properties.action;
         if (isRecord(action) && action.const === toolInput.action) {
           toolEvidence.noteAction(evidenceId, toolInput.action);

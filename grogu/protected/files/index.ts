@@ -19,7 +19,7 @@ import { unreadableHtmlFileMessage } from "./html-readable.ts";
 
 /**
  * Providers flatten the action union into one object that requires only `action`,
- * so models omit `encoding` for ordinary text. Default it before the strict check.
+ * so models omit `encoding` for ordinary text. Default or normalize it before the strict check.
  */
 function prepareFileAction(input: unknown): unknown {
   if (
@@ -27,7 +27,9 @@ function prepareFileAction(input: unknown): unknown {
     input !== null &&
     "action" in input &&
     (input.action === "create" || input.action === "update") &&
-    !("encoding" in input)
+    (!("encoding" in input) ||
+      (typeof input.encoding === "string" &&
+        ["utf8", "utf-8"].includes(input.encoding.toLowerCase())))
   ) {
     return { ...input, encoding: "utf8" };
   }
@@ -91,6 +93,7 @@ export default definePluginEntry({
           return {
             ...alcoveFileDefinition,
             label: "File",
+            prepareArguments: prepareFileAction,
             async execute(_toolCallId: string, raw: unknown) {
               context.assertInvocationCurrent();
               const input = prepareFileAction(raw);

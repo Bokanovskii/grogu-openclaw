@@ -32,7 +32,7 @@ export function alcoveFileFailureCode(code: unknown) {
 export const alcoveFileDefinition = {
   name: ALCOVE_FILE_TOOL_NAME,
   description:
-    "List or read saved chat files. Create a durable file only when the member asks for one. Pass filename and content. Use base64 for binary bytes and UTF-8 for text. For HTML, create one standalone responsive file with inline CSS and no scripts. Attach the requested result to the current chat and name it in the reply. Use the exact ID and version for changes. Change, attach, detach, or delete an existing file only when the member asks. Never save scratch work or overwrite silently.",
+    "List or read saved chat files. Create a durable file only when asked. Pass filename (start with a letter or digit; use only letters, digits, dot, dash, underscore) and content. Use encoding utf8 for text or base64 for bytes. For HTML, create one standalone responsive file with inline CSS and no scripts. Use attachToChat to attach the result and name it in your reply. Use the exact ID and version for changes. Change, attach, detach, or delete existing files only when asked. Never save scratch work or overwrite silently.",
   parameters: ProtectedFileActionSchema,
 };
 

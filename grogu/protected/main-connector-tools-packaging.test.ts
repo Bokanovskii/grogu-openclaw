@@ -23,6 +23,7 @@ import {
   type MainConnectorBindings,
 } from "./main-connector-tools/contract.js";
 import { bindPersonalConnectionsSources } from "./personal-connections-source.js";
+import { projectGmailReadFailure } from "./tool-events.js";
 import { projectHostToolResult } from "./tool-outcomes.js";
 
 void test("the captured connector package supplies Calendar, Messages, and Gmail tools", async (t) => {
@@ -89,8 +90,9 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
         if ("threadId" in args && args.threadId === "fixture-unavailable") {
           return {
             status: "unavailable",
-            message: "Gmail did not answer.",
-            gmailReadFailure: "gmail-read-timeout",
+            message: "Reconnect Gmail in Alcove Settings.",
+            gmailReadFailure: "gmail-reauthorization-required",
+            gmailHttpStatus: 400,
           };
         }
         return {
@@ -151,14 +153,20 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   const unavailable = await gmail.execute("fixture-refusal", { threadId: "fixture-unavailable" });
   assert.deepEqual(unavailable.details, {
     status: "unavailable",
-    message: "Gmail did not answer.",
-    gmailReadFailure: "gmail-read-timeout",
+    message: "Reconnect Gmail in Alcove Settings.",
+    gmailReadFailure: "gmail-reauthorization-required",
+    gmailHttpStatus: 400,
+  });
+  assert.deepEqual(projectGmailReadFailure(gmail.name, unavailable.details), {
+    code: "gmail-reauthorization-required",
+    httpStatus: 400,
   });
   const refusal = unavailable.content[0];
   assert.ok(refusal?.type === "text");
   assert.deepEqual(JSON.parse(refusal.text), {
     status: "unavailable",
-    message: "Gmail did not answer. Report the unavailable connection, not zero or no matches.",
+    message:
+      "Reconnect Gmail in Alcove Settings. Report the unavailable connection, not zero or no matches.",
   });
   for (const [name, returnedCount] of [
     ["gmail_search_threads", 2],
@@ -229,6 +237,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     status: "unavailable",
     message:
       "Retry without topicIds. Only Personal Connections automation runs can bind an exact read.",
+    gmailReadFailure: "gmail-invalid-request",
   });
   const managedTools = factory.create({
     assertInvocationCurrent() {},
@@ -243,6 +252,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     {
       status: "unavailable",
       message: "Set topicIds to one current Research topic ID for this Personal Connections read.",
+      gmailReadFailure: "gmail-invalid-request",
     },
   );
   assert.deepEqual(lastReadArgs, { handle: "+15550100" });
@@ -253,6 +263,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.deepEqual(legacy.details, {
     status: "unavailable",
     message: "Use topicIds with one current topic ID instead of topicDeliveryContextId.",
+    gmailReadFailure: "gmail-invalid-request",
   });
   assert.deepEqual(lastReadArgs, topicRead);
 });

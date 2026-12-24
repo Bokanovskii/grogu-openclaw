@@ -246,6 +246,7 @@ export function createOwnerGmail({
         ? Object.assign(
             connectorReadFailure("refresh-failed", ownerGmailRefreshFailureMessage(last.failure)),
             {
+              gmailHttpStatus: last.failure.httpStatus,
               gmailReadFailure:
                 last.failure.outcome === "reauthorization_required"
                   ? "gmail-reauthorization-required"

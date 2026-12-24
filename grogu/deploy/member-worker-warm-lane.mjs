@@ -23,6 +23,7 @@ const { values } = parseArgs({
     inputs: { type: "string" },
     pin: { type: "string" },
     "member-files": { type: "boolean" },
+    "ordinary-upload": { type: "boolean" },
   },
 });
 const stage = process.env.GROGU_STAGE;
@@ -52,8 +53,10 @@ const home = path.join(stage, "home");
 const state = path.join(home, "state");
 // The retained launcher shares only <stage>/member-files, which the host opens under state.
 const memberFiles = values["member-files"];
+const ordinaryUpload = values["ordinary-upload"];
+assert(!ordinaryUpload || memberFiles, "--ordinary-upload requires --member-files.");
 const vm = memberFiles ? state : path.join(stage, "vm");
-const uploadRequestId = memberFiles ? randomUUID() : undefined;
+const uploadRequestId = memberFiles && !ordinaryUpload ? randomUUID() : undefined;
 const uploadTiming = Promise.withResolvers();
 const credential = path.join(home, "secrets/copilot-requests-pat");
 const config = path.join(home, "config/protected.json");
@@ -275,6 +278,10 @@ try {
     controller.signal.throwIfAborted();
   };
   await Promise.race([waitForHost(), hostExit, workerExit, bounded(5 * 60_000)]);
+  if (ordinaryUpload) {
+    proofPhase = "ordinary-upload-account";
+    await client.prepareUploadAccount((await readFile(credential, "utf8")).trim());
+  }
   if (uploadRequestId) {
     proofPhase = "warm-upload";
     await Promise.race([
@@ -373,20 +380,22 @@ try {
     ]);
     stopped.push({ name, code });
   }
-  const uploadPassed = warmUploadProven && workerReceipt?.candidateServe?.memberFiles === true;
+  const memberFilesObserved = workerReceipt?.candidateServe?.memberFiles === true;
+  const uploadPassed = warmUploadProven && memberFilesObserved;
   const failed =
     failure !== undefined ||
     process.exitCode === 1 ||
     !workerReceipt?.diskRemoved ||
     stopped.some(({ code }) => code !== 0) ||
-    (memberFiles && !uploadPassed);
+    (memberFiles && !(ordinaryUpload ? memberFilesObserved : uploadPassed));
   const receipt = {
     kind: "warm-lane",
     stopped,
     diskRemoved: workerReceipt?.diskRemoved === true,
     sameDisk: workerReceipt?.sameDisk === true,
     mediaSeal: workerReceipt?.candidateServe?.workerMediaSeal,
-    ...(memberFiles && {
+    ...(ordinaryUpload && { ordinaryUploadLane: { memberFilesObserved } }),
+    ...(uploadRequestId && {
       warmUpload: {
         requestId: uploadRequestId,
         passed: uploadPassed,
@@ -415,6 +424,7 @@ assert(
   "The warm lane did not close every owned process and remove its disposable disk.",
 );
 assert(
-  !memberFiles || (warmUploadProven && workerReceipt?.candidateServe?.memberFiles === true),
+  !memberFiles ||
+    ((ordinaryUpload || warmUploadProven) && workerReceipt?.candidateServe?.memberFiles === true),
   "The warm upload proof did not complete with the native member-files share.",
 );

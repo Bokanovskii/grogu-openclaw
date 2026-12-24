@@ -166,24 +166,30 @@ export function createCandidateLaneClient({
     );
   }
 
+  /** @param {string} credential */
+  async function prepareUploadAccount(credential) {
+    assert(
+      profile && base === "http://127.0.0.1:19889/api/protected/v1",
+      "Upload proof requires the signed-in disposable warm lane.",
+    );
+    await api("/model-accounts/github-copilot/token", {
+      method: "PUT",
+      body: JSON.stringify({ token: credential }),
+      signal: AbortSignal.timeout(120_000),
+    });
+  }
+
   return {
     async signIn() {
       profile = (await json("/me")).user.id;
       return profile;
     },
+    prepareUploadAccount,
     /** @param {{requestId: string; credential: string; observeFirstSend?: (send: () => Promise<void>) => Promise<void>}} input */
     async checkWarmUpload({ requestId, credential, observeFirstSend = (send) => send() }) {
-      assert(
-        profile && base === "http://127.0.0.1:19889/api/protected/v1",
-        "Warm upload proof requires the signed-in disposable warm lane.",
-      );
       const provider = "github-copilot";
       const model = "gpt-6-luna";
-      await api("/model-accounts/github-copilot/token", {
-        method: "PUT",
-        body: JSON.stringify({ token: credential }),
-        signal: AbortSignal.timeout(120_000),
-      });
+      await prepareUploadAccount(credential);
       await warmDraft(requestId, provider, model);
       await clock.sleep(3_000);
       const payload = randomBytes(32).toString("hex");
@@ -267,16 +273,28 @@ export function createCandidateLaneClient({
       }
     },
     /** @param {import("../../packages/gateway-protocol/src/protected.js").ProtectedFirstTurnRequest & { provider: "github-copilot" | "sparky"; model: string }} input
-     * @param {(chatId: string) => void | Promise<void>} onAdmitted */
-    async firstTurn(input, onAdmitted) {
+     * @param {(chatId: string) => void | Promise<void>} onAdmitted
+     * @param {File} [upload]
+     * @param {(event: import("../../packages/gateway-protocol/src/protected-activity.js").ProtectedActivity) => void} [onActivity] */
+    async firstTurn(input, onAdmitted, upload, onActivity) {
       await warmDraft(input.requestId, input.provider, input.model);
       const started = performance.now();
-      const response = await api("/first-turns", post(input));
+      let send = /** @type {RequestInit} */ (post(input));
+      if (upload) {
+        const body = new FormData();
+        body.set("turn", JSON.stringify(input));
+        body.set("file", upload);
+        send = { method: "POST", body };
+      }
+      const response = await api("/first-turns", send);
       return readTurnStream(
         response,
         (event) => {
           if (event.type === "start" && event.chatId) {
             return onAdmitted(event.chatId);
+          }
+          if (event.type === "activity") {
+            onActivity?.(event);
           }
         },
         started,
@@ -303,10 +321,41 @@ export function createCandidateLaneClient({
     async chat(id) {
       return (await json(`/chats/${id}`)).chat;
     },
+    /** @param {string} requestId */
+    async recoverFirstTurn(requestId) {
+      const route = `/first-turns/${encodeURIComponent(requestId)}`;
+      try {
+        return (await json(route)).chat;
+      } catch (error) {
+        if (error instanceof Error && error.message === `GET ${route} -> HTTP 404`) {
+          return undefined;
+        }
+        throw error;
+      }
+    },
     /** Deleting a parent also deletes its side chats. @param {string} id */
     async deleteChat(id) {
       const { version } = (await json(`/chats/${id}`)).chat;
       await api(`/chats/${id}`, { method: "DELETE", headers: { "If-Match": version } });
+    },
+    /** @param {string} id */
+    async deleteUploadProofChat(id) {
+      const route = `/chats/${id}`;
+      const { version } = (await json(route)).chat;
+      const preview = await json(`${route}/delete-preview`);
+      assert.deepEqual(
+        preview.chats.map((/** @type {{id: string}} */ chat) => chat.id),
+        [id],
+      );
+      await api(route, {
+        method: "DELETE",
+        headers: { "If-Match": version },
+        body: JSON.stringify({
+          artifactRetention: "delete-exclusive",
+          expectedPreviewVersion: preview.version,
+        }),
+      });
+      await assert.rejects(json(route), /HTTP 404/u);
     },
     /** @param {string} id @param {string} version @param {string} userMessageId @param {string} replyMessageId */
     async deleteTail(id, version, userMessageId, replyMessageId) {

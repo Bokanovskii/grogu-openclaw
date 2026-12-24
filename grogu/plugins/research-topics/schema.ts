@@ -1112,7 +1112,8 @@ const memberEditingDescription =
   "Replace notes with a short summary. Put details in brief. " +
   `${observationGuidance} `;
 const memberCheckDescription =
-  "Use record_check with the current revision. Put the result and next step in observation, not in edit fields. " +
+  "For record_check send action, id, and current expectedRevision. The host supplies operationId if omitted. " +
+  "The other optional fields are observation, newInformation, workState, monitoringReason, and nextDueAtMs. Put the result and next step in observation; use update for edits. " +
   "Set newInformation only for a new finding. For monitoring, give a reason and a next due time. Omit those fields to keep an existing monitoring schedule. " +
   "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
   sourceBudgetDescription;

@@ -40,9 +40,9 @@ const conversation = {
 
 test("owner Messages replies accept reader chat names and their absence", () => {
   for (const [tool, reply] of [
-    ["recent_messages", { ...page, chats: [{ chat_id: 7, name: "Synthetic Group" }] }],
-    ["recent_messages", { ...page, chats: [{ chat_id: 7, name: null }] }],
-    ["recent_messages", page],
+    ["search_messages", { ...page, chats: [{ chat_id: 7, name: "Synthetic Group" }] }],
+    ["search_messages", { ...page, chats: [{ chat_id: 7, name: null }] }],
+    ["search_messages", page],
     ["get_conversation", { ...conversation, name: "Synthetic Friend" }],
     ["get_conversation", conversation],
   ] as const) {
@@ -50,12 +50,43 @@ test("owner Messages replies accept reader chat names and their absence", () => 
     assert.equal(checkSeaglassOwnerReply(tool, text), text);
   }
   for (const [tool, reply] of [
-    ["recent_messages", { ...page, chats: [{ chat_id: 7 }] }],
-    ["recent_messages", { ...page, chats: [{ chat_id: 7, name: "x".repeat(257) }] }],
-    ["recent_messages", { ...page, chats: [{ chat_id: 7, name: null, members: [] }] }],
+    ["search_messages", { ...page, chats: [{ chat_id: 7 }] }],
+    ["search_messages", { ...page, chats: [{ chat_id: 7, name: "x".repeat(257) }] }],
+    ["search_messages", { ...page, chats: [{ chat_id: 7, name: null, members: [] }] }],
   ] as const) {
     assert.throws(
       () => checkSeaglassOwnerReply(tool, JSON.stringify(reply)),
+      /invalid Messages reply/,
+    );
+  }
+});
+
+test("owner text search validates the requested query and distinguishes partial from unreadable", () => {
+  const query = "door code";
+  const reply = {
+    query,
+    since: null,
+    until: page.until,
+    limit: 1,
+    next_cursor: null,
+    messages: [message],
+  };
+  for (const result of [
+    { ...reply, undecodable: 1 },
+    { ...reply, search_incomplete: true, next_cursor: "1:2" },
+  ]) {
+    const text = JSON.stringify(result);
+    assert.equal(checkSeaglassOwnerReply("search_messages", text, query), text);
+  }
+  for (const invalid of [
+    page,
+    { ...reply, query: "different" },
+    { ...reply, undecodable: 0 },
+    { ...reply, search_incomplete: true },
+    { ...reply, search_incomplete: true, next_cursor: "" },
+  ]) {
+    assert.throws(
+      () => checkSeaglassOwnerReply("search_messages", JSON.stringify(invalid), query),
       /invalid Messages reply/,
     );
   }

@@ -37,9 +37,9 @@ def write_payload(payload):
     files = {}
     for name in (
         *NATIVE_FILES, "lib/python3.13/encodings/__init__.py", "lib/python3.13/sqlite3/__init__.py",
-        "deps/seaglass/mcp_server.py", "deps/seaglass/imessage/source.py",
+        "deps/seaglass/imessage/source.py",
         "deps/seaglass/imessage/window.py",
-        "deps/mcp/server/__init__.py", "deps/pydantic/__init__.py", "deps/typedstream/stream.py",
+        "deps/typedstream/stream.py",
     ):
         file = payload / name
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -104,7 +104,7 @@ class PackageTest(unittest.TestCase):
             manifest = stage / "manifest.json"
             files = write_payload(payload)
             pins = {
-                "sourceRevision": "138d346514598a2293e273fe1468cdb38e0a5b75",
+                "sourceRevision": "92151bb6cb2bc3b30a9354f142bd32f986b863ec",
                 "pythonVersion": "3.13", "files": files,
             }
 

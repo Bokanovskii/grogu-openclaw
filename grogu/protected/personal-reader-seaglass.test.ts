@@ -20,9 +20,13 @@ void test("one-shot reader starts only for a valid operation, sends one object t
     try {
       await connector.start();
       await assert.rejects(connector.call("sync_index", "{}"), unavailable);
-      await assert.rejects(connector.call("search_messages", "{}"), unavailable);
+      await assert.rejects(connector.call("recent_messages", "{}"), unavailable);
       await assert.rejects(
-        connector.call("recent_messages", '{"day":"today","since":"2026-01-01"}'),
+        connector.call("search_messages", '{"query":"door code","include_text":false}'),
+        unavailable,
+      );
+      await assert.rejects(
+        connector.call("search_messages", '{"day":"today","since":"2026-01-01"}'),
         unavailable,
       );
       await assert.rejects(connector.call("count_messages", '{"limit":5}'), unavailable);
@@ -42,7 +46,7 @@ void test("one-shot reader starts only for a valid operation, sends one object t
         await readFile(join(dir, "calendar-calls"), "utf8"),
         '{"name":"get_conversation","arguments":{"chat_id":7}}',
       );
-      await assert.rejects(connector.call("recent_messages", "{}"), unavailable);
+      await assert.rejects(connector.call("search_messages", "{}"), unavailable);
       assert.equal(await readFile(starts, "utf8"), "start\n");
     } finally {
       await connector.stop();
@@ -63,7 +67,7 @@ void test("one-shot reader forwards only a bounded failure from a settled child"
       const connector = createSeaglassReaderConnector(command, new AbortController().signal);
       try {
         await connector.start();
-        assert.deepEqual(await connector.call("recent_messages", "{}"), {
+        assert.deepEqual(await connector.call("search_messages", "{}"), {
           isError: true,
           content: [{ type: "text", text: "The Messages reader could not complete the read." }],
           _meta: { messagesReadFailure: "database-locked" },
@@ -95,8 +99,8 @@ void test("one-shot reader forwards only a bounded failure from a settled child"
         const connector = createSeaglassReaderConnector(command, new AbortController().signal);
         try {
           await connector.start();
-          await assert.rejects(connector.call("recent_messages", "{}"), unavailable);
-          await assert.rejects(connector.call("recent_messages", "{}"), unavailable);
+          await assert.rejects(connector.call("search_messages", "{}"), unavailable);
+          await assert.rejects(connector.call("search_messages", "{}"), unavailable);
           assert.equal(await readFile(join(dir, "provider-starts"), "utf8"), "start\n");
         } finally {
           await connector.stop();
@@ -121,7 +125,7 @@ void test("cancellation withholds an early reply from a still-running reader and
     const connector = createSeaglassReaderConnector(command, new AbortController().signal);
     try {
       await connector.start();
-      const read = connector.call("recent_messages", "{}", { signal: request.signal });
+      const read = connector.call("search_messages", "{}", { signal: request.signal });
       const rejected = assert.rejects(read, unavailable);
       await Promise.race([
         readStarted.promise,
@@ -133,7 +137,7 @@ void test("cancellation withholds an early reply from a still-running reader and
       request.abort();
       await rejected;
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-      await assert.rejects(connector.call("recent_messages", "{}"), unavailable);
+      await assert.rejects(connector.call("search_messages", "{}"), unavailable);
       assert.equal(await readFile(join(dir, "provider-starts"), "utf8"), "start\n");
     } finally {
       watcher.close();

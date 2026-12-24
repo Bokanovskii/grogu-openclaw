@@ -4965,9 +4965,11 @@ supplies one native chat ID and a public-safe label. The client chooses its
 opaque, login-bound choice ID, not a native chat ID. Approval fixes the native
 chat and row limit. Seaglass reads text and sender handles internally for
 `get_conversation`; the protected reply contains only timestamps and direction.
-`recent_messages` requests no text. Search remains unavailable with the pinned
-Messages-only provider; index status, sync, writes, contact access, unmarked
-chat, and scheduled runs are not part of this binding.
+The recent Messages preview uses `search_messages` without a query and requests
+no text. The signed reader supports literal text search through the owner's
+assistant, not through this Settings binding. The binding does not grant index
+status, sync, writes, contact access, unmarked chats, or scheduled runs. The
+separate scheduled Messages-only MCP policy is unchanged.
 
 The fixed Messages operator checks exact registration readiness without
 launching, binds each approved read to the one-shot service over local mTLS,
@@ -5233,7 +5235,9 @@ The release lead can check a prepared Seaglass payload without running it:
 Use an unchanged, private `0700` payload directory and a manifest outside it.
 Take the manifest digest from the release review, not from the candidate files.
 The manifest has `sourceRevision`, `pythonVersion` (major.minor), and `files`.
-`sourceRevision` must be `138d346514598a2293e273fe1468cdb38e0a5b75` for a new release.
+`sourceRevision` must be `92151bb6cb2bc3b30a9354f142bd32f986b863ec` for a new release.
+The host and signed reader must cut over together: neither revision supports
+the other revision's Messages request contract.
 `files` maps every slash-separated payload path to its lowercase SHA-256 digest.
 Place the native entry at `bin/ai.grogu.seaglass-reader` and CPython at
 `lib/libpython<version>.dylib`. Place the standard library and extensions under
@@ -5291,18 +5295,22 @@ The fixed verification root is
 requires root-owned `0755` directories and native entry, `0644` for every
 other file, no extended ACLs, and an exact byte inventory with no links.
 
-The [staged Seaglass dispatcher](seaglass-reader/reader.py) calls the pinned
+The [pinned Seaglass dispatcher](https://github.com/Bokanovskii/seaglass/blob/92151bb6cb2bc3b30a9354f142bd32f986b863ec/tools/reader/dispatcher.py) calls the pinned
 `imessage.window`, `imessage.source`, and `imessage.conversation` functions
-without importing Seaglass's MCP server or CLI. It accepts only `recent_messages`,
+without importing Seaglass's MCP server or CLI. It accepts only
 `count_messages`, `search_messages`, and `get_conversation`. The trusted host
-supplies the connection, not the request. Recent, count, and search reads take
+supplies the connection, not the request. Count and search take
 one window: `day` (`today`, `yesterday`, or `YYYY-MM-DD`) or `since`/`until`,
 resolved in the Mac's local time zone. A date-only `until` includes that day.
-They can filter by `chat_id` or `handle`. Recent and search reads page with
-`limit` (1 to 50) and the opaque `next_cursor` from the previous page. Paging is
-not snapshot-stable. Owner reads return message text (capped at 2,000
-characters and 6 KiB) and the sender handle by default; recent reads accept
-`include_text: false` for metadata only. Count returns totals by direction.
+They can filter by `chat_id` or `handle`. Leave `query` out to list recent messages
+(past 24 hours by default). With `query`, the reader matches literal text
+without regard to case and searches all history if no dates are given. It does
+not load an index or a model. Lists and searches page with `limit` (1 to 50)
+and the opaque `next_cursor` from the previous page. A `search_incomplete`
+reply still needs another page; `undecodable` counts skipped message bodies.
+Paging is not snapshot-stable. Owner reads return message text (capped at 2,000
+characters and 6 KiB) and the sender handle by default. Only the internal
+Settings listing sends `include_text: false`. Count returns totals by direction.
 Each incoming message also carries `sender`, the owner's Contacts name for its
 handle, or `null` when no contact matches; a count filtered by `handle` adds
 `contact` with that name. Recent and search replies list `chats`, one
@@ -5316,10 +5324,10 @@ unreadable Contacts database is skipped, so names fall back to handles.
 Replies are capped at 16 KiB, counted after the host's ASCII JSON and the
 tool result's second JSON encoding, so they fit the 24 KiB owner tool limit.
 
-The [pinned native host](https://github.com/Bokanovskii/seaglass/tree/138d346514598a2293e273fe1468cdb38e0a5b75/tools/reader)
+The [pinned native host](https://github.com/Bokanovskii/seaglass/tree/92151bb6cb2bc3b30a9354f142bd32f986b863ec/tools/reader)
 takes no arguments. It reads one UTF-8 JSON object (`name` and `arguments`,
 at most 16,384 bytes) from stdin through EOF. Its only operations are
-`recent_messages`, `count_messages`, `search_messages`, and `get_conversation`. Success is one JSON value followed
+`count_messages`, `search_messages`, and `get_conversation`. Success is one JSON value followed
 by a newline on stdout and exit 0. A failed request returns a generic stderr
 diagnostic and exit 1; an unexpected argument returns exit 2. This is not an
 MCP stdio session. The adapter starts the fixed executable with no arguments
@@ -5338,14 +5346,9 @@ check and the shared foreground slot. Leave Messages disabled until the
 release lead qualifies the exact private artifact and matching companion.
 The source fixtures do not qualify macOS privacy grants.
 
-For source proof only, use a local Seaglass Git repository containing the exact
-pinned commit. The test extracts only the pinned query modules and runs their
-real SQLite queries against a generated database; it replaces the unpinned
-decoder with a test-only tripwire and does not qualify attributed-body decoding.
-
-```sh
-python3 -I -S -B grogu/protected/seaglass-reader/reader.test.py "$SEAGLASS_GIT"
-```
+Seaglass owns the [native reader proof](https://github.com/Bokanovskii/seaglass/blob/92151bb6cb2bc3b30a9354f142bd32f986b863ec/docs/native-reader.md).
+The release lead runs it at the pinned revision against a generated SQLite
+database, not the owner's Messages store.
 
 Build from the reviewed backend revision as an unprivileged arm64 macOS build
 user. For a production build that stays on Grogubot, use `--signing local`
@@ -5707,7 +5710,7 @@ Denial returns `204`. Approval expires after 60 seconds and works once.
 `DELETE .../recent-messages/:id` cancels a read. Logout, revocation, shutdown,
 and disconnecting the answer request can prevent dispatch or release.
 
-The broker dispatches `recent_messages` with the window as ISO `since` and
+The broker dispatches `search_messages` with no query, the window as ISO `since` and
 `until`, the limit, and `include_text: false`.
 The no-store `200 text/plain` response contains JSON with only
 `{ messages: [{ ts, isFromMe }], hasMore }`. It omits text, identifiers,

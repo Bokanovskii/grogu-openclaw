@@ -41,7 +41,7 @@ import {
 } from "./personal-mcp-host.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
-import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
+import { seaglassSearchMessagesTool } from "./personal-mcp-seaglass-policy.js";
 import { runPersonalMcpService } from "./personal-mcp-service.js";
 import {
   createForegroundCalendarList,
@@ -116,7 +116,7 @@ process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not
       assert.ok(read);
       await assert.rejects(
         read.read({
-          tool: "recent_messages",
+          tool: "search_messages",
           args: invalidArguments ? { since: "last Tuesday" } : {},
         }),
         (error: unknown) => {
@@ -187,11 +187,11 @@ void test("concurrent Messages reads on one login wait their turn instead of fai
       }
     };
     const first = stageOf(
-      source.prepareOwnerRead(authority)!.read({ tool: "recent_messages", args: {} }),
+      source.prepareOwnerRead(authority)!.read({ tool: "search_messages", args: {} }),
     );
     await firstAdmitted.promise;
     const second = stageOf(
-      source.prepareOwnerRead(authority)!.read({ tool: "recent_messages", args: {} }),
+      source.prepareOwnerRead(authority)!.read({ tool: "search_messages", args: {} }),
     );
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
@@ -887,7 +887,7 @@ async function proveForegroundReads(
                     command: process.execPath,
                     args: ["-e", serviceFixture],
                     env: {
-                      FIXTURE_TOOL: messages ? "recent_messages" : "calendar_list_events",
+                      FIXTURE_TOOL: messages ? "search_messages" : "calendar_list_events",
                       FIXTURE_CAPTURE: "1",
                       FIXTURE_REPLY: JSON.stringify(
                         messages
@@ -910,7 +910,7 @@ async function proveForegroundReads(
                   },
               ...(relay
                 ? { readTools: sealedSeaglassReadTools }
-                : { readTools: messages ? [seaglassRecentMessagesTool] : readTools }),
+                : { readTools: messages ? [seaglassSearchMessagesTool] : readTools }),
             },
             shutdown.signal,
             ready.resolve,
@@ -1500,7 +1500,7 @@ async function proveForegroundReads(
                     }
                   : messages
                     ? {
-                        name: "recent_messages",
+                        name: "search_messages",
                         arguments: {
                           since: new Date(messagesInput.sinceTs * 1000).toISOString(),
                           until: new Date(messagesInput.beforeTs * 1000).toISOString(),

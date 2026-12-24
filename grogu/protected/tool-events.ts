@@ -53,7 +53,7 @@ const toolPresentation: Partial<Record<string, { label: string; tool: string }>>
   attachment_read: { label: "Reading an attachment", tool: "Attachment" },
   recent_messages: { label: "Reading Messages", tool: "Messages" },
   count_messages: { label: "Counting Messages", tool: "Messages" },
-  search_messages: { label: "Searching Messages", tool: "Messages" },
+  search_messages: { label: "Reading Messages", tool: "Messages" },
   gmail_search_threads: { label: "Searching Gmail", tool: "Gmail" },
   gmail_read_thread: { label: "Reading Gmail", tool: "Gmail" },
   calendar_list_events: { label: "Reading calendar events", tool: "Calendar" },

@@ -46,7 +46,7 @@ import {
   seaglassConversationTool,
   seaglassForegroundRecentArguments,
   seaglassOwnerReadTools,
-  seaglassRecentMessagesTool,
+  seaglassSearchMessagesTool,
 } from "./personal-mcp-seaglass-policy.js";
 
 type ObjectArguments = Omit<TObject, "required"> & { required: readonly string[] | undefined };
@@ -215,7 +215,7 @@ function bindMainForegroundRead<Request = void>(
 }
 
 export type OwnerMessagesRead = Readonly<{
-  tool: "recent_messages" | "count_messages" | "search_messages";
+  tool: "count_messages" | "search_messages";
   args: object;
 }>;
 
@@ -265,8 +265,12 @@ export function createForegroundRecentMessages(
         authority,
         revoked,
         status ?? syntheticConnectionStatus(revoked),
-        (current, { tool, args }) =>
-          prepare(current, sessionId, tool, args, (text) => checkSeaglassOwnerReply(tool, text)),
+        (current, { tool, args }) => {
+          const query = "query" in args && typeof args.query === "string" ? args.query : undefined;
+          return prepare(current, sessionId, tool, args, (text) =>
+            checkSeaglassOwnerReply(tool, text, query),
+          );
+        },
       );
     },
     prepare(
@@ -277,7 +281,7 @@ export function createForegroundRecentMessages(
       const { approval, signal, complete } = prepare(
         authority,
         sessionId,
-        seaglassRecentMessagesTool.name,
+        seaglassSearchMessagesTool.name,
         seaglassForegroundRecentArguments(input),
         (text) => JSON.stringify(projectSeaglassRecentMessages(text, input)),
       );

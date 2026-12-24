@@ -4393,7 +4393,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
       const connectors = turn.nativeConnectors;
       assert.ok(connectors);
       const readSource = async (topicId?: string, limit = 1) => {
-        const read = await connectors.read("recent_messages", {
+        const read = await connectors.read("search_messages", {
           day: "today",
           limit,
           ...(topicId && { topicIds: [topicId] }),
@@ -4419,7 +4419,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
         const sourceRequired = (error: unknown) =>
           error instanceof ProtectedError && error.code === "post_connector_source_required";
         assert.deepEqual(
-          await connectors.read("recent_messages", {
+          await connectors.read("search_messages", {
             day: "today",
             limit: 1,
             topicIds: ["unknown-fixture-booking"],

@@ -25,6 +25,8 @@ export type SeatsAeroMcpRequest = {
   body?: string;
 };
 
+export type SeatsAeroBudget = { stateDir: string; automation: boolean };
+
 type SeatsAeroAuthority = {
   revalidate(): Promise<void>;
   assertCurrent(): void;
@@ -46,6 +48,8 @@ export type SeatsAeroCall = {
   rateLimitWaitMs?: number;
   rateLimitRetries?: number;
   quotaRemaining?: number;
+  quotaUsed?: number;
+  quotaCounterUnavailable?: true;
   quotaResetAt?: string;
 };
 
@@ -54,6 +58,9 @@ type SeatsAeroRelayFailure =
   | "credential_unavailable"
   | "http_error"
   | "daily_quota_exhausted"
+  | "daily_quota_reserved"
+  | "quota_counter_unavailable"
+  | "mcp_tool_error"
   | "unsafe_response"
   | "transport_error"
   | "timeout";
@@ -157,6 +164,7 @@ function summarizeFareError(messages: Record<string, unknown>[]) {
     if (message.jsonrpc !== "2.0" || !("id" in message)) {
       continue;
     }
+
     if (isRecord(message.error)) {
       const { code } = message.error;
       return {
@@ -177,6 +185,27 @@ function summarizeFareError(messages: Record<string, unknown>[]) {
     }
   }
   return undefined;
+}
+
+function reportsDailyQuotaExhaustion(messages: Record<string, unknown>[]) {
+  return messages.some(
+    ({ jsonrpc, id, result }) =>
+      jsonrpc === "2.0" &&
+      id !== undefined &&
+      isRecord(result) &&
+      result.isError === true &&
+      Array.isArray(result.content) &&
+      result.content.some((entry: unknown) => {
+        if (!isRecord(entry) || entry.type !== "text" || typeof entry.text !== "string") {
+          return false;
+        }
+        const text = entry.text.slice(0, 512);
+        return (
+          /\bdaily (?:(?:request|api|rate|usage|call) )?(?:quota|limit|allowance)\b/iu.test(text) &&
+          /\b(?:exceed(?:ed)?|reached|exhausted|used up|no remaining|limit hit)\b/iu.test(text)
+        );
+      }),
+  );
 }
 
 function findDealsUsesSample(body: Buffer, contentType: string | undefined, list: boolean) {
@@ -379,6 +408,7 @@ export async function* relaySeatsAeroMcp(
   onCall: (call: SeatsAeroCall) => void,
   onDiscovery?: (discovery: SeatsAeroDiscovery) => void,
   onFlightProof?: (result: SeatsAeroFlightProof) => void,
+  budget?: SeatsAeroBudget,
 ): AsyncGenerator<SeatsResponsePhase, void> {
   const headers = new Headers({ accept: "application/json, text/event-stream" });
   for (const [index, value] of [request.sessionId, request.protocolVersion].entries()) {
@@ -430,6 +460,8 @@ export async function* relaySeatsAeroMcp(
   let rateLimitWaitMs = 0;
   let rateLimitRetries = 0;
   let remaining: number | undefined;
+  let quotaUsed: number | undefined;
+  let quotaCounterUnavailable: true | undefined;
   let quotaResetAt: string | undefined;
   let reported = false;
   function finish(reason?: SeatsAeroRelayFailure, usesSample?: boolean) {
@@ -448,6 +480,8 @@ export async function* relaySeatsAeroMcp(
       ...(usesSample !== undefined && { findDealsUsesSample: usesSample }),
       ...(rateLimitRetries > 0 && { rateLimitWaitMs, rateLimitRetries }),
       ...(remaining !== undefined && { quotaRemaining: remaining }),
+      ...(quotaUsed !== undefined && { quotaUsed }),
+      ...(quotaCounterUnavailable && { quotaCounterUnavailable }),
       ...(quotaResetAt && { quotaResetAt }),
     };
     if (operation?.phase === "call") {
@@ -455,6 +489,49 @@ export async function* relaySeatsAeroMcp(
     } else if (operation) {
       onDiscovery?.({ ...details, ...operation });
     }
+  }
+  const fareCall =
+    operation?.phase === "call" &&
+    (operation.tool === "get_flights" || operation.tool === "find_deals");
+  async function recordQuota(now: number, exhausted?: true) {
+    if (!budget || operation?.phase !== "call") {
+      return undefined;
+    }
+    try {
+      const { admitSeatsAeroUsage } = await import("./seats-aero-usage.js");
+      const decision = await admitSeatsAeroUsage(
+        budget.stateDir,
+        { now, automation: budget.automation, exhausted },
+        { signal, assertCurrent: () => authority.assertCurrent() },
+      );
+      quotaUsed = decision.used;
+      return decision.reason;
+    } catch {
+      await assertAdmitted();
+      signal.throwIfAborted();
+      quotaCounterUnavailable = true;
+      return budget.automation ? ("quota_counter_unavailable" as const) : undefined;
+    }
+  }
+  function* quotaReply(
+    reason: "daily_quota_exhausted" | "daily_quota_reserved" | "quota_counter_unavailable",
+    now: number,
+  ): Generator<SeatsResponsePhase> {
+    quotaResetAt = nextUtcMidnight(now).toISOString();
+    sentStatus = reason === "quota_counter_unavailable" ? 503 : 429;
+    const explanation =
+      reason === "daily_quota_reserved"
+        ? `The remaining Seats.aero requests are reserved for chats. The allowance resets at ${quotaResetAt}.`
+        : reason === "daily_quota_exhausted"
+          ? `Seats.aero's daily request allowance is used up until ${quotaResetAt}.`
+          : "The Seats.aero allowance could not be checked. No search was sent.";
+    finish(reason);
+    yield { phase: "status", status: sentStatus, contentType: "text/plain; charset=utf-8" };
+    yield {
+      phase: "data",
+      data: Buffer.from(`${explanation} Answer with the results already found.`).toString("base64"),
+    };
+    yield { phase: "end" };
   }
   await assertAdmitted();
   try {
@@ -471,7 +548,19 @@ export async function* relaySeatsAeroMcp(
       return;
     }
     headers.set("authorization", `Bearer ${credential}`);
+    let quotaDayAt = 0;
     for (;;) {
+      quotaDayAt = Date.now();
+      const refusal = await recordQuota(quotaDayAt);
+      await assertAdmitted();
+      signal.throwIfAborted();
+      if (refusal) {
+        yield* quotaReply(refusal, quotaDayAt);
+        return;
+      }
+      if (Date.now() >= nextUtcMidnight(quotaDayAt).getTime()) {
+        continue;
+      }
       const fetchStarted = performance.now();
       response = await fetch(seatsAeroEndpoint, {
         method: request.method,
@@ -492,18 +581,12 @@ export async function* relaySeatsAeroMcp(
       const reset = nextUtcMidnight(now);
       const waitMs = retryAfterMs(response, now);
       if (remaining === 0 || now + waitMs >= reset.getTime()) {
-        quotaResetAt = reset.toISOString();
-        sentStatus = 429;
-        finish("daily_quota_exhausted");
-        // The SDK shows this body to the model, so it can stop searching.
-        yield { phase: "status", status: sentStatus, contentType: "text/plain; charset=utf-8" };
-        yield {
-          phase: "data",
-          data: Buffer.from(
-            `Seats.aero's daily request allowance is used up until ${quotaResetAt}. Answer with the results already found.`,
-          ).toString("base64"),
-        };
-        yield { phase: "end" };
+        if (remaining === 0) {
+          await recordQuota(quotaDayAt, true);
+        }
+        await assertAdmitted();
+        signal.throwIfAborted();
+        yield* quotaReply("daily_quota_exhausted", quotaDayAt);
         return;
       }
       // A short upstream throttle is pacing, not a failure: wait it out and ask again.
@@ -571,10 +654,7 @@ export async function* relaySeatsAeroMcp(
     } as const;
     const secret = Buffer.from(credential);
     const flightProof = operation?.phase === "call" && operation.tool === "get_flights";
-    const inlineFare =
-      response.status === 200 &&
-      operation?.phase === "call" &&
-      (operation.tool === "get_flights" || operation.tool === "find_deals");
+    const inlineFare = response.status === 200 && fareCall;
     const listingTools = operation?.phase === "list";
     const vocabularyProof =
       listingTools || (operation?.phase === "call" && operation.tool === "find_deals");
@@ -639,6 +719,13 @@ export async function* relaySeatsAeroMcp(
         const body = Buffer.from(fareEnvelope.parts.join(""));
         const messages = [...seatsRpcMessages(body, contentType)];
         upstreamError = summarizeFareError(messages);
+        if (reportsDailyQuotaExhaustion(messages)) {
+          await recordQuota(quotaDayAt, true);
+          await assertAdmitted();
+          signal.throwIfAborted();
+          yield* quotaReply("daily_quota_exhausted", quotaDayAt);
+          return;
+        }
         tail = inlineFareResponse(body, contentType, responseBytes, messages);
         if (tail.includes(secret)) {
           throw new UnsafeSeatsAeroResponse();
@@ -666,7 +753,7 @@ export async function* relaySeatsAeroMcp(
     }
     const proof = proofParts && responseBytes > 0 && Buffer.concat(proofParts, responseBytes);
     finish(
-      undefined,
+      upstreamError?.summary === "MCP tool reported an error" ? "mcp_tool_error" : undefined,
       proof && onFlightProof && vocabularyProof
         ? findDealsUsesSample(proof, contentType, listingTools)
         : undefined,

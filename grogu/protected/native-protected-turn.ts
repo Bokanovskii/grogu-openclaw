@@ -137,6 +137,9 @@ const seatsDiscoveryReason = {
   credential_unavailable: "Could not load the connection",
   http_error: "Seats.aero rejected the request",
   daily_quota_exhausted: "Daily request allowance is used up",
+  daily_quota_reserved: "Remaining requests are reserved for chats",
+  quota_counter_unavailable: "Daily allowance could not be checked",
+  mcp_tool_error: "Seats.aero reported a tool error",
   unsafe_response: "Response was blocked by the relay",
   transport_error: "Network error",
   timeout: "Request timed out",
@@ -2223,6 +2226,7 @@ export async function runNativeProtectedTurn(options: {
         }
       },
       ...(seatsAero && {
+        seatsAeroBudget: turn.seatsAeroBudget,
         onSeatsAeroFlightProof: turn.captureSeatsAeroFlightProof,
         onSeatsAeroDiscovery(result) {
           lastSeatsDiscovery = result;

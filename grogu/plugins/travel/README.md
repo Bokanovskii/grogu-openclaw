@@ -39,7 +39,13 @@ callback URL. Settings shows whether the connection needs a new sign-in.
 ## Limits and release proof
 
 Seats.aero counts authenticated calls against the Pro account's daily quota.
-Alcove does not impose a separate quota. For each tool call, the host logs the
+Alcove shares one daily count across all members. Automations and Research stop
+sending tool requests when 700 requests are used. Chats can use the remaining
+300 requests. The allowance resets at 00:00 UTC. If Alcove cannot read the count,
+it refuses automation calls and lets chat calls continue. Each upstream attempt,
+including a retry, reserves a request before it is sent. The log records the
+shared used count and a reason code for reserve refusals or exhaustion.
+For each tool call, the host logs the
 tool name, member ID, request ID, duration, and HTTP status. The same request ID
 ties that call to the loader offer, load request and result, MCP connection and
 catalog timings, and discovered tool count. The logs omit inputs, results, and

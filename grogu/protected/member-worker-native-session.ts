@@ -193,6 +193,7 @@ type TurnInput = {
   images?: NativeImages;
   authority: Authority;
   onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall, callId: string): void;
+  seatsAeroBudget?: import("./seats-aero-mcp.js").SeatsAeroBudget;
   onSeatsAeroDiscovery?(result: import("./seats-aero-mcp.js").SeatsAeroDiscovery): void;
   onSeatsAeroFlightProof?(
     callId: string,
@@ -1353,6 +1354,7 @@ export async function openMemberWorkerNativeSession(options: {
                 input.onSeatsAeroFlightProof
                   ? (result) => input.onSeatsAeroFlightProof?.(request.requestId, result)
                   : undefined,
+                input.seatsAeroBudget,
               );
               seatsOutput = { requestId: request.requestId, frames, abort: seatsAbort };
             }

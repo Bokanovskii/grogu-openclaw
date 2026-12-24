@@ -5751,6 +5751,10 @@ export function createProtectedHttp(options: {
                     nativeChatWorkspace,
                     holdNativeChatWorkspace: context.first?.workspace?.retain,
                     seatsAeroEligible: true,
+                    seatsAeroBudget: {
+                      stateDir: options.stateDir,
+                      automation: context.automationRunId !== undefined,
+                    },
                     ...(countOwnerRoute
                       ? {
                           countOwnerRoute: ownerRouteCounts.record,

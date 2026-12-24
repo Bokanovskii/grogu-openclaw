@@ -30,9 +30,19 @@ test("the fare relay distinguishes HTTP success from upstream MCP errors without
     id: 1,
     result: { content: [{ type: "text", text: "x".repeat(20 * 1024) }] },
   });
-  for (const [body, contentType, upstreamError] of [
+  for (const [body, contentType, upstreamError, exhausted] of [
     [rpcError, "application/json", { code: -32603, summary: "MCP internal error" }],
     [toolError, "text/event-stream", { summary: "MCP tool reported an error" }],
+    [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { isError: true, content: [{ type: "text", text: "Daily API quota exceeded." }] },
+      }),
+      "application/json",
+      { summary: "MCP tool reported an error" },
+      true,
+    ],
     [oversizedResult, "application/json", undefined],
   ] as const) {
     const mockFetch = t.mock.method(
@@ -60,13 +70,21 @@ test("the fare relay distinguishes HTTP success from upstream MCP errors without
         }
       }
       const delivered = Buffer.concat(chunks).toString();
-      if (upstreamError) {
-        assert.equal(delivered, body);
+      assert.equal(evidence.length, 1);
+      assert.equal(evidence[0]?.httpStatus, 200, JSON.stringify(evidence));
+      if (exhausted) {
+        assert.match(delivered, /daily request allowance is used up until .*T00:00:00\.000Z/u);
+        assert.equal(evidence[0]?.reason, "daily_quota_exhausted");
+        assert.equal(evidence[0]?.relayStatus, 429);
+      } else if (upstreamError) {
+        assert.equal(delivered, body, JSON.stringify(evidence));
+        assert.equal(
+          evidence[0]?.reason,
+          upstreamError.summary === "MCP tool reported an error" ? "mcp_tool_error" : undefined,
+        );
       } else {
         assert.match(delivered, /"isError":true/u);
       }
-      assert.equal(evidence.length, 1);
-      assert.equal(evidence[0]?.httpStatus, 200);
       assert.deepEqual(evidence[0]?.upstreamError, upstreamError);
       assert.doesNotMatch(JSON.stringify(evidence), /synthetic private itinerary/u);
     } finally {
@@ -87,8 +105,12 @@ test("the fare relay waits out upstream throttles and fails only on the real dai
       recordMcpOAuthAuthorizationRequired: () => assert.fail("unexpected auth failure"),
     },
   });
+  const reserve = t.mock.fn(async (_stateDir: string, _input: { automation: boolean }) => ({
+    used: 700,
+  }));
+  t.mock.module("./seats-aero-usage.js", { exports: { admitSeatsAeroUsage: reserve } });
   const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
-  const relay = async (answers: Response[]) => {
+  const relay = async (answers: Response[], automation?: boolean) => {
     const sent: string[] = [];
     const mockFetch = t.mock.method(
       globalThis,
@@ -110,6 +132,9 @@ test("the fare relay waits out upstream throttles and fails only on the real dai
         { revalidate: async () => {}, assertCurrent: () => {} },
         new AbortController().signal,
         (call) => evidence.push(call),
+        undefined,
+        undefined,
+        automation === undefined ? undefined : { stateDir: "synthetic", automation },
       )) {
         if (frame.phase === "status") {
           statuses.push(frame.status);
@@ -154,4 +179,24 @@ test("the fare relay waits out upstream throttles and fails only on the real dai
   assert.match(resetAt ?? "", /^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/u);
   assert.ok(Date.parse(resetAt!) > Date.now());
   assert.match(exhausted.text, new RegExp(`used up until ${resetAt}`, "u"));
+
+  reserve.mock.mockImplementationOnce(
+    async () => ({
+      used: 700,
+      reason: "daily_quota_reserved",
+    }),
+    1,
+  );
+  const refused = await relay(
+    [new Response("slow down", { status: 429, headers: { "retry-after": "0" } })],
+    true,
+  );
+  assert.equal(refused.sent.length, 1);
+  assert.deepEqual(refused.statuses, [429]);
+  assert.equal(refused.evidence[0]?.reason, "daily_quota_reserved");
+  assert.equal(refused.evidence[0]?.quotaUsed, 700);
+  assert.match(refused.text, /reserved for chats/u);
+  const chat = await relay([new Response(result)], false);
+  assert.deepEqual(chat.statuses, [200]);
+  assert.equal(chat.text, result);
 });

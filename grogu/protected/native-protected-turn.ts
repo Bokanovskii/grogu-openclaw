@@ -123,6 +123,7 @@ import {
   type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
 import { createNativeCompactionProgress } from "./turn-progress.js";
+import { orderProtectedTurnTools } from "./turn-runner-context.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
@@ -832,7 +833,7 @@ function collectImages(turn: ProtectedTurn): NonNullable<Send["images"]> {
   return (turn.input.attachments ?? []).flatMap(({ modelImage }) => modelImage ?? []);
 }
 
-const nativeSessionReadDescriptions = new Map([
+const nativeSessionDescriptions = new Map([
   [
     "sessions_list",
     "List visible session metadata. Filter by owner, creator, project, group, kind, agent, activity, or archive. Relationship filters refer to the requesting user. Use a returned session key for history or send. For more results, pass nextOffset with the same filters. count is the current page. Results can move between pages, so deduplicate by session identity. Request previews only when needed. Use history if a preview was omitted.",
@@ -841,12 +842,16 @@ const nativeSessionReadDescriptions = new Map([
     "sessions_history",
     "Read visible conversation history. Use messageId for context around a match. If you send sessionId, also send messageId. Omit both for the recent tail. Use offset only for unanchored pages. For complete stored text, use messageId and textCursor=start, then pass the returned nextCursor unchanged with the same target. If the text changes, start again. Include tool messages only when needed. Pending inputs are not model history. Page them with pendingBefore.",
   ],
+  [
+    "sessions_send",
+    'Use mode="steer" to steer an authorized running reply. Use mode="post" with sessionKey="main" or an exact authorized linked chat to stage a post without starting a reply. Use one topic ID per topic post. A staged post is delivered only after this reply commits.',
+  ],
 ]);
 
 export function projectNativeToolDefinitions(
   tools: Iterable<Pick<AnyAgentTool, "name" | "description" | "parameters">>,
 ) {
-  return Array.from(tools, ({ name, description, parameters }) => {
+  return orderProtectedTurnTools(tools).map(({ name, description, parameters }) => {
     // The SDK needs root properties. Keep the action-specific schema for host dispatch.
     const variants =
       name === "research_topics" && "allOf" in parameters && Array.isArray(parameters.allOf)
@@ -854,10 +859,22 @@ export function projectNativeToolDefinitions(
         : undefined;
     return {
       name,
-      description: nativeSessionReadDescriptions.get(name) ?? description,
-      parameters: variants
-        ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
-        : parameters,
+      description: nativeSessionDescriptions.get(name) ?? description,
+      parameters:
+        name === "sessions_send" && "properties" in parameters && isRecord(parameters.properties)
+          ? {
+              ...parameters,
+              properties: { ...parameters.properties, mode: Type.Enum(["steer", "post"]) },
+              required: [
+                ...("required" in parameters && Array.isArray(parameters.required)
+                  ? parameters.required
+                  : []),
+                "mode",
+              ],
+            }
+          : variants
+            ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
+            : parameters,
     };
   });
 }
@@ -964,10 +981,10 @@ export async function runNativeProtectedTurn(options: {
       },
     });
   }
-  const definitions = projectNativeToolDefinitions(tools.values());
-  if (tools.has("file")) {
-    definitions.push(workspacePublication);
-  }
+  const definitions = projectNativeToolDefinitions([
+    ...tools.values(),
+    ...(tools.has("file") ? [workspacePublication] : []),
+  ]);
   let usage = makeZeroUsageSnapshot();
   // Turn usage sums model calls, but the context meter shows only the latest prompt.
   let latestContextTokens: number | undefined;

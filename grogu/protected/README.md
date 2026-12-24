@@ -3626,6 +3626,8 @@ Admitted chats and automation runs use `sessions_send mode=post`. The host resol
 `main` or an exact linked reference from the selected topic. A topic post uses
 `topicIds` with one ID from `research_topics`; the host resolves its current
 revision. Exact Personal Connections reads use the same `topicIds` as the post.
+Connector schemas are shared with ordinary chats. The runtime rejects
+`gmail_read_thread` without `topicIds` during Personal Connections.
 Each retry uses the same
 `operationId`. The host binds the actual source, lane, and destination. Model
 arguments cannot choose native source identities. The tool returns
@@ -6578,14 +6580,12 @@ permitted chat while the current request remains authorized; it cannot start an
 idle or detached run. Tools that need credentials the service does not hold,
 such as image, PDF, speech, video, and music generation, stay off.
 
-Protected turns restrict their tools, so OpenClaw builds its minimal system
-prompt and puts the shared Alcove header in its `## Subagent Context` section.
-Main, ordinary chats, and automations share the same Alcove text up to
-`## Context access`. Then they get the access guidance for their scope and
-`## Current agent:` with the agent's intent and short skill descriptions. Full
-skill guidance enters the conversation only when read. Available tool schemas
-can differ by grant; a shared prompt prefix does not guarantee a provider cache
-hit.
+The native worker sends one stable Alcove system prompt. Agent instructions,
+time zone, attachments, and isolated access limits go in the turn context,
+after the system prompt. Full skill guidance enters the conversation only when
+read. The host offers common tools first, then admitted personal tools, then
+turn-specific extras. Isolation still limits reads to the current run's files
+and authorized isolated-run history; it does not offer personal tools.
 
 The service sets `agents.defaults.skipBootstrap`, so child runs do not create
 `BOOTSTRAP.md` in the shared workspace. Members cannot finish that onboarding.

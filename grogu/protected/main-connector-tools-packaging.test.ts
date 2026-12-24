@@ -195,7 +195,8 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   const topicRead = { threadId: "fixture-thread", topicIds: ["fixture-topic"] };
   assert.deepEqual((await gmail.execute("ordinary-topic-read", topicRead)).details, {
     status: "unavailable",
-    message: "Use topicIds only on an exact Personal Connections read.",
+    message:
+      "Retry without topicIds. Only Personal Connections automation runs can bind an exact read.",
   });
   const managedTools = factory.create({
     assertInvocationCurrent() {},
@@ -204,6 +205,15 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.ok(Array.isArray(managedTools));
   const managedGmail = managedTools.find(({ name }) => name === "gmail_read_thread");
   assert.ok(managedGmail);
+  assert.deepEqual(managedGmail.parameters, gmail.parameters);
+  assert.deepEqual(
+    (await managedGmail.execute("managed-without-topic", { threadId: "other-thread" })).details,
+    {
+      status: "unavailable",
+      message: "Set topicIds to one current Research topic ID for this Personal Connections read.",
+    },
+  );
+  assert.deepEqual(lastReadArgs, { handle: "+15550100" });
   await managedGmail.execute("managed-topic-read", topicRead);
   assert.deepEqual(lastReadArgs, topicRead);
   const legacyRead = { threadId: "other-thread", topicDeliveryContextId: "old-handle" };

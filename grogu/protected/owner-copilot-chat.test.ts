@@ -253,6 +253,15 @@ async function prepareNativeTurns(
       name: "file",
       arguments: {
         action: "create",
+        filename: "unsupported-field-proof.txt",
+        unsupportedFixtureField: "synthetic private value",
+        content: "test",
+      },
+    },
+    {
+      name: "file",
+      arguments: {
+        action: "create",
         filename: "encoding-proof.txt",
         encoding: "utf-8",
         content: "synthetic file content",
@@ -922,8 +931,17 @@ async function prepareNativeTurns(
                   if (previous?.name === "file") {
                     if (previous.arguments.filename === "encoding-proof.txt") {
                       assert.match(frame.text, /"name":"encoding-proof\.txt"/u);
+                    } else if ("unsupportedFixtureField" in previous.arguments) {
+                      assert.match(
+                        frame.text,
+                        /unsupportedFixtureField is not a supported field\./u,
+                      );
+                      assert.doesNotMatch(frame.text, /synthetic private value/u);
                     } else {
-                      assert.match(frame.text, /^Invalid arguments for this tool\.$/u);
+                      assert.match(
+                        frame.text,
+                        /^Invalid arguments: filename does not match the allowed format\. Nothing was run\./u,
+                      );
                     }
                   }
                 }
@@ -5036,6 +5054,12 @@ async function prepareNativeTurns(
         argument_field: "filename",
         argument_location: "filename",
       },
+      {
+        action: "create",
+        status: "failed",
+        argument_code: "additionalProperties",
+        argument_field: "unknown_field",
+      },
       { action: "create", status: "done" },
       { operation: "read", status: "failed" },
     ]);
@@ -5050,7 +5074,7 @@ async function prepareNativeTurns(
     assert.doesNotMatch(JSON.stringify(fileFailureEvent), new RegExp(missingFileId, "u"));
     assert.doesNotMatch(
       JSON.stringify(invalidToolEvents),
-      /synthetic bad day|2999-12-30|privateTestField|secondTestField|privateResearchField|synthetic private value|synthetic invalid name/u,
+      /synthetic bad day|2999-12-30|privateTestField|secondTestField|privateResearchField|synthetic private value|synthetic invalid name|unsupportedFixtureField/u,
     );
     const browserToolEvent = readToolEvents
       .all(browserEvidenceRequestId)

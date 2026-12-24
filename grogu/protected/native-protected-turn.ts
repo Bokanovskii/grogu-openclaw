@@ -529,11 +529,24 @@ export function describeHostToolValidation(
   input: unknown,
   noteArguments?: (facts: ToolArgumentFacts) => void,
   offeredParameters?: TSchema,
+  noteUnsupportedFields?: (fields: string[]) => void,
 ): Pick<ProtectedToolFailureEvidence, "field" | "validationIssue"> {
   const branch = actionBranch(parameters, input);
   const issues = Value.Errors(branch, input).filter((error) =>
     Value.Check(ProtectedToolValidationRuleSchema, error.keyword),
   );
+  if (noteUnsupportedFields) {
+    const unsupported = new Set(
+      issues.flatMap((issue) =>
+        issue.keyword === "additionalProperties"
+          ? issue.params.additionalProperties.filter((key) =>
+              /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(key),
+            )
+          : [],
+      ),
+    );
+    noteUnsupportedFields([...unsupported].slice(0, 3));
+  }
   const fieldPathForIssue = (error: (typeof issues)[number]) => {
     const path = hostToolSchemaFields(error.schemaPath);
     if (error.keyword === "required") {
@@ -652,6 +665,41 @@ export function describeHostToolValidation(
       ...(limit !== undefined && { limit }),
     },
   };
+}
+
+function hostToolArgumentRejection(
+  validation: ReturnType<typeof describeHostToolValidation> | undefined,
+  unsupported: readonly string[],
+) {
+  const issue = validation?.validationIssue;
+  const field = issue?.fieldPath ?? validation?.field ?? "Input";
+  const problems = unsupported.map((key) => `${key} is not a supported field.`);
+  const rules = {
+    required: "is required",
+    additionalProperties: "contains unsupported fields",
+    type: "has the wrong type",
+    const: "must use the value specified in the tool schema",
+    enum: "must use one of the allowed values",
+    anyOf: "must match one of the allowed forms",
+    oneOf: "must match exactly one allowed form",
+    pattern: "does not match the allowed format",
+    format: "does not match the allowed format",
+    minLength: "is too short",
+    maxLength: "is too long",
+    minItems: "has too few items",
+    maxItems: "has too many items",
+    minProperties: "has too few fields",
+    maxProperties: "has too many fields",
+    minimum: "is below the minimum",
+    maximum: "is above the maximum",
+    exclusiveMinimum: "must be greater than the minimum",
+    exclusiveMaximum: "must be less than the maximum",
+    other: "does not match the tool schema",
+  } satisfies Record<NonNullable<typeof issue>["rule"], string>;
+  if (!problems.length || (issue && issue.rule !== "additionalProperties" && validation?.field)) {
+    problems.unshift(`${field} ${rules[issue?.rule ?? "other"]}.`);
+  }
+  return `Invalid arguments: ${problems.slice(0, 3).join(" ")} Nothing was run. Correct the arguments and call the tool again.`;
 }
 
 function automationProposalRejection(
@@ -1428,6 +1476,7 @@ export async function runNativeProtectedTurn(options: {
         });
       }
       if (!tool || !admittedArguments) {
+        let unsupportedFields: string[] = [];
         const validation =
           tool &&
           validationParameters &&
@@ -1436,6 +1485,7 @@ export async function runNativeProtectedTurn(options: {
             toolInput,
             (facts) => toolEvidence?.noteArgumentFailure(evidenceId, facts),
             proposalParameters ? parameters : undefined,
+            (fields) => (unsupportedFields = fields),
           );
         const researchValidation =
           research && tool ? describeInvalidRequest(toolInput, "telemetry") : undefined;
@@ -1486,7 +1536,12 @@ export async function runNativeProtectedTurn(options: {
             }
           }
         }
-        return { type: "reply", text: "Invalid arguments for this tool." };
+        return {
+          type: "reply",
+          text: tool
+            ? hostToolArgumentRejection(validation, unsupportedFields)
+            : "Invalid arguments for this tool.",
+        };
       }
       if (readWorkspaceFile && Value.Check(workspacePublication.parameters, toolInput)) {
         const { filename, attachToChat } = toolInput;

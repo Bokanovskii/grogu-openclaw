@@ -3776,7 +3776,6 @@ void test("member automation checks its followed Research topic on Run now", asy
         { action: "due" },
         { action: "source_set", id: "provider", minimumIntervalMinutes: 1 },
       ]) {
-        assert.equal(Value.Check(tool.parameters, request), false);
         await assert.rejects(
           tool.execute("denied", request),
           /Leave Research delivery, retirement, and due-queue selection/u,

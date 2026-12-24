@@ -17,12 +17,10 @@ import {
 import {
   type LedgerOperations,
   memberToolDescription,
-  memberProducerToolDescription,
   memberToolSchema,
   parseRequest,
   parseTopicFollowRequest,
   producerActions,
-  producerToolSchema,
   researchReadActions,
   requireShortResearchTitle,
   requireTopicEnd,
@@ -195,7 +193,7 @@ export default definePluginEntry({
             return [];
           }
           if (!memberScoped) {
-            return [declareResearchTopicsTool({ kind: "personal" })];
+            return [declareResearchTopicsTool(false)];
           }
           if (policy === false) {
             return [];
@@ -203,75 +201,20 @@ export default definePluginEntry({
           if (!policy || typeof policy !== "object" || !("kind" in policy)) {
             return undefined;
           }
-          if (
-            policy.kind === "member" &&
-            "canPostResult" in policy &&
-            typeof policy.canPostResult === "boolean"
-          ) {
-            return [
-              declareResearchTopicsTool({ kind: "member", canPostResult: policy.canPostResult }),
-            ];
-          }
-          if (
-            policy.kind === "producer" &&
-            "canComplete" in policy &&
-            typeof policy.canComplete === "boolean" &&
-            "canChangeFollow" in policy &&
-            typeof policy.canChangeFollow === "boolean"
-          ) {
-            return [
-              declareResearchTopicsTool({
-                kind: "producer",
-                canComplete: policy.canComplete,
-                canChangeFollow: policy.canChangeFollow,
-              }),
-            ];
-          }
-          return undefined;
+          return policy.kind === "member" || policy.kind === "producer"
+            ? [declareResearchTopicsTool(true)]
+            : undefined;
         },
       },
     );
   },
 });
 
-type ResearchToolPolicy =
-  | { kind: "personal" }
-  | { kind: "member"; canPostResult: boolean }
-  | { kind: "producer"; canComplete: boolean; canChangeFollow: boolean };
-
-export function resolveResearchMemberToolPolicy(
-  member: ResearchMemberBinding,
-): Exclude<ResearchToolPolicy, { kind: "personal" }> {
-  return member.producer
-    ? {
-        kind: "producer",
-        canComplete: Boolean(member.producerMainSession),
-        canChangeFollow: Boolean(member.changeTopicFollow),
-      }
-    : { kind: "member", canPostResult: Boolean(member.resultScope) };
-}
-
-function declareResearchTopicsTool(policy: ResearchToolPolicy) {
+function declareResearchTopicsTool(memberScoped: boolean) {
   return {
     name: "research_topics",
-    description:
-      policy.kind === "personal"
-        ? toolDescription
-        : policy.kind === "producer"
-          ? memberProducerToolDescription +
-            (policy.canComplete
-              ? " Complete a topic when its goal is met. Completion awaits the existing host receipts; this tool does not send an alert."
-              : "")
-          : memberToolDescription +
-            (policy.canPostResult
-              ? " This invocation can request goal completion. The host commits its native source before sessions_send result delivery and receipt-bound finalization."
-              : ""),
-    parameters:
-      policy.kind === "personal"
-        ? toolSchema
-        : policy.kind === "producer"
-          ? producerToolSchema(policy.canComplete, policy.canChangeFollow)
-          : memberToolSchema,
+    description: memberScoped ? memberToolDescription : toolDescription,
+    parameters: memberScoped ? memberToolSchema : toolSchema,
   };
 }
 
@@ -292,9 +235,7 @@ export function createResearchTopicsTool(
   const canComplete = Boolean(member?.producerMainSession);
   const memberCheckRunId = member?.checkRunId;
   return {
-    ...declareResearchTopicsTool(
-      member ? resolveResearchMemberToolPolicy(member) : { kind: "personal" },
-    ),
+    ...declareResearchTopicsTool(Boolean(member)),
     label: "Research topics",
     ...(memberCheckRunId && {
       prepareArguments(value: unknown) {
@@ -328,8 +269,12 @@ export function createResearchTopicsTool(
         member?.assertCurrent();
       };
       assertCurrent();
-      const follow = member?.changeTopicFollow && parseTopicFollowRequest(value);
+      const follow = member && parseTopicFollowRequest(value);
       if (follow) {
+        const changeTopicFollow = member?.changeTopicFollow;
+        if (!changeTopicFollow) {
+          throw new Error("Following Research topics is only available to automations.");
+        }
         if (follow.action === "follow") {
           const topic = await ledger().readTopicDetail(follow.id, assertCurrent);
           const resumingCompletion =
@@ -342,7 +287,7 @@ export function createResearchTopicsTool(
           requireTopicEnd(topic);
         }
         assertCurrent();
-        if (!member.changeTopicFollow?.(follow.id, follow.action === "follow")) {
+        if (!changeTopicFollow(follow.id, follow.action === "follow")) {
           throw new Error("Unfollow a topic before adding another to this automation.");
         }
         const details = { status: "pending-run-commit", id: follow.id };
@@ -354,7 +299,9 @@ export function createResearchTopicsTool(
       }
       if (
         member &&
-        ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)
+        ["prepare_text", "confirm_completion", "finalize", "forget", "merge"].includes(
+          request.action,
+        )
       ) {
         throw new Error("Member receipts and topic retirement are owned by the host.");
       }
@@ -546,12 +493,6 @@ export function createResearchTopicsTool(
         mutation && member
           ? await member.withMutationAdmission(
               async (assertAdmission, admitLedgerMutation, admitLedgerRetirement) => {
-                // The host can only supply retirement authority inside this admission.
-                if (request.action === "merge" && !admitLedgerRetirement) {
-                  assertCurrent();
-                  assertAdmission();
-                  return { status: "skipped" };
-                }
                 return executeWithAdmission(
                   assertAdmission,
                   admitLedgerMutation,

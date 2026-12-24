@@ -76,6 +76,11 @@ Bind `ResearchMemberBinding` at
 `toolRuntimeBindings["research-topics"]`. The native tool factory gives each
 plugin only its own binding. Do not use the legacy unscoped `toolBindings`.
 
+Member chats and member automation runs get the same `research_topics`
+description and schema. The binding still controls which actions can run.
+Following topics requires the automation's follow binding. Merge and forget
+are not offered to members.
+
 The host can set `conversation` to the originating native session key and ID.
 Without an origin, intake adds no conversation links and `link_session` is
 unavailable. Model arguments cannot select another origin.

@@ -3660,7 +3660,8 @@ checks the delivery receipts before closing the topic. Isolated automations
 do not receive this intake. Producers cannot select the Research queue, change
 source budgets, or retire topics themselves.
 The host binds automation origin without inventing an originating conversation.
-Both the tool schema and runtime enforce the same action ceiling.
+Member chats and runs receive the same Research tool definition. The host
+enforces each run's action limits.
 
 To propose changing topic links from a chat, read the automation, then pass its
 ID, version, and the full `researchTopicIds` list in the `edit` argument to

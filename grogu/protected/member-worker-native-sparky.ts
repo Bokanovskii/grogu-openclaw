@@ -23,6 +23,7 @@ import {
 import {
   observeSparkyReply,
   readSparkyTransportErrorCode,
+  sparkyStreamProviderError,
   type ReplyRepeatEvidence,
   type SparkyRequestOutcome,
 } from "./reply-repeat-evidence.js";
@@ -596,17 +597,22 @@ export async function* exchangeNativeSparkyResponse(
     if (openedAt !== undefined) {
       const termination = fetchFailure
         ? "upstream_fetch_failed"
-        : readFailure
-          ? "upstream_stream_disconnected"
-          : reachedEof && contentType === "text/event-stream" && facts && !facts.finished
-            ? "upstream_stream_closed_without_finish"
-            : cancelledBy();
+        : response.ok && contentType === "text/event-stream" && facts?.providerError
+          ? sparkyStreamProviderError
+          : readFailure
+            ? "upstream_stream_disconnected"
+            : reachedEof && contentType === "text/event-stream" && facts && !facts.finished
+              ? "upstream_stream_closed_without_finish"
+              : cancelledBy();
       const transportErrorCode = sparkyTransportErrorCode(fetchFailure ?? readFailure);
       observeOutcome?.(
         {
           ...facts?.outcome,
           ...(requestedOutputTokens !== undefined && { requestedOutputTokens }),
-          ...(!fetchFailure && response.status >= 400 && { httpStatus: response.status }),
+          ...(!fetchFailure &&
+            (response.status >= 400 || termination === sparkyStreamProviderError) && {
+              httpStatus: response.status,
+            }),
           ...(termination && {
             termination,
             ...(headersAt !== undefined && { responseBytes: bytes }),

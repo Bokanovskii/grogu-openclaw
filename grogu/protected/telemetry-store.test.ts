@@ -58,11 +58,16 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
     event_id: "valid-model-receipt",
     span_id: null,
     type: "model.request",
+    http_status: 200,
     facts: {
       request_id: "model-request",
+      observation: "host_sparky_stream_error",
+      failure_kind: "api",
+      termination: "upstream_stream_provider_error",
+      provider_error_code: "unsupported_capability",
       provider: "sparky",
       model: "test-model",
-      outcome: "http_error",
+      outcome: "failed",
       work_class: null,
       usage_source: null,
       duration_ms: 13,
@@ -200,6 +205,11 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         .map(({ event_id }) => event_id),
       ["valid-model-receipt", "valid-tool-receipt"],
     );
+    const savedModel = reader
+      .prepare("SELECT http_status, facts_json FROM events WHERE event_id = ?")
+      .get(modelReceipt.event_id);
+    assert.equal(savedModel?.http_status, 200);
+    assert.deepEqual(JSON.parse(String(savedModel?.facts_json)), modelReceipt.facts);
     const invalidTrace = { ...trace, trace_id: "invalid-trace", started_at_ms: -1 };
     const invalidSpan = { ...span, span_id: "invalid-span", outcome: "not-an-outcome" as never };
     const extraFields = {

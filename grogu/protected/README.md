@@ -4287,6 +4287,10 @@ response. It contains the HTTP status, parsed retry delay, boolean retry hint,
 and allowlisted error code and type. Unknown descriptors appear as `other`.
 It does not include error messages, raw headers, or request identifiers.
 
+Native Sparky also records structured provider errors inside successful HTTP
+streams in the turn timing log and telemetry. These receipts keep the bounded
+error code and HTTP status, not the provider's message.
+
 Sparky's context window is 262,144 tokens, the limit its server enforces. The
 picker and native SDK use the same window. The SDK computes compaction pressure
 against the prompt budget after reserving 8,192 tokens for output, rather than

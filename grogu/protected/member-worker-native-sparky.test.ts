@@ -210,6 +210,69 @@ for (const status of [undefined, 400, 530] as const) {
   });
 }
 
+for (const body of [
+  '{"error":{"code":"unsupported_capability","message":"The selected model does not support the requested reasoning effort","param":null,"type":"invalid_request_error"}}data: {"error":{"code":"gateway_error","message":"gateway returned status 400","param":null,"type":"invalid_request_error"}}\n\n',
+  'data: {"error":\ndata: {"code":"unsupported_capability","message":"The selected model does not support this."}}\n\n',
+]) {
+  void test(`Sparky classifies a ${body.startsWith("data:") ? "multiline SSE" : "292-byte embedded"} provider error inside HTTP 200`, async (t) => {
+    const byteLength = Buffer.byteLength(body);
+    if (!body.startsWith("data:")) {
+      assert.equal(byteLength, 292);
+    }
+    const receipts: unknown[] = [];
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              const bytes = Buffer.from(body);
+              for (let at = 0; at < bytes.length; at += 17) {
+                controller.enqueue(bytes.subarray(at, at + 17));
+              }
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    );
+    const chunks: Buffer[] = [];
+    for await (const frame of exchangeNativeSparkyResponse(
+      prepareNativeSparkyRelay({
+        baseUrl: "https://provider.test/v1",
+        model: "fixture",
+        resolveCredential: async () => "synthetic",
+      }),
+      JSON.stringify({ model: "fixture", stream: true, messages: [] }),
+      { assertCurrent() {}, async revalidate() {} },
+      new AbortController().signal,
+      "turn",
+      "request",
+      undefined,
+      undefined,
+      (outcome) => receipts.push(outcome),
+    )) {
+      if (frame.phase === "data") {
+        chunks.push(Buffer.from(frame.data, "base64"));
+      }
+    }
+    assert.equal(Buffer.concat(chunks).toString(), body);
+    const retained = readSparkyRequestOutcomes({ requests: receipts, truncated: false });
+    assert.partialDeepStrictEqual(retained?.requests, [
+      {
+        httpStatus: 200,
+        termination: "upstream_stream_provider_error",
+        providerErrorCode: "unsupported_capability",
+        responseBytes: byteLength,
+      },
+    ]);
+    for (const evidence of [receipts, retained]) {
+      assert.doesNotMatch(JSON.stringify(evidence), /selected model|gateway returned/u);
+    }
+  });
+}
+
 void test("Sparky marks the actual request send before the provider replies", async (t) => {
   let receivedAt: number | undefined;
   const provider = createServer(

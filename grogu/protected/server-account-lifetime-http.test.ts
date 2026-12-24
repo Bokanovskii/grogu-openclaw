@@ -271,4 +271,19 @@ test("invalid research arguments name the failing field of the requested action"
       validationIssue: { rule: "minItems", size: 0, limit: 1 },
     },
   );
+  describeHostToolValidation(
+    memberToolSchema,
+    {
+      action: "update",
+      updates: [
+        { id: "topic-1", expectedRevision: 1, changes: { privateSubmittedKey: "private value" } },
+      ],
+    },
+    (facts) =>
+      assert.deepEqual(facts, {
+        argument_code: "additionalProperties",
+        argument_field: "unknown_field",
+        argument_location: "updates.changes",
+      }),
+  );
 });

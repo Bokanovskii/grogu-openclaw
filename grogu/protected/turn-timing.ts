@@ -282,6 +282,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     eventId: string;
     started: number;
     evidence: ProtectedToolCall;
+    action?: string;
     argumentFailure?: ToolArgumentFacts;
     hostFailure?: {
       operation: string;
@@ -313,6 +314,17 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   ): ToolCallEvent => {
     const evidence = toolEvidence(call, ended);
     const browser = evidence.browserFailure;
+    const reason = evidence.toolFailure?.reason ?? evidence.failure ?? null;
+    const unmapped =
+      evidence.status === "failed" &&
+      [null, "unknown", "exception", "error_result", "sdk_error", "tool_error"].includes(reason) &&
+      (!call.hostFailure?.code || call.hostFailure.code === "unexpected_error") &&
+      (evidence.httpStatus === undefined ||
+        (evidence.httpStatus >= 200 && evidence.httpStatus < 300)) &&
+      !evidence.postFailureCode &&
+      !evidence.researchFailureCode &&
+      !evidence.nativeFetchFailureCode &&
+      !browser;
     return {
       event_id: call.eventId,
       trace_id: traceId,
@@ -323,11 +335,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       type: "tool.call",
       schema_version: 1,
       phase: null,
-      reason: evidence.toolFailure?.reason ?? evidence.failure ?? null,
+      reason,
       http_status: evidence.httpStatus ?? null,
       facts: {
         tool: evidence.tool,
         status: evidence.status,
+        ...(call.action && { action: call.action }),
+        ...(unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
         input_bytes: evidence.inputBytes ?? null,
         output_bytes: evidence.outputBytes ?? null,
@@ -499,6 +513,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           call.argumentFailure ??= facts;
+          call.written = false;
+        }
+      },
+      noteAction(id: string, action: string) {
+        const call = calls.get(id);
+        if (call) {
+          call.action = action;
           call.written = false;
         }
       },

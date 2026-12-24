@@ -237,6 +237,10 @@ async function prepareNativeTurns(
       name: "calendar_list_events",
       arguments: { privateTestField: "synthetic private value", secondTestField: true },
     },
+    {
+      name: "research_topics",
+      arguments: { action: "list", privateResearchField: "synthetic private value" },
+    },
   ] as const;
   const messagesRevoked = new AbortController();
   cleanup.defer(() => messagesRevoked.abort());
@@ -4815,7 +4819,7 @@ async function prepareNativeTurns(
     const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
     assert.deepEqual(
       invalidToolEvents
-        .filter(({ tool }) => tool !== "file")
+        .filter(({ tool }) => tool !== "file" && tool !== "research_topics")
         .map(({ facts_json }) => {
           const facts = JSON.parse(String(facts_json));
           return [facts.tool, facts.argument_code, facts.argument_field, facts.argument_count];
@@ -4826,6 +4830,16 @@ async function prepareNativeTurns(
         ["calendar_list_events", "additionalProperties", "unknown_field", 2],
       ],
     );
+    const researchValidationEvent = invalidToolEvents.find(
+      ({ tool }) => tool === "research_topics",
+    );
+    assert.partialDeepStrictEqual(JSON.parse(String(researchValidationEvent?.facts_json)), {
+      action: "list",
+      failure_stage: "host",
+      argument_code: "additionalProperties",
+      argument_field: "unknown_field",
+      argument_location: "root",
+    });
     const fileFailureEvent = invalidToolEvents.find(({ tool }) => tool === "file");
     assert.equal(fileFailureEvent?.reason, "path_not_found");
     assert.partialDeepStrictEqual(JSON.parse(String(fileFailureEvent?.facts_json)), {
@@ -4837,7 +4851,7 @@ async function prepareNativeTurns(
     assert.doesNotMatch(JSON.stringify(fileFailureEvent), new RegExp(missingFileId, "u"));
     assert.doesNotMatch(
       JSON.stringify(invalidToolEvents),
-      /synthetic bad day|2999-12-30|privateTestField|secondTestField|synthetic private value/u,
+      /synthetic bad day|2999-12-30|privateTestField|secondTestField|privateResearchField|synthetic private value/u,
     );
     const browserToolEvent = readToolEvents
       .all(browserEvidenceRequestId)

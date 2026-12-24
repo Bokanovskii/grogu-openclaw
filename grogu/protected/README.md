@@ -2311,6 +2311,10 @@ if there is more than one error. It omits the submitted values and error message
 The shared `outcome` field distinguishes success, empty results, truncation,
 refusal, failure, and interruption. It is `unknown` when the host only knows that
 the tool call finished. Older rows can lack this field.
+For `search_messages`, `messages_mode` distinguishes listing from literal search.
+`messages_explicit_dates` records whether the call supplied `day`, `since`, or
+`until`, without retaining the value. `messages_truncated` records whether a
+successful reply reports an unfinished search, not whether it has another page.
 For native calls, `attempt_id` identifies the `model.attempt` event that owned
 the call. It does not change if another model takes over the run.
 

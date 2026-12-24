@@ -234,6 +234,16 @@ const toolArgumentFacts = {
     .optional(),
 };
 export type ToolArgumentFacts = z.infer<z.ZodObject<typeof toolArgumentFacts>>;
+const toolOutcome = z.enum([
+  "ok",
+  "empty",
+  "truncated",
+  "refused",
+  "failed",
+  "interrupted",
+  "unknown",
+]);
+export type ToolOutcome = z.infer<typeof toolOutcome>;
 const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 
 export const telemetryEvent = z.discriminatedUnion("type", [
@@ -346,6 +356,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     facts: z.strictObject({
       tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u),
       status: z.enum(["done", "failed", "interrupted"]),
+      outcome: toolOutcome.optional(),
       action: z
         .string()
         .regex(/^[a-z_]{1,40}$/u)

@@ -35,7 +35,12 @@ import {
   type SparkyRequestOutcome,
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
-import type { TelemetryWrite, ToolArgumentFacts, TurnTimingFacts } from "./telemetry-contract.js";
+import type {
+  TelemetryWrite,
+  ToolArgumentFacts,
+  ToolOutcome,
+  TurnTimingFacts,
+} from "./telemetry-contract.js";
 import { retainedSdkModelSchema, type RetainedSdkFailure } from "./turn-diagnostics.js";
 type ToolCallEvent = Extract<TelemetryWrite["events"][number], { type: "tool.call" }>;
 type Phase =
@@ -283,6 +288,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     started: number;
     evidence: ProtectedToolCall;
     action?: string;
+    resultOutcome?: ToolOutcome;
     argumentFailure?: ToolArgumentFacts;
     hostFailure?: {
       operation: string;
@@ -315,6 +321,24 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     const evidence = toolEvidence(call, ended);
     const browser = evidence.browserFailure;
     const reason = evidence.toolFailure?.reason ?? evidence.failure ?? null;
+    const outcome: ToolOutcome =
+      reason === "interrupted" || evidence.status === "interrupted"
+        ? "interrupted"
+        : call.resultOutcome === "refused" ||
+            reason === "permission_denied" ||
+            reason === "invalid_arguments" ||
+            evidence.fetchOutcome === "blocked" ||
+            evidence.httpStatus === 401 ||
+            evidence.httpStatus === 403
+          ? "refused"
+          : evidence.status === "failed"
+            ? "failed"
+            : (call.resultOutcome ??
+              (evidence.fetchOutcome === "empty" || evidence.fetchOutcome === "javascript_shell"
+                ? "empty"
+                : evidence.fetchOutcome === "raw_html"
+                  ? "ok"
+                  : "unknown"));
     const unmapped =
       evidence.status === "failed" &&
       [null, "unknown", "exception", "error_result", "sdk_error", "tool_error"].includes(reason) &&
@@ -340,6 +364,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       facts: {
         tool: evidence.tool,
         status: evidence.status,
+        outcome,
         ...(call.action && { action: call.action }),
         ...(unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
@@ -520,6 +545,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           call.action = action;
+          call.written = false;
+        }
+      },
+      noteResultOutcome(id: string, outcome: ToolOutcome) {
+        const call = calls.get(id);
+        if (call) {
+          call.resultOutcome = outcome;
           call.written = false;
         }
       },

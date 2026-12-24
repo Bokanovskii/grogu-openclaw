@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
+import { nativeBaseToolNames } from "./copilot-base-tools.mjs";
 
 // Start the real SDK before the host enrollment fixture and mocked SDK cases.
 test(
@@ -693,6 +694,7 @@ async function verifyNativeToolCatalog(t) {
     { automationRunTools },
     { protectedOpenClawConfig },
     { projectNativeToolDefinitions },
+    { toolOutcomeMapping },
     { finalizeAgentTools },
     { createTestPluginApi },
     { createSessionsListTool },
@@ -713,6 +715,7 @@ async function verifyNativeToolCatalog(t) {
     import("../protected/automation-run-tools.ts"),
     import("../protected/settings.ts"),
     import("../protected/native-protected-turn.ts"),
+    import("../protected/tool-outcomes.ts"),
     import("../../src/agents/agent-tools.finalize.ts"),
     import("../../src/plugin-sdk/plugin-test-api.ts"),
     import("../../src/agents/tools/sessions-list-tool.ts"),
@@ -770,6 +773,10 @@ async function verifyNativeToolCatalog(t) {
   };
   const agent = createProtectedAgentCatalog().resolveStoredAgent().native;
   const workerOwned = new Set(["exec", "bash", "web_search", "web_fetch"]);
+  const unmapped = (names) => [...names].filter((name) => toolOutcomeMapping(name) === undefined);
+  for (const model of ["gpt-6", "claude-haiku-5.5", "sparky/qwen3.8-flash-next"]) {
+    assert.deepEqual(unmapped(nativeBaseToolNames(model)), [], `${model} lacks outcome mappings`);
+  }
   const model = "qwen3.8-flash-next";
   const workspaceDir = join(stateDir, "workspace");
   await mkdir(workspaceDir);
@@ -953,6 +960,7 @@ async function verifyNativeToolCatalog(t) {
           const body = JSON.parse(Buffer.concat(chunks.splice(0)));
           const providerTools = body.tools.map((tool) => tool.function ?? tool.custom);
           const offered = new Set(providerTools.map(({ name }) => name));
+          assert.deepEqual(unmapped(offered), [], `${kind} lacks outcome mappings`);
           for (const name of ["bash", "web_fetch"]) {
             assert.ok(offered.has(name), `${kind} lacks ${name}`);
           }

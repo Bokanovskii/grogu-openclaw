@@ -227,6 +227,11 @@ const toolArgumentFacts = {
     .regex(/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u)
     .optional(),
   argument_count: z.int().min(2).optional(),
+  argument_location: z
+    .string()
+    .max(255)
+    .regex(/^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*$/u)
+    .optional(),
 };
 export type ToolArgumentFacts = z.infer<z.ZodObject<typeof toolArgumentFacts>>;
 const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
@@ -341,6 +346,11 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     facts: z.strictObject({
       tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u),
       status: z.enum(["done", "failed", "interrupted"]),
+      action: z
+        .string()
+        .regex(/^[a-z_]{1,40}$/u)
+        .optional(),
+      cause_code: z.literal("unmapped_failure").optional(),
       duration_ms: time,
       input_bytes: time.nullable(),
       output_bytes: time.nullable(),
@@ -373,6 +383,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       argument_code: toolArgumentFacts.argument_code.optional(),
       argument_field: toolArgumentFacts.argument_field,
       argument_count: toolArgumentFacts.argument_count,
+      argument_location: toolArgumentFacts.argument_location,
       browser_stage: z.enum(browserFailure.stage.anyOf.map(({ const: code }) => code)).optional(),
       browser_cause: z.enum(browserFailure.cause.anyOf.map(({ const: code }) => code)).optional(),
       browser_rpc_phase: z

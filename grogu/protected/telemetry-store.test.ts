@@ -537,7 +537,7 @@ test("keeps live chat calls once, closes the chat at the end and interrupts chat
     reason: null,
     http_status: null,
     facts: {
-      tool: "web_search",
+      tool: "research_topics",
       status: "done",
       duration_ms: 2,
       input_bytes: null,
@@ -557,7 +557,21 @@ test("keeps live chat calls once, closes the chat at the end and interrupts chat
     traces: [],
     spans: [],
     events: [
-      { ...call, recorded_at_ms: 15, facts: { ...call.facts, status: "failed", duration_ms: 5 } },
+      {
+        ...call,
+        recorded_at_ms: 15,
+        reason: "invalid_arguments",
+        facts: {
+          ...call.facts,
+          status: "failed",
+          duration_ms: 5,
+          failure_stage: "host",
+          action: "update",
+          argument_code: "additionalProperties",
+          argument_field: "unknown_field",
+          argument_location: "updates.changes",
+        },
+      },
     ],
   });
   const finished = {
@@ -584,11 +598,24 @@ test("keeps live chat calls once, closes the chat at the end and interrupts chat
     assert.deepEqual(
       reader
         .prepare(
-          "SELECT recorded_at_ms, json_extract(facts_json, '$.status') status, json_extract(facts_json, '$.duration_ms') duration FROM events WHERE type = 'tool.call'",
+          `SELECT recorded_at_ms,
+                  json_extract(facts_json, '$.status') status,
+                  json_extract(facts_json, '$.duration_ms') duration,
+                  json_extract(facts_json, '$.action') action,
+                  json_extract(facts_json, '$.argument_location') location
+           FROM events WHERE type = 'tool.call'`,
         )
         .all()
         .map((row) => Object.assign({}, row)),
-      [{ recorded_at_ms: 15, status: "failed", duration: 5 }],
+      [
+        {
+          recorded_at_ms: 15,
+          status: "failed",
+          duration: 5,
+          action: "update",
+          location: "updates.changes",
+        },
+      ],
     );
     assert.deepEqual(
       reader

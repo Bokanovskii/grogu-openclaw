@@ -117,10 +117,14 @@ test("a live trace receives each call as it ends and the turn end sends only unw
   const timing = createProtectedTurnTiming(performance.now());
   const live: { id: string; status: string }[] = [];
   const hostFailed: unknown[] = [];
+  const unmappedFailures: string[] = [];
   timing.toolCalls.retainForTrace();
   timing.toolCalls.writeLive("send", (event) => {
     assert.equal(event.trace_id, "send");
     live.push({ id: event.event_id, status: event.facts.status });
+    if (event.facts.cause_code === "unmapped_failure") {
+      unmappedFailures.push(event.facts.tool);
+    }
     if (event.facts.tool === "research_topics") {
       const { reason, facts } = event;
       hostFailed.push({
@@ -151,11 +155,18 @@ test("a live trace receives each call as it ends and the turn end sends only unw
   timing.toolCalls.start("changed", "web_fetch");
   timing.toolCalls.finish("changed", { status: "done" });
   timing.toolCalls.note("changed", { returnedCount: 7 });
+  timing.toolCalls.start("unmapped-file", "file");
+  timing.toolCalls.finish("unmapped-file", {
+    status: "failed",
+    httpStatus: 200,
+    toolFailure: { stage: "sdk", errorClass: "other", reason: "exception" },
+  });
   timing.toolCalls.start("open", "bash");
   assert.deepEqual(
     live.map(({ status }) => status),
-    ["done", "failed", "done"],
+    ["done", "failed", "done", "failed"],
   );
+  assert.deepEqual(unmappedFailures, ["file"]);
   assert.deepEqual(hostFailed, [
     {
       reason: "unknown",

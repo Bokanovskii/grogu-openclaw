@@ -537,7 +537,7 @@ export function describeHostToolValidation(
     Value.Check(ProtectedToolValidationRuleSchema, error.keyword),
   );
   if (noteArguments) {
-    const observed = new Map<string, string>();
+    const observed = new Map<string, (typeof issues)[number]>();
     for (const error of issues) {
       const [property] = Value.Pointer.Indices(error.instancePath);
       const fields =
@@ -550,14 +550,21 @@ export function describeHostToolValidation(
               : [];
       for (const candidate of fields) {
         if (!observed.has(candidate)) {
-          observed.set(candidate, error.keyword);
+          observed.set(candidate, error);
         }
       }
     }
     const [first] = observed;
+    const issue = first?.[1] ?? issues[0];
+    const field =
+      first && issue?.keyword !== "additionalProperties"
+        ? declaredToolField(branch, first[0])
+        : undefined;
+    const location = issue && hostToolSchemaFields(issue.schemaPath).join(".");
     noteArguments({
-      argument_code: first?.[1] ?? issues[0]?.keyword ?? "other",
-      ...(first && { argument_field: declaredToolField(branch, first[0]) ?? "unknown_field" }),
+      argument_code: issue?.keyword ?? "other",
+      ...(first && { argument_field: field ?? "unknown_field" }),
+      argument_location: location && location.length <= 255 ? location : (field ?? "root"),
       ...(observed.size > 1 && { argument_count: observed.size }),
     });
   }
@@ -583,16 +590,7 @@ export function describeHostToolValidation(
   if (!error || !Value.Check(ProtectedToolValidationRuleSchema, rule)) {
     return { validationIssue: { rule: "other" } };
   }
-  const parts = Value.Pointer.Indices(error.schemaPath.slice(1));
-  const schemaFields: string[] = [];
-  for (let cursor = 0; cursor < parts.length - 1; cursor++) {
-    if (parts[cursor] === "properties") {
-      const property = parts[++cursor];
-      if (property && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(property)) {
-        schemaFields.push(property);
-      }
-    }
-  }
+  const schemaFields = hostToolSchemaFields(error.schemaPath);
   if (error.keyword === "required" && schemaFields.length) {
     const required = error.params.requiredProperties.find((property) =>
       /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(property),
@@ -633,6 +631,20 @@ export function describeHostToolValidation(
       ...(limit !== undefined && { limit }),
     },
   };
+}
+
+function hostToolSchemaFields(path: string): string[] {
+  const parts = Value.Pointer.Indices(path.slice(1));
+  const fields: string[] = [];
+  for (let cursor = 0; cursor < parts.length - 1; cursor++) {
+    if (parts[cursor] === "properties") {
+      const property = parts[++cursor];
+      if (property && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(property)) {
+        fields.push(property);
+      }
+    }
+  }
+  return fields;
 }
 
 /** Narrows `{ action }` discriminated tool schemas to the requested action's branch. */
@@ -1297,6 +1309,19 @@ export async function runNativeProtectedTurn(options: {
           ? isAutomationsChatProposeParameters(toolInput)
           : parameters && Value.Check(parameters, toolInput);
       if (
+        toolEvidence &&
+        parameters &&
+        isRecord(toolInput) &&
+        typeof toolInput.action === "string" &&
+        /^[a-z_]{1,40}$/u.test(toolInput.action)
+      ) {
+        const branch: unknown = actionBranch(parameters, toolInput);
+        const action = isRecord(branch) && isRecord(branch.properties) && branch.properties.action;
+        if (isRecord(action) && action.const === toolInput.action) {
+          toolEvidence.noteAction(evidenceId, toolInput.action);
+        }
+      }
+      if (
         (research || event.name === "file") &&
         isRecord(toolInput) &&
         typeof toolInput.action === "string" &&
@@ -1310,7 +1335,7 @@ export async function runNativeProtectedTurn(options: {
           researchReadAction = action;
         }
         toolEvidence?.note(evidenceId, {
-          operation: action,
+          ...(admittedArguments && { operation: action }),
           // Unadmitted arguments are model input; only a schema-valid limit is evidence.
           ...(researchReadAction &&
             admittedArguments &&

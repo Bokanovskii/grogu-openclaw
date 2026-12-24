@@ -819,6 +819,17 @@ function collectImages(turn: ProtectedTurn): NonNullable<Send["images"]> {
   return (turn.input.attachments ?? []).flatMap(({ modelImage }) => modelImage ?? []);
 }
 
+const nativeSessionReadDescriptions = new Map([
+  [
+    "sessions_list",
+    "List visible session metadata. Filter by owner, creator, project, group, kind, agent, activity, or archive. Relationship filters refer to the requesting user. Use a returned session key for history or send. For more results, pass nextOffset with the same filters. count is the current page. Results can move between pages, so deduplicate by session identity. Request previews only when needed. Use history if a preview was omitted.",
+  ],
+  [
+    "sessions_history",
+    "Read visible conversation history. Use messageId for context around a match. If you send sessionId, also send messageId. Omit both for the recent tail. Use offset only for unanchored pages. For complete stored text, use messageId and textCursor=start, then pass the returned nextCursor unchanged with the same target. If the text changes, start again. Include tool messages only when needed. Pending inputs are not model history. Page them with pendingBefore.",
+  ],
+]);
+
 export function projectNativeToolDefinitions(
   tools: Iterable<Pick<AnyAgentTool, "name" | "description" | "parameters">>,
 ) {
@@ -830,7 +841,7 @@ export function projectNativeToolDefinitions(
         : undefined;
     return {
       name,
-      description,
+      description: nativeSessionReadDescriptions.get(name) ?? description,
       parameters: variants
         ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
         : parameters,

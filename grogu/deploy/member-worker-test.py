@@ -1512,7 +1512,7 @@ else:
         }
         for unknown in (
             None, "unknown.mjs", "travel/unknown.mjs", "automations/unknown.mjs",
-            "system-admin/unknown.mjs",
+            "shopping/unknown.mjs", "system-admin/unknown.mjs",
         ):
             with self.subTest(unknown=unknown), tempfile.TemporaryDirectory() as directory:
                 root, inputs = Path(directory) / "root", Path(directory) / "media"
@@ -1521,7 +1521,7 @@ else:
                 with tarfile.open(inputs / "recipe.tar", "w") as archive:
                     for source in sorted(recipe.iterdir()):
                         if (source.is_file() and source.name not in host_only_tests
-                                or source.name in {"travel", "automations", "system-admin"}):
+                                or source.name in {"travel", "automations", "shopping", "system-admin"}):
                             archive.add(source, arcname=source.name)
                     if unknown:
                         archive.addfile(tarfile.TarInfo(unknown))
@@ -1532,6 +1532,7 @@ else:
                     "unknown.mjs": "reviewed recipe has unknown or missing files",
                     "travel/unknown.mjs": "reviewed Travel plugin has unknown or missing files",
                     "automations/unknown.mjs": "reviewed Automations plugin has unknown or missing files",
+                    "shopping/unknown.mjs": "reviewed Shopping plugin has unknown or missing files",
                     "system-admin/unknown.mjs": "reviewed System Admin plugin has unknown or missing files",
                 }[unknown]
                 with patch.multiple(control, ROOT=root, MEDIA=inputs, EVIDENCE={}):

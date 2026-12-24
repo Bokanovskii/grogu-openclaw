@@ -31,6 +31,8 @@
 !automations/skills/
 !automations/skills/automations/
 !automations/skills/automations/SKILL.md
+!shopping/
+!shopping/**
 !system-admin/
 !system-admin/.plugin/
 !system-admin/.plugin/plugin.json

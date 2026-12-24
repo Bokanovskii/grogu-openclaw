@@ -73,6 +73,7 @@ COPY --chmod=0644 smoke.py smoke.mjs browser-process.mjs copilot-assistant-text.
 COPY --chmod=0644 attachment-image-limits.mjs copilot-native-seats.mjs copilot-native-session.mjs copilot-native-sparky.mjs copilot-sdk-timing.mjs /opt/member-runtime/
 COPY travel/ /opt/member-runtime/travel/
 COPY automations/ /opt/member-runtime/automations/
+COPY shopping/ /opt/member-runtime/shopping/
 COPY system-admin/ /opt/member-runtime/system-admin/
 COPY --chmod=0644 browser-window-manager.py browser-mcp-watchdog.mjs /opt/member-runtime/
 RUN groupadd --gid 10001 member \

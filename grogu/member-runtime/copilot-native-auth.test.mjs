@@ -5431,7 +5431,11 @@ test("native Seats endpoint holds parallel searches past the relay cap instead o
   );
 });
 
-test("native SDK loads Automations guidance and Travel tools on demand in chat", async (t) => {
+test("native SDK loads bundled skills and their tools on demand", async (t) => {
+  const shoppingSkill = await readFile(
+    new URL("./shopping/skills/shopping/SKILL.md", import.meta.url),
+    "utf8",
+  );
   const rejectedSkillReplies = [];
   const root = await mkdtemp(join(tmpdir(), "native-seats-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -5581,6 +5585,17 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       } else {
         assert.match(toolResult, /Automation authoring is unavailable in this turn/u);
         assert.doesNotMatch(toolResult, /Loaded plugin skill:/u);
+      }
+    } else if (userText.includes("Compare products in a scheduled run")) {
+      assert.ok(tools.some(({ name }) => name === "automation_state"));
+      if (!result) {
+        assert.match(loader.description, /(?:\n|; )shopping\/shopping: /u);
+        next = loader;
+        args = { name: "shopping" };
+      } else {
+        assert.match(toolResult, /Loaded plugin skill: Shopping \(read-only\)/u);
+        assert.ok(toolResult.includes(JSON.stringify(shoppingSkill.trimEnd()).slice(1, -1)));
+        assert.deepEqual(tools, catalogs.at(-2));
       }
     } else if (userText.includes("Read the System Admin guidance")) {
       assert.match(userText, /system-admin\/system-admin/u);
@@ -5760,7 +5775,10 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     );
     assert.deepEqual(calls, []);
     assert.deepEqual(timings, []);
-    assert.ok(catalogs[0].some(({ name }) => name === "load_plugin"));
+    assert.match(
+      catalogs[0].find(({ name }) => name === "load_plugin")?.description ?? "",
+      /(?:\n|; )shopping\/shopping: /u,
+    );
     assert.ok(!catalogs[0].some(({ name }) => name.startsWith("seats-aero-")));
     const skillMarker = /Put progress markers.*automation_state/u;
     assert.doesNotMatch(JSON.stringify(prompts[0]), skillMarker);
@@ -6049,18 +6067,19 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   try {
     const priorEvents = timings.length;
     const priorLoads = modelPluginLoads;
+    const runTools = [
+      {
+        name: "automation_state",
+        description: "Read synthetic run state.",
+        parameters: { type: "object" },
+        handler: () => "Synthetic run state.",
+      },
+    ];
     await scheduled.send({
       prompt: "Attempt authoring in a scheduled run.",
       signal,
       onPluginLoad: (event) => timings.push(event),
-      tools: [
-        {
-          name: "automation_state",
-          description: "Read synthetic run state.",
-          parameters: { type: "object" },
-          handler: () => "Synthetic run state.",
-        },
-      ],
+      tools: runTools,
     });
     assert.equal(modelPluginLoads, priorLoads + 1);
     assert.ok(
@@ -6069,6 +6088,20 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         .some(({ plugin, status }) => plugin === "automations" && status === "loaded"),
       "A run with no authoring tools must not issue an Automations load receipt.",
     );
+    await scheduled.send({
+      prompt: "Compare products in a scheduled run.",
+      signal,
+      onPluginLoad: (event) => timings.push(event),
+      tools: runTools,
+    });
+    assert.equal(modelPluginLoads, priorLoads + 2);
+    assert.partialDeepStrictEqual(timings.at(-1), {
+      plugin: "shopping",
+      skill: "shopping",
+      phase: "settled",
+      status: "loaded",
+      toolCount: 0,
+    });
   } finally {
     await scheduled.close();
   }

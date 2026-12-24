@@ -1193,7 +1193,7 @@ export async function runNativeProtectedTurn(options: {
   ) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolFailure = recoveredPostRefusalFailure(postFailureCode);
-    turn.toolCalls?.start(evidenceId, event.name);
+    turn.toolCalls?.start(evidenceId, event.name, undefined, attemptId);
     turn.toolCalls?.finish(evidenceId, {
       operation: "post",
       status: "failed",
@@ -1705,6 +1705,7 @@ export async function runNativeProtectedTurn(options: {
       id,
       event.name,
       Buffer.byteLength(JSON.stringify(event.arguments ?? null)),
+      attemptId,
     );
     const result = await dispatchHost(...args);
     turn.toolCalls?.finish(
@@ -1825,7 +1826,7 @@ export async function runNativeProtectedTurn(options: {
       const evidenceId = `${event.turnId}:${event.callId}`;
       let failureReason: ProtectedToolFailureEvidence["reason"] | undefined;
       if (event.status === "running") {
-        turn.toolCalls?.start(evidenceId, event.name, event.inputBytes);
+        turn.toolCalls?.start(evidenceId, event.name, event.inputBytes, attemptId);
       } else {
         const httpStatus = event.httpStatus ?? enriched?.detail?.httpStatus;
         const browser = event.browserFailure;

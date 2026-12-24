@@ -286,6 +286,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   type TimedToolCall = {
     eventId: string;
     started: number;
+    attemptId?: string;
     evidence: ProtectedToolCall;
     action?: string;
     resultOutcome?: ToolOutcome;
@@ -372,6 +373,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         status: evidence.status,
         outcome,
         ...(call.shellExitCode !== undefined && { exit_code: call.shellExitCode }),
+        ...(call.attemptId && { attempt_id: call.attemptId }),
         ...(call.action && { action: call.action }),
         ...(unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
@@ -472,10 +474,11 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       writeLive(traceId: string, write: (event: ToolCallEvent) => void) {
         liveTrace = { traceId, write };
       },
-      start(id: string, tool: string, inputBytes?: number) {
+      start(id: string, tool: string, inputBytes?: number, attemptId?: string) {
         const prior = calls.get(id);
         if (prior) {
           prior.evidence.inputBytes ??= inputBytes;
+          prior.attemptId ??= attemptId;
           return;
         }
         if (!retainToolTrace && calls.size >= protectedToolCallLimit) {
@@ -486,6 +489,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         calls.set(id, {
           eventId: randomUUID(),
           started,
+          attemptId,
           evidence: {
             tool,
             operation: tool,

@@ -119,10 +119,12 @@ test("a live trace receives each call as it ends and the turn end sends only unw
   const live: { id: string; status: string }[] = [];
   const hostFailed: unknown[] = [];
   const unmappedFailures: string[] = [];
+  const toolAttempts: (string | undefined)[] = [];
   timing.toolCalls.retainForTrace();
   timing.toolCalls.writeLive("send", (event) => {
     assert.equal(event.trace_id, "send");
     live.push({ id: event.event_id, status: event.facts.status });
+    toolAttempts.push(event.facts.attempt_id);
     if (event.facts.cause_code === "unmapped_failure") {
       unmappedFailures.push(event.facts.tool);
     }
@@ -139,9 +141,10 @@ test("a live trace receives each call as it ends and the turn end sends only unw
       });
     }
   });
-  timing.toolCalls.start("written", "web_search");
+  timing.toolCalls.start("written", "web_search", undefined, "primary");
+  timing.toolCalls.start("written", "web_search", 4, "replacement");
   timing.toolCalls.finish("written", { status: "done" });
-  timing.toolCalls.start("host-failed", "research_topics");
+  timing.toolCalls.start("host-failed", "research_topics", undefined, "replacement");
   timing.toolCalls.note("host-failed", {
     failure: "tool_error",
     toolFailure: { stage: "host", errorClass: "TypeError", reason: "unknown" },
@@ -168,6 +171,7 @@ test("a live trace receives each call as it ends and the turn end sends only unw
     ["done", "failed", "done", "failed"],
   );
   assert.deepEqual(unmappedFailures, ["file"]);
+  assert.deepEqual(toolAttempts, ["primary", "replacement", undefined, undefined]);
   assert.deepEqual(hostFailed, [
     {
       reason: "unknown",

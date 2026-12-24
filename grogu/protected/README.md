@@ -2295,6 +2295,12 @@ SDK accepts the text reply and the model continues. The `tool.call` event
 records the operation, host stage, and a stable failure code. Unexpected
 errors include the allowlisted error class and, when available, a host source
 filename and line. These facts never include raw error messages or tool arguments.
+For automation tools dispatched by the host, `earlier_identical_calls` counts
+prior calls with the same tool and arguments, ignoring object key order.
+Counts carry across model continuation. Other calls record null; argument
+comparison keys exist only in memory until the run ends. Guest compaction
+progress does not distinguish success from a failed summary, so it is not used
+to split the count.
 Host calls with a schema-declared action can record that action even when their
 arguments are rejected. Validation records the schema location, not the name of
 an unexpected input key; `root` means the input object itself. A generic failure

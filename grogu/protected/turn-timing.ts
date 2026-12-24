@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import { stableStringify } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import {
   protectedModelCallTimingLimit,
@@ -291,6 +292,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     action?: string;
     resultOutcome?: ToolOutcome;
     shellExitCode?: number;
+    earlierIdenticalCalls?: number;
     argumentFailure?: ToolArgumentFacts;
     hostFailure?: {
       operation: string;
@@ -302,6 +304,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     written?: boolean;
   };
   const calls = new Map<string, TimedToolCall>();
+  const hostInvocations = new Map<string, number>();
   let retainToolTrace = false;
   let liveTrace: { traceId: string; write: (event: ToolCallEvent) => void } | undefined;
   const traceStartMs = () => Math.round(performance.timeOrigin + startedAt);
@@ -377,6 +380,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...(call.action && { action: call.action }),
         ...(unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
+        earlier_identical_calls: call.earlierIdenticalCalls ?? null,
         input_bytes: evidence.inputBytes ?? null,
         output_bytes: evidence.outputBytes ?? null,
         full_output_bytes: evidence.fullOutputBytes ?? null,
@@ -499,6 +503,17 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
             inputBytes,
           },
         });
+      },
+      noteHostInvocation(id: string, args: unknown) {
+        const call = calls.get(id);
+        if (finished || !call || call.earlierIdenticalCalls !== undefined) {
+          return;
+        }
+        const key = stableStringify([call.evidence.tool, args]);
+        const earlier = hostInvocations.get(key) ?? 0;
+        call.earlierIdenticalCalls = earlier;
+        hostInvocations.set(key, earlier + 1);
+        call.written = false;
       },
       finish(
         id: string,
@@ -878,6 +893,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       sdkFailure?: RetainedSdkFailure,
     ) {
       finished = true;
+      hostInvocations.clear();
       completedAt ??= performance.now();
       const result = {
         ...phases,

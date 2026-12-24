@@ -126,7 +126,8 @@ export const personalConnectionsTopicIds = Type.Array(
   {
     minItems: 1,
     maxItems: 1,
-    description: "One topic ID to bind this exact read.",
+    description:
+      "One Research topic ID, for Personal Connections automation runs only. Required there for gmail_read_thread. Omit topicIds everywhere else.",
   },
 );
 
@@ -142,10 +143,12 @@ export function connectorTopicSelectionProblem(
     return "Use topicIds with one current topic ID instead of topicDeliveryContextId.";
   }
   if (!("topicIds" in args)) {
-    return;
+    return bindTopicReads && name === "gmail_read_thread"
+      ? "Set topicIds to one current Research topic ID for this Personal Connections read."
+      : undefined;
   }
   if (!bindTopicReads || !isPersonalConnectionsSourceTool(name)) {
-    return "Use topicIds only on an exact Personal Connections read.";
+    return "Retry without topicIds. Only Personal Connections automation runs can bind an exact read.";
   }
   return Value.Check(personalConnectionsTopicIds, args.topicIds)
     ? undefined

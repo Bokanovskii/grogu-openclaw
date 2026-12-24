@@ -62,7 +62,6 @@ type ProtectedAgentSurface = Readonly<{
   tools: readonly ProtectedNativeTool[];
   skillsSnapshot: SkillSnapshot;
   systemPrompt: string;
-  isolatedSystemPrompt: string;
 }>;
 
 export type ProtectedAgentDefinition = Readonly<{
@@ -122,7 +121,6 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
   });
   const selectable = loaded.filter((agent) => agent.selectable);
   const header = sharedHeader();
-  const isolatedHeader = sharedHeader(false);
   const surface = (
     agent: (typeof loaded)[number],
     skills: readonly Readonly<ProtectedAgentSkillDefinition>[],
@@ -136,10 +134,6 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
       native && agent.id === defaultProtectedAgentId
         ? ""
         : agentPrompt(native ? "" : header, { ...agent, skills }),
-    isolatedSystemPrompt:
-      native && agent.id === defaultProtectedAgentId
-        ? isolatedHeader
-        : agentPrompt(isolatedHeader, { ...agent, skills }),
   });
   const entries = new Map<string, ProtectedAgentDefinition>(
     loaded.map((agent) => [
@@ -211,19 +205,14 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
 
 // The stable Alcove rules live in the guest's SDK system prompt. This per-turn section adds only
 // the agent's role and the access granted for the turn, after that stable prefix.
-function sharedHeader(sessions = true) {
+function sharedHeader() {
   return [
     "## Context access",
-    sessions
-      ? [
-          "- You act for the signed-in member only. Use only the access granted for this turn, including any personal connection tools listed below. You cannot see or change another member's chats or data.",
-          "- `sessions_list`, `sessions_search`, and `sessions_history` find and read the member's other chats. If search is truncated, narrow to one session or read its history. `sessions_send` can steer an authorized running reply. When mode=post is available, it stages a result for Main or a permitted linked chat without starting a model turn. Delivery waits for this source reply to commit.",
-          "- `file` reads permitted files and saves only durable deliverables the member requests. Files belong to the member independently of chats. Internal working content is not a deliverable.",
-        ].join("\n")
-      : [
-          '- This automation is isolated. You can list and read only admitted isolated automation runs. Saved memory, ordinary chat history, general sending, and other members\' data are unavailable. If `sessions_send` can stage a result, set `mode` to `"post"` and `sessionKey` to `"main"` for Main or the exact host-authorized linked destination. This does not start a model turn.',
-          "- `file` reaches only artifacts from this current automation run, including its own standalone creations. The member library and unrelated artifacts are unavailable.",
-        ].join("\n"),
+    [
+      "- You act for the signed-in member only. Use only the access granted for this turn, including any personal connection tools listed below. You cannot see or change another member's chats or data.",
+      "- `sessions_list`, `sessions_search`, and `sessions_history` find and read the member's other chats. If search is truncated, narrow to one session or read its history. `sessions_send` can steer an authorized running reply. When mode=post is available, it stages a result for Main or a permitted linked chat without starting a model turn. Delivery waits for this source reply to commit.",
+      "- `file` reads permitted files and saves only durable deliverables the member requests. Files belong to the member independently of chats. Internal working content is not a deliverable.",
+    ].join("\n"),
   ].join("\n\n");
 }
 

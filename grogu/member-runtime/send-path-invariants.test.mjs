@@ -797,6 +797,8 @@ async function verifyNativeToolCatalog(t) {
   ];
   const saved = new Map();
   const expectedMarkers = { lastProcessed: 17 };
+  let commonOffer;
+  let personalOffer;
   const answer = (delta, finish_reason) =>
     `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
   for (const [kind, id, automationContextAccess, nextRun = false] of [
@@ -804,6 +806,7 @@ async function verifyNativeToolCatalog(t) {
     ["Main", "main", undefined],
     ["side chat", "side", undefined],
     ["member automation", "member-automation", "member"],
+    ["Research", "research", "member"],
     ["isolated automation", "isolated-automation", "isolated"],
     ["next member automation run", "member-automation", "member", true],
     ["next isolated automation run", "isolated-automation", "isolated", true],
@@ -961,6 +964,21 @@ async function verifyNativeToolCatalog(t) {
           const providerTools = body.tools.map((tool) => tool.function ?? tool.custom);
           const offered = new Set(providerTools.map(({ name }) => name));
           assert.deepEqual(unmapped(offered), [], `${kind} lacks outcome mappings`);
+          const firstExtra = providerTools.findIndex(({ name }) =>
+            (controls?.names ?? automations.AUTOMATIONS_CHAT_TOOL_NAMES).includes(name),
+          );
+          assert.ok(firstExtra > 0, `${kind} is missing the automation extras`);
+          if (id === "chat") {
+            const firstPersonal = providerTools.findIndex(({ name }) => name === "sessions_search");
+            assert.ok(firstPersonal > 0 && firstPersonal < firstExtra);
+            commonOffer = providerTools.slice(0, firstPersonal);
+            personalOffer = providerTools.slice(0, firstExtra);
+          }
+          const expectedPrefix = isolated ? commonOffer : personalOffer;
+          assert.equal(
+            JSON.stringify(providerTools.slice(0, firstExtra)),
+            JSON.stringify(expectedPrefix),
+          );
           for (const name of ["bash", "web_fetch"]) {
             assert.ok(offered.has(name), `${kind} lacks ${name}`);
           }

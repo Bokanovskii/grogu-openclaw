@@ -4,7 +4,6 @@ import { Value } from "typebox/value";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
   MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
-  MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_TOOL_NAMES,
   connectorTopicSelectionProblem,
@@ -18,7 +17,7 @@ import { countMainConnectorResult, serializeMainConnectorResult } from "./result
 const connectorDeclarations = MAIN_CONNECTOR_TOOL_NAMES.map((name) => ({
   name,
   description: MAIN_CONNECTOR_DESCRIPTIONS[name],
-  parameters: MAIN_CONNECTOR_PARAMETERS[name],
+  parameters: personalConnectionsReadParameters(name),
 }));
 
 export default definePluginEntry({
@@ -47,11 +46,6 @@ export default definePluginEntry({
           const bindTopicReads = "bindTopicReads" in binding && binding.bindTopicReads === true;
           return connectorDeclarations
             .filter(({ name }) => names.includes(name))
-            .map(({ name, parameters, description }) => ({
-              name,
-              parameters: bindTopicReads ? personalConnectionsReadParameters(name) : parameters,
-              description,
-            }))
             .map(({ name, parameters, description }) => ({
               name,
               parameters,

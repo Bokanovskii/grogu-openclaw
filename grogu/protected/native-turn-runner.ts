@@ -203,31 +203,26 @@ export function createNativeProtectedTurns(options: {
             .update(`${turn.profileId}:${turn.id}:${turn.runId}`)
             .digest("hex"),
         };
-        const attachmentBindings =
-          !turn.automationContextAccess ||
-          turn.availableAttachments?.some((item) => item.kind === "document")
-            ? createAttachmentBindings(
-                runChatFiles,
-                turn.availableAttachments ?? [],
-                turn.revalidate,
-              )
-            : undefined;
-        const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
+        const attachmentBindings = createAttachmentBindings(
+          runChatFiles,
+          turn.availableAttachments ?? [],
+          turn.revalidate,
+        );
         const agentSurface = turn.agent.native;
         const executionTools = buildProtectedTurnToolNames(turn, agentSurface, {
           automation: automationTools?.names,
-          attachments: attachmentTools,
+          attachments: [ATTACHMENT_TOOL_NAME],
           memory: memberMemory !== undefined,
         });
         const promptContext = [
           turnAgentPrompt(turn, agentSurface),
-          attachmentBindings ? attachmentGuidance(turn.availableAttachments ?? []) : "",
+          attachmentGuidance(turn.availableAttachments ?? []),
         ]
           .filter(Boolean)
           .join("\n\n");
         const toolRuntimeBindings = {
           ...(mainConnectors ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors } : {}),
-          ...(attachmentBindings ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings } : {}),
+          [ATTACHMENT_PLUGIN_ID]: attachmentBindings,
           ...(automationTools ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings } : {}),
           ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
           ...(researchTopics ? { "research-topics": researchTopics } : {}),

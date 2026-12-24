@@ -32,7 +32,7 @@ export function alcoveFileFailureCode(code: unknown) {
 export const alcoveFileDefinition = {
   name: ALCOVE_FILE_TOOL_NAME,
   description:
-    "List or read permitted files. Create a file when the member requests a durable deliverable or a bundled plugin skill specifies one as the final output. Update, rename, attach, detach or delete only explicitly requested targets. Use IDs and versions in tool calls and show filenames in replies. Attach and detach use only the current chat. Create needs filename (letters, digits, dot, dash, underscore; no spaces) and content; encoding defaults to utf8, so use base64 for binary files such as PDF. For an HTML deliverable, create one standalone file with a doctype, charset, viewport, title, inline CSS, and static content. Use readable colors and a responsive layout; the viewer does not run scripts. Attach it and name it in the reply. Do not save internal working content or silently overwrite or delete earlier reports.",
+    "List or read saved chat files. Create a durable file only when the member asks for one. Pass filename and content. Use base64 for binary bytes and UTF-8 for text. For HTML, create one standalone responsive file with inline CSS and no scripts. Attach the requested result to the current chat and name it in the reply. Use the exact ID and version for changes. Change, attach, detach, or delete an existing file only when the member asks. Never save scratch work or overwrite silently.",
   parameters: ProtectedFileActionSchema,
 };
 

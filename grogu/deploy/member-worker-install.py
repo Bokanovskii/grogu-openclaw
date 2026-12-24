@@ -54,12 +54,12 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "control.iso": "5457a7bebe48da7eaf12850f571627d5a91613f13b215b87b61dc8804eec6a48",
+    "control.iso": "9d44e7181579b433919fc0c0612ce6d4540c17f9382115fdd616be9b937c4faf",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "07fed64f129fbf099ecf91b372219e1f766beb7214f37fec4a2150afee0b232e",
-    "worker": "c3b0639a59e8cafc5dee8fece0e13df35959300d833251b567b93589f453cb49",
+    "seed.iso": "4cf881e9140207f9f3fe4b789389ec053432d77ccb41f17dea12967df118bf89",
+    "worker": "2cc400b1d90a69977a6d2091d097dfb0c41f2535229184256d9a89d45a8c050f",
 }
 # Replace guest media with the paired protected host.
 MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True

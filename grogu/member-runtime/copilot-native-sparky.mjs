@@ -3,6 +3,8 @@ import { addAbortListener, once } from "node:events";
 import { createServer } from "node:http";
 import { StringDecoder } from "node:string_decoder";
 
+// The provider's total context limit includes the reply.
+export const sparkyContextWindow = 262_144;
 export const sparkyMaxOutputTokens = 8192;
 export const sparkyAutomationSummaryModel = "grogu-automation-summary";
 // Bound the SDK's full JSON body, including base64 image data and the prompt.

@@ -4288,8 +4288,9 @@ and allowlisted error code and type. Unknown descriptors appear as `other`.
 It does not include error messages, raw headers, or request identifiers.
 
 Sparky's context window is 262,144 tokens, the limit its server enforces. The
-model picker and the runtime use the same value, so compaction starts near the
-full window. Each reply is still limited to 8,192 tokens. A long prompt that is
+picker and native SDK use the same window. The SDK computes compaction pressure
+against the prompt budget after reserving 8,192 tokens for output, rather than
+using its generic 128,000-token prompt budget. A long prompt that is
 not in Sparky's cache can need several minutes before the first streamed event,
 so Sparky requests wait up to 300 seconds for each event instead of the default
 120 seconds.

@@ -4,7 +4,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
 import { registerSecretValueForRedaction } from "../../src/logging/secret-redaction-registry.js";
-import { sparkyMaxOutputTokens } from "../member-runtime/copilot-native-sparky.mjs";
+import {
+  sparkyContextWindow,
+  sparkyMaxOutputTokens,
+} from "../member-runtime/copilot-native-sparky.mjs";
 import type { StorageLimits } from "./capacity.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { parseDeploySettings } from "./deployment-settings.js";
@@ -14,10 +17,6 @@ import { nativeSessionCredential } from "./member-worker-contract.js";
 import { protectedOwnerTestDigestPattern } from "./owner-test-grant.js";
 import { reportReaderDigestPattern } from "./report-reader.js";
 import type { ProtectedModel } from "./turns.js";
-
-// Sparky's server rejects prompts above this many tokens ("maximum context length is 262144").
-// The picker and the runtime catalog share it so compaction starts where members expect.
-const sparkyContextWindow = 262_144;
 
 export const sparky: ProtectedModel = {
   provider: "sparky",

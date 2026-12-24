@@ -206,6 +206,7 @@ export function observeSparkyReply(streaming: boolean) {
       if (!(error instanceof SyntaxError)) {
         throw error;
       }
+      return undefined;
     }
   }
   function recordProviderError(parsed: unknown) {

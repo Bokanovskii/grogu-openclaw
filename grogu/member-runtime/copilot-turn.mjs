@@ -20,7 +20,6 @@ import {
 } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
-const automationCompactionOutputTokens = 3072;
 const automationCompactionPrompt = `Summarize this conversation for the next step of the same automation. Aim for at most 3000 tokens; use fewer when possible.
 Use these headings: Topics and decisions; Open tasks and next actions; Tool results and evidence.
 Keep task state, constraints, stable IDs, source links, and exact tool findings needed to continue. Distinguish settled work from pending work and verified results from guesses.
@@ -1081,7 +1080,7 @@ export async function createNativeCopilotSession({
             provider: "sparky",
             modelId: sparky.model,
             ...sparkyLimits,
-            maxOutputTokens: automationCompactionOutputTokens,
+            maxOutputTokens: sparkyMaxOutputTokens,
           },
         ]
       : []),

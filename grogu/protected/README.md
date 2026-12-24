@@ -3401,8 +3401,8 @@ files after the SDK closes. An unconfirmed close does not publish a reply.
 
 The native SDK manages compaction during live journal turns. For scheduled
 Sparky automations, the SDK asks for a summary of at most 3,000 tokens. The
-guest sends this request to Sparky with a 3,072-token output limit and reasoning
-off. Neither setting changes regular replies.
+guest sends this request to Sparky with the same 8,192-token output limit and
+reasoning behavior as regular replies.
 The summary keeps topics and decisions, open tasks, and tool results needed
 later. If the limit cuts off the summary, the SDK keeps the original history
 and continues without retrying that summary. The model and compaction

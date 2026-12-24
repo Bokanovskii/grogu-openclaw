@@ -247,6 +247,28 @@ async function prepareNativeTurns(
       name: "research_topics",
       arguments: { action: "list", privateResearchField: "synthetic private value" },
     },
+    {
+      name: "file",
+      arguments: { action: "create", filename: "synthetic invalid name.txt", content: "test" },
+    },
+    {
+      name: "file",
+      arguments: {
+        action: "create",
+        filename: "unsupported-field-proof.txt",
+        unsupportedFixtureField: "synthetic private value",
+        content: "test",
+      },
+    },
+    {
+      name: "file",
+      arguments: {
+        action: "create",
+        filename: "encoding-proof.txt",
+        encoding: "utf-8",
+        content: "synthetic file content",
+      },
+    },
   ] as const;
   const messagesRevoked = new AbortController();
   cleanup.defer(() => messagesRevoked.abort());
@@ -928,6 +950,25 @@ async function prepareNativeTurns(
                 (frame?.type === "turn" || frame?.type === "toolResult") &&
                 invalidToolIndex !== undefined
               ) {
+                if (frame?.type === "toolResult") {
+                  const previous = invalidToolInputs[invalidToolIndex - 1];
+                  if (previous?.name === "file") {
+                    if (previous.arguments.filename === "encoding-proof.txt") {
+                      assert.match(frame.text, /"name":"encoding-proof\.txt"/u);
+                    } else if ("unsupportedFixtureField" in previous.arguments) {
+                      assert.match(
+                        frame.text,
+                        /unsupportedFixtureField is not a supported field\./u,
+                      );
+                      assert.doesNotMatch(frame.text, /synthetic private value/u);
+                    } else {
+                      assert.match(
+                        frame.text,
+                        /^Invalid arguments: filename does not match the allowed format\. Nothing was run\./u,
+                      );
+                    }
+                  }
+                }
                 const next = invalidToolInputs[invalidToolIndex];
                 if (!next) {
                   pendingMissingFile = {
@@ -5029,7 +5070,27 @@ async function prepareNativeTurns(
       argument_field: "unknown_field",
       argument_location: "root",
     });
-    const fileFailureEvent = invalidToolEvents.find(({ tool }) => tool === "file");
+    const fileEvents = invalidToolEvents
+      .filter(({ tool }) => tool === "file")
+      .map(({ facts_json }) => JSON.parse(String(facts_json)));
+    assert.partialDeepStrictEqual(fileEvents, [
+      {
+        action: "create",
+        status: "failed",
+        argument_code: "pattern",
+        argument_field: "filename",
+        argument_location: "filename",
+      },
+      {
+        action: "create",
+        status: "failed",
+        argument_code: "additionalProperties",
+        argument_field: "unknown_field",
+      },
+      { action: "create", status: "done" },
+      { operation: "read", status: "failed" },
+    ]);
+    const fileFailureEvent = invalidToolEvents.find(({ reason }) => reason === "path_not_found");
     assert.equal(fileFailureEvent?.reason, "path_not_found");
     assert.partialDeepStrictEqual(JSON.parse(String(fileFailureEvent?.facts_json)), {
       operation: "read",
@@ -5040,7 +5101,7 @@ async function prepareNativeTurns(
     assert.doesNotMatch(JSON.stringify(fileFailureEvent), new RegExp(missingFileId, "u"));
     assert.doesNotMatch(
       JSON.stringify(invalidToolEvents),
-      /synthetic bad day|2999-12-30|privateTestField|secondTestField|privateResearchField|synthetic private value/u,
+      /synthetic bad day|2999-12-30|privateTestField|secondTestField|privateResearchField|synthetic private value|synthetic invalid name|unsupportedFixtureField/u,
     );
     const browserToolEvent = readToolEvents
       .all(browserEvidenceRequestId)

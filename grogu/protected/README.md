@@ -1670,7 +1670,10 @@ to the SDK's image model. The worker attaches each complete generated image
 through the same file publisher. The chat keeps the file when you reopen it.
 Sparky and other bring-your-own-key chats do not offer native image generation.
 
-Creation accepts a safe filename, `utf8` or canonical `base64`, and content.
+Creation accepts a filename that starts with a letter or digit and contains only
+ASCII letters, digits, dots, dashes, and underscores, plus content encoded as
+`utf8` or canonical `base64`. The `file` tool also accepts `utf-8` and `UTF-8`
+for text; the HTTP action schema is unchanged.
 `attachToChat` defaults to true. Updates replace all bytes. Mutations of an
 existing artifact require its opaque ID and `expectedVersion`. A stale version
 fails without changes. Attach and detach affect only the bound current chat.

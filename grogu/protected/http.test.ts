@@ -677,7 +677,10 @@ void describe("SDK journal HTTP", () => {
       }),
     );
     const completedReceipt = /"status": "recorded"/u;
-    assert.equal(receipts.get("completeforeign"), "Invalid arguments for this tool.");
+    assert.match(
+      receipts.get("completeforeign") ?? "",
+      /automationId is not a supported field\. Nothing was run\./u,
+    );
     assert.match(receipts.get("completefirst") ?? "", completedReceipt);
     assert.match(receipts.get("completerepeat") ?? "", completedReceipt, "repeats are idempotent");
 

@@ -46,10 +46,10 @@ test("native send diagnostics retain useful metadata without copying input or st
 });
 
 test("native send diagnostics include only fixed trusted sessions_send input errors", () => {
-  const known = new ToolInputError("sessionKey required");
+  const known = new ToolInputError("Use sessionKey, message, and optional topicIds to post.");
   assert.equal(
     nativeSendErrorDiagnostic(known, "tool", "sessions_send"),
-    "Native send: ToolInputError: HTTP 400: event=tool: tool=sessions_send: sessionKey required",
+    "Native send: ToolInputError: HTTP 400: event=tool: tool=sessions_send: " + known.message,
   );
   assert.match(
     nativeSendErrorDiagnostic(new ToolInputError("Private argument"), "tool", "sessions_send"),
@@ -215,11 +215,14 @@ test("native send diagnostics distinguish worker refusal from failed retirement"
   assert.match(diagnostic, /retirement=Script worker: not-found \(workspace\.close\)/u);
 });
 
-test("native session posting explains how to replace a retained Research handle", () => {
+test("native session diagnostics do not log model-facing Research handle guidance", () => {
   const error = new ToolInputError(
     "Replace contextId with topicIds containing one current topic ID.",
   );
-  assert.match(nativeSendErrorDiagnostic(error, "tool", "sessions_send"), /topicIds/u);
+  assert.match(
+    nativeSendErrorDiagnostic(error, "tool", "sessions_send"),
+    /: Exception message withheld\.$/u,
+  );
 });
 
 test("native send diagnostics name a terminal journal mismatch without copying its cause", () => {

@@ -108,6 +108,10 @@ python3 -B -I grogu/deploy/member-worker-test.py
 bash grogu/deploy/member-worker-build.sh /absolute/private/member-prototype --tests
 ```
 
+For the Swift suite, use a private stage with the prepared `root.img`, `kernel`,
+`initrd`, and `seed.iso`. Create `control.iso` with the bootstrap media command
+below. Do not use the installed disk.
+
 The Python tests cover guest framing, total deadlines, archive refusal, and digest refusal.
 The native tests cover device refusals and fragmented, invalid, and truncated host frames.
 They do not boot a VM.

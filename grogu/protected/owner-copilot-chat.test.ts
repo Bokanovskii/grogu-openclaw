@@ -1538,9 +1538,14 @@ async function prepareNativeTurns(
                   const proposal = frame.tools.find(({ name }) => name === "automations_propose");
                   assert.partialDeepStrictEqual(proposal?.parameters, {
                     properties: {
-                      draft: {
+                      fields: {
                         properties: {
-                          model: { enum: [otherCopilotModel, copilotModel, model.id] },
+                          model: {
+                            anyOf: [
+                              { enum: [otherCopilotModel, copilotModel, model.id] },
+                              { type: "object" },
+                            ],
+                          },
                         },
                       },
                     },
@@ -1573,7 +1578,8 @@ async function prepareNativeTurns(
                         callId: "setup-proposal-invalid",
                         name: "automations_propose",
                         arguments: {
-                          edit: { patch: { name: setupDraft.name } },
+                          mode: "edit",
+                          fields: { name: setupDraft.name },
                         },
                       },
                     };
@@ -1594,7 +1600,8 @@ async function prepareNativeTurns(
                         callId: "setup-proposal",
                         name: "automations_propose",
                         arguments: {
-                          draft: {
+                          mode: "create",
+                          fields: {
                             ...proposal.draft,
                             model: proposal.draft.model.id,
                             schedule: { ...proposal.draft.schedule, expr: "0 9 * * *" },
@@ -1614,11 +1621,10 @@ async function prepareNativeTurns(
                         callId: "setup-proposal",
                         name: "automations_propose",
                         arguments: {
-                          edit: {
-                            automationId: savedSetup.id,
-                            expectedVersion: savedSetup.version,
-                            patch: { name: "Morning release check" },
-                          },
+                          mode: "edit",
+                          automationId: savedSetup.id,
+                          expectedVersion: savedSetup.version,
+                          fields: { name: "Morning release check" },
                         },
                       },
                     };
@@ -1966,7 +1972,7 @@ async function prepareNativeTurns(
                     turnId,
                     callId: "setup-proposal",
                     name: "automations_propose",
-                    arguments: { draft: setupDraft },
+                    arguments: { mode: "create", fields: setupDraft },
                   },
                 };
               }

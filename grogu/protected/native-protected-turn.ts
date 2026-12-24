@@ -57,7 +57,7 @@ import {
 import { automationReplyFinalization } from "./automation-run-tools.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
-  isAutomationsChatProposeParameters,
+  parseAutomationProposalParameters,
 } from "./automations-chat/contract.js";
 import { projectAutomationValidationFields } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
@@ -1337,7 +1337,7 @@ export async function runNativeProtectedTurn(options: {
           : event.arguments;
       const admittedArguments =
         toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
-          ? isAutomationsChatProposeParameters(toolInput)
+          ? Boolean(parseAutomationProposalParameters(toolInput))
           : parameters && Value.Check(parameters, toolInput);
       if (
         toolEvidence &&
@@ -1394,7 +1394,7 @@ export async function runNativeProtectedTurn(options: {
             "invalid",
             tool ? "invalid_arguments" : "tool_unavailable",
             event.name === "automations_propose"
-              ? "Supply only draft for a new automation, or only edit with the saved automation's ID and version."
+              ? "Use create with the required fields, or edit with the saved automation ID, version, and changes."
               : "Check the automation draft and the tool schema before trying again.",
           );
         }

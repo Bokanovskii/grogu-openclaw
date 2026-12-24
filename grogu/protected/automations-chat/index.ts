@@ -21,8 +21,8 @@ import {
   NOTIFICATION_DECISION_TOOL_NAME,
   automationProposalParameters,
   isAutomationsChatListParameters,
-  isAutomationsChatProposeParameters,
   isAutomationsChatReadParameters,
+  parseAutomationProposalParameters,
   type AutomationsChatBindings,
 } from "./contract.ts";
 import { createNextCheckTool, nextCheckDefinition } from "./next-check.ts";
@@ -47,7 +47,7 @@ const automationDefinitions = {
   propose: {
     name: AUTOMATIONS_PROPOSE_TOOL_NAME,
     description:
-      "Show an automation review card now when the check and notification condition are known. For a new automation or a revision of an unsaved new draft, supply only draft; choose a sensible schedule if none was specified. To change a saved automation, read it first, then supply only edit with its ID, version, and changes. The member reviews and saves the proposal.",
+      "Show a review card. For create or an unsaved draft revision, use mode=create with fields.name, fields.instructions, fields.whenToNotify, and fields.schedule. Choose a schedule if none was given. Omit automationId and expectedVersion. For a saved automation, read it first, then use mode=edit with its ID, version, and only the changed fields. Use a model ID for create and a model object for edit. Only edit can clear nullable fields. Only create can set context access. The member reviews and saves the proposal.",
     parameters: AutomationsChatProposeParametersSchema,
   },
 };
@@ -122,20 +122,20 @@ function createChatTools(
       parameters: automationProposalParameters(modelIds),
       label: "Propose automation",
       async execute(_toolCallId: string, params: unknown) {
-        if (isAutomationsChatProposeParameters(params)) {
-          const { draft, edit } = params;
-          if (draft && !edit) {
-            return invoke(() => bindings.proposeCreate({ draft }));
-          }
-          if (edit && !draft) {
-            return invoke(() => bindings.proposePatch(edit));
-          }
+        const proposal = parseAutomationProposalParameters(params);
+        if (proposal) {
+          return proposal.mode === "create"
+            ? invoke(() => bindings.proposeCreate({ draft: proposal.draft }))
+            : invoke(() => bindings.proposePatch(proposal.edit));
         }
-        return textResult("Supply only draft for a new automation, or only edit for a saved one.", {
-          status: "invalid",
-          reason: "proposal_input",
-          writeApplied: false,
-        });
+        return textResult(
+          "Use create with the required fields, or edit with the saved automation ID, version, and changes.",
+          {
+            status: "invalid",
+            reason: "proposal_input",
+            writeApplied: false,
+          },
+        );
       },
     },
   ];

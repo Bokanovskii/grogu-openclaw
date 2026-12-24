@@ -3675,8 +3675,8 @@ Member chats and runs receive the same Research tool definition. The host
 enforces each run's action limits.
 
 To propose changing topic links from a chat, read the automation, then pass its
-ID, version, and the full `researchTopicIds` list in the `edit` argument to
-`automations_propose`.
+ID, version, and the full `fields.researchTopicIds` list to
+`automations_propose` with `mode: "edit"`.
 If a draft fails settings validation, the tool returns the rejected field paths
 and reasons so it can correct the draft before proposing again. The private
 proposal failure log keeps only recognized field paths and error codes, not

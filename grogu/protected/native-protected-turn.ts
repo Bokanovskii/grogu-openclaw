@@ -51,7 +51,7 @@ import { mountedUploadLine } from "./attachments.js";
 import {
   mainAutomationPostRefusals,
   protectedUserModelText,
-  renderMainAutomationPostContext,
+  renderConversationPostContext,
   resultPostRefusals,
 } from "./automation-notification-text.js";
 import { automationReplyFinalization } from "./automation-run-tools.js";
@@ -169,17 +169,7 @@ function estimateNativeInputTokens(request: Send["turn"]): number {
 
 const safeSessionSendValidation = new Set([
   "message required",
-  "sessionKey required",
-  "operationId required",
-  "mode must be notify, steer, followup, resume, or post",
-  "post uses only a host-authorized sessionKey reference; omit label, agentId, watch, and timeoutSeconds.",
-  "Post references must contain at most 512 characters.",
-  "Use an operationId of at most 128 characters or omit it.",
-  "Replace contextId with topicIds containing one current topic ID.",
-  "Set topicIds to an array with one current topic ID.",
-  "Use topicIds only with mode post.",
-  "mode=resume returns admission only; omit watch and timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
-  "Task resume requires an admitted parent tool caller.",
+  "Use sessionKey, message, and optional topicIds to post.",
 ]);
 
 const postOutcomeUnconfirmed = {
@@ -843,10 +833,6 @@ const nativeSessionDescriptions = new Map([
     "sessions_history",
     "Read visible conversation history. Use messageId for context around a match. If you send sessionId, also send messageId. Omit both for the recent tail. Use offset only for unanchored pages. For complete stored text, use messageId and textCursor=start, then pass the returned nextCursor unchanged with the same target. If the text changes, start again. Include tool messages only when needed. Pending inputs are not model history. Page them with pendingBefore.",
   ],
-  [
-    "sessions_send",
-    'Use mode="steer" to steer an authorized running reply. Use mode="post" with sessionKey="main" or an exact authorized linked chat to stage a post without starting a reply. Use one topic ID per topic post. A staged post is delivered only after this reply commits.',
-  ],
 ]);
 
 export function projectNativeToolDefinitions(
@@ -861,21 +847,9 @@ export function projectNativeToolDefinitions(
     return {
       name,
       description: nativeSessionDescriptions.get(name) ?? description,
-      parameters:
-        name === "sessions_send" && "properties" in parameters && isRecord(parameters.properties)
-          ? {
-              ...parameters,
-              properties: { ...parameters.properties, mode: Type.Enum(["steer", "post"]) },
-              required: [
-                ...("required" in parameters && Array.isArray(parameters.required)
-                  ? parameters.required
-                  : []),
-                "mode",
-              ],
-            }
-          : variants
-            ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
-            : parameters,
+      parameters: variants
+        ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
+        : parameters,
     };
   });
 }
@@ -1225,11 +1199,7 @@ export async function runNativeProtectedTurn(options: {
   const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
-    const resultPost =
-      event.name === "sessions_send" &&
-      isRecord(event.arguments) &&
-      typeof event.arguments.mode === "string" &&
-      event.arguments.mode.trim() === "post";
+    const resultPost = event.name === "sessions_send";
     if (resultPost) {
       toolEvidence?.start(evidenceId, event.name);
     }
@@ -2084,9 +2054,11 @@ export async function runNativeProtectedTurn(options: {
         "This conversation and its tools exceed the native worker request size. Start a new chat or send a shorter message.",
       );
     }
-    const posts = turn.mainAutomationLedgerPosts?.posts ?? [];
+    const posts =
+      resumeFirstGeneration === undefined ? (turn.conversationLedgerPosts?.posts ?? []) : [];
+    let deliveredPostSequence: number | undefined;
     for (let start = 0; start < posts.length; start++) {
-      const context = [renderMainAutomationPostContext(posts.slice(start)), turn.replyContextText]
+      const context = [renderConversationPostContext(posts.slice(start)), turn.replyContextText]
         .filter(Boolean)
         .join("\n\n");
       const candidate = {
@@ -2096,6 +2068,7 @@ export async function runNativeProtectedTurn(options: {
       };
       if (requestBytes(candidate) <= NATIVE_TURN_REQUEST_BYTES) {
         Object.assign(request, candidate);
+        deliveredPostSequence = turn.conversationLedgerPosts?.through;
         break;
       }
     }
@@ -2469,7 +2442,7 @@ export async function runNativeProtectedTurn(options: {
             attachments: turn.input.attachments?.map(({ metadata }) => metadata),
             modelImages,
             ownerTestSessionHash: turn.ownerTestSessionHash,
-            mainPostSequence: turn.mainAutomationLedgerPosts?.through,
+            mainPostSequence: deliveredPostSequence,
           });
         } catch (error) {
           journalFailure = journalPublishFailure(error);
@@ -2513,7 +2486,7 @@ export async function runNativeProtectedTurn(options: {
       const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
         requestId: journalRequestId,
         runId: turn.runId,
-        mainPostSequence: turn.mainAutomationLedgerPosts?.through,
+        mainPostSequence: deliveredPostSequence,
         ...(turn.loadedPlugins || loadedPlugins.size
           ? { loadedPlugins: [...loadedPlugins.values()] }
           : {}),

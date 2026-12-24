@@ -83,7 +83,7 @@ export function turnAgentPrompt(
   const parts = [agent.systemPrompt];
   if (turn.automationContextAccess === "isolated") {
     parts.push(
-      '## Context access\nThis automation is isolated. List and read only admitted runs of other isolated automations. Saved memory, ordinary chat history, and other members’ data are unavailable. Use `sessions_send` only with `mode: "post"` and `sessionKey: "main"`. This does not start a model turn.\n`file` reaches only artifacts from this run. The member library and unrelated artifacts are unavailable.',
+      '## Context access\nThis automation is isolated. List and read only admitted runs of other isolated automations. Saved memory, ordinary chat history, and other members’ data are unavailable. Use `sessions_send` only with `sessionKey: "main"`. Alcove delivers the post only after this run succeeds, without starting a model turn.\n`file` reaches only artifacts from this run. The member library and unrelated artifacts are unavailable.',
     );
   }
   if (turn.input.timeZone) {

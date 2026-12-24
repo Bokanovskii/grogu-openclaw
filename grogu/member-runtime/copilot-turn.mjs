@@ -1004,8 +1004,7 @@ export async function createNativeCopilotSession({
       finishOnly &&
       (!finishToolNames.has(toolName) ||
         (toolName === "sessions_send" &&
-          (toolArgs?.mode !== "post" ||
-            toolArgs?.sessionKey !== "main" ||
+          (toolArgs?.sessionKey !== "main" ||
             toolArgs?.contextId !== undefined ||
             toolArgs?.topicIds !== undefined)))
     ) {

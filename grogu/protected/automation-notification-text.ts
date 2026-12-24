@@ -20,6 +20,9 @@ export const resultPostRefusals = {
   post_connector_source_required:
     "Before posting, read the exact Gmail thread or Messages row with the same topicIds.",
   post_destination_unavailable: "Use main or an exact linked-chat reference from this topic.",
+  post_isolated_destination: "An isolated automation can post only to its member's Main chat.",
+  post_self: "Choose another chat. You cannot post to the chat running this turn.",
+  post_conflict: "This post was already saved with a different target or message.",
   post_main_reference_required: "Use main for Main delivery.",
   quota_exceeded: "There is not enough member storage to stage this post.",
   storage_full: "Host storage is too full to stage this post.",
@@ -29,24 +32,28 @@ export const resultPostRefusals = {
   member_inactive: "This member no longer has active access to publish.",
 } as const;
 
-export const mainAutomationPostLimit = 10;
-export type MainAutomationLedgerPost = { sequence: number; text: string };
+export const conversationPostLimit = 10;
+export type ConversationLedgerPost = { sequence: number; text: string; from?: string };
 
-export function selectMainAutomationLedgerPosts(
-  posts: readonly MainAutomationLedgerPost[],
+export function selectConversationLedgerPosts(
+  posts: readonly ConversationLedgerPost[],
   after: number,
 ) {
   const selected = posts
     .filter(({ sequence }) => sequence > after)
     .toSorted((left, right) => left.sequence - right.sequence)
-    .slice(-mainAutomationPostLimit);
+    .slice(-conversationPostLimit);
   return { posts: selected, through: selected.at(-1)?.sequence ?? after };
 }
 
-export function renderMainAutomationPostContext(posts: readonly { text: string }[]): string {
+export function renderConversationPostContext(
+  posts: readonly Pick<ConversationLedgerPost, "from" | "text">[],
+): string {
   return posts.length
-    ? `Recent automation notifications for reference:\n${wrapExternalContent(
-        posts.map(({ text }) => text).join("\n\n"),
+    ? `Recent posts to this chat for reference:\n${wrapExternalContent(
+        posts
+          .map(({ from, text }) => (from === undefined ? text : `From ${from}:\n${text}`))
+          .join("\n\n"),
         { source: "api" },
       )}`
     : "";

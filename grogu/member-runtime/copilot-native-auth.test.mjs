@@ -3002,10 +3002,8 @@ async function checkSparkyLunaContinuation(
                 {
                   name: "sessions_send",
                   arguments: {
-                    mode: "post",
                     sessionKey: "main",
                     message: "Synthetic verified finding.",
-                    operationId: "fixture-main-post",
                   },
                 },
               ]

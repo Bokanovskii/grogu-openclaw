@@ -258,7 +258,7 @@ describe("research_topics v2", () => {
       throw new Error("Expected member research tools");
     }
     try {
-      expect(one.description).toMatch(/sessions_send mode=post[^.]*exactly one topic ID/);
+      expect(one.description).toMatch(/sessions_send[^.]*exactly one topic ID/);
       expect(one.description).not.toContain("deliveryContextId");
       expect(one.description).not.toContain("contextId");
       expect(one.description).toContain("A staged post is not a delivery receipt");

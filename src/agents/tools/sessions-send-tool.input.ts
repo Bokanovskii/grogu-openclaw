@@ -21,28 +21,24 @@ export function readSessionsSendTimeout(
       "mode=resume returns admission only; omit watch and timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
     );
   }
-  return mode === "steer" || mode === "resume" || mode === "post"
+  return mode === "steer" || mode === "resume"
     ? 0
     : (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 30);
 }
 
 export function readSessionsSendMode(params: Record<string, unknown>) {
   const mode = readToolStringParam(params, "mode");
-  if ("contextId" in params) {
-    throw new ToolInputError("Replace contextId with topicIds containing one current topic ID.");
-  }
-  if ("topicIds" in params && mode !== "post") {
-    throw new ToolInputError("Use topicIds only with mode post.");
+  if ("contextId" in params || "topicIds" in params) {
+    throw new ToolInputError("Topic selectors are only available for host-scoped posts.");
   }
   if (
     mode !== undefined &&
     mode !== "notify" &&
     mode !== "steer" &&
     mode !== "followup" &&
-    mode !== "resume" &&
-    mode !== "post"
+    mode !== "resume"
   ) {
-    throw new ToolInputError("mode must be notify, steer, followup, resume, or post");
+    throw new ToolInputError("mode must be notify, steer, followup, or resume");
   }
   return mode;
 }

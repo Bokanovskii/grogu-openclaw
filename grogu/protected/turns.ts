@@ -163,8 +163,8 @@ export type ProtectedTurn = {
   automationState?: import("./automations-chat/automation-state.js").AutomationStateBinding;
   researchTopics?: ResearchMemberBinding;
   replyContextText?: string;
-  mainAutomationLedgerPosts?: ReturnType<
-    typeof import("./automation-notification-text.js").selectMainAutomationLedgerPosts
+  conversationLedgerPosts?: ReturnType<
+    typeof import("./automation-notification-text.js").selectConversationLedgerPosts
   >;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;

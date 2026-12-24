@@ -3631,14 +3631,19 @@ Older plugins refuse extended envelopes. Operation records remain subject to
 the existing quota, closure, retirement, and unsettled-write recovery owners.
 This design changes no production state under the current approval.
 
-Admitted chats and automation runs use `sessions_send mode=post`. The host resolves
-`main` or an exact linked reference from the selected topic. A topic post uses
+Admitted chats and automation runs use `sessions_send` with `sessionKey`,
+`message`, and optional `topicIds`. It never starts or steers a reply. An ordinary
+chat post without a topic is saved directly to `main` or another chat owned by
+the same member. The recipient can see it immediately and the next turn receives
+it as context, even when a reply was already running when it arrived.
+
+For staged posts, the host resolves `main` or an exact linked reference from the
+selected topic. A topic post uses
 `topicIds` with one ID from `research_topics`; the host resolves its current
 revision. Exact Personal Connections reads use the same `topicIds` as the post.
 Connector schemas are shared with ordinary chats. The runtime rejects
 `gmail_read_thread` without `topicIds` during Personal Connections.
-Each retry uses the same
-`operationId`. The host binds the actual source, lane, and destination. Model
+Retries use the host's tool-call identity. The host binds the actual source, lane, and destination. Model
 arguments cannot choose native source identities. The tool returns
 `staged` with `pending-source-commit`, not a saved-message receipt. For an
 automation post to Main, the tool confirms that the post is queued. The inbox
@@ -3646,7 +3651,7 @@ returns the Main chat and message IDs only after the post is saved.
 
 Ordinary chat sources retain their native session, lifecycle revision, run, and
 committed response association. They do not invent automation records or topics.
-A post without a topic can reach only Main. Recovery uses the exact saved
+An automation post without a topic can reach only Main. Recovery uses the exact saved
 run-to-response association, never the latest reply. A failed or stopped chat
 discards its staged posts once the host confirms there is no committed reply.
 After a restart, startup delivers posts for committed replies and discards
@@ -3933,7 +3938,7 @@ Notifications, but remain readable in Results. No historical prose is interprete
 as a decision and no retroactive phone pushes are sent. Empty results and exact
 `NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.
 The run prompt, including managed Research, asks for the final report and any
-`sessions_send mode=post` text in short Markdown. Start with one emoji and a
+`sessions_send` text in short Markdown. Start with one emoji and a
 headline about the actual finding or needed action. Omit process notes unless
 the automation's instructions request them. Use full Markdown links to the
 exact source pages, not bare domains or shortened addresses. For a news
@@ -3949,8 +3954,8 @@ the host's normal destination and duplicate checks.
 Full-objective recovery requires the paired host worker helper and guest relay
 to accept Luna's continuation request. The host rejects a response that does
 not match its request and records `invalid-native-reply`.
-An automation stages one Main post per story or topic with `sessions_send`
-in `post` mode. Each post has a headline that names its story and wraps its
+An automation stages one Main post per story or topic with `sessions_send`.
+Each post has a headline that names its story and wraps its
 message in `[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`, one marker
 per line. An ordinary automation with one alert and no staged Main post can
 mark that alert in its final answer instead. Once a Main post is staged, the
@@ -6587,11 +6592,10 @@ strings and fragments, reject embedded credentials, and use the hostname as
 the source label.
 Session tools recheck the profile and exact chat incarnation, so another
 member's chats are unavailable. Use `current` to read or search the current
-chat and `main` for the member's Main chat. Main uses its committed SDK journal
-for history and search, including posted automation results. Search also matches
-an unfinished last word. `sessions_send` can steer only an active
-permitted chat while the current request remains authorized; it cannot start an
-idle or detached run. Tools that need credentials the service does not hold,
+chat and `main` for the member's Main chat. History and search use committed
+conversation data. Search also matches an unfinished last word. `sessions_send`
+saves or stages a post to a permitted chat; it does not start or steer a reply.
+Tools that need credentials the service does not hold,
 such as image, PDF, speech, video, and music generation, stay off.
 
 The native worker sends one stable Alcove system prompt. Agent instructions,

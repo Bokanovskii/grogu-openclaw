@@ -83,20 +83,20 @@ import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
 
-export function declareSessionsSendTool(hasWorkerPlacement: boolean, canPostResult: boolean) {
+export function declareSessionsSendTool(hasWorkerPlacement: boolean, hostScoped: boolean) {
   return {
     name: "sessions_send",
-    ...createSessionsSendToolContract(hasWorkerPlacement, canPostResult),
+    ...createSessionsSendToolContract(hasWorkerPlacement, hostScoped),
   };
 }
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const requesterOrigin = normalizeDeliveryContext(opts?.requesterOrigin);
   const withRequesterAuthority = bindRequesterYieldCronAuthority(opts?.requesterTurnRunId);
-  const canPostResult = getHostSessionAccess()?.postResult !== undefined;
+  const hostScoped = getHostSessionAccess() !== undefined;
   return {
     label: "Session Send",
-    ...declareSessionsSendTool(Boolean(opts?.workerPlacement), canPostResult),
+    ...declareSessionsSendTool(Boolean(opts?.workerPlacement), hostScoped),
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (toolCallId, args) => {
@@ -105,14 +105,11 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
       const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
       const sendGatewayCall = opts?.callGateway ?? callSessionsSendGateway;
       const message = readSessionsSendMessage(params);
-      const mode = readSessionsSendMode(params);
       const hostScope = getHostSessionAccess();
-      if (mode === "post") {
-        return await postSessionsSendResult(params, message, toolCallId, opts?.signal);
+      if (hostScope || hostScoped) {
+        return await postSessionsSendResult(params, toolCallId, opts?.signal);
       }
-      if (hostScope && (mode !== "steer" || !hostScope.signal)) {
-        return sendFailure("forbidden", "Only request-bound steering is available.");
-      }
+      const mode = readSessionsSendMode(params);
       const resumeCaller =
         mode === undefined || mode === "resume" ? captureSessionsSendResumeCaller() : undefined;
       if (mode === "resume" && !resumeCaller) {
@@ -142,9 +139,6 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
       }
       const sessionKeyParam = readToolStringParam(params, "sessionKey");
       const labelParam = readToolStringParam(params, "label");
-      if (hostScope && !sessionKeyParam && labelParam) {
-        return sendFailure("forbidden", "Use a permitted session ID or key instead of a label.");
-      }
       const labelAgentIdInput = readToolStringParam(params, "agentId");
       const normalizedLabelAgentId =
         labelAgentIdInput === undefined ? null : normalizeAgentIdStrict(labelAgentIdInput);

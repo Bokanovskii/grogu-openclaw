@@ -22,7 +22,7 @@ import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import { isProtectedRunDetails } from "../../src/state/protected-run-details.js";
 import { createProtectedAgentCatalog } from "./agents.js";
-import { selectMainAutomationLedgerPosts } from "./automation-notification-text.js";
+import { selectConversationLedgerPosts } from "./automation-notification-text.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatWorkingFiles } from "./chat-files.js";
 import {
@@ -244,7 +244,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     sequence: index + 1,
     text: `Synthetic alert ${index + 1}`,
   }));
-  const selected = selectMainAutomationLedgerPosts(posts, 0);
+  const selected = selectConversationLedgerPosts(posts, 0);
   assert.deepEqual(selected.posts, posts.slice(2));
   assert.ok(admitted.publishFirstMessage);
   const read = files.read.bind(files);
@@ -271,7 +271,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   )?.[1].mainPostSequence;
   assert.equal(highWaterMark, 12);
   const newer = { sequence: 13, text: "Newer synthetic alert" };
-  assert.deepEqual(selectMainAutomationLedgerPosts([...posts, newer], highWaterMark), {
+  assert.deepEqual(selectConversationLedgerPosts([...posts, newer], highWaterMark), {
     posts: [newer],
     through: 13,
   });

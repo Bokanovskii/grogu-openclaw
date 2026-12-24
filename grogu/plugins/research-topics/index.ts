@@ -421,7 +421,7 @@ export function createResearchTopicsTool(
                   },
                 });
               }
-              throw new Error("Use sessions_send mode=post with one topic ID in topicIds.");
+              throw new Error("Use sessions_send with one topic ID in topicIds.");
             }
             const execute = (input: Partial<LedgerOperations["request"]["input"]> = {}) =>
               scope.execute({

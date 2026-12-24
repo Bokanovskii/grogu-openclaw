@@ -42,11 +42,10 @@ export type HostSessionAccess = {
     topicId?: string;
     /** Recheck the originating invocation immediately before each host mutation. */
     assertCurrent: () => void;
-  }) => Promise<{
-    status: "staged";
-    state: "pending-source-commit";
-    operationId: string;
-  }>;
+  }) => Promise<
+    | { status: "staged"; state: "pending-source-commit"; operationId: string }
+    | { status: "posted"; messageId: string; sessionKey: string }
+  >;
   resolve: (request: {
     action: HostSessionAccessAction;
     requesterSessionKey: string;

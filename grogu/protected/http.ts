@@ -248,10 +248,10 @@ import {
   automationNoticeClose,
   automationNoticeOpen,
   extractAutomationNotice,
-  mainAutomationPostLimit,
+  conversationPostLimit,
   mainAutomationPostRefusals,
   resultPostRefusals,
-  selectMainAutomationLedgerPosts,
+  selectConversationLedgerPosts,
   withoutAutomationNoticeMarkers,
 } from "./automation-notification-text.js";
 import { handleProtectedAutomationResultsRoute } from "./automation-results-http.js";
@@ -345,6 +345,7 @@ import {
   tracksProtectedChatAdmission,
   type ProtectedChatAuthority,
 } from "./chats.js";
+import { publishProtectedChatPost, retireProtectedChatPosts } from "./conversation-post-store.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { verifyCopilotPersonalAccessToken } from "./copilot-token.js";
 import {
@@ -2181,19 +2182,188 @@ export function createProtectedHttp(options: {
     }
     return validation.draft;
   };
+  const publishAutomationPost = async (
+    authority: ConversationAdmission,
+    chatId: string,
+    lifecycleRevision: string,
+    message: ProtectedMessage,
+  ) => {
+    const member = await findAutomationMember(authority.profileId);
+    if (!member) {
+      throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+    }
+    const grant = automationAuthority(member);
+    const lifecycle = createAutomationPublicationAuthority({
+      ...grant,
+      assertCurrent() {
+        grant.assertCurrent();
+        authority.assertCurrent();
+      },
+      async revalidate() {
+        await grant.revalidate();
+        await authority.revalidate();
+        authority.assertCurrent();
+      },
+    }).lifecycle;
+    const saved = await publishProtectedMainPost(options.stateDir, lifecycle, {
+      chatId,
+      lifecycleRevision,
+      now: Date.now(),
+      message,
+    });
+    if (saved.status !== "published" || !saved.post) {
+      throw new ProtectedError(409, "delivery_pending", "The delivery receipt is not ready.");
+    }
+    return {
+      messageId: saved.post.message.id,
+      completedAtMs: saved.post.postedAt,
+      text: saved.post.message.text,
+    };
+  };
   const conversations = createProtectedAutomationConversations({
     chats,
     chatDisclosures,
     async appendJournal(authority, chatId, message, storage) {
       const alert = message.alert;
+      const publication = message.researchPublication;
+      if (publication) {
+        const signal = shutdown.signal;
+        const isMain = publication.kind === "main";
+        const readPreCutoverReceipt = async () => {
+          // A delivery from the previous host may have saved its journal post before
+          // recording the Research receipt. Never write another post for that operation.
+          const previous = await chats.readSdkJournalReceipt(
+            authority,
+            chatId,
+            message.operationId,
+          );
+          if (previous && previous.text !== message.text) {
+            throw new ProtectedError(409, "delivery_pending", "The saved delivery text differs.");
+          }
+          return previous;
+        };
+        if (alert) {
+          return chats.withExistingConversationPostTarget(
+            authority,
+            chatId,
+            signal,
+            isMain
+              ? { kind: "main" }
+              : { kind: "linked", lifecycleRevision: publication.destinationLifecycleRevision },
+            async (lifecycleRevision, assertCurrent) => {
+              if (lifecycleRevision !== publication.destinationLifecycleRevision) {
+                throw new ProtectedError(409, "delivery_pending", "The destination changed.");
+              }
+              if (!isMain) {
+                const previous = await readPreCutoverReceipt();
+                if (previous) {
+                  assertCurrent();
+                  return previous;
+                }
+              }
+              return publishAutomationPost(
+                { ...authority, assertCurrent },
+                chatId,
+                lifecycleRevision,
+                {
+                  ...(isMain
+                    ? mainJournalPost({ ...message, alert })
+                    : { text: message.text, status: "complete", automationAlert: alert }),
+                  id: protectedConversationId(
+                    authority.profileId,
+                    `main-post:${message.operationId}`,
+                  ),
+                  role: "assistant",
+                },
+              );
+            },
+          );
+        }
+        const sourceId = publication.sourceSessionId;
+        if (!sourceId) {
+          throw new ProtectedError(409, "delivery_pending", "The source chat is unavailable.");
+        }
+        if (sourceId === chatId) {
+          // A legacy self-post can be acknowledged, but never written by the new tool.
+          return chats.withExistingConversationPostTarget(
+            authority,
+            chatId,
+            signal,
+            { kind: "linked", lifecycleRevision: publication.destinationLifecycleRevision },
+            async (lifecycleRevision, assertCurrent) => {
+              if (lifecycleRevision === publication.sourceLifecycleRevision) {
+                const previous = await readPreCutoverReceipt();
+                assertCurrent();
+                if (previous) {
+                  return previous;
+                }
+              }
+              throw new ProtectedError(
+                409,
+                "delivery_pending",
+                "The saved self-post is unavailable.",
+              );
+            },
+          );
+        }
+        return chats.withConversationPostTarget(
+          authority,
+          sourceId,
+          chatId,
+          signal,
+          async ({ sourceRevision, sourceTitle, targetRevision }, assertCurrent) => {
+            if (
+              sourceRevision !== publication.sourceLifecycleRevision ||
+              targetRevision !== publication.destinationLifecycleRevision
+            ) {
+              throw new ProtectedError(
+                409,
+                "delivery_pending",
+                "The source or destination changed.",
+              );
+            }
+            const previous = await readPreCutoverReceipt();
+            if (previous) {
+              assertCurrent();
+              return previous;
+            }
+            const postId = protectedConversationId(authority.profileId, message.operationId);
+            const saved = await publishProtectedChatPost(
+              options.stateDir,
+              {
+                source: {
+                  profileId: authority.profileId,
+                  chatId: sourceId,
+                  lifecycleRevision: sourceRevision,
+                },
+                target: {
+                  profileId: authority.profileId,
+                  chatId,
+                  lifecycleRevision: targetRevision,
+                },
+                postedAt: Date.now(),
+                message: {
+                  id: postId,
+                  role: "assistant",
+                  status: "complete",
+                  text: message.text,
+                  postSource: { kind: "chat", chatId: sourceId, title: sourceTitle },
+                },
+              },
+              assertCurrent,
+              storage,
+            );
+            if (saved.status === "conflict") {
+              throw new ProtectedError(409, "post_conflict", resultPostRefusals.post_conflict);
+            }
+            return { messageId: postId, completedAtMs: saved.postedAt, text: message.text };
+          },
+        );
+      }
       if (alert && chatId === protectedConversationId(authority.profileId, "main")) {
         return chatDisclosures.withTranscriptWrite(
           { ownerProfileId: authority.profileId, chatId },
           async () => {
-            const member = await findAutomationMember(authority.profileId);
-            if (!member) {
-              throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
-            }
             const entry = await chats.readEntry(authority, chatId);
             if (
               !isProtectedMainChat(entry) ||
@@ -2203,43 +2373,11 @@ export function createProtectedHttp(options: {
             ) {
               throw new ProtectedError(409, "delivery_pending", "The Main destination changed.");
             }
-            const grant = automationAuthority(member);
-            const lifecycle = createAutomationPublicationAuthority({
-              ...grant,
-              assertCurrent() {
-                grant.assertCurrent();
-                authority.assertCurrent();
-              },
-              async revalidate() {
-                await grant.revalidate();
-                await authority.revalidate();
-              },
-            }).lifecycle;
-            const post = await publishProtectedMainPost(options.stateDir, lifecycle, {
-              chatId,
-              lifecycleRevision: entry.lifecycleRevision,
-              now: Date.now(),
-              message: {
-                ...mainJournalPost({ ...message, alert }),
-                id: protectedConversationId(
-                  authority.profileId,
-                  `main-post:${message.operationId}`,
-                ),
-                role: "assistant",
-              },
+            return publishAutomationPost(authority, chatId, entry.lifecycleRevision, {
+              ...mainJournalPost({ ...message, alert }),
+              id: protectedConversationId(authority.profileId, `main-post:${message.operationId}`),
+              role: "assistant",
             });
-            if (post.status !== "published" || !post.post) {
-              throw new ProtectedError(
-                409,
-                "delivery_pending",
-                "The Main delivery receipt is not ready.",
-              );
-            }
-            return {
-              messageId: post.post.message.id,
-              completedAtMs: post.post.postedAt,
-              text: post.post.message.text,
-            };
           },
           authority.chatWrite,
         );
@@ -4713,179 +4851,253 @@ export function createProtectedHttp(options: {
       transcriptSearchMatch: "prefix",
       readTranscript: (sessionKey, expectedSessionId) =>
         chats.readCommittedToolTranscript(runAuthority, sessionKey, expectedSessionId),
-      ...(researchOwner
-        ? {
-            postResult: async (
-              post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
-            ) => {
-              const assertOriginCurrent = () => {
-                assertRun();
-                post.assertCurrent();
-              };
-              const postAuthority = {
-                ...researchAuthority,
-                assertCurrent: assertOriginCurrent,
-                revalidate: async () => {
-                  await checkRun();
-                  assertOriginCurrent();
-                },
-              };
-              await postAuthority.revalidate();
-              if (
-                (context.automationId === undefined) !==
-                (context.automationRunId === undefined)
-              ) {
-                throw new ProtectedError(
-                  403,
-                  "post_source_unavailable",
-                  resultPostRefusals.post_source_unavailable,
-                );
-              }
-              const { topicId } = post;
-              if (topicId !== undefined && !Value.Check(researchTopicId, topicId)) {
-                throw new ResearchCheckRefusal("publicationTopicSelection");
-              }
-              if (topicId !== undefined && !researchTopics) {
-                throw new ProtectedError(
-                  403,
-                  "post_topic_context_unavailable",
-                  resultPostRefusals.post_topic_context_unavailable,
-                );
-              }
-              const ledger = researchOwner.ledger(postAuthority, researchLane);
-              const topic =
-                topicId === undefined
-                  ? undefined
-                  : await readDeliveryTopic(ledger, topicId, assertOriginCurrent);
-              let message = post.message;
-              if (personalConnectionsSources && topic && post.reference === "main") {
-                const citation = personalConnectionsSources.get(topic);
-                if (!citation) {
-                  throw new ProtectedError(
-                    409,
-                    "post_connector_source_required",
-                    resultPostRefusals.post_connector_source_required,
-                  );
-                }
-                const notice = extractAutomationNotice(message);
-                if (notice) {
-                  message = `${automationNoticeOpen}\n${notice}\n\n${citation}\n${automationNoticeClose}`;
-                }
-              }
-              let mainSession: { sessionKey: string; sessionId: string } | undefined;
-              let selected: { sessionKey: string; sessionId: string };
-              if (post.reference === "main") {
-                const main = await conversations.main(postAuthority);
-                selected = {
-                  sessionKey: chats.scope(postAuthority, main.chatId).sessionKey,
-                  sessionId: main.chatId,
-                };
-                mainSession = selected;
-              } else {
-                const matches = topic?.sessionRefs.filter(
-                  (ref) => ref.sessionId === post.reference || ref.sessionKey === post.reference,
-                );
-                const linked = matches?.[0];
-                if (!linked || matches?.length !== 1) {
-                  throw new ProtectedError(
-                    403,
-                    "post_destination_unavailable",
-                    resultPostRefusals.post_destination_unavailable,
-                  );
-                }
-                if (linked.sessionId === protectedConversationId(profile.id, "main")) {
-                  throw new ProtectedError(
-                    422,
-                    "post_main_reference_required",
-                    resultPostRefusals.post_main_reference_required,
-                  );
-                }
-                selected = { sessionKey: linked.sessionKey, sessionId: linked.sessionId };
-              }
-              const destination = await resolveResearchSession(selected, assertOriginCurrent);
-              const postInput: HostResultPost = {
-                source:
-                  context.automationId && context.automationRunId
-                    ? {
-                        kind: "automation",
-                        automationId: context.automationId,
-                        runId: context.automationRunId,
-                      }
-                    : {
-                        kind: "chat",
-                        sessionKey: parentSessionKey,
-                        sessionId: parentSessionId,
-                        lifecycleRevision: parentLifecycleRevision,
-                        runId: run.id,
-                      },
-                ...(topic && {
-                  topic: {
-                    id: topic.id,
-                    createdAtMs: topic.createdAtMs,
-                    expectedRevision: topic.revision,
-                    completionId: topic.completionId,
-                  },
-                }),
-                destination: {
-                  ...destination,
-                  kind: mainSession ? "main" : "session",
-                },
-                ...(mainSession ? { mainSession } : {}),
-                operationId: post.operationId,
-                message,
-                now: Date.now(),
-              };
-              if (postInput.source.kind === "chat") {
-                chatPublicationRequested = true;
-              }
-              const recordMainPost =
-                postInput.destination.kind === "main"
-                  ? context.authorizeAutomationMainPost?.(post.message)
-                  : undefined;
-              const staged = await researchOwner.mutate(
-                postAuthority,
-                researchLane,
-                (assertAdmission, ledgerAdmission) =>
-                  ledger.run(
-                    (scope) => scope.execute({ type: "hostStagePublication", input: postInput }),
-                    assertAdmission,
-                    true,
-                    ledgerAdmission,
-                  ),
-              );
-              assertOriginCurrent();
-              if (
-                !isRecord(staged) ||
-                staged.status !== "staged" ||
-                typeof staged.operationId !== "string"
-              ) {
-                throw new ProtectedError(
-                  500,
-                  "save_failed",
-                  "The result intent was not confirmed.",
-                );
-              }
-              recordMainPost?.();
-              if (updatedResearchTopic && topicId === undefined && post.reference === "main") {
-                timing.note(
-                  "automationUnboundMainPostsAfterTopicUpdate",
-                  ++unboundMainPostsAfterTopicUpdate,
-                );
-              }
-              return {
-                status: "staged" as const,
-                state: "pending-source-commit" as const,
-                operationId: post.operationId,
-                ...(context.automationRunId && postInput.destination.kind === "main"
-                  ? {
-                      message:
-                        "The post to Main is queued. Alcove will deliver it after this run completes successfully. No need to send it again.",
-                    }
-                  : {}),
-              };
-            },
+      postResult: async (
+        post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
+      ) => {
+        const assertOriginCurrent = () => {
+          assertRun();
+          post.assertCurrent();
+        };
+        const postAuthority = {
+          ...researchAuthority,
+          assertCurrent: assertOriginCurrent,
+          revalidate: async () => {
+            await checkRun();
+            assertOriginCurrent();
+          },
+        };
+        await postAuthority.revalidate();
+        if ((context.automationId === undefined) !== (context.automationRunId === undefined)) {
+          throw new ProtectedError(
+            403,
+            "post_source_unavailable",
+            resultPostRefusals.post_source_unavailable,
+          );
+        }
+        if (context.automationContextAccess === "isolated" && post.reference !== "main") {
+          throw new ProtectedError(
+            403,
+            "post_isolated_destination",
+            resultPostRefusals.post_isolated_destination,
+          );
+        }
+        const { topicId } = post;
+        if (!context.automationRunId && topicId === undefined) {
+          if (!storage) {
+            throw new ProtectedError(503, "unavailable", "Conversation storage is unavailable.");
           }
-        : {}),
+          const targetId =
+            post.reference === "main"
+              ? (
+                  await conversations.main({
+                    ...runAuthority,
+                    assertCurrent: assertOriginCurrent,
+                    revalidate: postAuthority.revalidate,
+                  })
+                ).chatId
+              : post.reference.startsWith(profileSessionPrefix)
+                ? post.reference.slice(profileSessionPrefix.length)
+                : post.reference;
+          if (targetId === id) {
+            throw new ProtectedError(422, "post_self", resultPostRefusals.post_self);
+          }
+          return chats.withConversationPostTarget(
+            { ...runAuthority, assertCurrent: assertOriginCurrent },
+            id,
+            targetId,
+            signal,
+            async ({ sourceRevision, sourceTitle, targetRevision }, assertCurrent) => {
+              await postAuthority.revalidate();
+              const targetKey = chats.scope(runAuthority, targetId).sessionKey;
+              const postId = protectedConversationId(
+                profile.id,
+                JSON.stringify([
+                  "chat-post",
+                  id,
+                  sourceRevision,
+                  input.requestId ?? run.id,
+                  post.operationId,
+                ]),
+              );
+              const result = await publishProtectedChatPost(
+                options.stateDir,
+                {
+                  source: { profileId: profile.id, chatId: id, lifecycleRevision: sourceRevision },
+                  target: {
+                    profileId: profile.id,
+                    chatId: targetId,
+                    lifecycleRevision: targetRevision,
+                  },
+                  postedAt: Date.now(),
+                  message: {
+                    id: postId,
+                    role: "assistant",
+                    status: "complete",
+                    text: post.message,
+                    postSource: { kind: "chat", chatId: id, title: sourceTitle },
+                  },
+                },
+                assertCurrent,
+                storage,
+              );
+              if (result.status === "conflict") {
+                throw new ProtectedError(409, "post_conflict", resultPostRefusals.post_conflict);
+              }
+              return { status: "posted" as const, messageId: postId, sessionKey: targetKey };
+            },
+          );
+        }
+        if (!researchOwner) {
+          throw new ProtectedError(
+            503,
+            "unavailable",
+            "Research and automation posting are unavailable.",
+          );
+        }
+        if (topicId !== undefined && !Value.Check(researchTopicId, topicId)) {
+          throw new ResearchCheckRefusal("publicationTopicSelection");
+        }
+        if (topicId !== undefined && !researchTopics) {
+          throw new ProtectedError(
+            403,
+            "post_topic_context_unavailable",
+            resultPostRefusals.post_topic_context_unavailable,
+          );
+        }
+        const ledger = researchOwner.ledger(postAuthority, researchLane);
+        const topic =
+          topicId === undefined
+            ? undefined
+            : await readDeliveryTopic(ledger, topicId, assertOriginCurrent);
+        let message = post.message;
+        if (personalConnectionsSources && topic && post.reference === "main") {
+          const citation = personalConnectionsSources.get(topic);
+          if (!citation) {
+            throw new ProtectedError(
+              409,
+              "post_connector_source_required",
+              resultPostRefusals.post_connector_source_required,
+            );
+          }
+          const notice = extractAutomationNotice(message);
+          if (notice) {
+            message = `${automationNoticeOpen}\n${notice}\n\n${citation}\n${automationNoticeClose}`;
+          }
+        }
+        let mainSession: { sessionKey: string; sessionId: string } | undefined;
+        let selected: { sessionKey: string; sessionId: string };
+        if (post.reference === "main") {
+          const main = await conversations.main(postAuthority);
+          selected = {
+            sessionKey: chats.scope(postAuthority, main.chatId).sessionKey,
+            sessionId: main.chatId,
+          };
+          mainSession = selected;
+        } else {
+          const matches = topic?.sessionRefs.filter(
+            (ref) => ref.sessionId === post.reference || ref.sessionKey === post.reference,
+          );
+          const linked = matches?.[0];
+          if (!linked || matches?.length !== 1) {
+            throw new ProtectedError(
+              403,
+              "post_destination_unavailable",
+              resultPostRefusals.post_destination_unavailable,
+            );
+          }
+          if (linked.sessionId === protectedConversationId(profile.id, "main")) {
+            throw new ProtectedError(
+              422,
+              "post_main_reference_required",
+              resultPostRefusals.post_main_reference_required,
+            );
+          }
+          selected = { sessionKey: linked.sessionKey, sessionId: linked.sessionId };
+        }
+        const destination = await resolveResearchSession(selected, assertOriginCurrent);
+        if (!context.automationRunId && selected.sessionId === id) {
+          throw new ProtectedError(422, "post_self", resultPostRefusals.post_self);
+        }
+        const postInput: HostResultPost = {
+          source:
+            context.automationId && context.automationRunId
+              ? {
+                  kind: "automation",
+                  automationId: context.automationId,
+                  runId: context.automationRunId,
+                }
+              : {
+                  kind: "chat",
+                  sessionKey: parentSessionKey,
+                  sessionId: parentSessionId,
+                  lifecycleRevision: parentLifecycleRevision,
+                  runId: run.id,
+                },
+          ...(topic && {
+            topic: {
+              id: topic.id,
+              createdAtMs: topic.createdAtMs,
+              expectedRevision: topic.revision,
+              completionId: topic.completionId,
+            },
+          }),
+          destination: {
+            ...destination,
+            kind: mainSession ? "main" : "session",
+          },
+          ...(mainSession ? { mainSession } : {}),
+          operationId: protectedConversationId(
+            profile.id,
+            JSON.stringify(["result-post", id, input.requestId ?? run.id, post.operationId]),
+          ),
+          message,
+          now: Date.now(),
+        };
+        if (postInput.source.kind === "chat") {
+          chatPublicationRequested = true;
+        }
+        const recordMainPost =
+          postInput.destination.kind === "main"
+            ? context.authorizeAutomationMainPost?.(post.message)
+            : undefined;
+        const staged = await researchOwner.mutate(
+          postAuthority,
+          researchLane,
+          (assertAdmission, ledgerAdmission) =>
+            ledger.run(
+              (scope) => scope.execute({ type: "hostStagePublication", input: postInput }),
+              assertAdmission,
+              true,
+              ledgerAdmission,
+            ),
+        );
+        assertOriginCurrent();
+        if (
+          !isRecord(staged) ||
+          staged.status !== "staged" ||
+          typeof staged.operationId !== "string"
+        ) {
+          throw new ProtectedError(500, "save_failed", "The result intent was not confirmed.");
+        }
+        recordMainPost?.();
+        if (updatedResearchTopic && topicId === undefined && post.reference === "main") {
+          timing.note(
+            "automationUnboundMainPostsAfterTopicUpdate",
+            ++unboundMainPostsAfterTopicUpdate,
+          );
+        }
+        return {
+          status: "staged" as const,
+          state: "pending-source-commit" as const,
+          operationId: postInput.operationId,
+          ...(context.automationRunId && postInput.destination.kind === "main"
+            ? {
+                message:
+                  "The post to Main is queued. Alcove will deliver it after this run completes successfully. No need to send it again.",
+              }
+            : {}),
+        };
+      },
       resolve: (lookup: Parameters<typeof resolveTurnSession>[0]) => resolveTurnSession(lookup),
     };
     const resolveTurnSession = async ({
@@ -5427,13 +5639,20 @@ export function createProtectedHttp(options: {
                 modelHistory: journalMessages,
               };
             })();
-            const mainAutomationLedgerPosts =
-              id === mainChatId && isProtectedMainChat(sessionEntry)
+            const conversationLedgerPosts =
+              !sessionEntry.protectedAutomationRunId && !sessionEntry.protectedAuthoringKind
                 ? await (async () => {
+                    const imported = sessionEntry.protectedSdkJournal?.importedIdentities ?? [];
+                    // A first-message checkpoint can survive an interrupted turn without a reply.
                     const after =
-                      sessionEntry.protectedSdkJournal?.importedIdentities?.findLast(
-                        ([, message]) =>
-                          message.role === "user" && message.mainPostSequence !== undefined,
+                      imported.findLast(
+                        ([, message], index) =>
+                          message.mainPostSequence !== undefined &&
+                          message.native === true &&
+                          (message.role === "assistant" ||
+                            (message.role === "user" &&
+                              imported[index + 1]?.[1].role === "assistant" &&
+                              imported[index + 1]?.[1].native === true)),
                       )?.[1].mainPostSequence ?? 0;
                     const posts = await listProtectedMainPosts(
                       options.stateDir,
@@ -5441,10 +5660,17 @@ export function createProtectedHttp(options: {
                         ...runAuthority,
                         revalidate: checkRun,
                       },
-                      { chatId: id, after, limit: mainAutomationPostLimit },
+                      { chatId: id, after, limit: conversationPostLimit },
                     );
-                    return selectMainAutomationLedgerPosts(
-                      posts.map(({ sequence, message }) => ({ sequence, text: message.text })),
+                    return selectConversationLedgerPosts(
+                      posts.map(({ sequence, message }) => ({
+                        sequence,
+                        text: message.text,
+                        from:
+                          message.postSource?.kind === "chat"
+                            ? message.postSource.title
+                            : undefined,
+                      })),
                       after,
                     );
                   })()
@@ -5562,7 +5788,7 @@ export function createProtectedHttp(options: {
                     loadedPlugins: sessionEntry.protectedSdkJournal?.importedIdentities?.findLast(
                       ([, message]) => message.loadedPlugins !== undefined,
                     )?.[1].loadedPlugins,
-                    mainAutomationLedgerPosts,
+                    conversationLedgerPosts,
                     ownerTestSessionHash: context.ownerTestSessionHash,
                     ...(context.ownerTestSessionHash &&
                       !context.first &&
@@ -7317,7 +7543,7 @@ export function createProtectedHttp(options: {
         : requiresStagedAlert
           ? "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main."
           : "For Run now, follow the member's notification intent, including explicit requests for a report every run or when verification fails. If the intent leaves this result unspecified, notify only for a useful update. Call notification_decision with notify:true to deliver the report or notify:false to keep it in run history.",
-      "Each Main post covers one story or topic. For multiple useful stories, call sessions_send with mode=post and sessionKey=main once per story after a positive notification decision. If a post has a Research topic, pass only its ID in topicIds. Do not repost a staged story.",
+      "Each Main post covers one story or topic. For multiple useful stories, call sessions_send with sessionKey=main once per story after a positive notification decision. If a post has a Research topic, pass only its ID in topicIds. Do not repost a staged story.",
       `Wrap each Main post in ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. ${requiresStagedAlert ? "Stage alerts with sessions_send." : "If there is only one alert and no staged Main post, you can mark it in the final answer instead."} Use one marker pair per message.`,
       `Use short Markdown. Start each post with one emoji and a factual headline that names its story or topic. ${automation.id === managedPersonalConnectionsId(member.profileId) ? "Keep private connector links out of the post." : "Link to exact pages read with [source title](https://full-page-url), not bare domains or homepages."} State facts plainly without a "Confirmed:" label. Attribute unverified or disputed claims in the sentence. Omit briefing labels, setup notes, and internal run details.`,
       "After the last tool call, write a nonempty final report for run history, including late findings and quiet results. If you staged any Main posts, leave the final report unmarked so it is not another alert.",
@@ -11917,7 +12143,7 @@ export function createProtectedHttp(options: {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
-        if (chat.main && owner.profileId === authority.profileId) {
+        if (!chat.automationRun && !chat.authoring && owner.profileId === authority.profileId) {
           const posts = await listProtectedMainPostHistory(
             options.stateDir,
             {
@@ -11928,9 +12154,12 @@ export function createProtectedHttp(options: {
           );
           chat.messages = [
             ...chat.messages,
-            ...posts.map(({ message, postedAt }) =>
-              Object.assign(message, { createdAt: postedAt }),
-            ),
+            ...posts.map(({ message, postedAt }) => {
+              if (!chat.main) {
+                delete message.automationAlert;
+              }
+              return Object.assign(message, { createdAt: postedAt });
+            }),
           ].toSorted((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
         }
         if (owner.profileId !== authority.profileId) {
@@ -13148,6 +13377,14 @@ export function createProtectedHttp(options: {
                 storageEntryOverheadBytes,
               );
               admitStorage?.retiredStoredData(feedbackChanges);
+              retireSharing(
+                await retireProtectedChatPosts(
+                  options.stateDir,
+                  profile.id,
+                  selectedId,
+                  assertCurrent,
+                ),
+              );
               retireSharing(
                 await sharing("protectedSharing.delete", {
                   ownerProfileId: profile.id,
@@ -16487,10 +16724,11 @@ export function createProtectedHttp(options: {
               };
               const scope = { profileId, assertCurrent, revalidate };
               await revalidate();
-              return await chats.withExistingMainTarget(
+              return await chats.withExistingConversationPostTarget(
                 scope,
                 target.chatId,
                 fence.signal,
+                { kind: "main" },
                 async (lifecycleRevision, assertNativeCurrent) => {
                   const assertQualified = await settings.qualify(owner, scope, fence.signal);
                   assertNativeCurrent();

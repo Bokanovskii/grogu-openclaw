@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { ProtectedPersonalConnectionsStatus } from "@openclaw/gateway-protocol/protected";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
@@ -7,9 +8,13 @@ import {
   createBoundLocalPersonalMcpClient,
   type LocalPersonalMcpBinding,
 } from "./personal-mcp-rpc-client.js";
+import type { MessagesReadPhase } from "./telemetry-contract.js";
 
 type StatusBinding = Omit<LocalPersonalMcpBinding, "runId"> & Readonly<{ sessionId: string }>;
 type Binding = StatusBinding & Readonly<{ runId: string; registrationGeneration: string }>;
+
+type NoteReadPhase = (phase: MessagesReadPhase, ms: number) => void;
+export const messagesReadPhaseObserver = new AsyncLocalStorage<NoteReadPhase>();
 
 /**
  * Where a foreground connector read stopped. Stages name host checks only, so
@@ -181,6 +186,7 @@ export function createForegroundPersonalReadAdmission(
       signal: AbortSignal,
       verify: () => Promise<void>,
       read: (client: ReturnType<typeof createBoundLocalPersonalMcpClient>) => Promise<T>,
+      notePhase?: NoteReadPhase,
     ): Promise<T> {
       if (signal.aborted) {
         lease.release();
@@ -196,9 +202,12 @@ export function createForegroundPersonalReadAdmission(
       });
       let outcome: { ok: true; value: T } | { ok: false; error: unknown };
       try {
+        const admissionStarted = performance.now();
         const { binding, rpc } = await racePromiseWithAbortSignal(
           () => admit(expected, signal),
           signal,
+        ).finally(() =>
+          notePhase?.("messages_admission_ms", Math.round(performance.now() - admissionStarted)),
         );
         if (
           binding.profileId !== expected.profileId ||
@@ -222,6 +231,7 @@ export function createForegroundPersonalReadAdmission(
       } catch (error) {
         outcome = { ok: false, error };
       }
+      const retirementStarted = performance.now();
       try {
         await retire(expected);
       } catch {
@@ -231,6 +241,8 @@ export function createForegroundPersonalReadAdmission(
           "retire-unconfirmed",
           "Foreground personal read helper retirement was not confirmed.",
         );
+      } finally {
+        notePhase?.("messages_retirement_ms", Math.round(performance.now() - retirementStarted));
       }
       lease.release();
       if (!outcome.ok) {

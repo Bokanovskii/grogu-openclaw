@@ -35,6 +35,7 @@ import {
   connectorReadFailure,
   connectorReadFailureStage,
   createForegroundPersonalReadAdmission,
+  messagesReadPhaseObserver,
   type ConnectorReadStage,
   type ForegroundPersonalReadLease,
   type ForegroundPersonalReadOperator,
@@ -827,6 +828,10 @@ export function createPersonalMcpBroker(
           const { connection } = approval;
           // Wait for an earlier read on this login before this read's deadline starts.
           let lease: ForegroundPersonalReadLease | undefined;
+          const notePhase =
+            privateProvider(connection) === "seaglass"
+              ? messagesReadPhaseObserver.getStore()
+              : undefined;
           if (allowed && "admission" in connection) {
             const waitStarted = performance.now();
             try {
@@ -845,6 +850,8 @@ export function createPersonalMcpBroker(
                     "timeout",
                     "The personal read waited for an earlier read until its approval expired.",
                   );
+            } finally {
+              notePhase?.("messages_queue_ms", Math.round(performance.now() - waitStarted));
             }
             const waitMs = Math.round(performance.now() - waitStarted);
             if (waitMs > 0) {
@@ -877,11 +884,18 @@ export function createPersonalMcpBroker(
                 }
                 if (lease && "admission" in connection) {
                   handedOff = true;
-                  return connection.admission.run(lease, approval.id, signal, verify, (client) =>
-                    readText(client, approval.call, signal, deadline, check, {
-                      projectText: approval.projectText,
-                      admitReaderDiagnostic: connection.provider === "seaglass",
-                    }),
+                  return connection.admission.run(
+                    lease,
+                    approval.id,
+                    signal,
+                    verify,
+                    (client) =>
+                      readText(client, approval.call, signal, deadline, check, {
+                        projectText: approval.projectText,
+                        admitReaderDiagnostic: connection.provider === "seaglass",
+                        notePhase,
+                      }),
+                    notePhase,
                   );
                 }
                 if ("admission" in connection) {
@@ -988,14 +1002,17 @@ async function readText(
     projectText,
     singleText,
     admitReaderDiagnostic,
+    notePhase,
   }: {
     projectText?: (text: string) => string;
     singleText?: true;
     admitReaderDiagnostic?: boolean;
+    notePhase?: ReturnType<typeof messagesReadPhaseObserver.getStore>;
   } = {},
 ) {
   check();
   let reply: Awaited<ReturnType<Client["callTool"]>>;
+  const rpcStarted = performance.now();
   try {
     reply = await client.callTool(call, undefined, {
       signal,
@@ -1004,6 +1021,8 @@ async function readText(
   } catch {
     check();
     throw connectorReadFailure("read-failed", "The personal connection read failed.");
+  } finally {
+    notePhase?.("messages_rpc_ms", Math.round(performance.now() - rpcStarted));
   }
   check();
   if (reply.isError || !Array.isArray(reply.content) || !reply.content.length) {

@@ -150,6 +150,71 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
   }
 });
 
+test("automation replies save only the answer after the last tool", async () => {
+  const events = [
+    {
+      type: "user.message",
+      id: "prompt",
+      data: { messageId: "u", clientTurnId: "r", content: "Check the library." },
+    },
+    ...["Looking up the hours.", "Checking the exceptions."].flatMap((content, index) => {
+      const turnId = `call-${index}`;
+      const toolCallId = `tool-${index}`;
+      return [
+        { type: "assistant.turn_start", id: `start-${index}`, data: { turnId } },
+        {
+          type: "assistant.message",
+          id: `note-${index}`,
+          data: {
+            turnId,
+            originatingMessageId: "u",
+            content,
+            ...(index === 0 && { toolRequests: [{ toolCallId }] }),
+          },
+        },
+        { type: "tool.execution_start", id: `tool-start-${index}`, data: { turnId, toolCallId } },
+        { type: "tool.execution_complete", id: `tool-end-${index}`, data: { turnId, toolCallId } },
+        { type: "assistant.turn_end", id: `end-${index}`, data: { turnId } },
+      ];
+    }),
+    { type: "assistant.turn_start", id: "final-start", data: { turnId: "final" } },
+    {
+      type: "assistant.message",
+      id: "answer",
+      data: { turnId: "final", originatingMessageId: "u", content: "The library opens at nine." },
+    },
+    { type: "assistant.turn_end", id: "final-end", data: { turnId: "final" } },
+  ];
+  const cache = createSdkJournalProjectionCache();
+  const scope = { profileId: "member", chatId, lifecycleRevision: "revision" };
+  const read = (finalReplyOnly: boolean, records = events, generation = "generation") =>
+    cache.read(
+      { ...scope, finalReplyOnly },
+      generation,
+      () => {},
+      () => records.map((event) => ({ event })),
+    );
+  const result = await read(true);
+  assert.equal(result.messages.length, 2);
+  assert.equal(result.messages[1]?.status, "complete");
+  assert.equal(result.messages[1]?.text, "The library opens at nine.");
+  assert.equal(result.replyEventByMessageId.get(result.messages[1]!.id), "note-0");
+
+  const chat = await read(false);
+  assert.equal(
+    chat.messages[1]?.text,
+    "Looking up the hours.\n\nChecking the exceptions.\n\nThe library opens at nine.",
+  );
+
+  const blankEvents = structuredClone(events);
+  const answer = blankEvents.find(({ id }) => id === "answer");
+  assert.ok(answer && "content" in answer.data);
+  answer.data.content = "";
+  const blank = await read(true, blankEvents, "blank");
+  assert.equal(blank.messages[1]?.text, "");
+  assert.notEqual(blank.messages[1]?.status, "complete");
+});
+
 test("counts repeated words before joining final SDK messages and after save for the exact reply", async () => {
   const events = [
     {
@@ -186,7 +251,7 @@ test("counts repeated words before joining final SDK messages and after save for
     events.map((event) => ({ event })),
     undefined,
     undefined,
-    "request",
+    { observeReplyRequestId: "request" },
   );
   assert.deepEqual(result.replyRepeatEvidence, {
     sdkFinal: { messagesJoined: 2, repeatSeam: true, repeatedWords: 4 },

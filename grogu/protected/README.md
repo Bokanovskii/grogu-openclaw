@@ -3932,6 +3932,8 @@ Older results without a decision are unclassified and excluded from
 Notifications, but remain readable in Results. No historical prose is interpreted
 as a decision and no retroactive phone pushes are sent. Empty results and exact
 `NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.
+Automation run results use only the final answer after tool work. Live text
+and tool activity remain available while the run is in progress.
 The run prompt, including managed Research, asks for the final report and any
 `sessions_send mode=post` text in short Markdown. Start with one emoji and a
 headline about the actual finding or needed action. Omit process notes unless

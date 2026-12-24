@@ -39,6 +39,7 @@ import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
 import { openCommittedSdkJournal, publishSdkJournalSnapshot } from "./sdk-journal-storage.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
+import { digestTranscriptRecords } from "./transcript-prefix.js";
 import { journalPublishFailure } from "./turn-diagnostics.js";
 
 async function createChats(t: TestContext) {
@@ -334,6 +335,60 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       { role: "user", text: userText },
       { role: "assistant", text: `${preamble}\n\n${answer}` },
     ],
+  );
+  await t.test(
+    "retained automation reports still open the exact transcript they pinned",
+    async () => {
+      const runChatId = randomUUID();
+      await chats.create(authority, "Automation run", "grogu", undefined, {
+        chatId: runChatId,
+        automationId: randomUUID(),
+      });
+      const journal = await chats.prepareSdkJournalTurn({
+        authority,
+        chatId: runChatId,
+        expectedGeneration: null,
+        worker,
+        readWorkerFence: () => worker,
+        files,
+        retainForRecovery: () => assert.fail("The test journal must settle."),
+      });
+      const checkpoint = snapshot(journal.opening.leaseId, image, user);
+      assert.ok(journal.publishFirstMessage);
+      await journal.publishFirstMessage(checkpoint.manifest, checkpoint.read, {
+        requestId,
+        messageId,
+        userText,
+        modelImages,
+        runId: randomUUID(),
+      });
+      const finished = snapshot(journal.opening.leaseId, image, user, ...forkTail);
+      await journal.publish(finished.manifest, finished.read, { requestId, userText, answer });
+
+      const source = await chats.readReportChatSource(authority, runChatId);
+      assert.equal(source.chat.messages.at(-1)?.text, answer);
+      const olderEvents = structuredClone(source.events);
+      olderEvents.at(-1)!.message.content = `${preamble}\n\n${answer}`;
+      const reportReference = {
+        title: source.chat.title,
+        source: source.source,
+        eventCount: olderEvents.length,
+        digest: digestTranscriptRecords(olderEvents),
+      };
+      const retained = await chats.readRetainedReportChatSource(
+        authority,
+        runChatId,
+        reportReference,
+      );
+      assert.deepEqual(retained?.events, olderEvents);
+      assert.equal(
+        await chats.readRetainedReportChatSource(authority, runChatId, {
+          ...reportReference,
+          digest: "0".repeat(64),
+        }),
+        undefined,
+      );
+    },
   );
   await t.test("a committed side chat does not wait for worker cleanup", async () => {
     const cleanupPending = new ProtectedError(503, "script_cleanup_pending", "Cleanup pending.");

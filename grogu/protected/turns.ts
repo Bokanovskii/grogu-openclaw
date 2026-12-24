@@ -34,6 +34,7 @@ import type {
   NativeSessionCredential,
   NativeSettledTurnSelection,
 } from "./member-worker-contract.js";
+import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
 import type { ProtectedCopilotModel } from "./models.js";
 import type { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type { OwnerRouteRule } from "./owner-route-counts.js";
@@ -116,7 +117,7 @@ export type ProtectedTurn = {
   assertNativePrimaryAccount?: () => void;
   prepareNativeFallback?: (
     signal: AbortSignal,
-    failure?: Pick<ProtectedProviderFailure, "reason"> & { status: number | null },
+    failure?: Pick<NativeWorkerRequestFailure["failure"], "reason" | "status" | "sparkyOutage">,
     continueFromJournal?: boolean,
   ) => Promise<TurnInput["fallback"]>;
   nativeFallbackContinuationOnly?: true;

@@ -258,7 +258,7 @@ def validate_request(value):
                     if "automationReply" in selection and selection["automationReply"] not in ("decide", "post"):
                         raise Refused("invalid-request")
                     if "resumeAutomation" in selection and (
-                            selection["resumeAutomation"] is not True or selection["model"] != "gpt-6-luna"):
+                            selection["resumeAutomation"] is not True):
                         raise Refused("invalid-request")
                     github = selection["github"]
             if frame["type"] == "turn" and "github" in frame:

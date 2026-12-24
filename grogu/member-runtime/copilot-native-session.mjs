@@ -1623,12 +1623,13 @@ export async function runNativeCopilotSocket(
           !turn?.finishReply ||
           frame.turnId !== turn.id ||
           (frame.selection !== null &&
-            (frame.selection?.model !== turn.finishReply.model ||
+            ((turn.finishReply.model === null
+              ? !isModel(frame.selection?.model)
+              : frame.selection?.model !== turn.finishReply.model) ||
               (frame.selection.reasoningEffort !== undefined &&
                 !isId(frame.selection.reasoningEffort)) ||
               (frame.selection.resumeAutomation !== undefined &&
-                (frame.selection.resumeAutomation !== true ||
-                  turn.finishReply.model !== "gpt-6-luna")) ||
+                (frame.selection.resumeAutomation !== true || turn.finishReply.model !== null)) ||
               (frame.selection.automationReply !== undefined &&
                 !["decide", "post"].includes(frame.selection.automationReply))))
         ) {
@@ -2291,7 +2292,7 @@ export async function runNativeCopilotSocket(
                   const canceled = addAbortListener(deadline, () => reject(deadline.reason));
                   accepted.finishReply = {
                     resolve,
-                    model: sparkyTurn ? "gpt-6-luna" : frame.model,
+                    model: sparkyTurn ? null : frame.model,
                   };
                   try {
                     writeFrame(socket, {

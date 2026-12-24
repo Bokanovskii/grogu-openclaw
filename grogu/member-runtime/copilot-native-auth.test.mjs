@@ -2321,6 +2321,13 @@ test("an idle Sparky relay hands its settled tool result to Luna without replay"
 test("a mid-stream Sparky disconnect hands its settled tool result to Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true, { stall: "disconnect" }));
 
+test("a Sparky outage hands settled tool results to the saved Copilot model without replay", (t) =>
+  checkSparkyLunaContinuation(t, true, {
+    stall: "disconnect",
+    fallbackModel: "gpt-6-sol",
+    resumeAutomation: true,
+  }));
+
 test("a Sparky 503 after a settled tool continues the automation on Luna without replay", (t) =>
   checkSparkyLunaContinuation(t, true, { overload: 503, resumeAutomation: true }));
 
@@ -2339,7 +2346,12 @@ test("Luna can decline a managed notification after Sparky truncation without po
 test("Luna finishes the automation work before deciding whether to notify", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: false, resumeAutomation: true }));
 
-async function captureLunaResponses(t, answer, calls = [], { onSession } = {}) {
+async function captureLunaResponses(
+  t,
+  answer,
+  calls = [],
+  { onSession, model = "gpt-6-luna" } = {},
+) {
   const lunaRequests = [];
   const capi = createServer(async (req, res) => {
     if (req.method === "GET") {
@@ -2351,8 +2363,8 @@ async function captureLunaResponses(t, answer, calls = [], { onSession } = {}) {
                 object: "list",
                 data: [
                   {
-                    id: "gpt-6-luna",
-                    name: "Synthetic Luna",
+                    id: model,
+                    name: "Synthetic Copilot model",
                     vendor: "OpenAI",
                     model_picker_enabled: true,
                     supported_endpoints: ["/responses"],
@@ -2399,7 +2411,7 @@ async function captureLunaResponses(t, answer, calls = [], { onSession } = {}) {
       id: "resp_fixture",
       object: "response",
       created_at: 1,
-      model: "gpt-6-luna",
+      model,
       status: "completed",
       output: [item],
       usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
@@ -2967,6 +2979,7 @@ async function checkSparkyLunaContinuation(
     invalidRequest = false,
     stall = false,
     overload = false,
+    fallbackModel = "gpt-6-luna",
     notify,
     resumeAutomation = false,
   } = {},
@@ -2999,7 +3012,7 @@ async function checkSparkyLunaContinuation(
             : []),
         ]),
   ];
-  const lunaRequests = await captureLunaResponses(t, answer, calls);
+  const lunaRequests = await captureLunaResponses(t, answer, calls, { model: fallbackModel });
   const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
     retainedState: { directory, resume: false, journal: true },
   });
@@ -3205,7 +3218,7 @@ async function checkSparkyLunaContinuation(
         type: "continueSettledTurn",
         turnId,
         selection: {
-          model: "gpt-6-luna",
+          model: fallbackModel,
           github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
           ...(notify !== undefined && { automationReply: "decide" }),
           ...(resumeAutomation && { resumeAutomation: true }),
@@ -3237,7 +3250,7 @@ async function checkSparkyLunaContinuation(
     assert.ok(
       providerCalls.some(
         ({ model, outcome, outputTokens }) =>
-          model === "gpt-6-luna" && outcome === "complete" && outputTokens === 5,
+          model === fallbackModel && outcome === "complete" && outputTokens === 5,
       ),
     );
   } else {
@@ -3247,7 +3260,7 @@ async function checkSparkyLunaContinuation(
   assert.deepEqual(finalizationCalls, calls);
   assert.equal(lunaRequests.length, 1 + calls.length);
   const [luna] = lunaRequests;
-  assert.equal(luna.model, "gpt-6-luna");
+  assert.equal(luna.model, fallbackModel);
   const lunaTools = (luna.tools ?? []).map(({ name }) => name).toSorted();
   if (resumeAutomation) {
     assert.ok(lunaTools.includes("research_topics"));

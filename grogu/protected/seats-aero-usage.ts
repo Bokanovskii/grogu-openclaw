@@ -1,6 +1,7 @@
 import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type { DomainScope } from "../../src/state/openclaw-state-worker-store.types.js";
+import type { ProtectedSeatsAeroUsageWorkerOperations } from "../../src/state/protected-seats-aero-usage.worker.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type Authority = { assertCurrent(): void; signal: AbortSignal };
@@ -38,6 +39,18 @@ export function pruneSeatsAeroUsage(stateDir: string, now: number, authority: Au
   return writeUsage(
     stateDir,
     (scope) => scope.execute({ type: "protectedSeatsAeroUsage.prune", input: now }),
+    authority,
+  );
+}
+
+export function admitSeatsAeroUsage(
+  stateDir: string,
+  input: ProtectedSeatsAeroUsageWorkerOperations["protectedSeatsAeroUsage.admit"]["input"],
+  authority: Authority,
+) {
+  return writeUsage(
+    stateDir,
+    (scope) => scope.execute({ type: "protectedSeatsAeroUsage.admit", input }),
     authority,
   );
 }

@@ -93,6 +93,7 @@ export type ProtectedTurn = {
   profileId: string;
   /** Set by authenticated owner-chat admission, never by model arguments. */
   seatsAeroEligible?: true;
+  seatsAeroBudget?: { stateDir: string; automation: boolean };
   loadedPlugins?: readonly { plugin: string; skill: string }[];
   captureSeatsAeroFlightProof?(
     callId: string,

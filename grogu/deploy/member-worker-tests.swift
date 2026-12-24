@@ -942,7 +942,8 @@ func checkNativeReplyIsolation() throws {
   expectRefusal { _ = try timingExchange(["type": "close", "recordModelCalls": true]) }
   let compactTurn = timedTurn.merging(["model": "sparky/fixture", "compactAutomation": true]) { _, new in new }
   _ = try timingExchange(compactTurn)
-  expectRefusal { _ = try timingExchange(compactTurn.merging(["model": "gpt-6-luna"]) { _, new in new }) }
+  _ = try timingExchange(compactTurn.merging(["model": "gpt-6-luna"]) { _, new in new })
+  expectRefusal { _ = try timingExchange(compactTurn.merging(["model": 1]) { _, new in new }) }
   expectRefusal { _ = try timingExchange(compactTurn.merging(["compactAutomation": false]) { _, new in new }) }
   expectRefusal { _ = try timingExchange(["type": "close", "compactAutomation": true]) }
   let selection: [String: Any] = [

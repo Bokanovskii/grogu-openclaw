@@ -1920,7 +1920,7 @@ export async function runNativeCopilotSocket(
         frame.traceWarmSdk !== (bufferedWarm || traceJournal ? true : undefined) ||
         (frame.recordModelCalls !== undefined && frame.recordModelCalls !== true) ||
         (frame.compactAutomation !== undefined &&
-          (frame.compactAutomation !== true || !sparkyTurn || !retainedState?.journal)) ||
+          (frame.compactAutomation !== true || !retainedState?.journal)) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
         (frame.loadedPlugins !== undefined &&

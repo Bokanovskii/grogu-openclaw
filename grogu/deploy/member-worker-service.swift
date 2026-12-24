@@ -670,7 +670,7 @@ struct ControlRequest {
           if let compactAutomation = frame["compactAutomation"] {
             keys.insert("compactAutomation")
             try require(try boolean(compactAutomation)
-              && (frame["model"] as? String)?.hasPrefix("sparky/") == true,
+              && frame["model"] is String,
               "Invalid automation compaction flag.")
           }
           if let seats = frame["seatsAero"] {

@@ -2389,6 +2389,24 @@ async function captureLunaResponses(
     }
     lunaRequests.push(JSON.parse(Buffer.concat(chunks)));
     const request = lunaRequests.at(-1);
+    if (req.url === "/chat/completions" && model === "claude-haiku-5.5") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = (delta, finish_reason, usage) =>
+        `data: ${JSON.stringify({
+          id: "chat_fixture",
+          object: "chat.completion.chunk",
+          created: 1,
+          model,
+          choices: [{ index: 0, delta, finish_reason }],
+          usage,
+        })}\n\n`;
+      res.end(
+        chunk({ role: "assistant", content: answer }, null) +
+          chunk({}, "stop", { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }) +
+          "data: [DONE]\n\n",
+      );
+      return;
+    }
     const call = calls[lunaRequests.length - 1];
     const useTool = call && request.tools?.some(({ name }) => name === call.name);
     const item = useTool
@@ -2736,6 +2754,60 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
 });
 
+for (const model of ["gpt-6-luna", "claude-haiku-5.5"]) {
+  test(`scheduled ${model} installs progress instructions without changing the summary model`, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "native-automation-progress-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let configure;
+    await captureLunaResponses(t, "Synthetic reply.", [], {
+      model,
+      onSession(session) {
+        const history = session.rpc.history;
+        configure = t.mock.method(history, "setCompactionConfig", history.setCompactionConfig);
+      },
+    });
+    const { send, receive, worker } = await nativeSocketFixture(t, {
+      retainedState: { directory, resume: false, journal: true },
+    });
+    void worker.catch(() => {});
+    send({
+      type: "open",
+      sessionId: randomUUID(),
+      model,
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
+      sparky: null,
+    });
+    assert.equal((await receive()).type, "ready");
+    const turnId = randomUUID();
+    send({
+      type: "turn",
+      turnId,
+      clientTurnId: randomUUID(),
+      model,
+      compactAutomation: true,
+      prompt: "Continue the synthetic review.",
+      tools: [],
+    });
+    for (;;) {
+      const event = await receive();
+      if (event.type === "firstMessageSaved") {
+        send({ type: "firstMessageCommitted", turnId, messageId: event.messageId });
+      }
+      assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      if (event.type === "complete") {
+        break;
+      }
+    }
+    send({ type: "close" });
+    await worker;
+    assert.equal(configure?.mock.callCount(), 1);
+    const [config] = configure.mock.calls[0].arguments;
+    assert.equal(config.model, undefined);
+    assert.match(config.prompt, /including those with no finding/u);
+    assert.match(config.prompt, /Carry forward every progress entry from earlier summaries/u);
+  });
+}
+
 test("scheduled Sparky summarizes without reasoning and carries facts into the next request", (t) =>
   checkScheduledSparkyCompaction(t, false));
 
@@ -2755,7 +2827,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
   const directory = await mkdtemp(join(tmpdir(), "native-automation-compact-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const sessionId = randomUUID();
-  const turnId = randomUUID();
+  let turnId = randomUUID();
   const opened = {
     type: "open",
     sessionId,
@@ -2833,7 +2905,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
   void worker.catch(() => {});
   send(opened);
   assert.equal((await receive()).type, "ready");
-  send({
+  const turn = {
     type: "turn",
     turnId,
     clientTurnId: randomUUID(),
@@ -2842,18 +2914,23 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
     contextSize: 16_384,
     prompt: "Continue the automation.",
     tools: [],
-  });
+  };
+  send(turn);
   const chunks = [];
-  const summary = `Topics and decisions\n${facts[0]}\nOpen tasks and next actions\n${facts[1]}\nTool results and evidence\n${facts[2]}`;
+  const progress = "Checked with no finding: berth-2, berth-5. Updated: harbor-depth.";
+  const summary = `Topics and decisions\n${facts[0]}\nOpen tasks and next actions\n${progress}\n${facts[1]}\nTool results and evidence\n${facts[2]}`;
   let compacting = false;
   let continued = false;
   let compactionRequests = 0;
   let finalRequest;
+  let nextTurn = false;
   for (;;) {
     const event = await receive();
     assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
     if (event.type === "compaction") {
       compacting = event.status === "running";
+    } else if (event.type === "firstMessageSaved") {
+      send({ type: "firstMessageCommitted", turnId, messageId: event.messageId });
     } else if (event.type === "sparkyRequest") {
       chunks.push(Buffer.from(event.data, "base64"));
       if (!event.last) {
@@ -2865,16 +2942,23 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
       assert.equal(request.model, "fixture");
       const outputBudget = request.max_completion_tokens ?? request.max_tokens;
       if (compacting) {
-        assert.equal(++compactionRequests, 1, "The SDK retried the summary.");
-        assert.equal(outputBudget, 3072);
+        assert.equal(++compactionRequests, nextTurn ? 2 : 1, "The SDK retried the summary.");
+        assert.equal(outputBudget, 8192);
         assert.equal(request.reasoning_effort, "none");
-        assert.match(input, /3000 tokens/u);
+        assert.match(input, /including those with no finding/u);
+        assert.match(input, /Carry forward every progress entry from earlier summaries/u);
         assert.match(
           input,
           /Topics and decisions.*Open tasks and next actions.*Tool results and evidence/u,
         );
         for (const fact of facts) {
           assert.ok(input.includes(fact), `Missing earlier fact: ${fact}`);
+        }
+        if (nextTurn) {
+          assert.ok(
+            input.includes(progress),
+            "The later compaction must receive earlier progress.",
+          );
         }
       } else {
         assert.equal(outputBudget, 8192);
@@ -2916,7 +3000,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
             {},
             exhausted ? "length" : "stop",
             exhausted
-              ? { prompt_tokens: 6000, completion_tokens: 3072, total_tokens: 9072 }
+              ? { prompt_tokens: 6000, completion_tokens: 8192, total_tokens: 14192 }
               : { prompt_tokens: 6000, completion_tokens: 31, total_tokens: 6031 },
           ) + "data: [DONE]\n\n",
         );
@@ -2926,6 +3010,17 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
       }
       send({ ...frame, phase: "end" });
     } else if (event.type === "complete") {
+      if (!cutoff && !nextTurn) {
+        nextTurn = true;
+        turnId = randomUUID();
+        send({
+          ...turn,
+          turnId,
+          clientTurnId: randomUUID(),
+          prompt: `Check the next berth. ${"more historical detail ".repeat(420)}`,
+        });
+        continue;
+      }
       break;
     }
   }
@@ -2937,7 +3032,7 @@ async function checkScheduledSparkyCompaction(t, cutoff) {
   send({ type: "close" });
   await worker;
   assert.ok(continued, "The real SDK must continue the turn after compaction.");
-  assert.equal(compactionRequests, 1, "The SDK must attempt compaction.");
+  assert.equal(compactionRequests, cutoff ? 1 : 2, "The SDK must attempt compaction.");
   const journal = await readFile(
     join(directory, "session-state", sessionId, "events.jsonl"),
     "utf8",

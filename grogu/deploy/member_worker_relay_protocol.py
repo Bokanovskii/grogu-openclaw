@@ -427,7 +427,6 @@ def validate_request(value):
                 raise Refused("invalid-request")
             if "compactAutomation" in frame and (
                 frame["compactAutomation"] is not True or not isinstance(frame["model"], str)
-                or not frame["model"].startswith("sparky/")
             ):
                 raise Refused("invalid-request")
             if "seatsAero" in frame and frame["seatsAero"] is not True:

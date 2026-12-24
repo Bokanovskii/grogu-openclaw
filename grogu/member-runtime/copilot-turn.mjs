@@ -16,11 +16,12 @@ import {
 import { sparkyAutomationSummaryModel, sparkyMaxOutputTokens } from "./copilot-native-sparky.mjs";
 
 export const nativeBrowserServer = "alcove_browser";
-const automationCompactionOutputTokens = 3072;
-const automationCompactionPrompt = `Summarize this conversation for the next step of the same automation. Aim for at most 3000 tokens; use fewer when possible.
+const automationCompactionOutputTokens = sparkyMaxOutputTokens;
+const automationCompactionPrompt = `Summarize this conversation for the next step of the same automation. Be brief without dropping progress.
 Use these headings: Topics and decisions; Open tasks and next actions; Tool results and evidence.
 Keep task state, constraints, stable IDs, source links, and exact tool findings needed to continue. Distinguish settled work from pending work and verified results from guesses.
-Keep only the useful parts of large results. Do not repeat earlier summaries or add new conclusions.`;
+Under Open tasks and next actions, keep a compact progress list: every item or page already checked (including those with no finding), topics already updated, posts already made, and what remains. Prefer unambiguous short names over full UUIDs; use stable IDs when names would be ambiguous. Do not copy item content. Group entries with the same status when useful.
+Carry forward every progress entry from earlier summaries and add new work. Update an entry only if its status changed. Shorten other details before dropping progress. Do not repeat earlier summary prose or add new conclusions.`;
 // Playwright needs a bound to hand the tab back: with none, a page that never reaches
 // DOMContentLoaded blocks every later step until the SDK's MCP request timeout. 60 s is
 // Playwright's own default and leaves a 1-CPU guest room for slow script-heavy pages.
@@ -1349,7 +1350,7 @@ export async function createNativeCopilotSession({
   let active = false;
   let completed = false;
   let selectedModel;
-  let automationCompaction = false;
+  let automationCompaction;
   const close = () => {
     closing ??= (async () => {
       cancellation[Symbol.dispose]();
@@ -1613,19 +1614,22 @@ export async function createNativeCopilotSession({
           ...(scopedPluginCatalog ? [`## Additional plugins\n${scopedPluginCatalog}`] : []),
           ...(turn.promptContext ? [turn.promptContext] : []),
         ];
-        if (Boolean(compactAutomation) !== automationCompaction) {
+        const compactionMode = compactAutomation ? (sparkyTurn ? "sparky" : "copilot") : undefined;
+        if (compactionMode !== automationCompaction) {
           await Promise.race([
             setup.promise,
             session.rpc.history.setCompactionConfig(
-              compactAutomation
+              compactionMode
                 ? {
-                    model: `sparky/${sparkyAutomationSummaryModel}`,
                     prompt: automationCompactionPrompt,
+                    ...(compactionMode === "sparky" && {
+                      model: `sparky/${sparkyAutomationSummaryModel}`,
+                    }),
                   }
                 : {},
             ),
           ]);
-          automationCompaction = Boolean(compactAutomation);
+          automationCompaction = compactionMode;
         }
         if (preloadSkill === "automations") {
           const plugin = nativePlugins[preloadSkill];
@@ -2050,8 +2054,10 @@ export async function createNativeCopilotSession({
               });
               if (sparkyTurn) {
                 if (automationCompaction) {
-                  await session.rpc.history.setCompactionConfig({});
-                  automationCompaction = false;
+                  await session.rpc.history.setCompactionConfig({
+                    prompt: automationCompactionPrompt,
+                  });
+                  automationCompaction = "copilot";
                 }
                 const installed = await session.rpc.gitHubAuth.setCredentials({
                   credentials: { type: "token", host: "https://github.com", token: fallbackToken },

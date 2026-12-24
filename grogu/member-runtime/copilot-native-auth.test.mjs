@@ -3598,6 +3598,23 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
           data: { toolCallId: callId, success: false, ...data },
         });
       }
+      for (const [toolName, exitCode] of [
+        ["bash", 7],
+        ["bash", 0],
+        ["bash", undefined],
+        ["bash", "7"],
+        ["view", 7],
+      ]) {
+        const toolCallId = `exit-${toolName}-${typeof exitCode}-${exitCode}`;
+        emit({
+          type: "tool.execution_start",
+          data: { toolCallId, toolName, arguments: {} },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: { toolCallId, success: true, shellExecution: { exitCode } },
+        });
+      }
       const reply = { type: "assistant.message", data: { content: `${results.length} lookups.` } };
       emit(reply);
       return reply;
@@ -3648,6 +3665,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     Array.from({ length: fanOut }, (_, index) => `lookup-${index}`),
   );
   const failures = [];
+  const shellCompletions = [];
   let frame = await nextFrame();
   while (frame.type !== "complete") {
     if (frame.type === "activity" && frame.status === "failed") {
@@ -3657,9 +3675,23 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         /private connector context|SYNTHETIC-PRIVATE-CITY|upstream deadline exceeded|fixture-private-shell|private search context/u,
       );
     }
+    if (
+      frame.type === "activity" &&
+      frame.callId.startsWith("exit-") &&
+      frame.status !== "running"
+    ) {
+      shellCompletions.push([frame.callId, frame.status, frame.shellExitCode]);
+    }
     frame = await nextFrame();
   }
   assert.equal(frame.text, `${fanOut} lookups.`);
+  assert.deepEqual(shellCompletions, [
+    ["exit-bash-number-7", "done", 7],
+    ["exit-bash-number-0", "done", 0],
+    ["exit-bash-undefined-undefined", "done", undefined],
+    ["exit-bash-string-7", "done", undefined],
+    ["exit-view-number-7", "done", undefined],
+  ]);
   assert.deepEqual(failures, [
     ["sdk-exception", { errorClass: "Error", reason: "exception" }, undefined],
     ["sdk-result", { errorClass: "other", reason: "error_result" }, undefined],

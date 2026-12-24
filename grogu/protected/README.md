@@ -2303,6 +2303,13 @@ The shared `outcome` field distinguishes success, empty results, truncation,
 refusal, failure, and interruption. It is `unknown` when the host only knows that
 the tool call finished. Older rows can lack this field.
 
+For Bash, `exit_code` is the number that the SDK reports when the shell command
+ends. Zero sets `outcome` to `ok`. Any other recorded code sets it to `failed`.
+The visible tool status and reply stay the same. If the SDK supplies no valid
+exit code, the row omits `exit_code`. View, Grep, and Glob have no documented
+result count or content size in this SDK version. The host does not read result
+text to infer those facts.
+
 The listener records regular chat Sends, including side chats and known
 admission refusals. The server assigns one run ID per Send attempt and uses it
 as the trace ID. The client request ID is a separate alias for receipts and

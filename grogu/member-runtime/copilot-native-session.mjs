@@ -1255,12 +1255,16 @@ function observeTools(
           credentials,
           httpStatus,
         );
+      const shellExitCode = call.name === "bash" ? data.shellExecution?.exitCode : undefined;
       publish({
         type: "activity",
         turnId,
         callId,
         name: call.name,
         status: success ? "done" : "failed",
+        ...(Number.isInteger(shellExitCode) &&
+          shellExitCode >= 0 &&
+          shellExitCode <= 255 && { shellExitCode }),
         ...(toolFailure && (!browserCall || toolFailure.argumentIssue) && { toolFailure }),
         ...(fetchOutcome && { fetchOutcome }),
         ...(fetchErrorDetails && {

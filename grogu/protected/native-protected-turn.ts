@@ -1864,6 +1864,7 @@ export async function runNativeProtectedTurn(options: {
           status: failure ? "failed" : "done",
           ...(failure && { failure }),
           durationMs: event.durationMs,
+          ...(event.shellExitCode !== undefined && { shellExitCode: event.shellExitCode }),
           ...(event.outputBytes !== undefined && { outputBytes: event.outputBytes }),
           ...(httpStatus !== undefined && { httpStatus }),
           ...(event.name === "web_fetch" &&

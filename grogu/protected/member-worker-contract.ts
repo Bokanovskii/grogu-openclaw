@@ -660,6 +660,7 @@ const nativeEvent = Type.Union([
       durationMs: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
       inputBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
       outputBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+      shellExitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
     },
     { additionalProperties: false },
   ),
@@ -939,6 +940,9 @@ export function parseNativeSessionExchange(
     (frame?.type === "activity" &&
       frame.nativeFetchFailureCode !== undefined &&
       (frame.name !== "web_fetch" || frame.status !== "failed")) ||
+    (frame?.type === "activity" &&
+      frame.shellExitCode !== undefined &&
+      (frame.name !== "bash" || frame.status === "running")) ||
     (frame &&
       (frame.type === "complete" || frame.type === "requestFailed") &&
       frame.sdkTurnOrder &&

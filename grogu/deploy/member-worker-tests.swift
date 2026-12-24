@@ -1006,6 +1006,8 @@ func checkNativeReplyIsolation() throws {
     ["type": "historyImported", "turnId": jobID],
     ["type": "historyTruncated", "turnId": jobID, "eventsRemoved": 1],
     ["type": "historyCompacted", "turnId": jobID],
+    ["type": "activity", "turnId": jobID, "callId": requestID, "name": "bash",
+     "status": "done", "shellExitCode": 7],
     ["type": "historyForked", "turnId": jobID, "sdkSessionId": requestID],
     ["type": "firstMessageSaved", "turnId": jobID, "messageId": requestID, "futureField": 1],
     ["type": "journalOpenFailed", "phase": "resume", "reason": "journal_state"],
@@ -1034,6 +1036,17 @@ func checkNativeReplyIsolation() throws {
     let forwarded = delivered["frame"] as? [String: Any]
     precondition(NSDictionary(dictionary: frame).isEqual(to: forwarded ?? [:]),
       "A valid native event was not forwarded.")
+  }
+  for (name, status, exitCode) in [
+    ("bash", "done", 256 as Any), ("bash", "done", true as Any),
+    ("bash", "running", 0 as Any), ("view", "done", 0 as Any),
+  ] {
+    let frame: [String: Any] = [
+      "type": "activity", "turnId": jobID, "callId": requestID,
+      "name": name, "status": status, "shellExitCode": exitCode,
+    ]
+    let delivered = try exchangeReply(response.merging(["frame": frame]) { _, new in new })
+    precondition(delivered["error"] as? String == "invalid-native-reply")
   }
   let rejectedArguments = [
     "name": "Error", "code": "invalid_request_error", "message": "Synthetic rejected arguments.",

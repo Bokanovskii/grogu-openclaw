@@ -219,6 +219,33 @@ test("stored tool outcomes describe evidence, not just whether the call returned
   assert.doesNotMatch(JSON.stringify(events), /private target|exit 1/u);
 });
 
+test("shell exits change telemetry outcome without rewriting SDK completion status", () => {
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.toolCalls.retainForTrace();
+  for (const [id, code] of [
+    ["zero", 0],
+    ["nonzero", 7],
+    ["unknown", undefined],
+  ] as const) {
+    timing.toolCalls.start(id, "bash");
+    timing.toolCalls.finish(id, { status: "done", shellExitCode: code });
+  }
+  assert.deepEqual(
+    timing
+      .qualificationSpans("send")
+      .toolEvents.flatMap((event) =>
+        event.type === "tool.call"
+          ? [[event.facts.status, event.facts.outcome, event.facts.exit_code]]
+          : [],
+      ),
+    [
+      ["done", "ok", 0],
+      ["done", "failed", 7],
+      ["done", "unknown", undefined],
+    ],
+  );
+});
+
 test("native tool exposure records a stable hash and distinguishes unavailable metadata", (t) => {
   const gmail = { name: "gmail_search_threads", deferLoading: null };
   const browse = { name: "browser_navigate", deferLoading: true };

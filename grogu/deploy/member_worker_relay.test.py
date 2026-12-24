@@ -572,6 +572,15 @@ class FramingTest(unittest.TestCase):
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])
 
+        activity = {"type": "activity", "turnId": TRANSFER_ID, "callId": REQUEST_ID,
+                    "name": "bash", "status": "done", "shellExitCode": 7}
+        channel.return_value = activity
+        self.assertEqual(exchange(None)["frame"], activity)
+        for invalid in ({**activity, "name": "view"}, {**activity, "status": "running"},
+                        {**activity, "shellExitCode": True}, {**activity, "shellExitCode": 256}):
+            channel.return_value = invalid
+            self.assertNotIn("frame", exchange(None))
+
         job.native_failed = True
         job.native_channel.admitted = False
         self.assertFalse(job.status()["settled"])

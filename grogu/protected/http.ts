@@ -5658,7 +5658,8 @@ export function createProtectedHttp(options: {
                       options.stateDir,
                       {
                         ...runAuthority,
-                        revalidate: checkRun,
+                        // The runner makes the full access check before the provider request.
+                        revalidate: async () => assertRun(),
                       },
                       { chatId: id, after, limit: conversationPostLimit },
                     );

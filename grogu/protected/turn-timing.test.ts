@@ -178,24 +178,6 @@ test("a live trace receives each call as it ends and the turn end sends only unw
   assert.equal(ended[0].facts.returned_count, 7);
 });
 
-test("script timing distinguishes offered tools from calls refused before execution", (t) => {
-  const record = finishedRecord(t, ({ scripts }) => {
-    scripts.offered(["script_execute", "untrusted-tool"]);
-    scripts.tool({ phase: "start", name: "script_execute", args: { path: "hidden" } });
-    scripts.tool({
-      phase: "result",
-      name: "script_execute",
-      executionStarted: false,
-      isError: true,
-    });
-  });
-  assert.deepEqual(record.scripts, {
-    offered: ["script_execute"],
-    called: [],
-    workerOutcome: "tool-rejected",
-  });
-});
-
 test("native tool exposure records a stable hash and distinguishes unavailable metadata", (t) => {
   const gmail = { name: "gmail_search_threads", deferLoading: null };
   const browse = { name: "browser_navigate", deferLoading: true };

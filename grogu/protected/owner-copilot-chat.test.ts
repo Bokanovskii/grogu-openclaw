@@ -10,7 +10,6 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before as beforeSuite, describe, mock, test, type TestContext } from "node:test";
 import { PROTECTED_SHARED_CHAT_ACCOUNT_ID } from "@openclaw/gateway-protocol/protected";
 import type {
-  ProtectedActivity,
   ProtectedChatResponse,
   ProtectedMessage,
   ProtectedReturnSideChatResponse,
@@ -389,21 +388,6 @@ async function prepareNativeTurns(
     | import("../../src/state/protected-tool-telemetry.js").ProtectedToolEvidence
     | undefined;
   let expectDelegatedGithub = false;
-  const scriptOutput = "42\n";
-  const oversizedScriptMessage =
-    "Temporary file text exceeds 48 KiB in UTF-8. Write a smaller file or append in chunks with temporary_file_edit.";
-  const scriptSteps = [
-    {
-      name: "temporary_file_write",
-      arguments: { path: "oversized.py", text: "\u00e9".repeat(24_577) },
-    },
-    { name: "temporary_file_write", arguments: { path: "calc.py", text: "print(6 * 7)" } },
-    { name: "script_execute", arguments: { language: "python", path: "calc.py" } },
-    { name: "script_status", arguments: {} },
-    { name: "script_output", arguments: {} },
-  ];
-  const scriptCompletions = new Map<string, string>();
-  const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
   const pendingFallbackRequests = new Map<string, string>();
   const automationOutagePrompt = "Synthetic scheduled Sparky outage.";
@@ -664,10 +648,6 @@ async function prepareNativeTurns(
               };
             }
             return { ...base, opened: true };
-          case "workspace.write":
-            return { ...base, nextOffset: request.totalBytes, complete: true };
-          case "workspace.execute":
-            return { ...base, accepted: true };
           case "workspace.status": {
             const journal = journalJobs.get(request.jobId);
             if (journal && !journal.closed) {
@@ -691,17 +671,10 @@ async function prepareNativeTurns(
               executionSettled: true,
               workspaceClosed: false,
               exitCode: 0,
-              textBytes: journal ? 0 : Buffer.byteLength(scriptOutput),
+              textBytes: 0,
               textTruncated: false,
             };
           }
-          case "workspace.output":
-            return {
-              ...base,
-              data: Buffer.from(scriptOutput).toString("base64"),
-              eof: true,
-              totalBytes: Buffer.byteLength(scriptOutput),
-            };
           case "network.exchange":
             return {
               ...base,
@@ -1686,19 +1659,6 @@ async function prepareNativeTurns(
                     frame: automationSparkyRequest(frame.turnId),
                   };
                 }
-                if (frame.prompt.includes("Synthetic script question.")) {
-                  const step = scriptSteps[0]!;
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "tool",
-                      turnId: frame.turnId,
-                      callId: "native-script-0",
-                      ...step,
-                    },
-                  };
-                }
                 const memberTurn = frame.prompt.includes("Synthetic member question.");
                 const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
                 const hasAdminSql = frame.tools.some(({ name }) => name === "admin_telemetry_sql");
@@ -1766,12 +1726,7 @@ async function prepareNativeTurns(
                   assert.equal(delegatedGithubToolJobs.has(request.jobId), expectDelegatedGithub);
                   assert.equal(githubToolJobs.has(request.jobId), false);
                 }
-                for (const name of ["file", "script_execute", "temporary_file_write"]) {
-                  assert.ok(
-                    frame.tools.some((tool) => tool.name === name),
-                    `${name} is missing`,
-                  );
-                }
+                assert.ok(frame.tools.some(({ name }) => name === "file"));
                 assert.doesNotMatch(frame.prompt, /Travel dashboard: Plan a trip/u);
                 assert.ok(!frame.tools.some(({ name }) => name === "skills_read"));
                 if (frame.prompt.includes(bookingConfirmation)) {
@@ -1996,46 +1951,6 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "toolResult" && frame.callId === "native-admin-long-sql") {
                 assert.fail("A revoked owner session cannot receive a telemetry tool result.");
-              }
-              if (frame?.type === "toolResult" && frame.callId.startsWith("native-script-")) {
-                const index = Number(frame.callId.slice("native-script-".length));
-                if (index === 0) {
-                  assert.equal(frame.text, oversizedScriptMessage);
-                  scriptWriteRefused.set(request.jobId, frame.turnId);
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "activity",
-                      turnId: frame.turnId,
-                      callId: frame.callId,
-                      name: "temporary_file_write",
-                      status: "done",
-                    },
-                  };
-                }
-                const next = scriptSteps[index + 1];
-                if (!next) {
-                  scriptCompletions.set(request.jobId, frame.turnId);
-                }
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: next
-                    ? {
-                        type: "tool",
-                        turnId: frame.turnId,
-                        callId: `native-script-${index + 1}`,
-                        ...next,
-                      }
-                    : {
-                        type: "activity",
-                        turnId: frame.turnId,
-                        callId: frame.callId,
-                        name: "script_output",
-                        status: "done",
-                      },
-                };
               }
               if (frame?.type === "toolResult" && frame.callId === "booking-lookup") {
                 const { topics } = JSON.parse(frame.text);
@@ -2367,29 +2282,6 @@ async function prepareNativeTurns(
                 };
               }
               assert.ok(!frame || frame.type !== "toolResult", "Unexpected tool result.");
-              const refusedTurn = scriptWriteRefused.get(request.jobId);
-              if (refusedTurn && frame === null) {
-                scriptWriteRefused.delete(request.jobId);
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "tool",
-                    turnId: refusedTurn,
-                    callId: "native-script-1",
-                    ...scriptSteps[1]!,
-                  },
-                };
-              }
-              const scriptTurnId = scriptCompletions.get(request.jobId);
-              if (scriptTurnId && frame === null) {
-                scriptCompletions.delete(request.jobId);
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: { type: "complete", turnId: scriptTurnId, text: "The script printed 42." },
-                };
-              }
               const turn = pending.get(request.jobId);
               if (turn && frame === null) {
                 if (turn.step === 1 && !turn.reasoning) {
@@ -3456,59 +3348,6 @@ async function prepareNativeTurns(
       code: "ERR_INVALID_STATE",
       message: "Exception message withheld.",
     });
-    const { chat: scriptChat } = await ok(
-      await call("admin", "/chats", { method: "POST", body: {} }),
-    );
-    const scriptRequestId = randomUUID();
-    const scriptRun = await call("admin", `/chats/${scriptChat.id}/turns`, {
-      method: "POST",
-      body: {
-        provider: model.provider,
-        model: model.id,
-        text: "Synthetic script question.",
-        requestId: scriptRequestId,
-      },
-    });
-    assert.equal(scriptRun.status, 200);
-    const scriptEvents = (await scriptRun.text())
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    assert.ifError(failure);
-    assert.equal(scriptEvents.at(-1)?.type, "done", JSON.stringify(scriptEvents));
-    const scriptActivity = scriptEvents.find(
-      (event) => event.type === "activity" && event.status === "done" && event.tool === "Script",
-    );
-    assert.deepEqual(scriptActivity?.script, {
-      kind: "output",
-      text: scriptOutput,
-      offset: 0,
-      totalBytes: Buffer.byteLength(scriptOutput),
-    });
-    const writeFailure = { kind: "error", text: oversizedScriptMessage };
-    assert.deepEqual(
-      scriptEvents.find(
-        (event) =>
-          event.type === "activity" && event.tool === "Temporary file" && event.status === "failed",
-      )?.script,
-      writeFailure,
-    );
-    const savedScript = await ok(await call("admin", `/chats/${scriptChat.id}`, {}));
-    assert.deepEqual(
-      savedScript.chat.messages
-        .flatMap((message: ProtectedMessage) => message.activity ?? [])
-        .find((item: ProtectedActivity) => item.tool === "Script")?.script,
-      scriptActivity?.script,
-    );
-    assert.deepEqual(
-      savedScript.chat.messages
-        .flatMap((message: ProtectedMessage) => message.activity ?? [])
-        .find(
-          (item: ProtectedActivity) => item.tool === "Temporary file" && item.status === "failed",
-        )?.script,
-      writeFailure,
-    );
     const { share } = await ok(await call("admin", `/chats/${chat.id}/share`, { method: "POST" }));
     await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
     const shared = await ok(
@@ -4965,15 +4804,6 @@ async function prepareNativeTurns(
     assert.doesNotMatch(
       JSON.stringify(settledToolEvents),
       /Synthetic message body|synthetic@example\.invalid|today/u,
-    );
-    const scriptToolEvents = readToolEvents.all(scriptRequestId);
-    assert.ok(
-      scriptToolEvents.some(({ tool, status }) => tool === "script_execute" && status === "done"),
-    );
-    assert.ok(scriptToolEvents.some(({ tool }) => tool === "script_output"));
-    assert.doesNotMatch(
-      JSON.stringify(scriptToolEvents),
-      /calc\.py|print\(6 \* 7\)|42\\+n|Temporary file text exceeds/u,
     );
     const fallbackModelEvents = telemetry
       .prepare(`

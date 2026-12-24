@@ -121,7 +121,6 @@ function member(memberId = "member-a") {
     memberId,
     sessionId: randomUUID(),
     runId: randomUUID(),
-    inputs: [],
     signal: new AbortController().signal,
     assertCurrent: () => {},
     revalidate: async () => {},

@@ -269,7 +269,6 @@ export function protectedOpenClawConfig(
         "alcove-automations-chat",
         "alcove-browser",
         "alcove-files",
-        "alcove-scripts",
         "github-copilot",
         "memory-core",
         "research-topics",
@@ -281,7 +280,6 @@ export function protectedOpenClawConfig(
           automationsChatPluginPath,
           browserPluginPath,
           filesPluginPath,
-          fileURLToPath(new URL("./script-tools", import.meta.url)),
           researchPluginPath,
           path.join(serviceRoot, "extensions", "memory-core"),
           ...(enableMainConnectors
@@ -294,7 +292,6 @@ export function protectedOpenClawConfig(
         "alcove-automations-chat": { enabled: true },
         "alcove-browser": { enabled: true },
         "alcove-files": { enabled: true },
-        "alcove-scripts": { enabled: true },
         "github-copilot": { enabled: true },
         "memory-core": { enabled: true, config: { dreaming: { enabled: false } } },
         "research-topics": { enabled: true, config: { ledgerMode: "member" } },

@@ -5817,7 +5817,6 @@ export function createProtectedHttp(options: {
                     noteSparkyWatchdog: timing.noteSparkyWatchdog,
                     toolTiming: timing.tool,
                     toolCalls: timing.toolCalls,
-                    scriptEvidence: timing.scripts,
                     usage: (value) => {
                       tokens = value;
                     },

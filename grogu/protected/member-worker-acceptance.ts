@@ -589,11 +589,9 @@ export async function runMemberWorkerAcceptance(options: {
   try {
     await assertCurrent();
     if (
-      (options.admission
+      options.admission
         ? options.admission.invocation !== invocation
-        : !broker.availability().available) ||
-      invocation.inputs.length ||
-      invocation.files
+        : !broker.availability().available
     ) {
       fail("admission");
     }

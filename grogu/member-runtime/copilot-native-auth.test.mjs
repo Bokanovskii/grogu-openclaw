@@ -3326,9 +3326,6 @@ test("native Copilot registers every host tool eagerly without tool search", asy
     "skills_read",
     "research_topics",
     "file",
-    "script_execute",
-    "temporary_file_read",
-    "temporary_file_write",
     "gmail_search_threads",
     "automations_list",
   ];

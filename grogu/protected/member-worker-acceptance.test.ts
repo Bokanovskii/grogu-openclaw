@@ -79,7 +79,6 @@ async function fixture(
       await options.revalidate?.();
       controller.signal.throwIfAborted();
     },
-    inputs: [],
   };
   const control: MemberWorkerControl = {
     async exchange(request: MemberWorkerRequest, current) {
@@ -435,8 +434,6 @@ test("restricted test admission mints only held synthetic identities and refuses
   });
   assert.match(admission.invocation.memberId, /^operator-synthetic-/u);
   assert.notEqual(admission.invocation.runId, f.invocation.runId);
-  assert.deepEqual(admission.invocation.inputs, []);
-  assert.equal(admission.invocation.files, undefined);
   await assert.rejects(
     runMemberWorkerAcceptance({
       broker,

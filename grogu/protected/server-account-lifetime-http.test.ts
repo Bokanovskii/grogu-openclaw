@@ -10,18 +10,13 @@ import {
   researchReadResult,
 } from "../plugins/research-topics/schema.js";
 import { ProtectedError } from "./errors.js";
-import {
-  MemberWorkerControlTimeout,
-  MemberWorkerFailure,
-  MemberWorkerRetirementError,
-} from "./member-worker-contract.js";
+import { MemberWorkerFailure, MemberWorkerRetirementError } from "./member-worker-contract.js";
 import {
   describeHostToolValidation,
   nativeHostToolFailureReason,
   nativeSendErrorDiagnostic,
   recoveredPostRefusalFailure,
 } from "./native-protected-turn.js";
-import { ScriptExecuteSchema } from "./script-tools/contract.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
 
 test("native send diagnostics retain useful metadata without copying input or stack paths", () => {
@@ -210,24 +205,6 @@ test("native Research diagnostics explain invalid titles and missing topics with
   }
 });
 
-test("native scratch diagnostics retain known worker failures without private file details", () => {
-  const missing = new MemberWorkerFailure("not-found", "workspace.write");
-  for (const tool of ["script_input", "temporary_file_write"]) {
-    assert.match(
-      nativeSendErrorDiagnostic(missing, "tool", tool),
-      /not-found \(workspace\.write\)/u,
-    );
-  }
-  assert.match(
-    nativeSendErrorDiagnostic(new MemberWorkerControlTimeout("reply"), "tool", "script_input"),
-    /script worker response timed out/u,
-  );
-  const denied = new ProtectedError(404, "script_input_unavailable", "/private/member-file");
-  const diagnostic = nativeSendErrorDiagnostic(denied, "tool", "script_input");
-  assert.match(diagnostic, /not an admitted current script input/u);
-  assert.doesNotMatch(diagnostic, /private\/member-file/u);
-});
-
 test("native send diagnostics distinguish worker refusal from failed retirement", () => {
   const primary = new MemberWorkerFailure("not-ready", "native.exchange");
   const settlement = new MemberWorkerFailure("not-found", "workspace.close");
@@ -293,23 +270,5 @@ test("invalid research arguments name the failing field of the requested action"
       field: "queries",
       validationIssue: { rule: "minItems", size: 0, limit: 1 },
     },
-  );
-});
-
-test("script validation records the rule and size without retaining arguments", () => {
-  assert.deepEqual(
-    describeHostToolValidation(ScriptExecuteSchema, {
-      language: "bash",
-      path: "\u{1f512}".repeat(1025),
-    }),
-    { field: "path", validationIssue: { rule: "maxLength", size: 1025, limit: 1024 } },
-  );
-  assert.deepEqual(
-    describeHostToolValidation(ScriptExecuteSchema, {
-      language: "bash",
-      path: "example.sh",
-      privateExtension: "omitted",
-    }),
-    { validationIssue: { rule: "additionalProperties", size: 1, limit: 0 } },
   );
 });

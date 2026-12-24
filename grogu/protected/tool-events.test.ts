@@ -11,7 +11,6 @@ import {
   NOTIFICATION_DECISION_TOOL_NAME,
 } from "./automations-chat/contract.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
-import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import {
   activityFailureReason,
   activityForOwner,
@@ -23,7 +22,6 @@ import {
   projectFileOutcome,
   projectNativeBrowserActivity,
   projectNativeToolActivity,
-  projectScriptActivity,
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
@@ -173,7 +171,6 @@ void test("allowed member tools have a specific activity label and category", ()
     "memory_store",
     "research_topics",
     ...ALCOVE_BROWSER_TOOL_NAMES,
-    ...SCRIPT_TOOL_NAMES,
     ...AUTOMATIONS_CHAT_TOOL_NAMES,
     ...MAIN_CONNECTOR_TOOL_NAMES,
     NEXT_CHECK_TOOL_NAME,
@@ -295,55 +292,6 @@ void test("only committed generic file results publish durable references", () =
     undefined,
   );
   assert.equal(projectToolResult("other", { artifact, writeApplied: true }).files, undefined);
-});
-
-void test("script activity exposes bounded inert output and exact byte positions", () => {
-  const text = "€<script>alert(1)</script>";
-  const totalBytes = Buffer.byteLength(text);
-  assert.deepEqual(projectScriptActivity("script_output", { text, offset: 0, totalBytes }), {
-    kind: "output",
-    text,
-    offset: 0,
-    totalBytes,
-  });
-  assert.equal(
-    projectScriptActivity("script_output", {
-      text,
-      offset: 0,
-      totalBytes: text.length,
-    }),
-    undefined,
-  );
-  assert.equal(
-    projectScriptActivity("script_output", {
-      text,
-      offset: 0,
-      totalBytes: totalBytes + 1,
-      nextOffset: text.length,
-    }),
-    undefined,
-  );
-  assert.equal(
-    projectScriptActivity("script_output", {
-      text: "😀".repeat(16000),
-      offset: 0,
-      totalBytes: 64000,
-    }),
-    undefined,
-  );
-  assert.equal(projectScriptActivity("web_fetch", { text, offset: 0, totalBytes }), undefined);
-  assert.deepEqual(
-    projectScriptActivity("script_execute", undefined, [
-      { type: "text", text: "Worker cleanup is pending." },
-      { type: "image", data: "not-an-error-message" },
-    ]),
-    { kind: "error", text: "Worker cleanup is pending." },
-  );
-  const failure = projectScriptActivity("script_execute", undefined, [
-    { type: "text", text: "x".repeat(4000) },
-  ]);
-  assert.ok(failure?.kind === "error");
-  assert.equal(failure.text.length, 2000);
 });
 
 void test("step details follow one reviewed rule per tool and never copy raw input", () => {

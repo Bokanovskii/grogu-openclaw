@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { z } from "zod";
 import {
@@ -23,6 +23,7 @@ import {
   type MessagesWindowFailureCode,
 } from "./main-connector-tools/contract.js";
 import {
+  nativeCompactionCounts,
   nativeWorkerFailureCodesSchema,
   type NativeWorkerFailureCodes,
 } from "./member-worker-contract.js";
@@ -322,6 +323,24 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
+    type: z.literal("sdk.compaction"),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.null(),
+    http_status: z.null(),
+    facts: z.strictObject({
+      execution: z.enum(["background", "blocking"]),
+      outcome: z.enum(["running", "completed", "failed", "cancelled"]),
+      started_at_ms: time,
+      ended_at_ms: time.optional(),
+      duration_ms: time.optional(),
+      counts: z.custom<Static<typeof nativeCompactionCounts>>((value) =>
+        Value.Check(nativeCompactionCounts, value),
+      ),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
     type: z.literal("model.attempt"),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),
@@ -456,6 +475,10 @@ export const telemetryEvent = z.discriminatedUnion("type", [
 ]);
 
 export type ModelAttemptEvent = Extract<z.infer<typeof telemetryEvent>, { type: "model.attempt" }>;
+export type SdkCompactionEvent = Extract<
+  z.infer<typeof telemetryEvent>,
+  { type: "sdk.compaction" }
+>;
 export type ModelRequestEvent = Extract<z.infer<typeof telemetryEvent>, { type: "model.request" }>;
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);

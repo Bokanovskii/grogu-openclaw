@@ -2319,6 +2319,8 @@ For `search_messages`, `messages_mode` distinguishes listing from literal search
 `messages_explicit_dates` records whether the call supplied `day`, `since`, or
 `until`, without retaining the value. `messages_truncated` records whether a
 successful reply reports an unfinished search, not whether it has another page.
+For both Messages tools, a rejected time window records its specific code in
+`cause_code` without recording the submitted dates.
 For native calls, `attempt_id` identifies the `model.attempt` event that owned
 the call. It does not change if another model takes over the run.
 

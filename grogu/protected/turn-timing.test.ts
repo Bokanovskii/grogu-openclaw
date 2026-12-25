@@ -4,7 +4,9 @@ import { test, type TestContext } from "node:test";
 import { waitForDiagnosticEventsDrained } from "../../src/infra/diagnostic-events.js";
 import { trackWorkerRequest } from "../../src/infra/worker-request-diagnostics.js";
 import { protectedToolCallLimit } from "../../src/state/protected-tool-telemetry.js";
+import { messagesWindowProblem } from "./main-connector-tools/contract.js";
 import { processLoadNotes } from "./process-load.js";
+import { telemetryEvent } from "./telemetry-contract.js";
 import { projectHostToolResult } from "./tool-outcomes.js";
 import { createProtectedTurnTiming, type ModelRequestFacts } from "./turn-timing.js";
 
@@ -221,6 +223,34 @@ test("stored tool outcomes describe evidence, not just whether the call returned
     ["empty", "truncated", "ok", "refused", "failed", "unknown", "interrupted"],
   );
   assert.doesNotMatch(JSON.stringify(events), /private target|exit 1/u);
+});
+
+test("the telemetry contract accepts a specific Messages window refusal without submitted dates", () => {
+  const since = "2026-12-25T02:00:00Z";
+  const problem = messagesWindowProblem({ since }, Date.UTC(2026, 11, 24));
+  assert.ok(problem);
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.toolCalls.retainForTrace();
+  timing.toolCalls.start("messages", "search_messages");
+  timing.toolCalls.noteArgumentFailure("messages", {
+    argument_code: problem.code,
+    argument_field: problem.field,
+  });
+  timing.toolCalls.finish("messages", {
+    status: "failed",
+    failure: "tool_error",
+    toolFailure: { stage: "host", errorClass: "Error", reason: "invalid_arguments" },
+  });
+  const [event] = timing.qualificationSpans("send").toolEvents;
+  const parsed = telemetryEvent.parse(event);
+  assert.equal(parsed.type, "tool.call");
+  assert.partialDeepStrictEqual(parsed.facts, {
+    cause_code: "future_window",
+    argument_code: "future_window",
+    argument_field: "since",
+    outcome: "refused",
+  });
+  assert.ok(!JSON.stringify(parsed).includes(since));
 });
 
 test("shell exits change telemetry outcome without rewriting SDK completion status", () => {

@@ -1821,7 +1821,7 @@ export async function runNativeProtectedTurn(options: {
         }
       }
       noteFailure(
-        "error_result",
+        messagesReason === "invalid-arguments" ? "invalid_arguments" : "error_result",
         undefined,
         undefined,
         gmailFailure?.code ?? messagesReason,

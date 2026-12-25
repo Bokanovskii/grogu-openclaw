@@ -1120,24 +1120,54 @@ describe("research_topics v2", () => {
     );
   });
 
-  it("tells the caller to set workState monitoring when a due time arrives without it", async () => {
+  it("infers monitoring from check and update schedules without inventing missing fields", async () => {
     const ledger = await open();
     await ledger.run({ action: "add", id: "topic", title: "Topic" });
     const recheck = {
       action: "record_check",
       id: "topic",
       expectedRevision: 1,
-      monitoringReason: "Recheck the listing",
-      nextDueAtMs: START + MINUTE,
     } as const;
-    await expect(ledger.run({ ...recheck, operationId: "without-state" })).rejects.toThrow(
-      /workState "monitoring"/,
-    );
-    await ledger.run({ ...recheck, operationId: "with-state", workState: "monitoring" });
-    expect(await ledger.run({ action: "get", id: "topic" })).toMatchObject({
+    await expect(
+      ledger.run({ ...recheck, operationId: "missing-both", workState: "monitoring" }),
+    ).rejects.toThrow(/monitoringReason and nextDueAtMs/);
+    await expect(
+      ledger.run({ ...recheck, operationId: "missing-reason", nextDueAtMs: START + MINUTE }),
+    ).rejects.toThrow(/requires monitoringReason\./);
+    await expect(
+      ledger.run({
+        ...recheck,
+        operationId: "missing-due",
+        monitoringReason: "Recheck the listing",
+      }),
+    ).rejects.toThrow(/requires nextDueAtMs\./);
+    const schedule = { monitoringReason: "Recheck the listing", nextDueAtMs: START + MINUTE };
+    await expect(
+      ledger.run({ ...recheck, ...schedule, operationId: "conflict", workState: "waiting" }),
+    ).rejects.toThrow(/conflict/);
+    expect(
+      await ledger.run({ ...recheck, ...schedule, operationId: "without-state" }),
+    ).toMatchObject({ workState: "monitoring", ...schedule, serviceCount: 1 });
+    await ledger.run({
+      action: "update",
+      updates: [{ id: "topic", expectedRevision: 1, changes: { workState: "ready" } }],
+    });
+    await ledger.run({
+      action: "update",
+      updates: [{ id: "topic", expectedRevision: 2, changes: schedule }],
+    });
+    expect(
+      await ledger.run({
+        ...recheck,
+        expectedRevision: 3,
+        operationId: "reuse-reason",
+        nextDueAtMs: START + 2 * MINUTE,
+      }),
+    ).toMatchObject({
       workState: "monitoring",
-      nextDueAtMs: START + MINUTE,
-      serviceCount: 1,
+      monitoringReason: schedule.monitoringReason,
+      nextDueAtMs: START + 2 * MINUTE,
+      serviceCount: 2,
     });
   });
 

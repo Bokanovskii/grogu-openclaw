@@ -297,8 +297,10 @@ const researchCheckRefusals = {
   operation:
     "Research operationId was already used with different check facts. Reread the topic before recording another check.",
   monitoringState:
-    'A due time or monitoringReason needs workState "monitoring" in the same call. Add workState monitoring to schedule a recheck, or remove nextDueAtMs and monitoringReason.',
+    'Monitoring fields conflict with workState "ready" or "waiting". Omit workState to schedule a recheck, or remove nextDueAtMs and monitoringReason.',
   monitoringFields: "Monitoring/retry requires an actual monitoringReason and nextDueAtMs.",
+  monitoringReason: "Monitoring/retry requires monitoringReason.",
+  monitoringDue: "Monitoring/retry requires nextDueAtMs.",
   observation: "Describe the new information in observation before extending inactivity.",
   publicationTopicSelection: "Use research_topics lookup for a current ID to pass in topicIds.",
   publicationTopicClosed: "Skip this topic because it is closing or closed.",
@@ -1078,7 +1080,7 @@ const sharedSchedulingDescription = (observationActions: string, member = false)
   "due orders least-served first, then priority and oldest waiting. " +
   checkInputDescription(member) +
   "A check preserves content and keeps unfinished work ready. " +
-  "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
+  "To start monitoring, send an actual monitoringReason and nextDueAtMs. To keep an existing schedule in record_check, set workState monitoring. Ready and waiting take neither field. There is no default timer. " +
   "Use the goal's actual natural deadline or a concrete completionRule. Topics Grogu starts close at the earlier of their natural deadline and 14 days after their last new information; give news and one-off events a short expiresAtMs tied to the event, and set expiresAtMs to now when a topic is no longer relevant. An owner topic without either closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
   `On ${observationActions}: ${observationGuidance} Record what the source checked or found and the next useful step; put update observations inside each item's changes. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
   "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
@@ -1119,7 +1121,7 @@ const memberEditingDescription =
 const memberCheckDescription =
   "record_check requires id and current expectedRevision. The host supplies operationId if omitted. " +
   "Put the result and next step in observation. Use update for edits. Set newInformation only for a new finding. " +
-  'In record_check or update changes, set workState: "monitoring" with monitoringReason and nextDueAtMs to schedule a recheck. Omit the schedule fields to keep an existing schedule. ' +
+  'In record_check or update changes, send monitoringReason and nextDueAtMs to schedule a recheck. Use workState "monitoring" to keep the schedule in record_check. ' +
   "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
   sourceBudgetDescription;
 const memberResultDescription =

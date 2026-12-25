@@ -49,18 +49,23 @@ type Schedule = Pick<Topic, "workState" | "monitoringReason" | "nextDueAtMs">;
 function schedule(
   topic: Schedule,
   changes: Partial<Omit<Schedule, "monitoringReason">> & { monitoringReason?: string | null },
+  defaultState = topic.workState,
 ): Schedule {
-  const state = changes.workState ?? topic.workState;
+  const hasSchedule = changes.nextDueAtMs != null || Boolean(changes.monitoringReason?.trim());
+  const state = changes.workState ?? (hasSchedule ? "monitoring" : defaultState);
   if (state !== "monitoring") {
-    if (changes.nextDueAtMs != null || (changes.monitoringReason ?? "").trim()) {
+    if (hasSchedule) {
       throw new ResearchCheckRefusal("monitoringState");
     }
     return { workState: state, monitoringReason: "", nextDueAtMs: null };
   }
   const reason = changes.monitoringReason ?? topic.monitoringReason;
   const due = changes.nextDueAtMs === undefined ? topic.nextDueAtMs : changes.nextDueAtMs;
-  if (!reason.trim() || due === null) {
-    throw new ResearchCheckRefusal("monitoringFields");
+  if (!reason.trim()) {
+    throw new ResearchCheckRefusal(due === null ? "monitoringFields" : "monitoringReason");
+  }
+  if (due === null) {
+    throw new ResearchCheckRefusal("monitoringDue");
   }
   return { workState: state, monitoringReason: reason, nextDueAtMs: due };
 }
@@ -892,12 +897,7 @@ class Ledger {
         if (end.expiresAtMs !== null && end.expiresAtMs <= now) {
           return expireResearchTopic(r, topic, now, end);
         }
-        const next = schedule(
-          request.workState === "monitoring" && topic.workState === "monitoring"
-            ? topic
-            : { workState: "ready", monitoringReason: "", nextDueAtMs: null },
-          request,
-        );
+        const next = schedule(topic, request, "ready");
         executeSqliteQuerySync(
           db,
           query

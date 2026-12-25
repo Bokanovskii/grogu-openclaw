@@ -547,9 +547,9 @@ accounting and routine research service facts do not invalidate content edits.
 
 New general research is ready immediately. There is no implicit six-hour timer,
 recurring cadence, exclusive claim, or queue file. `waiting` work is not selected.
-Monitoring requires `workState: "monitoring"` with a real reason and a timestamp
-in the same call. Its purpose need not be
-`watch`: an answer or decision can explicitly wait for evidence or retry.
+Monitoring requires a real reason and timestamp. If you supply either field
+without a work state, the tool selects monitoring and reuses any saved field.
+An answer or decision can wait for evidence or retry without the `watch` purpose.
 Changing back to ready/waiting clears the monitoring reason and due time.
 
 `due` sorts eligible topics by:

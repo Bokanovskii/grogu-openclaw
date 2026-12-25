@@ -5966,11 +5966,16 @@ void test("requested files negotiate independent ownership, exact downloads, and
   assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
 });
 
-void test("one automation run delivers three topic posts without reposting its final report", async (t) => {
+void test("one automation run delivers four topic posts and one push to the earliest post", async (t) => {
   const stories = [
-    { topicId: "rail-contract", headline: "Rail workers approve contract" },
+    {
+      topicId: "rail-contract",
+      headline: "Rail workers approve contract",
+      text: `📰 Rail workers approve contract ${"after negotiations ".repeat(8).trimEnd()}`,
+    },
     { topicId: "library-reopening", headline: "Library reopens on Friday" },
     { topicId: "ferry-service", headline: "Ferry operator adds morning sailing" },
+    { topicId: "park-access", headline: "Park reopens its north entrance" },
   ];
   const report = stories.map(({ headline }) => headline).join("\n");
   const marked = (text: string) => `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`;
@@ -5998,11 +6003,11 @@ void test("one automation run delivers three topic posts without reposting its f
     turn.decideNotification(true);
     await withHostSessionAccess(turn.sessionAccess, async () => {
       const send = createSessionsSendTool({ signal: turn.signal });
-      for (const { topicId, headline } of stories) {
+      for (const { topicId, headline, text } of stories) {
         const post = {
           sessionKey: "main",
           topicIds: [topicId],
-          message: marked(headline),
+          message: marked(text ?? headline),
         };
         const staged = await send.execute(topicId, post);
         assert.ok(isRecord(staged.details));
@@ -6047,11 +6052,39 @@ void test("one automation run delivers three topic posts without reposting its f
   const { chat: intake } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const prepared = await call("owner", `/chats/${intake.id}/turns`, {
     method: "POST",
-    body: { provider: "sparky", model: "synthetic", text: "Save three fixture topics." },
+    body: { provider: "sparky", model: "synthetic", text: "Save four fixture topics." },
   });
   assert.equal(prepared.status, 200);
   assert.match(await prepared.text(), /"type":"done"/u);
   const { chatId: main } = await ok(await call("owner", "/conversations/main"));
+  const pushSettled = createDeferredCore<Record<string, unknown>>();
+  const stderr = process.stderr.write;
+  t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
+    const line = String(args[0]);
+    if (line.startsWith('{"event":"automation-alert-push"')) {
+      pushSettled.resolve(JSON.parse(line));
+    }
+    return Reflect.apply(stderr, process.stderr, args);
+  });
+  const notifications: Array<{ body: string; url: string }> = [];
+  t.mock.method(
+    webPush.runtime,
+    "sendNotification",
+    async (_subscription: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
+      assert.equal(typeof payload, "string");
+      notifications.push(JSON.parse(String(payload)));
+      return { statusCode: 201 };
+    },
+  );
+  await ok(
+    await call("owner", "/push/subscribe", {
+      method: "POST",
+      body: {
+        endpoint: "https://push.example.invalid/main",
+        keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
+      },
+    }),
+  );
   await app.startAutomations(() => {});
   await ok(
     await call("owner", `/automations/${automation.id}`, {
@@ -6062,7 +6095,7 @@ void test("one automation run delivers three topic posts without reposting its f
   );
   assert.ok(wake);
   await wake.run();
-  await ok(await call("owner", "/automations/inbox"));
+  const inbox = await ok(await call("owner", "/automations/inbox"));
   const history: unknown = await ok(
     await call("owner", `/automations/${automation.id}/run-history`),
   );
@@ -6076,11 +6109,20 @@ void test("one automation run delivers three topic posts without reposting its f
     ({ automationAlert }) => automationAlert?.runId === run.id,
   );
   assert.equal(posts.length, stories.length);
-  for (const { topicId, headline } of stories) {
+  for (const { topicId, headline, text } of stories) {
     const post = posts.find(({ automationAlert }) => automationAlert?.topicId === topicId);
     assert.ok(post);
-    assert.equal(post.text, `**From Synthetic News: ${headline}**\n\n${headline}`);
+    assert.equal(post.text, `**From Synthetic News: ${headline}**\n\n${text ?? headline}`);
   }
+  assert.equal(inbox.entries.filter(({ runId }: { runId: string }) => runId === run.id).length, 1);
+  assert.equal(posts[0]?.automationAlert?.topicId, stories[0]?.topicId);
+  const push = await pushSettled.promise;
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0]?.url, `/#main/${main}/${posts[0]?.id}`);
+  const body = notifications[0]?.body ?? "";
+  assert.match(body, /^📰 Rail workers approve contract .*… \(\+3 more\)$/u);
+  assert.ok(Array.from(new Intl.Segmenter().segment(body)).length <= 120);
+  assert.partialDeepStrictEqual(push, { runId: run.id, outcome: "accepted", postCount: 4 });
   const { chat: runChat } = await ok(await call("owner", `/chats/${run.runChatId}`));
   assert.ok(
     (runChat.messages as ProtectedMessage[]).some(
@@ -9471,6 +9513,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     settleSend.resolve();
     assert.partialDeepStrictEqual(JSON.parse(await diagnostics[1]!.promise), {
       runId: firstRun.runId,
+      postCount: 1,
       outcome: "rejected",
       accepted: 0,
       failed: 1,

@@ -116,13 +116,14 @@ export function readProtectedConversationPosts(
     profileId: string;
     chatId: string;
     postId?: string;
+    resultId?: string;
     resultIds?: readonly string[];
     after?: number;
     before?: number;
     limit: number;
   },
 ) {
-  const { profileId, chatId, postId, resultIds, after, before, limit } = input;
+  const { profileId, chatId, postId, resultId, resultIds, after, before, limit } = input;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
     throw new Error("Conversation post page limit is outside its admitted range.");
   }
@@ -140,6 +141,9 @@ export function readProtectedConversationPosts(
   ]);
   if (postId !== undefined) {
     query = query.where("post_id", "=", postId);
+  }
+  if (resultId !== undefined) {
+    query = query.where("result_id", "=", resultId);
   }
   if (resultIds !== undefined) {
     query = query.where(

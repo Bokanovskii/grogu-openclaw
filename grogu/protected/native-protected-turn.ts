@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import {
   ProtectedModelFallbackReasonSchema,
-  ProtectedResearchTopicIdSchema,
   type ProtectedActivity,
   type ProtectedFileReference,
   type ProtectedMessage,
@@ -98,7 +97,7 @@ import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { messagesReadPhaseObserver } from "./personal-mcp-foreground-admission.js";
 import { sparkyStreamProviderError } from "./reply-repeat-evidence.js";
-import { compactResearchLookupReply } from "./research-lookup-reply.js";
+import { compactResearchReadReply } from "./research-lookup-reply.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import { toolArgumentFacts, type ToolArgumentFacts } from "./telemetry-contract.js";
 import {
@@ -992,46 +991,6 @@ export function projectNativeToolDefinitions(
   });
 }
 
-function fitNativeResearchList(details: unknown) {
-  if (
-    !isRecord(details) ||
-    !Array.isArray(details.topics) ||
-    details.topics.length < 2 ||
-    !(
-      details.nextCursor === null || Value.Check(ProtectedResearchTopicIdSchema, details.nextCursor)
-    )
-  ) {
-    return;
-  }
-  const { topics } = details;
-  let bytes = Buffer.byteLength(JSON.stringify({ ...details, topics: [], nextCursor: "" }));
-  let page: { count: number; nextCursor: string } | undefined;
-  for (
-    let index = 0;
-    index < topics.length - 1 && bytes < MEMBER_WORKER_TOOL_RESULT_BYTES;
-    index++
-  ) {
-    const last = topics[index];
-    if (!isRecord(last) || !Value.Check(ProtectedResearchTopicIdSchema, last.id)) {
-      return;
-    }
-    bytes += Buffer.byteLength(JSON.stringify(last)) + Number(index > 0);
-    if (bytes + last.id.length <= MEMBER_WORKER_TOOL_RESULT_BYTES) {
-      page = { count: index + 1, nextCursor: last.id };
-    }
-  }
-  return (
-    page && {
-      count: page.count,
-      text: JSON.stringify({
-        ...details,
-        topics: topics.slice(0, page.count),
-        nextCursor: page.nextCursor,
-      }),
-    }
-  );
-}
-
 export async function runNativeProtectedTurn(options: {
   turn: ProtectedTurn & { prepareMainJournal: NonNullable<ProtectedTurn["prepareMainJournal"]> };
   scriptBroker: ProtectedScriptBroker;
@@ -1720,25 +1679,17 @@ export async function runNativeProtectedTurn(options: {
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
     if (
-      researchReadAction === "list" &&
-      Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES
-    ) {
-      const page = fitNativeResearchList(result.details);
-      if (page) {
-        text = page.text;
-        toolEvidence?.note(evidenceId, { returnedCount: page.count });
-        toolEvidence?.noteResultOutcome(evidenceId, "truncated");
-      }
-    }
-    if (
-      researchReadAction === "lookup" &&
+      (researchReadAction === "list" || researchReadAction === "lookup") &&
       Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES
     ) {
       const fullOutputBytes = Buffer.byteLength(text);
-      const fitted = compactResearchLookupReply(result.details);
+      const fitted = compactResearchReadReply(result.details);
       if (fitted) {
         text = fitted.text;
-        toolEvidence?.note(evidenceId, { returnedCount: fitted.count, fullOutputBytes });
+        toolEvidence?.note(evidenceId, {
+          returnedCount: fitted.count,
+          ...(researchReadAction === "lookup" && { fullOutputBytes }),
+        });
         toolEvidence?.noteResultOutcome(evidenceId, "truncated");
       }
     }

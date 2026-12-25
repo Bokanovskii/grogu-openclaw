@@ -324,7 +324,7 @@ test("Research refusals name only extra fields declared by another action", () =
     updates: [{ id: "topic", expectedRevision: 1, changes: { [key]: "private" } }],
   });
   for (const [input, field, location] of [
-    [{ action: "lookup", id: "topic" }, "id", "id"],
+    [{ action: "lookup", queries: ["Topic"], id: "topic" }, "id", "id"],
     [{ action: "lookup", privateSubmittedKey: "private" }, "unknown_field", "root"],
     [recordCheck("reason"), "reason", "reason"],
     [recordCheck("privateSubmittedKey"), "unknown_field", "root"],

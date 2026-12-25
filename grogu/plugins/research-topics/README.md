@@ -433,9 +433,10 @@ it, search `gateway.log` for `trigger evaluation failed`.
 
 ## Reconcile topics in the current turn
 
-The tool schema preserves each action's fields. For example, `lookup` takes
-`query` and optional `sessionKey`, `category`, and `limit`; it does not take a topic
-`id` or write/completion fields. Do not fill unrelated fields with placeholders.
+The tool schema preserves each action's fields. For `lookup`, send `id` alone
+for the full topic or batch search terms in `queries`. Use `status` and `limit`
+without a search scope to browse, as with `list`. Don't mix a topic `id` with
+filters or send write or completion fields.
 Provider schema projection and execution use the same action contract.
 
 1. Call `lookup` using the subject's ordinary words, optionally narrowing by
@@ -477,29 +478,29 @@ lowercase letters, digits, dots, underscores, or hyphens, beginning with a
 letter or digit. Times are Unix milliseconds. The host supplies operation time;
 callers do not set service time.
 
-| Action               | Arguments besides `action`                                                                                       | Result                                                                                                            |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `lookup`             | `query`; optional `status`, `sessionKey`, `category`, `limit` (default 8, max 20)                                | `{topics, match}`; bounded summaries, never briefs                                                                |
-| `get`                | `id`                                                                                                             | Full topic, links, sources, and completion destinations                                                           |
-| `list`               | Optional `status`, `after`, `limit` (default 20, max 50)                                                         | `{topics, nextCursor}`, ordered by ID                                                                             |
-| `add`                | `id`, `title`, optional topic fields                                                                             | Full topic; duplicate IDs fail                                                                                    |
-| `update`             | `id`, `expectedRevision`, `changes`                                                                              | Patched full topic; content revision increments                                                                   |
-| `merge`              | Target `id`, `expectedRevision`, `sourceId`, `sourceRevision`, `changes` with required `title` and `brief`       | Target, `mergedId`, `affectedSessionRefs`; source row deleted atomically                                          |
-| `link_session`       | `id`                                                                                                             | Full topic with the current conversation linked; revision unchanged; rejected for scheduled runs                  |
-| `due`                | Optional `category`, `limit` (default 10, max 50)                                                                | `{topics}` with explainable `score`                                                                               |
-| `record_check`       | `updates` with `id`, `expectedRevision`, and optional check fields per item; one `operationId` per call          | `{topics}` with one receipt per topic; all checks apply together                                                  |
-| `source_list`        | Optional `after`, `limit` (default 20, max 50)                                                                   | `{sources, nextCursor}`                                                                                           |
-| `source_set`         | `id`, `minimumIntervalMinutes`; `expectedRevision` required when source exists                                   | Full source                                                                                                       |
-| `source_attempt`     | `id`                                                                                                             | `{allowed:true, ...source}` including `attemptId`, or `{allowed:false, id, reason, nextAllowedAtMs}`              |
-| `source_result`      | `id`, `attemptId`, `outcome`; optional `retryAfterMinutes`                                                       | Full source; stale attempts fail                                                                                  |
-| `post_update`        | `id`, `expectedRevision`, `sessionKey`, `sessionId`, `message`, `operationId`; `completionId` for pending topics | Visible native thread message and its stored receipt                                                              |
-| `notify_main`        | `id`, `expectedRevision`, `message`, `operationId`                                                               | Accepted native Main run ID, not proof of a text                                                                  |
-| `complete`           | `id`, `expectedRevision`, `reason`                                                                               | Frozen topic and required destinations; requires a recorded completion rule                                       |
-| `reopen`             | `id`, `expectedRevision`                                                                                         | Explicitly reopens a pending topic for an owner correction; clears completion obligations and returns it to ready |
-| `prepare_text`       | `id`, `expectedRevision`, `completionId`, `ownerText`                                                            | Main-only final wording and configured route; changing wording increments revision                                |
-| `confirm_completion` | `id`, `expectedRevision`, `completionId`; optional `toolCallId`                                                  | Main-only recovery from its bounded recent native message history                                                 |
-| `finalize`           | `id`, `expectedRevision`, `completionId`                                                                         | Deletes only after all required outcomes have native receipts                                                     |
-| `forget`             | `id`, `expectedRevision`                                                                                         | `{id, deleted:true}`; immediate permanent deletion for an explicit owner request                                  |
+| Action               | Arguments besides `action`                                                                                              | Result                                                                                                            |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `lookup`             | Exact `id` alone; or `queries` and/or `automationId` with optional filters; or `status`, `limit`, and `after` to browse | Full topic for exact `id`, `{topics, results}` for search, or `{topics, nextCursor}` for browsing                 |
+| `get`                | `id`                                                                                                                    | Full topic, links, sources, and completion destinations                                                           |
+| `list`               | Optional `status`, `after`, `limit` (default 20, max 50)                                                                | `{topics, nextCursor}`, ordered by ID                                                                             |
+| `add`                | `id`, `title`, optional topic fields                                                                                    | Full topic; duplicate IDs fail                                                                                    |
+| `update`             | `id`, `expectedRevision`, `changes`                                                                                     | Patched full topic; content revision increments                                                                   |
+| `merge`              | Target `id`, `expectedRevision`, `sourceId`, `sourceRevision`, `changes` with required `title` and `brief`              | Target, `mergedId`, `affectedSessionRefs`; source row deleted atomically                                          |
+| `link_session`       | `id`                                                                                                                    | Full topic with the current conversation linked; revision unchanged; rejected for scheduled runs                  |
+| `due`                | Optional `category`, `limit` (default 10, max 50)                                                                       | `{topics}` with explainable `score`                                                                               |
+| `record_check`       | `updates` with `id`, `expectedRevision`, and optional check fields per item; one `operationId` per call                 | `{topics}` with one receipt per topic; all checks apply together                                                  |
+| `source_list`        | Optional `after`, `limit` (default 20, max 50)                                                                          | `{sources, nextCursor}`                                                                                           |
+| `source_set`         | `id`, `minimumIntervalMinutes`; `expectedRevision` required when source exists                                          | Full source                                                                                                       |
+| `source_attempt`     | `id`                                                                                                                    | `{allowed:true, ...source}` including `attemptId`, or `{allowed:false, id, reason, nextAllowedAtMs}`              |
+| `source_result`      | `id`, `attemptId`, `outcome`; optional `retryAfterMinutes`                                                              | Full source; stale attempts fail                                                                                  |
+| `post_update`        | `id`, `expectedRevision`, `sessionKey`, `sessionId`, `message`, `operationId`; `completionId` for pending topics        | Visible native thread message and its stored receipt                                                              |
+| `notify_main`        | `id`, `expectedRevision`, `message`, `operationId`                                                                      | Accepted native Main run ID, not proof of a text                                                                  |
+| `complete`           | `id`, `expectedRevision`, `reason`                                                                                      | Frozen topic and required destinations; requires a recorded completion rule                                       |
+| `reopen`             | `id`, `expectedRevision`                                                                                                | Explicitly reopens a pending topic for an owner correction; clears completion obligations and returns it to ready |
+| `prepare_text`       | `id`, `expectedRevision`, `completionId`, `ownerText`                                                                   | Main-only final wording and configured route; changing wording increments revision                                |
+| `confirm_completion` | `id`, `expectedRevision`, `completionId`; optional `toolCallId`                                                         | Main-only recovery from its bounded recent native message history                                                 |
+| `finalize`           | `id`, `expectedRevision`, `completionId`                                                                                | Deletes only after all required outcomes have native receipts                                                     |
+| `forget`             | `id`, `expectedRevision`                                                                                                | `{id, deleted:true}`; immediate permanent deletion for an explicit owner request                                  |
 
 `lookup` uses SQLite FTS5 over title, aliases, and the short `why`/`notes`
 summary. It tokenizes at most 16 Unicode word terms and quotes each term before

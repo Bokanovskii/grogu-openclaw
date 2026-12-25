@@ -5339,6 +5339,13 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
           },
         );
       }
+      const rejectedPluginArgs = { name: "synthetic-private-plugin" };
+      const rejectedPlugin = await hostTool("load_plugin", rejectedPluginArgs, "plugin-refused");
+      assert.equal(rejectedPlugin.resultType, "failure");
+      sdkTool("plugin-refused", "load_plugin", rejectedPluginArgs, {
+        start: {},
+        done: { success: false, error: { code: "failure", message: rejectedPlugin.error } },
+      });
       const lookupArguments = { action: "lookup", queries: ["synthetic"] };
       emit({
         type: "tool.execution_start",
@@ -5428,6 +5435,12 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
       "failed",
       failure,
     ]),
+    [
+      "plugin-refused",
+      "load_plugin",
+      "failed",
+      { errorClass: "other", reason: "invalid_arguments", field: "name" },
+    ],
     ["lookup", "research_topics", "done", undefined],
   ]);
   assert.deepEqual(hostCalls, [
@@ -5621,6 +5634,16 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     );
     const result = input.messages.slice(userAt + 1).findLast(({ role }) => role === "tool");
     const userText = JSON.stringify(input.messages[userAt]?.content);
+    const sharedIds = new Set(
+      Array.from(
+        (loader?.description ?? "").matchAll(/(?:\n|; )([\w-]+\/[\w-]+): /gu),
+        ([, id]) => id,
+      ),
+    );
+    const catalogId = (id) => {
+      assert.ok(sharedIds.has(id), `Missing catalog entry ${id}`);
+      return id;
+    };
     const automation = userText.includes("notify me on each run with the top deals");
     const toolResult = JSON.stringify(result?.content);
     const seesAwardSkill = toolResult?.includes("# Award flights and points");
@@ -5637,17 +5660,24 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
         args = { name: "Top award deals" };
       } else if (!result) {
         assert.ok(!tools.some(({ name }) => name === "automations_propose"));
+        assert.doesNotMatch(userText, /## Additional plugins/u);
         next = loader;
-        args = { name: "automations" };
+        args = { name: catalogId("automations/automations") };
       }
     } else if (userText.includes("Attempt authoring in a scheduled run")) {
       assert.ok(tools.some(({ name }) => name === "automation_state"));
       assert.ok(!tools.some(({ name }) => name.startsWith("automations_")));
       if (!result) {
+        assert.doesNotMatch(userText, /automations\/automations/u);
+        assert.equal(
+          loader.description,
+          catalogs[0].find(({ name }) => name === "load_plugin").description,
+        );
         next = loader;
-        args = { name: "automations" };
+        args = { name: catalogId("automations/automations") };
       } else {
-        assert.match(toolResult, /Automation authoring is unavailable in this turn/u);
+        assert.match(toolResult, /Valid IDs for this turn:/u);
+        assert.doesNotMatch(toolResult, /automations\/automations/u);
         assert.doesNotMatch(toolResult, /Loaded plugin skill:/u);
       }
     } else if (userText.includes("Compare products in a scheduled run")) {
@@ -5655,7 +5685,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
       if (!result) {
         assert.match(loader.description, /(?:\n|; )shopping\/shopping: /u);
         next = loader;
-        args = { name: "shopping" };
+        args = { name: catalogId("shopping/shopping") };
       } else {
         assert.match(toolResult, /Loaded plugin skill: Shopping \(read-only\)/u);
         assert.ok(toolResult.includes(JSON.stringify(shoppingSkill.trimEnd()).slice(1, -1)));
@@ -5666,7 +5696,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
       assert.ok(tools.some(({ name }) => name === "admin_telemetry_sql"));
       if (!result) {
         next = loader;
-        args = { name: "system-admin" };
+        args = { name: userText.match(/system-admin\/system-admin/u)[0] };
       } else {
         assert.match(toolResult, /Loaded plugin skill: System administration \(read-only\)/u);
         assert.match(toolResult, /SELECT trace_id, at_ms, reason, http_status/u);
@@ -5674,12 +5704,20 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     } else if (userText.includes("No System Admin access")) {
       assert.doesNotMatch(userText, /system-admin\/system-admin/u);
       assert.ok(!tools.some(({ name }) => name === "admin_telemetry_sql"));
+      if (!result) {
+        next = loader;
+        args = { name: "system-admin/system-admin" };
+      } else {
+        assert.doesNotMatch(toolResult, /system-admin/u);
+        assert.match(toolResult, /Invalid arguments: argument 'name'/u);
+        assert.ok(toolResult.includes("shopping/shopping"));
+      }
     } else if (userText.includes("Best flights to France")) {
       if (!result) {
         assert.match(loader.description, /travel\/award-flights: Load for flight recommendations/u);
         assert.match(loader.description, /unqualified flight requests/u);
         next = loader;
-        args = { name: "travel", skill: "award-flights" };
+        args = { name: catalogId("travel/award-flights") };
       } else if (seesAwardSkill && providerReady) {
         assert.match(toolResult, /Loaded plugin skill: Award flights \(read-only\)/u);
         assert.match(toolResult, /seats-aero-find_deals.{1,12}for a deals shortlist/u);
@@ -5717,7 +5755,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
         assert.match(loader.description, /again.*guidance/u);
         rereadCatalogCalls = calls.length;
         next = loader;
-        args = { name: "travel", skill: "award-flights" };
+        args = { name: catalogId("travel/award-flights") };
       } else {
         assert.equal(seesAwardSkill, true);
         assert.equal(calls.length, rereadCatalogCalls);
@@ -5739,17 +5777,18 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
       assert.equal(seats, undefined);
       if (!result) {
         next = loader;
-        args = { name: "travel", skill: "travel-dashboard" };
+        args = { name: catalogId("travel/travel-dashboard") };
       } else {
         assert.match(toolResult, /```html/u);
         assert.equal(seesAwardSkill, false);
       }
     } else if (userText.includes("Fixture invalid skill")) {
       assert.equal(seats, undefined);
-      const missing = userText.includes("missing");
       if (!result) {
         next = loader;
-        args = missing ? { name: "travel" } : { name: "travel", skill: "unknown-fixture" };
+        args = userText.includes("old form")
+          ? { name: "travel", skill: "award-flights" }
+          : { name: "unknown-fixture" };
       } else {
         rejectedSkillReplies.push(toolResult);
       }
@@ -5846,6 +5885,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     assert.ok(!catalogs[0].some(({ name }) => name.startsWith("seats-aero-")));
     const skillMarker = /Put progress markers.*automation_state/u;
     assert.doesNotMatch(JSON.stringify(prompts[0]), skillMarker);
+    assert.doesNotMatch(JSON.stringify(prompts[0]), /## Additional plugins/u);
     const setup = await createNativeCopilotSession({
       ...sessionOptions,
       sessionId: "469837f8-43a9-4f17-8179-8a80a44c987f",
@@ -5974,7 +6014,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     assert.equal(timings.at(-1).toolCount, 0);
     const loaded = timings.length;
     const rejectedSkillErrors = [];
-    for (const kind of ["missing", "unknown"]) {
+    for (const kind of ["old form", "unknown"]) {
       await session.send({
         prompt: `Fixture invalid skill ${kind}.`,
         signal,
@@ -5987,18 +6027,15 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
       });
     }
     assert.equal(rejectedSkillReplies.length, 2);
-    assert.match(
-      rejectedSkillReplies[0],
-      /Invalid arguments: provide a skill ID from the plugin catalog/u,
-    );
-    assert.match(
-      rejectedSkillReplies[1],
-      /Invalid arguments: choose a listed skill ID for this plugin/u,
-    );
-    assert.deepEqual(rejectedSkillErrors, [
-      "Invalid arguments: provide a skill ID from the plugin catalog.",
-      "Invalid arguments: choose a listed skill ID for this plugin.",
-    ]);
+    for (const reply of rejectedSkillReplies) {
+      assert.match(reply, /Invalid arguments: argument 'name'/u);
+      assert.match(
+        reply,
+        /Valid IDs for this turn: shopping\/shopping, travel\/award-flights, travel\/travel-dashboard\./u,
+      );
+      assert.doesNotMatch(reply, /unknown-fixture|system-admin|automations\/automations/u);
+    }
+    assert.equal(rejectedSkillErrors.length, 2);
     assert.equal(timings.length, loaded + 4);
     assert.equal(calls.length, requestCount, "Dashboard loading must not contact Seats.aero.");
     await session.send({ prompt: "Say goodbye.", signal });

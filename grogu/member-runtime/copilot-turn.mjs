@@ -10,6 +10,7 @@ import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json"
 import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
 import {
   githubSearchToolName,
+  loadPluginParameters,
   nativeAutomationAuthoringTools,
   nativeBuiltinToolFilter,
 } from "./copilot-base-tools.mjs";
@@ -175,33 +176,24 @@ const nativePlugins = {
     ...systemAdminManifest,
     directory: systemAdminDirectory,
     hostTools: new Set(["admin_telemetry_sql"]),
-    requiresHostTools: true,
+    turnCatalogOnly: true,
   },
 };
 for (const plugin of Object.values(nativePlugins)) {
   plugin.skills = bundledSkills(plugin);
 }
-const pluginNames = Object.keys(nativePlugins);
+const pluginSkills = new Map(
+  Object.values(nativePlugins).flatMap((plugin) =>
+    [...plugin.skills.values()].map((skill) => [`${plugin.name}/${skill.id}`, { plugin, skill }]),
+  ),
+);
 const skillCapability = ({ name, access }) =>
   `${name} (${access === "read" ? "read-only" : "permitted actions"})`;
-const formatPluginCatalog = (names) =>
-  names
-    .map((name) => nativePlugins[name])
-    .flatMap((plugin) =>
-      [...plugin.skills.values()].map(
-        (skill) => `${plugin.name}/${skill.id}: ${skill.description}`,
-      ),
-    )
-    .join("; ");
+const formatPluginCatalog = (entries) =>
+  entries.map(([id, { skill }]) => `${id}: ${skill.description}`).join("; ");
 const sharedPluginCatalog = formatPluginCatalog(
-  pluginNames.filter((name) => !nativePlugins[name].requiresHostTools),
+  [...pluginSkills].filter(([, { plugin }]) => !plugin.turnCatalogOnly),
 );
-
-function selectPluginSkill(plugin, id) {
-  return id === undefined && plugin.skills.size === 1
-    ? plugin.skills.values().next().value
-    : plugin.skills.get(id);
-}
 
 function invalidPluginSelection(guidance) {
   const text = `Invalid arguments: ${guidance}`;
@@ -1547,13 +1539,15 @@ export async function createNativeCopilotSession({
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const boundTools = [];
       let offeredTools;
-      const availablePlugins = pluginNames.filter((name) => {
-        const plugin = nativePlugins[name];
-        return !plugin.requiresHostTools || tools.some((tool) => plugin.hostTools.has(tool.name));
-      });
-      const pluginCatalog = formatPluginCatalog(availablePlugins);
+      const availableSkills = new Map(
+        [...pluginSkills].filter(
+          ([, { plugin }]) =>
+            !plugin.hostTools || tools.some((tool) => plugin.hostTools.has(tool.name)),
+        ),
+      );
+      const pluginCatalog = formatPluginCatalog([...availableSkills]);
       const scopedPluginCatalog = formatPluginCatalog(
-        availablePlugins.filter((name) => nativePlugins[name].requiresHostTools),
+        [...availableSkills].filter(([, { plugin }]) => plugin.turnCatalogOnly),
       );
       const snapshot = async (phase) => {
         const firstResponse = phase === "first-response";
@@ -1647,8 +1641,7 @@ export async function createNativeCopilotSession({
           automationCompaction = Boolean(compactAutomation);
         }
         if (preloadSkill === "automations") {
-          const plugin = nativePlugins[preloadSkill];
-          const skill = selectPluginSkill(plugin)?.text;
+          const skill = pluginSkills.get(`${preloadSkill}/${preloadSkill}`)?.skill.text;
           if (!skill) {
             throw new Error("The bundled Automations skill is missing.");
           }
@@ -1764,39 +1757,23 @@ export async function createNativeCopilotSession({
         const activeCapabilities = new Map();
         const loadPlugin = {
           name: "load_plugin",
-          description: `Load a skill that matches the request. Call again for a loaded skill's guidance.\n\nAvailable plugins:\n${sharedPluginCatalog}`,
-          parameters: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              skill: {
-                type: "string",
-                description:
-                  "Skill ID from the plugin catalog. Required when the plugin has more than one skill.",
-              },
-            },
-            required: ["name"],
-            additionalProperties: false,
-          },
-          async handler({ name, skill: selectedSkill }, { signal: toolSignal }) {
-            if (!availablePlugins.includes(name)) {
-              return invalidPluginSelection("choose a plugin name from the catalog.");
-            }
-            const plugin = nativePlugins[name];
-            const selected = selectPluginSkill(plugin, selectedSkill);
-            if (!selected) {
+          description: `Load a skill by its exact plugin/skill ID. Call again for a loaded skill's guidance.\n\nShared plugin catalog:\n${sharedPluginCatalog}`,
+          parameters: loadPluginParameters,
+          async handler(args, { signal: toolSignal }) {
+            const key = args?.name;
+            const entry = availableSkills.get(key);
+            if (!entry || Object.keys(args).some((field) => field !== "name")) {
+              const problem = !entry
+                ? "argument 'name' must be an available plugin/skill ID."
+                : "only the 'name' argument is supported.";
               return invalidPluginSelection(
-                selectedSkill === undefined
-                  ? "provide a skill ID from the plugin catalog."
-                  : "choose a listed skill ID for this plugin.",
+                `${problem} Valid IDs for this turn: ${[...availableSkills.keys()].toSorted().join(", ")}.`,
               );
             }
-            const key = `${name}/${selected.id}`;
+            const { plugin, skill: selected } = entry;
+            const name = plugin.name;
             if (!loads.has(key)) {
               const pluginTools = boundTools.filter((tool) => plugin.hostTools?.has(tool.name));
-              if (name === automationsManifest.name && pluginTools.length === 0) {
-                return invalidPluginSelection("Automation authoring is unavailable in this turn.");
-              }
               loads.set(
                 key,
                 (async () => {
@@ -1913,19 +1890,16 @@ export async function createNativeCopilotSession({
         for (const entry of loadedPlugins) {
           restore.set(`${entry.plugin}/${entry.skill}`, entry);
         }
-        for (const [key, { plugin: name, skill }] of restore) {
-          const plugin = availablePlugins.includes(name) ? nativePlugins[name] : undefined;
-          const selected = plugin?.skills.get(skill);
+        for (const key of restore.keys()) {
+          const selected = availableSkills.get(key)?.skill;
           if (
             !selected ||
-            (selected.connector &&
-              !connectorHandlers.get(selected.connector)?.admitted(openSeats)) ||
-            (plugin.hostTools && !boundTools.some((tool) => plugin.hostTools.has(tool.name)))
+            (selected.connector && !connectorHandlers.get(selected.connector)?.admitted(openSeats))
           ) {
             installedSkills.delete(key);
             continue;
           }
-          await Promise.race([setup.promise, loadPlugin.handler({ name, skill }, { signal })]);
+          await Promise.race([setup.promise, loadPlugin.handler({ name: key }, { signal })]);
         }
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();

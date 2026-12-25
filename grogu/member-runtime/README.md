@@ -46,9 +46,10 @@ content checks.
 No package installation is permitted during member runs.
 
 The image contains the bundled Travel, Automations, and Shopping plugins. Native chats
-load the Automations skill on demand through `load_plugin`. This makes the
-current turn's admitted list, read, and proposal tools available to the model after
-loading, without adding tools to the shared first-request catalog or granting
+pass the exact `plugin/skill` ID from the catalog as `name` to `load_plugin`.
+Chats and scheduled runs share the `automations/automations` catalog entry.
+Only turns with authoring tools can load it. Loading it makes the admitted list, read, and proposal tools available to the
+model, without adding tools to the shared first-request catalog or granting
 network access. The worker appends them during that turn and restores them in a
 reopened chat. Scheduled runs start with their allowed run controls after the
 base. They cannot load the authoring skill without authoring tools.

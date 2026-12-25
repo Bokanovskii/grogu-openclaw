@@ -35,6 +35,7 @@ import {
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {
   githubSearchToolName,
+  loadPluginParameters,
   nativeAutomationAuthoringTools,
   nativeBaseToolNames,
 } from "../member-runtime/copilot-base-tools.mjs";
@@ -2024,17 +2025,23 @@ export async function runNativeProtectedTurn(options: {
                 ? ("sdk_error" as const)
                 : undefined;
         const diagnostic = event.toolFailure;
+        const pluginLoad = event.name === "load_plugin";
         const field =
           diagnostic?.reason === "invalid_arguments" && diagnostic.field
             ? declaredToolField(
-                definitions.find(({ name }) => name === event.name)?.parameters,
+                pluginLoad
+                  ? loadPluginParameters
+                  : definitions.find(({ name }) => name === event.name)?.parameters,
                 diagnostic.field,
               )
             : undefined;
         if (diagnostic?.reason === "invalid_arguments") {
           turn.toolCalls?.noteArgumentFailure(evidenceId, {
-            argument_code: diagnostic.argumentIssue?.kind ?? "other",
-            ...(diagnostic.field && { argument_field: field ?? "unknown_field" }),
+            argument_code:
+              diagnostic.argumentIssue?.kind ?? (pluginLoad ? "invalid_arguments" : "other"),
+            ...((diagnostic.field || (pluginLoad && !diagnostic.argumentIssue)) && {
+              argument_field: field ?? "unknown_field",
+            }),
           });
         }
         turn.toolCalls?.finish(evidenceId, {

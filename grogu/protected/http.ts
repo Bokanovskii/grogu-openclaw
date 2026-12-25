@@ -6069,6 +6069,23 @@ export function createProtectedHttp(options: {
                       tokens = value;
                     },
                     modelAttempt,
+                    sdkCompactionTelemetry: (eventId, facts) =>
+                      writeLiveEvents([
+                        {
+                          event_id: eventId,
+                          trace_id: traceId,
+                          span_id: null,
+                          at_ms: facts.started_at_ms,
+                          recorded_at_ms: Date.now(),
+                          source: "protected-turn",
+                          type: "sdk.compaction",
+                          schema_version: 1,
+                          phase: null,
+                          reason: null,
+                          http_status: null,
+                          facts,
+                        },
+                      ]),
                     modelRequestObservation: recordModelRequest,
                     modelRequest: (record, grantId, issue, trace) => {
                       modelRequests.push(record);

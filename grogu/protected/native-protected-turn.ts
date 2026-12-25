@@ -2270,6 +2270,7 @@ export async function runNativeProtectedTurn(options: {
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
     let searchFailure: "github_search_startup_timeout" | "github_search_startup_failed" | undefined;
     const input: Send = {
+      onSdkCompaction: turn.sdkCompactionTelemetry,
       turn: request,
       traceSdk,
       images,

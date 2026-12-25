@@ -2110,6 +2110,8 @@ export async function runNativeCopilotSocket(
       turn = accepted;
       const sendMs = sdkTiming?.startSend();
       let compacting = false;
+      const sdkCompactions = new Map();
+      let sdkCompactionSequence = 0;
       let sdkSendMs;
       let sdkSendStartMs;
       let firstMessageSaveStartedMs;
@@ -2403,6 +2405,52 @@ export async function runNativeCopilotSocket(
                 }
               },
             }),
+            onSdkCompactionEvent({ type, data }) {
+              if (socket.destroyed) {
+                return;
+              }
+              const execution = data.execution === "background" ? "background" : "blocking";
+              const key = data.compactionAttemptId ?? execution;
+              const activeSequence = sdkCompactions.get(key);
+              if (type === "session.compaction_start" ? !activeSequence : activeSequence) {
+                const sequence = activeSequence ?? ++sdkCompactionSequence;
+                if (type === "session.compaction_start") {
+                  sdkCompactions.set(key, sequence);
+                } else {
+                  sdkCompactions.delete(key);
+                }
+                const counts = {};
+                for (const [name, value] of [
+                  ["context_tokens", data.currentTokens],
+                  ["pre_compaction_tokens", data.preCompactionTokens],
+                  ["post_compaction_tokens", data.postCompactionTokens],
+                  ["input_tokens", data.compactionTokensUsed?.inputTokens],
+                  ["output_tokens", data.compactionTokensUsed?.outputTokens],
+                  ["cache_read_tokens", data.compactionTokensUsed?.cacheReadTokens],
+                  ["cache_write_tokens", data.compactionTokensUsed?.cacheWriteTokens],
+                ]) {
+                  if (Number.isSafeInteger(value) && value >= 0) {
+                    counts[name] = value;
+                  }
+                }
+                writeFrame(socket, {
+                  type: "sdkCompaction",
+                  turnId: accepted.id,
+                  sequence,
+                  atMs: Math.round(performance.timeOrigin + performance.now()),
+                  execution,
+                  outcome:
+                    type === "session.compaction_start"
+                      ? "running"
+                      : data.outcome === "cancelled" || data.outcomeReason === "cancelled"
+                        ? "cancelled"
+                        : data.success === true
+                          ? "completed"
+                          : "failed",
+                  counts,
+                });
+              }
+            },
             onEvent(event) {
               if (
                 event.type === "tool.execution_start" ||

@@ -230,6 +230,7 @@ async function prepareNativeTurns(
   let nativeWorkerFailureCase: NativeWorkerFailureCase | undefined;
   const invalidToolPrompt = "Check synthetic invalid tool arguments.";
   const syntheticMessageQuery = "synthetic private query";
+  const failedMessageQuery = "synthetic failed Messages query";
   const missingFileCallId = "synthetic-missing-file";
   const missingFileId = `artifact-${randomUUID()}`;
   let pendingMissingFile:
@@ -239,6 +240,7 @@ async function prepareNativeTurns(
     { name: "search_messages", arguments: { day: "synthetic bad day" } },
     { name: "search_messages", arguments: { since: "2999-12-30T12:15:00Z" } },
     { name: "search_messages", arguments: { query: syntheticMessageQuery } },
+    { name: "search_messages", arguments: { query: failedMessageQuery } },
     {
       name: "calendar_list_events",
       arguments: { privateTestField: "synthetic private value", secondTestField: true },
@@ -280,6 +282,9 @@ async function prepareNativeTurns(
       async callTool(operation) {
         messagesReads++;
         if (operation.arguments && "query" in operation.arguments) {
+          if (operation.arguments.query === failedMessageQuery) {
+            throw new Error("Synthetic private reader exception");
+          }
           assert.deepEqual(operation, {
             name: "search_messages",
             arguments: { query: syntheticMessageQuery },
@@ -5106,6 +5111,19 @@ async function prepareNativeTurns(
       /synthetic-private-model-value|synthetic-private-invalid-cron/u,
     );
     const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
+    const failedMessagesRead = invalidToolEvents
+      .map(({ facts_json }) => JSON.parse(String(facts_json)))
+      .find(({ cause_code }) => cause_code === "read-failed");
+    assert.partialDeepStrictEqual(failedMessagesRead, {
+      tool: "search_messages",
+      status: "failed",
+      failure_stage: "host",
+      cause_code: "read-failed",
+    });
+    assert.doesNotMatch(
+      JSON.stringify(invalidToolEvents),
+      /Synthetic private reader exception|synthetic failed Messages query/u,
+    );
     const futureWindow = invalidToolEvents
       .map(({ facts_json }) => JSON.parse(String(facts_json)))
       .find(({ argument_code }) => argument_code === "future_window");
@@ -5124,7 +5142,8 @@ async function prepareNativeTurns(
         .map(({ facts_json }) => {
           const facts = JSON.parse(String(facts_json));
           return [facts.tool, facts.argument_code, facts.argument_field, facts.argument_count];
-        }),
+        })
+        .filter(([, code]) => code !== undefined),
       [
         ["search_messages", "pattern", "day", undefined],
         ["search_messages", "future_window", "since", undefined],

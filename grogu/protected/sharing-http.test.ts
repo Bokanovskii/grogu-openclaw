@@ -4427,6 +4427,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
           {
             status: "unavailable",
             message: "Use research_topics lookup for a current ID to pass in topicIds.",
+            connectorReadStage: "invalid-request",
             messagesReadFailure: "invalid-arguments",
           },
         );

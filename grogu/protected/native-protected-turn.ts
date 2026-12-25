@@ -28,6 +28,7 @@ import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback-contract.js";
 import {
+  isConnectorReadStage,
   isMessagesReadFailureCode,
   isMessagesReadTool,
   isProtectedConnectorCountTool,
@@ -1775,13 +1776,21 @@ export async function runNativeProtectedTurn(options: {
     if (toolOutcome?.httpStatus !== undefined) {
       toolEvidence?.note(evidenceId, { httpStatus: toolOutcome.httpStatus });
     }
+    const connectorFailure = projectConnectorFailure(event.name, result.details);
     if (
-      projectConnectorFailure(event.name, result.details) ||
+      connectorFailure ||
       (isRecord(result.details) &&
         (result.details.status === "error" ||
           result.details.kind === "error" ||
           (resultPost && result.details.status === "forbidden")))
     ) {
+      if (
+        connectorFailure &&
+        isRecord(result.details) &&
+        isConnectorReadStage(result.details.connectorReadStage)
+      ) {
+        toolEvidence?.noteConnectorReadStage(evidenceId, result.details.connectorReadStage);
+      }
       const messagesReason =
         isMessagesReadTool(toolName) &&
         isRecord(result.details) &&

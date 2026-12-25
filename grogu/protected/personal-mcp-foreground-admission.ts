@@ -2,7 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { ProtectedPersonalConnectionsStatus } from "@openclaw/gateway-protocol/protected";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
-import type { MessagesReadFailureCode } from "../../src/state/protected-tool-telemetry.js";
+import {
+  isConnectorReadStage,
+  type ConnectorReadStage,
+} from "../../src/state/protected-tool-telemetry.js";
 import { createLocalConnectionRpcClient } from "./local-connection-rpc.js";
 import {
   createBoundLocalPersonalMcpClient,
@@ -10,48 +13,23 @@ import {
 } from "./personal-mcp-rpc-client.js";
 import type { MessagesReadPhase } from "./telemetry-contract.js";
 
+export type { ConnectorReadStage } from "../../src/state/protected-tool-telemetry.js";
+
 type StatusBinding = Omit<LocalPersonalMcpBinding, "runId"> & Readonly<{ sessionId: string }>;
 type Binding = StatusBinding & Readonly<{ runId: string; registrationGeneration: string }>;
 
 type NoteReadPhase = (phase: MessagesReadPhase, ms: number) => void;
 export const messagesReadPhaseObserver = new AsyncLocalStorage<NoteReadPhase>();
 
-/**
- * Where a foreground connector read stopped. Stages name host checks only, so
- * they can be logged without paths, bindings, or connector content.
- */
-export type ConnectorReadStage =
-  | MessagesReadFailureCode
-  | "invalid-request"
-  | "connection-unavailable"
-  | "selection-unavailable"
-  | "contract-unavailable"
-  | "status-disconnected"
-  | "broker-refused"
-  | "approval-mismatch"
-  | "read-declined"
-  | "run-ended"
-  | "timeout"
-  | "control-failed"
-  | "control-refused"
-  | "admit-binding-mismatch"
-  | "reader-not-ready"
-  | "reader-binding-mismatch"
-  | "retire-unconfirmed"
-  | "read-failed"
-  | "refresh-failed"
-  | "credential-unavailable"
-  | "read-error-result"
-  | "read-unsupported-content"
-  | "read-too-large";
-
 export function connectorReadFailure(stage: ConnectorReadStage, message: string) {
   return Object.assign(new Error(message), { connectorReadStage: stage });
 }
 
 export function connectorReadFailureStage(error: unknown): ConnectorReadStage | "unclassified" {
-  return error instanceof Error && "connectorReadStage" in error
-    ? (error.connectorReadStage as ConnectorReadStage)
+  return error instanceof Error &&
+    "connectorReadStage" in error &&
+    isConnectorReadStage(error.connectorReadStage)
+    ? error.connectorReadStage
     : "unclassified";
 }
 

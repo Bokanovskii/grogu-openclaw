@@ -5381,6 +5381,9 @@ Owner `recent_messages` and `search_messages` telemetry records host wall time i
 `messages_retirement_ms`. An attempted phase includes time until success,
 failure, or cancellation; skipped phases are absent. If cancellation returns
 before retirement settles, the same tool-call row is updated afterward.
+When a connector read fails at a known host stage, `tool.call` records the
+fixed stage code (for example, `reader-not-ready`) as `cause_code` unless a
+more specific cause is available. The code does not include error text.
 An older reader still returns an unclassified database failure.
 The foreground broker also requires confirmed host retirement and current
 owner authority before returning metadata. The trusted `messagesReader`

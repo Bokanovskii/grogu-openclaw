@@ -5378,6 +5378,13 @@ before retirement settles, the same tool-call row is updated afterward.
 When a connector read fails at a known host stage, `tool.call` records the
 fixed stage code (for example, `reader-not-ready`) as `cause_code` unless a
 more specific cause is available. The code does not include error text.
+
+For reads that use fixed reader control, `messages_sudo_admit_ms` measures the
+privileged launch request. `messages_registration_ms` totals registration checks,
+and `messages_sudo_status_ms` lists the time for each privileged status request
+in call order. `messages_ready_ms` measures the time from the launch receipt to
+the first valid TLS readiness reply. `messages_ready_retries` counts readiness
+requests after the first. The host does not observe when the listener opens.
 An older reader still returns an unclassified database failure.
 The foreground broker also requires confirmed host retirement and current
 owner authority before returning metadata. The trusted `messagesReader`

@@ -300,7 +300,11 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     earlierIdenticalCalls?: number;
     argumentFailure?: ToolArgumentFacts;
     messagesRead?: MessagesReadFacts;
-    messagesReadPhases?: Partial<Record<MessagesReadPhase, number>>;
+    messagesReadPhases?: Partial<
+      Record<Exclude<MessagesReadPhase, "messages_sudo_status_ms">, number>
+    > & {
+      messages_sudo_status_ms?: number[];
+    };
     connectorReadStage?: ConnectorReadStage;
     reportedEnd?: number;
     hostFailure?: {
@@ -616,7 +620,14 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         if (!call) {
           return;
         }
-        (call.messagesReadPhases ??= {})[phase] = ms;
+        const readPhases = (call.messagesReadPhases ??= {});
+        if (phase === "messages_sudo_status_ms") {
+          readPhases.messages_sudo_status_ms = [...(readPhases.messages_sudo_status_ms ?? []), ms];
+        } else if (phase === "messages_registration_ms") {
+          readPhases[phase] = (readPhases[phase] ?? 0) + ms;
+        } else {
+          readPhases[phase] = ms;
+        }
         // Cancellation can return before retirement. Update the same event without
         // extending its duration or waiting for cleanup on the reply path.
         if (liveTrace && call.reportedEnd !== undefined) {

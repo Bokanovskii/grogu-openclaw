@@ -1886,8 +1886,7 @@ export async function runNativeProtectedTurn(options: {
       turn.toolCalls?.noteHostInvocation(id, event.arguments);
     }
     const toolCalls = turn.toolCalls;
-    const result = await (toolCalls &&
-    (event.name === "recent_messages" || event.name === "search_messages")
+    const result = await (toolCalls && isMessagesReadTool(event.name)
       ? messagesReadPhaseObserver.run(
           (phase, ms) => toolCalls.noteMessagesReadPhase(id, phase, ms),
           () => dispatchHost(...args),

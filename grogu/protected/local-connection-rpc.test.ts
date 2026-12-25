@@ -50,7 +50,10 @@ import {
   type LocalForegroundCalendarList,
   type LocalForegroundRecentMessages,
 } from "./personal-mcp.js";
-import { createPersonalReaderScheduledCalendarHost } from "./personal-reader-control.js";
+import {
+  createPersonalReaderForegroundOperator,
+  createPersonalReaderScheduledCalendarHost,
+} from "./personal-reader-control.js";
 import {
   createSeaglassReaderConnector,
   sealedSeaglassCommand,
@@ -778,6 +781,88 @@ void test("scheduled Calendar control checks exact receipts, reader identity, an
     assert.deepEqual((await host.admit(binding, signal, verify)).binding, binding);
     assert.deepEqual(await host.retire(binding), binding);
     assert.equal(probes, 3);
+  });
+});
+void test("Messages tool telemetry separates reader readiness from each status check", async (t) => {
+  await withTestDir({ prefix: "messages-phases-" }, async (dir) => {
+    const tls = certificates(dir);
+    const actions: string[] = [];
+    await using server = await listenLocalConnectionRpc({ ...tls.server, port: 18792 }, (frame) => {
+      assert.ok(frame && typeof frame === "object" && "action" in frame && "binding" in frame);
+      assert.equal(frame.action, "ready");
+      actions.push("ready");
+      return frame.binding;
+    });
+    assert.ok(server.listening);
+    t.mock.method(childProcess, "execFile", (...args: unknown[]) => {
+      const callback = args[3];
+      if (typeof callback !== "function") {
+        assert.fail("Missing reader-control callback");
+      }
+      const child = new ChildProcess();
+      child.stdin = new Writable({
+        write(chunk, _encoding, done) {
+          const { action, binding } = JSON.parse(String(chunk));
+          actions.push(action);
+          callback(
+            null,
+            JSON.stringify(
+              action === "status"
+                ? { status: "connected" }
+                : { status: action === "admit" ? "launched" : "retired", binding },
+            ),
+          );
+          done();
+        },
+      });
+      return child;
+    });
+    const registration = { profileId: "owner", sessionId: "session", connectionId: "messages" };
+    const operator = createPersonalReaderForegroundOperator({
+      generation: "registered",
+      tls: tls.client,
+      async assertEnabled() {
+        actions.push("registration");
+      },
+    });
+    const signal = new AbortController().signal;
+    const statusBinding = { ...registration, generation: "registered" };
+    const grant = {
+      ...registration,
+      registrationGeneration: statusBinding.generation,
+      generation: randomUUID(),
+      runId: randomUUID(),
+    };
+    const timing = createProtectedTurnTiming(performance.now());
+    timing.toolCalls.retainForTrace();
+    timing.toolCalls.start("call", "search_messages");
+    await messagesReadPhaseObserver.run(
+      (phase, value) => timing.toolCalls.noteMessagesReadPhase("call", phase, value),
+      async () => {
+        await operator.observeStatus(statusBinding, signal);
+        await operator.admit(grant, signal);
+        await operator.retire(grant);
+        await operator.observeStatus(statusBinding, signal);
+      },
+    );
+    timing.toolCalls.finish("call", { status: "done" });
+    const row = timing.qualificationSpans("fixture").toolEvents[0];
+    assert.ok(row?.type === "tool.call");
+    assert.ok(telemetryEvent.safeParse(row).success);
+    assert.equal(row.facts.messages_ready_retries, 0);
+    assert.equal(row.facts.messages_sudo_status_ms?.length, 2);
+    for (const duration of [
+      row.facts.messages_sudo_admit_ms,
+      row.facts.messages_registration_ms,
+      row.facts.messages_ready_ms,
+      ...row.facts.messages_sudo_status_ms,
+    ]) {
+      assert.ok(Number.isSafeInteger(duration));
+    }
+    assert.deepEqual(
+      actions.filter((action) => action !== "registration"),
+      ["status", "admit", "ready", "retire", "status"],
+    );
   });
 });
 void test("dedicated Seaglass relay binds one reviewed conversation to owner consent", (t) =>

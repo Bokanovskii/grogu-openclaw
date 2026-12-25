@@ -4106,18 +4106,23 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
     assert.equal(frame.text, text);
     catalog.resolve({ tools: null });
   }
-  const toolActivity = async (toolCallId, running) => {
+  const toolActivity = async (toolCallId, running, note) => {
     // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
     session._dispatchEvent({
       type: running ? "tool.execution_start" : "tool.execution_complete",
       data: running ? { toolCallId, toolName: "web_fetch" } : { toolCallId, success: true },
     });
+    if (note) {
+      const narration = await receive();
+      assert.equal(narration.type, "narration");
+      assert.equal(narration.text, note);
+    }
     const activity = await receive();
     assert.equal(activity.type, "activity");
     assert.equal(activity.callId, toolCallId);
     assert.equal(activity.status, running ? "running" : "done");
   };
-  await toolActivity("long-fetch", true);
+  await toolActivity("long-fetch", true, "First second third");
   await toolActivity("short-fetch", true);
   await toolActivity("short-fetch", false);
   t.mock.timers.tick(360_000);
@@ -4127,9 +4132,9 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
     type: "assistant.message_delta",
     data: { messageId: "second-message", deltaContent: "Final answer." },
   });
-  const paragraph = await receive();
-  assert.equal(paragraph.type, "delta");
-  assert.equal(paragraph.text, "\n\nFinal answer.");
+  const answer = await receive();
+  assert.equal(answer.type, "delta");
+  assert.equal(answer.text, "Final answer.");
   // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject the terminal SDK event.
   session._dispatchEvent({ type: "assistant.message", data: { content: "Final answer." } });
   finish[0].resolve({

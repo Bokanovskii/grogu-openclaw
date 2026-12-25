@@ -1175,7 +1175,7 @@ export async function createNativeCopilotSession({
               ) {
                 return {
                   additionalContext:
-                    'No Research change was made. Retry the intended research_topics action before finishing this turn. Send a complete JSON object with action and its required fields, not {}. For a check use action "record_check", id, the current expectedRevision, and operationId. For an edit use action "update" and updates: [{id, expectedRevision, changes}]. Keep the values short enough to send the complete call.',
+                    "Retry the intended Research action with complete arguments before finishing.",
                 };
               }
               // Private-address refusals are a Gateway policy, not a page the browser can read.

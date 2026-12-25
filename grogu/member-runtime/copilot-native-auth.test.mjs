@@ -593,7 +593,7 @@ test("native fetch routes unreadable and refused pages to Playwright", async (t)
   }
 });
 
-test("the native SDK guides a model to retry empty Research arguments", async (t) => {
+test("the native SDK guides a model to retry empty or malformed Research arguments", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-research-retry-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const valid = {
@@ -614,9 +614,17 @@ test("the native SDK guides a model to retry empty Research arguments", async (t
     const lastCall = messages.findLastIndex(
       ({ role, tool_calls }) => role === "assistant" && tool_calls?.length,
     );
-    const latestResult = JSON.stringify(messages.slice(lastCall + 1));
-    const guidance = /retry.*record_check.*expectedRevision.*operationId/iu.test(latestResult);
-    const args = sequence === 0 || guidance ? inputs[sequence] : undefined;
+    const feedback = messages.slice(lastCall + 1);
+    const toolResult = feedback.find(({ role }) => role === "tool")?.content ?? "";
+    const retryHint = feedback.find(({ role }) => role === "user")?.content ?? "";
+    const retriesEmpty =
+      sequence === 1 && /call the tool again.*parameters schema/iu.test(toolResult);
+    const retriesMalformed =
+      sequence === 2 &&
+      /not valid JSON/iu.test(toolResult) &&
+      /retry.*complete arguments/iu.test(retryHint) &&
+      !/record_check|expectedRevision|operationId/u.test(retryHint);
+    const args = sequence === 0 || retriesEmpty || retriesMalformed ? inputs[sequence] : undefined;
     const deltas =
       args === undefined
         ? [[{ role: "assistant", content: "Finished." }, "stop"]]

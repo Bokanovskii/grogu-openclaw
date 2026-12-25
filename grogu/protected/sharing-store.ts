@@ -36,9 +36,7 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         assertCurrent();
       },
       ...(type === "protectedSharing.enableMainMessagesConsent" ||
-      type === "protectedSharing.disableMainMessagesConsent" ||
-      type === "protectedSharing.refreshPin" ||
-      type === "protectedSharing.create"
+      type === "protectedSharing.disableMainMessagesConsent"
         ? {
             createAdmission: () => ({
               nativeLocations: [context.admission.databasePath],
@@ -161,17 +159,14 @@ export async function authorizeProtectedChatRead(
       member.assertCurrent,
     );
   const initial = await access();
-  if (initial?.view.kind !== "live") {
+  if (!initial) {
     return undefined;
   }
   try {
-    const entry = await options.chats.readEntry(
+    await options.chats.readEntry(
       { profileId: chat.ownerProfileId, assertCurrent: member.assertCurrent },
       chat.chatId,
     );
-    if (entry.protectedShareDisclosureEpoch !== undefined) {
-      return undefined;
-    }
   } catch (error) {
     if (error instanceof ProtectedError && error.status === 404) {
       return undefined;
@@ -180,7 +175,9 @@ export async function authorizeProtectedChatRead(
   }
   // Grants and chats live in separate databases; the grant may have changed during the chat read.
   const current = await access();
-  return current?.view.kind === "live" ? current : undefined;
+  return current && current.shareId === initial.shareId && current.grantedAt === initial.grantedAt
+    ? { ownerDisplayName: current.ownerDisplayName }
+    : undefined;
 }
 
 export async function canMemberReadChat(

@@ -11,14 +11,6 @@ import {
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import { isProtectedAdmissionActive } from "./protected-admission-current.js";
-import {
-  hasProtectedChatShareGrant,
-  matchesProtectedChatShare,
-  readProtectedChatShareView,
-  type ProtectedChatRef as ChatRef,
-  type ProtectedChatShareExpectation,
-  type ProtectedChatShareTarget,
-} from "./protected-chat-share-view.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
 import {
   readMainMessagesConsentGeneration,
@@ -26,6 +18,13 @@ import {
   type MainMessagesNativeChat,
   type MainMessagesOwnerChat,
 } from "./protected-main-messages-consent.js";
+
+type ChatRef = { ownerProfileId: string; chatId: string };
+type ProtectedChatShareTarget = ChatRef & {
+  ownerDisplayName: string;
+  access: "owner" | "recipient";
+  granted: boolean;
+};
 
 type SharingDatabase = {
   user_profiles: { id: string; display_name: string | null };
@@ -277,11 +276,9 @@ export function readProtectedChatShare(
     : undefined;
 }
 
-/** A pinned creation must insert a new link and write its pin in the same transaction. */
 export function createProtectedChatShare(
   database: OpenClawStateDatabase,
   input: ChatRef & { now: number; storageOverheadBytes: number },
-  writePin?: (db: DatabaseSync) => void,
 ) {
   ensureProtectedSharingSchema(database);
   return runOpenClawStateWriteTransaction(
@@ -291,7 +288,7 @@ export function createProtectedChatShare(
       }
       const existing = readShare(db, input);
       if (existing) {
-        return writePin ? undefined : { created: false, share: existing, entries: [] };
+        return { created: false, share: existing, entries: [] };
       }
       executeSqliteQuerySync(
         db,
@@ -302,7 +299,6 @@ export function createProtectedChatShare(
           created_at: input.now,
         }),
       );
-      writePin?.(db);
       return {
         created: true,
         share: readShare(db, input)!,
@@ -366,6 +362,23 @@ export function removeProtectedChatShareRecipient(
   );
 }
 
+function readChatShareGrant(db: DatabaseSync, ref: ChatRef, recipientProfileId: string) {
+  return executeSqliteQuerySync(
+    db,
+    queries(db)
+      .selectFrom("protected_chat_share_grants as g")
+      .innerJoin("protected_chat_shares as s", (join) =>
+        join
+          .onRef("s.owner_profile_id", "=", "g.owner_profile_id")
+          .onRef("s.chat_id", "=", "g.chat_id"),
+      )
+      .select(["s.share_id", "g.granted_at"])
+      .where("g.owner_profile_id", "=", ref.ownerProfileId)
+      .where("g.chat_id", "=", ref.chatId)
+      .where("g.recipient_profile_id", "=", recipientProfileId),
+  ).rows[0];
+}
+
 function resolveShare(
   db: DatabaseSync,
   input: { profileId: string; shareId: string },
@@ -390,8 +403,7 @@ function resolveShare(
     ...ref,
     ownerDisplayName: readDisplayName(db, ref.ownerProfileId),
     access: owner ? "owner" : "recipient",
-    granted: owner || hasProtectedChatShareGrant(db, ref, input.profileId),
-    view: readProtectedChatShareView(db, ref),
+    granted: owner || Boolean(readChatShareGrant(db, ref, input.profileId)),
   };
 }
 
@@ -412,7 +424,7 @@ export function claimProtectedChatShare(
     shareId: string;
     now: number;
     storageOverheadBytes: number;
-    expected: ProtectedChatShareExpectation;
+    expected: ChatRef;
   },
 ):
   | (ProtectedChatShareTarget & { created: boolean; entries: ProtectedStoredDataEntry[] })
@@ -424,7 +436,11 @@ export function claimProtectedChatShare(
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const target = resolveShare(db, input);
-      if (!target || !matchesProtectedChatShare(target, input.expected)) {
+      if (
+        !target ||
+        target.ownerProfileId !== input.expected.ownerProfileId ||
+        target.chatId !== input.expected.chatId
+      ) {
         return undefined;
       }
       if (target.granted) {
@@ -463,8 +479,13 @@ export function listProtectedSharedChats(
     db,
     queries(db)
       .selectFrom("protected_chat_share_grants as g")
+      .innerJoin("protected_chat_shares as s", (join) =>
+        join
+          .onRef("s.owner_profile_id", "=", "g.owner_profile_id")
+          .onRef("s.chat_id", "=", "g.chat_id"),
+      )
       .leftJoin("user_profiles as p", "p.id", "g.owner_profile_id")
-      .select(["g.owner_profile_id", "g.chat_id", "g.granted_at", "p.display_name"])
+      .select(["g.owner_profile_id", "g.chat_id", "g.granted_at", "s.share_id", "p.display_name"])
       .where("g.recipient_profile_id", "=", input.profileId)
       .orderBy("g.granted_at", "desc"),
   )
@@ -474,10 +495,7 @@ export function listProtectedSharedChats(
       chatId: row.chat_id,
       ownerDisplayName: displayName(row.display_name),
       grantedAt: row.granted_at,
-      view: readProtectedChatShareView(db, {
-        ownerProfileId: row.owner_profile_id,
-        chatId: row.chat_id,
-      }),
+      shareId: row.share_id,
     }));
 }
 
@@ -491,17 +509,22 @@ export function readProtectedChatAccess(
     return undefined;
   }
   if (input.profileId !== input.ownerProfileId) {
-    if (
-      !tableExists(db, "protected_chat_shares") ||
-      !isActiveMember(db, input.ownerProfileId) ||
-      !hasProtectedChatShareGrant(db, input, input.profileId)
-    ) {
+    if (!tableExists(db, "protected_chat_shares") || !isActiveMember(db, input.ownerProfileId)) {
       return undefined;
     }
+    const grant = readChatShareGrant(db, input, input.profileId);
+    return (
+      grant && {
+        ownerDisplayName: readDisplayName(db, input.ownerProfileId),
+        shareId: grant.share_id,
+        grantedAt: grant.granted_at,
+      }
+    );
   }
   return {
     ownerDisplayName: readDisplayName(db, input.ownerProfileId),
-    view: readProtectedChatShareView(db, input),
+    shareId: undefined,
+    grantedAt: undefined,
   };
 }
 

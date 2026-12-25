@@ -291,18 +291,26 @@ test("invalid research arguments name the failing field of the requested action"
   );
 });
 
-test("record_check refusals name only fields declared by another Research action", () => {
-  for (const [extra, field, location] of [
-    ["reason", "reason", "reason"],
-    ["privateSubmittedKey", "unknown_field", "root"],
+test("Research refusals name only extra fields declared by another action", () => {
+  const recordCheck = (key: string) => ({
+    action: "record_check",
+    id: "topic",
+    expectedRevision: 1,
+    operationId: "fixture",
+    [key]: "private",
+  });
+  const update = (key: string) => ({
+    action: "update",
+    updates: [{ id: "topic", expectedRevision: 1, changes: { [key]: "private" } }],
+  });
+  for (const [input, field, location] of [
+    [{ action: "lookup", id: "topic" }, "id", "id"],
+    [{ action: "lookup", privateSubmittedKey: "private" }, "unknown_field", "root"],
+    [recordCheck("reason"), "reason", "reason"],
+    [recordCheck("privateSubmittedKey"), "unknown_field", "root"],
+    [update("reason"), "reason", "updates.changes"],
+    [update("privateSubmittedKey"), "unknown_field", "updates.changes"],
   ] as const) {
-    const input = {
-      action: "record_check",
-      id: "topic",
-      expectedRevision: 1,
-      operationId: "fixture",
-      [extra]: "private",
-    };
     assert.throws(() => parseRequest(input));
     let recorded: unknown;
     describeHostToolValidation(

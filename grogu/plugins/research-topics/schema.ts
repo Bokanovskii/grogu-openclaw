@@ -907,6 +907,9 @@ export function describeInvalidRequest(
   if (unknown.length > 0) {
     parts.push(`Unknown: ${unknown.join(", ")}.`);
   }
+  if (action === "lookup" && Object.hasOwn(input, "id")) {
+    parts.push("Use queries: [topic ID] for lookup, or use get with id to read one topic.");
+  }
   for (const [where, fields] of allowed) {
     parts.push(`Allowed${where ? ` in ${where}` : ""}: ${fields.join(", ")}.`);
   }
@@ -1106,15 +1109,15 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "Batch related searches or exact IDs in lookup. Read the full brief before adding or editing a goal. " +
-  "On add, use a stable slug, a title of 2–5 words, and a real deadline or completion rule. " +
-  `Use ${updateShape} in update. The batch is atomic. Reread on conflict. ` +
-  "Replace notes with a short summary. Put details in brief. " +
+  "Batch searches or IDs in lookup queries, not id. Read the brief before adding or editing. " +
+  "For add, supply a stable slug id, a 2–5 word title, and a deadline or completion rule. " +
+  `Use ${updateShape}. Updates are atomic. Reread on conflict. ` +
+  "Replace notes with a summary (max 2,000 characters). Put details in brief. " +
   `${observationGuidance} `;
 const memberCheckDescription =
-  "For record_check send action, id, and current expectedRevision. The host supplies operationId if omitted. " +
-  "The other optional fields are observation, newInformation, workState, monitoringReason, and nextDueAtMs. Put the result and next step in observation; use update for edits. " +
-  "Set newInformation only for a new finding. For monitoring, give a reason and a next due time. Omit those fields to keep an existing monitoring schedule. " +
+  "record_check requires id and current expectedRevision. The host supplies operationId if omitted. " +
+  "Put the result and next step in observation. Use update for edits. Set newInformation only for a new finding. " +
+  'In record_check or update changes, set workState: "monitoring" with monitoringReason and nextDueAtMs to schedule a recheck. Omit the schedule fields to keep an existing schedule. ' +
   "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
   sourceBudgetDescription;
 const memberResultDescription =

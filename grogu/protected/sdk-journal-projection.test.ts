@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Value } from "typebox/value";
+import { ProtectedActivityDetailsSchema } from "../../packages/gateway-protocol/src/protected-activity.js";
 import { isProtectedRunDetails } from "../../src/state/protected-run-details.js";
 import {
   createCopilotAssistantStream,
   joinCopilotAssistantText,
 } from "../member-runtime/copilot-assistant-text.mjs";
+import { toolDetails } from "../member-runtime/copilot-tool-details.mjs";
 import {
   createSdkJournalProjectionCache,
   projectSdkJournal,
@@ -497,6 +500,75 @@ test("a native Main append verifies with the time the SDK stamped on it", async 
     identities.map(([eventId]) => eventId),
     ["post-event"],
   );
+});
+
+test("saved steps show the same details as live, from the journal's tool input and result", async () => {
+  const data = { turnId: "1", originatingMessageId: "member" };
+  const input = { url: "https://example.com/a", body: { note: "x".repeat(5_000) }, unset: null };
+  const tool = (id: string, args: unknown, done: object, agentId?: string) => [
+    {
+      type: "tool.execution_start",
+      id: `${id}-start`,
+      agentId,
+      data: { toolCallId: id, toolName: "fixture", arguments: args },
+    },
+    {
+      type: "tool.execution_complete",
+      id: `${id}-end`,
+      agentId,
+      data: { toolCallId: id, ...done },
+    },
+  ];
+  const row = (id: string) => ({
+    id,
+    kind: "tool" as const,
+    label: "Fixture",
+    status: "done" as const,
+  });
+  const result = await projectSdkJournal(
+    chatId,
+    [
+      {
+        type: "user.message",
+        id: "root",
+        data: { messageId: "member", clientTurnId: "request", content: "Look" },
+      },
+      ...tool("read", input, { success: true, result: { content: "Page text" } }),
+      ...tool("nested", { query: "q" }, { success: false, error: { message: "Failed" } }, "child"),
+      { type: "assistant.message", id: "answer", data: { ...data, content: "Done." } },
+    ].map((event) => ({ event })),
+    new Map([
+      [
+        "answer",
+        {
+          id: "answer",
+          role: "assistant",
+          native: true,
+          activity: [row("read"), row("nested"), row("unrecorded")],
+        },
+      ],
+    ]),
+  );
+  const activity = result.messages.at(-1)?.activity;
+  assert.deepEqual(
+    activity?.map(({ details }) => details),
+    [toolDetails(input, "Page text"), toolDetails({ query: "q" }, "Failed"), undefined],
+  );
+  assert.deepEqual(
+    activity?.[0]?.details?.facts?.map(({ label, value, format }) => [label, value.length, format]),
+    [
+      ["url", 21, "link"],
+      ["body", 2_000, "code"],
+      ["Result", 9, "text"],
+    ],
+  );
+  // The largest possible details still fit the guest frame.
+  const flood = Object.fromEntries(
+    Array.from({ length: 20 }, (_, index) => [`key${index}`, "\u0001".repeat(9_000)]),
+  );
+  const largest = toolDetails(flood, "\u0001".repeat(9_000));
+  assert.ok(Value.Check(ProtectedActivityDetailsSchema, largest));
+  assert.ok(Buffer.byteLength(JSON.stringify(largest)) < 64 * 1024);
 });
 
 test("projects visible SDK turns and stable fork anchors without replay checkpoints", async () => {

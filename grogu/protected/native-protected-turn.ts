@@ -2132,7 +2132,12 @@ export async function runNativeProtectedTurn(options: {
             activityStartedAt.delete(event.callId);
           }
         }
-        await turn.activity(activity);
+        await turn.activity(
+          event.details
+            ? copyActivityFile(activity, { ...activity, details: event.details })
+            : activity,
+        );
+        // Saved chats read the details from the SDK journal, so no second copy is stored.
         journalActivity.set(event.callId, copyActivityFile(activity, structuredClone(activity)));
         retainedActivity.set(event.callId, {
           name: event.name,

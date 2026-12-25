@@ -14,7 +14,7 @@ export const ProtectedActivityFileActionSchema = Type.Union([
   Type.Literal("detach"),
 ]);
 
-// Owner-only facts about one tool call; every field is optional and bounded.
+// Facts about one tool call; every field is optional and bounded.
 export const ProtectedActivityDetailSchema = node({
   query: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
   // The host only, never a path or query.
@@ -37,6 +37,21 @@ export const ProtectedActivityDetailSchema = node({
   fetchFailure: Type.Optional(Type.String({ pattern: "^[a-z][a-z0-9_]{0,47}$" })),
 });
 
+// What the tool was given and returned, in display order.
+export const ProtectedActivityDetailsSchema = node({
+  subject: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+  facts: Type.Optional(
+    Type.Array(
+      node({
+        label: Type.String({ minLength: 1, maxLength: 40 }),
+        value: Type.String({ minLength: 1, maxLength: 2000 }),
+        format: Type.Union([Type.Literal("text"), Type.Literal("code"), Type.Literal("link")]),
+      }),
+      { maxItems: 12 },
+    ),
+  ),
+});
+
 export const ProtectedActivitySchema = node({
   id,
   kind: Type.Union([
@@ -54,6 +69,7 @@ export const ProtectedActivitySchema = node({
   // Owner reads only: when the tool's result was recorded.
   finishedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   detail: Type.Optional(ProtectedActivityDetailSchema),
+  details: Type.Optional(ProtectedActivityDetailsSchema),
 });
 export type ProtectedActivity = Static<typeof ProtectedActivitySchema>;
 export type ProtectedActivityDetail = Static<typeof ProtectedActivityDetailSchema>;

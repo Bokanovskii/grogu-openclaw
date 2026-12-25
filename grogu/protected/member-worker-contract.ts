@@ -1,6 +1,7 @@
 import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedActivityDetailsSchema } from "../../packages/gateway-protocol/src/protected-activity.js";
 import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
   NativeFetchFailureCodeSchema,
@@ -681,6 +682,7 @@ const nativeEvent = Type.Union([
       name: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" }),
       status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
       target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+      details: Type.Optional(ProtectedActivityDetailsSchema),
       browserFailure: Type.Optional(NativeBrowserFailureSchema),
       fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),
       nativeFetchFailureCode: Type.Optional(NativeFetchFailureCodeSchema),

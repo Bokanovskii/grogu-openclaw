@@ -112,6 +112,10 @@ const systemAdminDirectory = new URL("./system-admin/", import.meta.url);
 const systemAdminManifest = JSON.parse(
   readFileSync(new URL(".plugin/plugin.json", systemAdminDirectory)),
 );
+const shoppingDirectory = new URL("./shopping/", import.meta.url);
+const shoppingManifest = JSON.parse(
+  readFileSync(new URL(".plugin/plugin.json", shoppingDirectory)),
+);
 
 function bundledSkills(plugin) {
   const root = new URL("skills/", plugin.directory);
@@ -162,6 +166,10 @@ const nativePlugins = {
     ...automationsManifest,
     directory: automationsDirectory,
     hostTools: nativeAutomationAuthoringTools,
+  },
+  [shoppingManifest.name]: {
+    ...shoppingManifest,
+    directory: shoppingDirectory,
   },
   [systemAdminManifest.name]: {
     ...systemAdminManifest,

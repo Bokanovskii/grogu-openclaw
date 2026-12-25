@@ -48,7 +48,7 @@ run_guard() {
 require_candidate
 (
   cd -- "$checkout"
-  run_guard 'fresh and reopened warm workers|cold, refused, and cancelled|native web and Playwright activity crosses|native SDK loads Automations guidance' \
+  run_guard 'fresh and reopened warm workers|cold, refused, and cancelled|native web and Playwright activity crosses|native SDK loads bundled skills' \
     grogu/member-runtime/copilot-native-auth.test.mjs
   run_guard 'a warm-claimed new chat Send|a warm-claimed reopened chat Send|native turn types share the same base tool prefix' \
     grogu/member-runtime/send-path-invariants.test.mjs --import ./scripts/tsx.mjs

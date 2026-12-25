@@ -764,7 +764,7 @@ def prepare_runtime_base(context, recipe_files):
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "generate-browser-tool-catalog.mjs", "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
-        "requirements.txt", "smoke.mjs", "smoke.py", "system-admin", "travel", "ubuntu.sources"
+        "requirements.txt", "shopping", "smoke.mjs", "smoke.py", "system-admin", "travel", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")
     require({
         p.relative_to(context / "travel").as_posix()
@@ -774,7 +774,7 @@ def prepare_runtime_base(context, recipe_files):
         "skills/award-flights/SKILL.md",
         "skills/travel-dashboard/SKILL.md", "skills/travel-dashboard/template.html",
     }, "The reviewed Travel plugin has unknown or missing files.")
-    for plugin, label in (("automations", "Automations"), ("system-admin", "System Admin")):
+    for plugin, label in (("automations", "Automations"), ("shopping", "Shopping"), ("system-admin", "System Admin")):
         root = context / plugin
         skill = f"skills/{plugin}"
         files = {".plugin/plugin.json", f"{skill}/SKILL.md"}

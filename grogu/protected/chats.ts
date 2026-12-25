@@ -792,7 +792,6 @@ export function createProtectedChats(options: {
     id: string,
     files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
     entry: SessionEntry,
-    finalReplyOnly = entry.protectedAutomationRunId !== undefined,
   ) => {
     const journal = entry.protectedSdkJournal;
     if (!journal) {
@@ -810,7 +809,6 @@ export function createProtectedChats(options: {
         profileId: authority.profileId,
         chatId: id,
         lifecycleRevision: journal.lifecycleRevision,
-        finalReplyOnly,
       },
       journal.generation,
       assertCurrent,
@@ -1105,7 +1103,6 @@ export function createProtectedChats(options: {
     authority: ProtectedChatAuthority,
     id: string,
     admitted?: SessionEntry,
-    finalReplyOnly?: boolean,
   ) => {
     const entry = admitted ?? (await readEntry(authority, id));
     if (entry.protectedSdkJournal) {
@@ -1117,13 +1114,7 @@ export function createProtectedChats(options: {
         maxBytes: options.maxFileBytes,
       });
       try {
-        const projection = await projectSdkJournalEntry(
-          authority,
-          id,
-          files,
-          entry,
-          finalReplyOnly,
-        );
+        const projection = await projectSdkJournalEntry(authority, id, files, entry);
         if (!projection) {
           throw new Error("The committed SDK journal could not be projected.");
         }
@@ -1850,7 +1841,6 @@ export function createProtectedChats(options: {
               }
               const projected = await projectSdkJournal(chatId, records, identities, undefined, {
                 observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
-                finalReplyOnly: entry.protectedAutomationRunId !== undefined,
               });
               const [user, assistant] = projected.messages.slice(-2);
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
@@ -1875,10 +1865,7 @@ export function createProtectedChats(options: {
               if (assistant?.role !== "assistant" || assistant.status !== "complete") {
                 throw new JournalProjectionMismatch("reply");
               }
-              const terminalText = entry.protectedAutomationRunId
-                ? assistant.text
-                : projected.lastNativeReplyText;
-              if (terminalText !== expected.answer) {
+              if (assistant.text !== expected.answer) {
                 throw new JournalProjectionMismatch("terminal_text");
               }
               if (
@@ -2626,13 +2613,8 @@ export function createProtectedChats(options: {
       if (reference.source !== "sdk-journal" || !current.protectedSdkJournal) {
         return undefined;
       }
-      let { chat } = await readWithUsage(authority, id, current);
-      let events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
-      if (!events && current.protectedAutomationRunId) {
-        // Older reports pin the transcript with narration. Return it only if the digest matches.
-        ({ chat } = await readWithUsage(authority, id, current, false));
-        events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
-      }
+      const { chat } = await readWithUsage(authority, id, current);
+      const events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
       if (!events) {
         return undefined;
       }

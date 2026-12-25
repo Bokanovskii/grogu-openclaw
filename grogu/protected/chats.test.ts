@@ -307,7 +307,9 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     chats.prepareFirstTurnEntry(authority, requestId, "Duplicate", "grogu", () => chatId),
     { code: "turn_already_admitted" },
   );
-  const answer = "Synthetic answer.";
+  const firstChunk = "Here is what I found.";
+  const lastChunk = "Synthetic answer.";
+  const answer = `${firstChunk}\n\n${lastChunk}`;
   const preamble = "I’ll check the source.";
   const toolTurnId = randomUUID();
   const forkTail = [
@@ -324,7 +326,8 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     },
     { type: "assistant.turn_end", id: randomUUID(), data: { turnId: toolTurnId } },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId } },
-    { type: "assistant.message", id: randomUUID(), data: { turnId, content: answer } },
+    { type: "assistant.message", id: randomUUID(), data: { turnId, content: firstChunk } },
+    { type: "assistant.message", id: randomUUID(), data: { turnId, content: lastChunk } },
     { type: "assistant.turn_end", id: randomUUID(), data: { turnId } },
   ];
   const completed = snapshot(admitted.opening.leaseId, image, user, ...forkTail);
@@ -333,11 +336,11 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     (await chats.read(authority, chatId)).messages.map(({ role, text }) => ({ role, text })),
     [
       { role: "user", text: userText },
-      { role: "assistant", text: `${preamble}\n\n${answer}` },
+      { role: "assistant", text: answer },
     ],
   );
   await t.test(
-    "retained automation reports still open the exact transcript they pinned",
+    "retained automation reports omit transcripts whose digest no longer matches",
     async () => {
       const runChatId = randomUUID();
       await chats.create(authority, "Automation run", "grogu", undefined, {
@@ -372,19 +375,19 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       const reportReference = {
         title: source.chat.title,
         source: source.source,
-        eventCount: olderEvents.length,
-        digest: digestTranscriptRecords(olderEvents),
+        eventCount: source.events.length,
+        digest: digestTranscriptRecords(source.events),
       };
       const retained = await chats.readRetainedReportChatSource(
         authority,
         runChatId,
         reportReference,
       );
-      assert.deepEqual(retained?.events, olderEvents);
+      assert.deepEqual(retained?.events, source.events);
       assert.equal(
         await chats.readRetainedReportChatSource(authority, runChatId, {
           ...reportReference,
-          digest: "0".repeat(64),
+          digest: digestTranscriptRecords(olderEvents),
         }),
         undefined,
       );

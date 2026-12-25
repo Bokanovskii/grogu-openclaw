@@ -4271,8 +4271,14 @@ host before the worker media that advertises general reasoning streaming.
 Tool activity uses `activity` events with a safe label and a running, done, or
 failed status, even when the provider sends no reasoning. Each call
 keeps the same activity ID in the stream and in the saved reply. Saved replies
-include available reasoning, tool activity, and duration. Chat summaries include
-`activeRun` only for the Access session that started the active turn.
+include available reasoning, tool activity, and duration. When the assistant
+starts a tool after writing a note, the note moves from the live reply into
+**Worked**, before that tool. Reopened chats use the same split from the SDK
+journal. Only text after the last tool belongs in the reply, including for
+automation results. Search uses GitHub MCP; provider-hosted search is not
+configured. A turn that never produces a final reply still reports a failure.
+Chat summaries include `activeRun` only for the Access session that started
+the active turn.
 
 A turn can run for up to 15 minutes. While a turn runs, the turn stream sends
 a blank line every 15 seconds. The blank line keeps the Cloudflare tunnel from

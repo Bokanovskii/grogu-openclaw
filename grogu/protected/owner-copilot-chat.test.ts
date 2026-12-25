@@ -389,7 +389,10 @@ async function prepareNativeTurns(
   const prompts: string[] = [];
   const parityLanes = new Set<string>();
   const setupFrames = new Map<string, { prefix: string; tools: string[] }>();
-  const pending = new Map<string, { turnId: string; step: number; reasoning?: true }>();
+  const pending = new Map<
+    string,
+    { turnId: string; step: number; reasoning?: true; sentNote?: true | "moved" }
+  >();
   const promptContexts: (string | undefined)[] = [];
   const restoredHistories: string[] = [];
   const githubToolJobs = new Set<string>();
@@ -1821,6 +1824,17 @@ async function prepareNativeTurns(
                 ) {
                   if (simulateAutomationOutage === "after-tool") {
                     settledToolPending.add(request.jobId);
+                    if (settledSparkyFailure === "length") {
+                      return {
+                        ...base,
+                        admitted: true,
+                        frame: {
+                          type: "narration",
+                          turnId: frame.turnId,
+                          text: "Checking the saved messages.",
+                        },
+                      };
+                    }
                     return { ...base, admitted: true, frame: null };
                   }
                   automationOutageJobs.set(
@@ -2501,6 +2515,22 @@ async function prepareNativeTurns(
                 if (turn.step === 1 && !turn.reasoning) {
                   turn.step++;
                 }
+                if (prompts.length === 1 && turn.step === 4 && !turn.sentNote) {
+                  turn.sentNote = true;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: { type: "delta", turnId: turn.turnId, text: "Checking the source." },
+                  };
+                }
+                if (prompts.length === 1 && turn.step === 4 && turn.sentNote === true) {
+                  turn.sentNote = "moved";
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: { type: "narration", turnId: turn.turnId, text: "Checking the source." },
+                  };
+                }
                 const step = turn.step++;
                 switch (step) {
                   case 0:
@@ -2670,8 +2700,21 @@ async function prepareNativeTurns(
             const result = await infer(admittedFrame);
             const event = "frame" in result ? result.frame : null;
             if (
+              event?.type === "activity" &&
+              event.status === "running" &&
+              event.callId === "synthetic-browser"
+            ) {
+              job.files["events.jsonl"] = Buffer.concat([
+                job.files["events.jsonl"],
+                journalEvent("tool.execution_start", {
+                  turnId: event.turnId,
+                  toolCallId: event.callId,
+                }),
+              ]);
+            } else if (
               (event?.type === "complete" && !("continuationReplyEventId" in event)) ||
-              event?.type === "reasoning"
+              event?.type === "reasoning" ||
+              event?.type === "narration"
             ) {
               assert.ok(job.input);
               job.files["events.jsonl"] = Buffer.concat([
@@ -2681,16 +2724,33 @@ async function prepareNativeTurns(
                       turnId: event.turnId,
                       content: event.text,
                     })
-                  : Buffer.concat([
-                      journalEvent("assistant.message", {
+                  : event.type === "narration"
+                    ? journalEvent("assistant.message", {
                         turnId: event.turnId,
                         content: event.text,
                         ...(job.input.frame.commitFirstMessage || job.input.frame.resumeFirstMessage
                           ? {}
                           : { originatingMessageId: job.input.messageId }),
-                      }),
-                      journalEvent("assistant.turn_end", { turnId: event.turnId }),
-                    ]),
+                        toolRequests: [
+                          {
+                            toolCallId:
+                              settledSparkyFailure === "length"
+                                ? "settled-sparky-tool"
+                                : "synthetic-fetch",
+                          },
+                        ],
+                      })
+                    : Buffer.concat([
+                        journalEvent("assistant.message", {
+                          turnId: event.turnId,
+                          content: event.text,
+                          ...(job.input.frame.commitFirstMessage ||
+                          job.input.frame.resumeFirstMessage
+                            ? {}
+                            : { originatingMessageId: job.input.messageId }),
+                        }),
+                        journalEvent("assistant.turn_end", { turnId: event.turnId }),
+                      ]),
               ]);
             }
             return result;
@@ -3389,6 +3449,32 @@ async function prepareNativeTurns(
       assert.ifError(failure);
       assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
       if (first) {
+        assert.deepEqual(
+          events
+            .filter(
+              ({ type, id, status, text: value }) =>
+                (type === "activity" &&
+                  status === "running" &&
+                  (id === "synthetic-browser" || id === "synthetic-fetch")) ||
+                (type === "reasoning" && value.includes("Checking the source.")),
+            )
+            .map(({ id, text: value }) => id ?? value),
+          ["synthetic-browser", "\n\nChecking the source.\n\n", "synthetic-fetch"],
+        );
+        assert.deepEqual(
+          events
+            .filter(
+              ({ type }) => type === "delta" || type === "answer-reset" || type === "reasoning",
+            )
+            .map(({ type, text: value }) => [type, value]),
+          [
+            ["reasoning", " A \u{1F9EA} "],
+            ["delta", "Checking the source."],
+            ["answer-reset", undefined],
+            ["reasoning", "\n\nChecking the source.\n\n"],
+            ["delta", "Synthetic native reply."],
+          ],
+        );
         assert.equal(heartbeatSignal?.aborted, true, "Chat admission yields the probe's capacity.");
         assert.equal((await ok(await call("admin", "/model-fallback"))).sparkyHealth, "up");
         timedChatId = events.find(({ type }) => type === "start")?.chatId;
@@ -3442,13 +3528,15 @@ async function prepareNativeTurns(
     const orderedReply: ProtectedMessage | undefined = withOrder.chat.messages.find(
       (message: ProtectedMessage) => message.role === "assistant" && message.activityOrder,
     );
-    assert.equal(orderedReply?.reasoning, " A \u{1F9EA} ");
+    const work = " A \u{1F9EA} \n\nChecking the source.\n\n";
+    assert.equal(orderedReply?.reasoning, work);
+    assert.equal(orderedReply?.text, "Synthetic native reply.");
     assert.deepEqual(orderedReply?.activityOrder, [
       { activityId: "synthetic-search", reasoningOffset: 0 },
       { activityId: "synthetic-browser", reasoningOffset: " A \u{1F9EA} ".length },
-      { activityId: "synthetic-fetch", reasoningOffset: " A \u{1F9EA} ".length },
-      { activityId: "synthetic-view", reasoningOffset: " A \u{1F9EA} ".length },
-      { activityId: "synthetic-fetch-refused", reasoningOffset: " A \u{1F9EA} ".length },
+      { activityId: "synthetic-fetch", reasoningOffset: work.length },
+      { activityId: "synthetic-view", reasoningOffset: work.length },
+      { activityId: "synthetic-fetch-refused", reasoningOffset: work.length },
     ]);
     const fetchActivity = orderedReply?.activity?.find(({ id }) => id === "synthetic-fetch");
     assert.deepEqual(fetchActivity?.detail, { target: "example.test", httpStatus: 403 });
@@ -4105,6 +4193,7 @@ async function prepareNativeTurns(
       recoveredWithTools.messages.slice(-2).map(({ text }: { text: string }) => text),
       [settledSparkyPrompt, finishedByLuna],
     );
+    assert.equal(recoveredWithTools.messages.at(-1)?.reasoning, `${provisionalSparkyText}\n\n`);
     const { answeringModel, fallbackReason, requestedModel } = recoveredWithTools.messages.at(-1);
     assert.deepEqual(
       { answeringModel, fallbackReason, requestedModel },
@@ -4529,7 +4618,9 @@ async function prepareNativeTurns(
     const { chat: cutoffChat }: ProtectedChatResponse = await ok(
       await call("admin", `/chats/${cutoffRuns[0].runChatId}`, {}),
     );
-    assert.ok(cutoffChat.messages.some(({ text }) => text === finishedByLuna));
+    const cutoffReply = cutoffChat.messages.find(({ role }) => role === "assistant");
+    assert.equal(cutoffReply?.text, finishedByLuna);
+    assert.equal(cutoffReply?.reasoning, "Checking the saved messages.\n\n");
     const cutoffRunId = cutoffChat.messages.find(({ role }) => role === "assistant")?.runId;
     assert.ok(cutoffRunId);
     await waitForTelemetry(stateDir, cutoffRunId);

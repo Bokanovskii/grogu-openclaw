@@ -976,7 +976,7 @@ def update_tmp_scratch(operator, action, names):
     print(f"Temporary scratch keep list now contains {len(updated)} names.", flush=True)
 
 
-def retire_tmp_scratch(user, apply, record):
+def retire_tmp_scratch(user, apply, record, *, settled=None):
     label = str(TMP_ROOT)
     try:
         kept = tmp_keeps()
@@ -996,7 +996,14 @@ def retire_tmp_scratch(user, apply, record):
             except KeyError:
                 continue  # Paths with an unrecognized UID stay in place.
         device = ROOT_STATE.stat().st_dev
-        paths = sorted(TMP_ROOT.iterdir())
+        paths = sorted(path for path in TMP_ROOT.iterdir()
+                       if settled is None or path.name == settled)
+        if settled is not None and not paths:
+            target = TMP_ROOT / settled
+            if os.path.lexists(target):
+                raise ValueError("The controller basename does not match the directory entry.")
+            record["kept"].append(entry(str(target), "controller is already absent"))
+            return
         retiring = ROOT_STATE / TMP_RETIRING
         if apply:
             if not shutil.rmtree.avoids_symlink_attacks:
@@ -1005,7 +1012,7 @@ def retire_tmp_scratch(user, apply, record):
     except (OSError, ValueError) as error:
         record["failures"].append(entry(label, str(error)))
         return
-    cutoff = record["at"] - TMP_IDLE_AGE
+    cutoff = time.time() if settled is not None else record["at"] - TMP_IDLE_AGE
     for path in paths:
         if not valid_tmp_name(path.name):
             continue
@@ -1032,7 +1039,9 @@ def retire_tmp_scratch(user, apply, record):
                             if apply else tree_bytes(path, device, idle_before=cutoff))
             finally:
                 os.close(fd)
-            record["removed"].append(entry(label, "unkept scratch idle for at least 24 hours", size))
+            reason = ("settled release controller" if settled is not None
+                      else "unkept scratch idle for at least 24 hours")
+            record["removed"].append(entry(label, reason, size))
         except RecentScratch as error:
             record["kept"].append(entry(label, str(error)))
         except BlockingIOError:
@@ -1040,11 +1049,13 @@ def retire_tmp_scratch(user, apply, record):
         except FileNotFoundError:
             if os.path.lexists(path):
                 record["failures"].append(entry(label, "directory changed during inspection"))
+            elif settled is not None:
+                record["kept"].append(entry(label, "controller is already absent"))
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             record["failures"].append(entry(label, str(error)))
 
 
-def cleanup(user, apply, *, history=None, worker_aliases=None):
+def cleanup(user, apply, *, history=None, worker_aliases=None, settled_controller=None):
     """Run a normal sweep or only historical paired closeout. Return one telemetry record."""
     home = Path(user.pw_dir)
     record = {"at": int(time.time()), "apply": apply, "freeBefore": shutil.disk_usage(home).free,
@@ -1060,6 +1071,9 @@ def cleanup(user, apply, *, history=None, worker_aliases=None):
             retire_paired_previous_inputs(apply, retiring, record, history)
         elif worker_aliases is not None:
             retire_legacy_worker_aliases(apply, record, worker_aliases)
+        elif settled_controller is not None:
+            record["releases"] = release_commits()
+            retire_tmp_scratch(user, apply, record, settled=settled_controller)
         else:
             sweep_account(user, f"~/{MANAGED}", apply, record)
             qualification_label = f"~{QUALIFICATION_USER}/{MANAGED}"
@@ -1441,6 +1455,22 @@ def closeout_paired(operator, history):
             raise SystemExit(1)
 
 
+def closeout_controller(operator, name):
+    if not valid_tmp_name(name):
+        raise ValueError("Use an exact Grogu scratch basename in /private/tmp.")
+    user = operator_account(operator)
+    ensure_root_state()
+    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True):
+        record = cleanup(user, True, settled_controller=name)
+        record["mode"] = "closeout-controller"
+        publish(record)
+    retained = [item for item in record["kept"] if item["reason"] != "controller is already absent"]
+    if "deferred" in record or record["failures"] or retained:
+        for item in retained:
+            print(f"Release controller retained: {item['path']}: {item['reason']}", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def closeout_legacy_worker(operator, aliases, *, apply):
     user = operator_account(operator)
     if not apply:
@@ -1659,6 +1689,12 @@ def main(args):
         except ValueError as error:
             raise SystemExit(f"Historical paired closeout refused: {error}") from None
         closeout_paired(args[1], history)
+    elif len(args) == 3 and args[0] == "closeout-controller" and root:
+        signal.signal(signal.SIGTERM, terminate)
+        try:
+            closeout_controller(args[1], args[2])
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"Release controller closeout refused: {error}") from None
     elif len(args) == 3 and args[0] == "closeout-legacy-worker" and args[2] in ("preview", "apply") and root:
         signal.signal(signal.SIGTERM, terminate)
         try:
@@ -1710,6 +1746,7 @@ def main(args):
     else:
         raise SystemExit("Use setup|apply|preview|release|closeout-paired with the operator account as root, "
                          "closeout-legacy-worker OPERATOR preview|apply, "
+                         "closeout-controller OPERATOR BASENAME, "
                          "tmp-scratch OPERATOR keep [BASENAME ...] | unkeep BASENAME ..., "
                          "register-candidate-media RELEASE_ID [FULL_COMMIT ...], or paired-disk-witness.")
 

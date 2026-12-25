@@ -757,6 +757,64 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue(all(path.exists() for path in (opened, leased, kept, changed, untrusted)))
         self.assertEqual((kept / "failure.log").read_text(), "failure receipt")
 
+    def test_release_closeout_removes_only_its_settled_controller(self):
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        tmp = self.home / "tmp"
+        tmp.mkdir()
+        target = tmp / "grogu-release-owned"
+        other = tmp / "grogu-release-unrelated"
+        for path in (target, other):
+            path.mkdir(mode=0o700)
+            (path / "failure.log").touch()
+        (target / cleanup.LEASE).touch()
+        pending = cleanup.PROTECTED / "releases" / "candidate"
+        pending.parent.mkdir(parents=True)
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        with (patch.object(cleanup, "TMP_ROOT", tmp),
+              patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "operator_account", return_value=user),
+              patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "release_commits", return_value={"live": ["a" * 40]}),
+              patch.object(cleanup, "media_held", return_value=False) as held,
+              patch.object(cleanup, "publish") as report,
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            cleanup.update_tmp_scratch("operator", "keep", [target.name])
+            with self.assertRaises(SystemExit):
+                cleanup.closeout_controller("operator", target.name)
+            self.assertEqual(report.call_args.args[0]["kept"][0]["reason"], "explicit release keep")
+            alias = tmp / "grogu-release-OWNED"
+            lexists = os.path.lexists
+            with patch.object(cleanup.os.path, "lexists", side_effect=lambda path:
+                              path == alias or lexists(path)):
+                with self.assertRaises(SystemExit):
+                    cleanup.closeout_controller("operator", alias.name)
+            self.assertTrue(report.call_args.args[0]["failures"])
+            self.assertTrue(target.exists())
+            cleanup.update_tmp_scratch("operator", "unkeep", [target.name])
+            pending.touch()
+            with self.assertRaises(SystemExit):
+                cleanup.closeout_controller("operator", target.name)
+            self.assertEqual(report.call_args.args[0]["deferred"], "protected release is unsettled")
+            pending.unlink()
+            with cleanup.lease(target / cleanup.LEASE, os.O_RDONLY):
+                with self.assertRaises(SystemExit):
+                    cleanup.closeout_controller("operator", target.name)
+            self.assertEqual(report.call_args.args[0]["kept"][0]["reason"],
+                             "lease held by a running producer")
+            held.return_value = True
+            with self.assertRaises(SystemExit):
+                cleanup.closeout_controller("operator", target.name)
+            self.assertEqual(report.call_args.args[0]["kept"][0]["reason"],
+                             "open in a running process")
+            held.return_value = False
+            cleanup.closeout_controller("operator", target.name)
+            self.assertEqual([item["path"] for item in report.call_args.args[0]["removed"]],
+                             [str(target)])
+        self.assertFalse(target.exists())
+        self.assertTrue(other.exists())
+
     def test_cleanup_retires_only_settled_paired_previous_input(self):
         state = self.home / "state"
         state.mkdir()

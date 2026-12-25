@@ -1358,10 +1358,21 @@ disk. For an inhibited worker it retires the previous boot's ownership record
 under the exclusive disk lock just before exchange. It exchanges the two files
 atomically without changing the original image bytes. The original inode
 stays under `state`'s root-only sibling directory
-`.quarantined-disk`, with read-only permissions. Host storage cleanup does not
-reclaim this custody. On a later recovery, the installer renames a settled
-quarantine to `.quarantined-disk-<UTC timestamp>-<inode>` before it reserves a
-fresh disk. The rename does not copy, overwrite, or delete an image.
+`.quarantined-disk`, with read-only permissions. A later recovery can rename
+that directory to `.quarantined-disk-<UTC timestamp>-<inode>`. The rename does
+not copy, overwrite, or delete an image.
+
+The host cleanup job removes settled quarantine images after seven days.
+The grace period starts at the image's inode change time, which the installer
+sets when it changes the image owner and permissions after the exchange.
+Renaming the parent directory or restarting the host does not reset that time.
+A later change to the image extends the grace period.
+
+The job checks release and recovery custody, the live disk identity, and
+whether any process holds the image or its lease. It records the quarantine
+name, inode, size, and any panic receipt or root-check flag before removal.
+Hold a shared `flock` on `disk.img` for the duration of a manual inspection.
+Do not treat a retired image as a backup of unpublished work.
 If the installer finds an incomplete quarantine or a pending recovery, it
 refuses. After an interruption, inspect which inode is live and which is
 quarantined before you take any further action.

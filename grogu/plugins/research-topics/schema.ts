@@ -944,8 +944,7 @@ export function parseRequest(value: unknown): Request {
       if (value.sessionKey !== undefined || value.category !== undefined) {
         throw new ResearchCheckRefusal("lookupScope");
       }
-      const { status, limit } = value;
-      return { action: "list", status, limit };
+      return { action: "list", status: value.status, limit: value.limit };
     }
   }
   if (value.action === "update") {

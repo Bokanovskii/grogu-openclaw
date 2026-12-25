@@ -251,7 +251,10 @@ export const memberToolSchema = Type.Intersect(
   { type: "object" },
 );
 
-export type Request = Exclude<Static<typeof requestSchema>, Static<typeof exactLookup>>;
+export type Request = Exclude<
+  Static<typeof requestSchema>,
+  Static<typeof exactLookup | typeof lookupBrowsePage>
+>;
 const shortTitleGuidance =
   "Use a plain Research title of 2–5 words, such as Fed December decision. Put longer descriptions in brief.";
 

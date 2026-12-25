@@ -361,6 +361,54 @@ export function readProtectedAutomationOwnerInbox(
   });
 }
 
+type AutomationPushSelection = { profileId: string; automationId: string; runId?: string };
+
+export function readProtectedAutomationPushPending(
+  database: OpenClawStateDatabase,
+  input: Omit<AutomationPushSelection, "runId"> & { claim: string; runIds: string[] },
+) {
+  admit(database);
+  if (!isOwner(database, input.profileId, input.automationId)) {
+    return [];
+  }
+  const query = typed(database.db)
+    .selectFrom("protected_automation_owner_inbox")
+    .select(["profile_id as profileId", "run_id as runId", "push_delivery as delivery"])
+    .where("automation_id", "=", input.automationId)
+    .where("run_id", "in", input.runIds)
+    .where(({ or, eb }) =>
+      or([eb("push_delivery", "=", "pending"), eb("push_delivery", "like", "claim:%")]),
+    )
+    .where("push_delivery", "!=", input.claim)
+    .orderBy("sequence");
+  return executeSqliteQuerySync(database.db, query).rows;
+}
+
+export function updateProtectedAutomationPushDelivery(
+  database: OpenClawStateDatabase,
+  input: Required<AutomationPushSelection> & {
+    ownerProfileId: string;
+    previous: string;
+    next: string;
+  },
+) {
+  const { profileId, automationId, runId, ownerProfileId, previous, next } = input;
+  if (!isOwner(database, ownerProfileId, automationId)) {
+    return false;
+  }
+  const result = executeSqliteQuerySync(
+    database.db,
+    typed(database.db)
+      .updateTable("protected_automation_owner_inbox")
+      .set({ push_delivery: next })
+      .where("profile_id", "=", profileId)
+      .where("automation_id", "=", automationId)
+      .where("run_id", "=", runId)
+      .where("push_delivery", "=", previous),
+  );
+  return result.numAffectedRows === 1n;
+}
+
 export function markProtectedAutomationInboxRead(
   database: OpenClawStateDatabase,
   input: { profileId: string; runIds: string[]; now: number },

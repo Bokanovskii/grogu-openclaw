@@ -5967,7 +5967,13 @@ void test("requested files negotiate independent ownership, exact downloads, and
   assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
 });
 
-void test("one automation run delivers four topic posts and one push to the earliest post", async (t) => {
+void test("one automation run delivers four topic posts and one push to the earliest post", (t) =>
+  automationTopicPush(t, false));
+
+void test("a run whose two Main posts are deferred sends one push after restart", (t) =>
+  automationTopicPush(t, true));
+
+async function automationTopicPush(t: TestContext, deferMain: boolean) {
   const stories = [
     {
       topicId: "rail-contract",
@@ -5977,11 +5983,19 @@ void test("one automation run delivers four topic posts and one push to the earl
     { topicId: "library-reopening", headline: "Library reopens on Friday" },
     { topicId: "ferry-service", headline: "Ferry operator adds morning sailing" },
     { topicId: "park-access", headline: "Park reopens its north entrance" },
-  ];
+  ].slice(0, deferMain ? 2 : 4);
   const report = stories.map(({ headline }) => headline).join("\n");
   const marked = (text: string) => `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`;
   const factory = memberResearchFactory();
-  const { app, call, ok } = await createSharingFixture(t, async (turn) => {
+  const busyEntered = createDeferredCore<void>();
+  const releaseBusy = createDeferredCore<void>();
+  t.signal.addEventListener("abort", () => releaseBusy.resolve(), { once: true });
+  const { app, call, ok, restart, stop } = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Hold Main during publication.") {
+      busyEntered.resolve();
+      await releaseBusy.promise;
+      return;
+    }
     if (!turn.decideNotification) {
       const tool = factory.create({
         sessionKey: turn.target.sessionKey,
@@ -6063,7 +6077,10 @@ void test("one automation run delivers four topic posts and one push to the earl
   t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
     const line = String(args[0]);
     if (line.startsWith('{"event":"automation-alert-push"')) {
-      pushSettled.resolve(JSON.parse(line));
+      const diagnostic = JSON.parse(line);
+      if (diagnostic.outcome === "accepted") {
+        pushSettled.resolve(diagnostic);
+      }
     }
     return Reflect.apply(stderr, process.stderr, args);
   });
@@ -6095,7 +6112,30 @@ void test("one automation run delivers four topic posts and one push to the earl
     }),
   );
   assert.ok(wake);
-  await wake.run();
+  if (deferMain) {
+    const busy = await call("owner", `/chats/${main}/turns`, {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text: "Hold Main during publication." },
+    });
+    try {
+      assert.equal(busy.status, 200);
+      await busyEntered.promise;
+      await wake.run();
+      const { chat } = await ok(await call("owner", `/chats/${main}`));
+      assert.equal(
+        (chat.messages as ProtectedMessage[]).filter(({ automationAlert }) => automationAlert)
+          .length,
+        0,
+      );
+      assert.equal(notifications.length, 0);
+    } finally {
+      releaseBusy.resolve();
+    }
+    assert.doesNotMatch(await busy.text(), /"type":"error"/u);
+    await restart();
+  } else {
+    await wake.run();
+  }
   const inbox = await ok(await call("owner", "/automations/inbox"));
   const history: unknown = await ok(
     await call("owner", `/automations/${automation.id}/run-history`),
@@ -6121,16 +6161,28 @@ void test("one automation run delivers four topic posts and one push to the earl
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0]?.url, `/#main/${main}/${posts[0]?.id}`);
   const body = notifications[0]?.body ?? "";
-  assert.match(body, /^📰 Rail workers approve contract .*… \(\+3 more\)$/u);
+  assert.match(body, /^📰 Rail workers approve contract .*… \(\+[13] more\)$/u);
+  assert.ok(body.endsWith(` (+${stories.length - 1} more)`));
   assert.ok(Array.from(new Intl.Segmenter().segment(body)).length <= 120);
-  assert.partialDeepStrictEqual(push, { runId: run.id, outcome: "accepted", postCount: 4 });
+  assert.partialDeepStrictEqual(push, {
+    runId: run.id,
+    outcome: "accepted",
+    postCount: stories.length,
+  });
+  if (deferMain) {
+    await restart();
+  }
   const { chat: runChat } = await ok(await call("owner", `/chats/${run.runChatId}`));
   assert.ok(
     (runChat.messages as ProtectedMessage[]).some(
       ({ role, text }) => role === "assistant" && text.includes(report),
     ),
   );
-});
+  if (deferMain) {
+    await stop();
+    assert.equal(notifications.length, 1, "Replaying recovery cannot send the run twice.");
+  }
+}
 
 void test("a deferred staged Main notice owns its inbox projection and replays only one card", async (t) => {
   const { invoke, ok, restart, canonical, main, linked, research } = await pendingLinkedResearch(

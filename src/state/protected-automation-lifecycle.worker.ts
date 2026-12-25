@@ -6,6 +6,8 @@ import {
   readProtectedAutomationLifecycle,
   readProtectedAutomationLifecycleStorageUsage,
   readProtectedAutomationOwnerInbox,
+  readProtectedAutomationPushPending,
+  updateProtectedAutomationPushDelivery,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationRunState,
   readProtectedAutomationUsage,
@@ -56,6 +58,17 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedAutomationOwnerInbox>[1],
     { open },
   ) => readProtectedAutomationOwnerInbox(open(), input),
+  "protectedAutomationLifecycle.pushPending": (
+    input: Parameters<typeof readProtectedAutomationPushPending>[1],
+    { open },
+  ) => readProtectedAutomationPushPending(open(), input),
+  "protectedAutomationLifecycle.updatePushDelivery": (
+    input: Parameters<typeof updateProtectedAutomationPushDelivery>[1],
+    { writeAdmitted },
+  ) =>
+    writeAdmitted((database) => updateProtectedAutomationPushDelivery(database, input), {
+      receipt: "result",
+    }),
   "protectedAutomationLifecycle.conversationPosts": (
     input: Parameters<typeof readProtectedConversationPosts>[1],
     { open },

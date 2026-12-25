@@ -825,6 +825,7 @@ export function createProtectedResearchStorage(input: {
       bindUncommitted = true,
     ) {
       let pendingReason: string | undefined;
+      let pendingMainReason: string | undefined;
       const ledger = owner.ledger(authority, lane);
       let after: { createdAtMs: number; operationId: string } | undefined;
       do {
@@ -991,6 +992,9 @@ export function createProtectedResearchStorage(input: {
               `Protected Research result association or delivery remains pending for one destination (${error.code}).\n`,
             );
             pendingReason ??= error.code;
+            if (publication.kind === "main") {
+              pendingMainReason ??= error.code;
+            }
           }
         }
         const last = page.operations.at(-1);
@@ -1179,7 +1183,7 @@ export function createProtectedResearchStorage(input: {
             ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
             : undefined;
       } while (after);
-      return { pending: pendingReason !== undefined, pendingReason };
+      return { pending: pendingReason !== undefined, pendingReason, pendingMainReason };
     },
     closeTopic(
       authority: ProtectedTopicOutcomeAuthority,

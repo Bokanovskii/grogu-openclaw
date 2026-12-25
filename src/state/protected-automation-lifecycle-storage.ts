@@ -349,6 +349,7 @@ export function applyProtectedAutomationLifecycleWrite(
           result_id: row.result_id,
           created_at_ms: command.now,
           charged_bytes: inboxEntry.bytes,
+          push_delivery: "pending",
         }),
       );
     }

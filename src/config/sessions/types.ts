@@ -570,8 +570,6 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedSideForkedAt?: { messageId: string; messageCount: number; eventCount: number };
     /** Client request that created this side chat, so a retried create returns the same chat. */
     protectedSideRequestId?: string;
-    /** Required disclosure epoch for a protected share. This is independent of transcript rewrites. */
-    protectedShareDisclosureEpoch?: string;
     protectedLatestTurn?: {
       runId: string;
       outcome: "complete" | "failed" | "degraded";

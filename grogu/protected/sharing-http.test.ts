@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -57,13 +56,6 @@ import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
-import {
-  createSqliteStorageValueEncryptionFromEnvironment,
-  disposeSqliteStorageValueEncryption,
-  protectedStorageValueContext,
-  registerSqliteStorageValueEncryption,
-  sealSqliteStoragePlaintext,
-} from "../../src/storage/sqlite-encryption.js";
 import researchPlugin from "../plugins/research-topics/index.js";
 import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
 import {
@@ -99,11 +91,7 @@ import {
   runtimeDisclosureHeader,
 } from "./chat-disclosures.js";
 import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
-import {
-  createProtectedDeploymentControl,
-  createProtectedProxyDisclosureRegistrar,
-  createProtectedRuntimeDisclosureTransport,
-} from "./deployment-control.js";
+import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
 import {
   listProtectedTelemetry,
@@ -121,7 +109,6 @@ import {
 import { openProtectedMemberFilesRoot } from "./member-files.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { NativeJournalOpenFailure } from "./member-worker-native-session.js";
-import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
@@ -152,7 +139,6 @@ import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 import { parseTestShard, shardTests } from "./test-shard.test-support.js";
-import { digestTranscriptRecords } from "./transcript-prefix.js";
 import type { ProtectedTurn } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
@@ -5969,7 +5955,13 @@ void test("requested files negotiate independent ownership, exact downloads, and
   assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
 });
 
-void test("one automation run delivers four topic posts and one push to the earliest post", async (t) => {
+void test("one automation run delivers four topic posts and one push to the earliest post", (t) =>
+  automationTopicPush(t, false));
+
+void test("a run whose two Main posts are deferred sends one push after restart", (t) =>
+  automationTopicPush(t, true));
+
+async function automationTopicPush(t: TestContext, deferMain: boolean) {
   const stories = [
     {
       topicId: "rail-contract",
@@ -5979,11 +5971,19 @@ void test("one automation run delivers four topic posts and one push to the earl
     { topicId: "library-reopening", headline: "Library reopens on Friday" },
     { topicId: "ferry-service", headline: "Ferry operator adds morning sailing" },
     { topicId: "park-access", headline: "Park reopens its north entrance" },
-  ];
+  ].slice(0, deferMain ? 2 : 4);
   const report = stories.map(({ headline }) => headline).join("\n");
   const marked = (text: string) => `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`;
   const factory = memberResearchFactory();
-  const { app, call, ok } = await createSharingFixture(t, async (turn) => {
+  const busyEntered = createDeferredCore<void>();
+  const releaseBusy = createDeferredCore<void>();
+  t.signal.addEventListener("abort", () => releaseBusy.resolve(), { once: true });
+  const { app, call, ok, restart, stop } = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Hold Main during publication.") {
+      busyEntered.resolve();
+      await releaseBusy.promise;
+      return;
+    }
     if (!turn.decideNotification) {
       const tool = factory.create({
         sessionKey: turn.target.sessionKey,
@@ -6065,7 +6065,10 @@ void test("one automation run delivers four topic posts and one push to the earl
   t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
     const line = String(args[0]);
     if (line.startsWith('{"event":"automation-alert-push"')) {
-      pushSettled.resolve(JSON.parse(line));
+      const diagnostic = JSON.parse(line);
+      if (diagnostic.outcome === "accepted") {
+        pushSettled.resolve(diagnostic);
+      }
     }
     return Reflect.apply(stderr, process.stderr, args);
   });
@@ -6097,7 +6100,30 @@ void test("one automation run delivers four topic posts and one push to the earl
     }),
   );
   assert.ok(wake);
-  await wake.run();
+  if (deferMain) {
+    const busy = await call("owner", `/chats/${main}/turns`, {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text: "Hold Main during publication." },
+    });
+    try {
+      assert.equal(busy.status, 200);
+      await busyEntered.promise;
+      await wake.run();
+      const { chat } = await ok(await call("owner", `/chats/${main}`));
+      assert.equal(
+        (chat.messages as ProtectedMessage[]).filter(({ automationAlert }) => automationAlert)
+          .length,
+        0,
+      );
+      assert.equal(notifications.length, 0);
+    } finally {
+      releaseBusy.resolve();
+    }
+    assert.doesNotMatch(await busy.text(), /"type":"error"/u);
+    await restart();
+  } else {
+    await wake.run();
+  }
   const inbox = await ok(await call("owner", "/automations/inbox"));
   const history: unknown = await ok(
     await call("owner", `/automations/${automation.id}/run-history`),
@@ -6123,16 +6149,28 @@ void test("one automation run delivers four topic posts and one push to the earl
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0]?.url, `/#main/${main}/${posts[0]?.id}`);
   const body = notifications[0]?.body ?? "";
-  assert.match(body, /^📰 Rail workers approve contract .*… \(\+3 more\)$/u);
+  assert.match(body, /^📰 Rail workers approve contract .*… \(\+[13] more\)$/u);
+  assert.ok(body.endsWith(` (+${stories.length - 1} more)`));
   assert.ok(Array.from(new Intl.Segmenter().segment(body)).length <= 120);
-  assert.partialDeepStrictEqual(push, { runId: run.id, outcome: "accepted", postCount: 4 });
+  assert.partialDeepStrictEqual(push, {
+    runId: run.id,
+    outcome: "accepted",
+    postCount: stories.length,
+  });
+  if (deferMain) {
+    await restart();
+  }
   const { chat: runChat } = await ok(await call("owner", `/chats/${run.runChatId}`));
   assert.ok(
     (runChat.messages as ProtectedMessage[]).some(
       ({ role, text }) => role === "assistant" && text.includes(report),
     ),
   );
-});
+  if (deferMain) {
+    await stop();
+    assert.equal(notifications.length, 1, "Replaying recovery cannot send the run twice.");
+  }
+}
 
 void test("a deferred staged Main notice owns its inbox projection and replays only one card", async (t) => {
   const { invoke, ok, restart, canonical, main, linked, research } = await pendingLinkedResearch(
@@ -6626,346 +6664,6 @@ void test("isolated child files and widget promotion stay within their run", asy
     "Internal fetched content",
   );
   assert.throws(() => working.readText(`chats/${other}/web-fetch/source.txt`), /unavailable/u);
-});
-
-void test("a restored share without its required native epoch match cannot claim or disclose", async (t) => {
-  const { chats, databasePath, call, ok, id } = await createSharingFixture(t);
-  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
-  const ownerProfileId = id("owner");
-  const scope = {
-    ...chats.scope({ profileId: ownerProfileId, assertCurrent() {} }, chat.id),
-    sessionId: chat.id,
-  };
-  await sendSyntheticChatTurn(call, "owner", chat.id, "Visible before the pin");
-  const { share } = await ok(await call("owner", `/chats/${chat.id}/share`, { method: "POST" }));
-  const sharedPath = `/shared/chats/${ownerProfileId}/${chat.id}`;
-  const claimPath = `/shares/${share.id}/claim`;
-  await ok(await call("recipient", claimPath, { method: "POST" }));
-
-  const authority = { profileId: ownerProfileId, assertCurrent() {} };
-  const saved = await chats.readWithUsage(authority, chat.id);
-  const generation = saved.entry.protectedSdkJournal?.generation;
-  assert.ok(generation);
-  const messages = saved.chat.messages.map(({ id: messageId, role, text, status }) =>
-    status ? { id: messageId, role, text, status } : { id: messageId, role, text },
-  );
-  const epoch = randomUUID();
-  await patchSessionEntryCore(scope, () => ({ protectedShareDisclosureEpoch: epoch }));
-  await sendSyntheticChatTurn(call, "owner", chat.id, "Never publish this later text");
-  assert.equal((await call("second", claimPath, { method: "POST" })).status, 404);
-  assert.equal((await call("recipient", sharedPath)).status, 404);
-  assert.deepEqual((await ok(await call("recipient", "/shared/chats"))).chats, []);
-  assert.equal((await ok(await call("owner", `/chats/${chat.id}`))).chat.messages.length, 4);
-
-  const db = new DatabaseSync(databasePath);
-  try {
-    registerSqliteStorageValueEncryption(
-      db,
-      createSqliteStorageValueEncryptionFromEnvironment(process.env),
-    );
-    const context = protectedStorageValueContext("protected_chat_share_pins", "pin_json", [
-      ownerProfileId,
-      chat.id,
-    ]);
-    const insert = db.prepare(
-      "INSERT INTO protected_chat_share_pins (owner_profile_id, chat_id, pin_json) VALUES (?, ?, ?)",
-    );
-    insert.run(
-      ownerProfileId,
-      chat.id,
-      sealSqliteStoragePlaintext(
-        db,
-        JSON.stringify({
-          source: "sdk-journal",
-          epoch,
-          generation: generation.replaceAll("-", ""),
-          eventCount: messages.length,
-          digest: digestTranscriptRecords(messages),
-          title: "Frozen share",
-          updatedAt: 123,
-        }),
-        context,
-      ),
-    );
-  } finally {
-    disposeSqliteStorageValueEncryption(db);
-    db.close();
-  }
-  const pinned = (await ok(await call("recipient", sharedPath))).chat;
-  assert.equal(pinned.title, "Frozen share");
-  assert.deepEqual(
-    pinned.messages.map((message: { text: string }) => message.text),
-    messages.map(({ text }) => text),
-  );
-  assert.equal(
-    (await ok(await call("second", claimPath, { method: "POST" }))).chat.title,
-    "Frozen share",
-  );
-  assert.equal((await call("recipient", `${sharedPath}/artifacts`)).status, 404);
-});
-
-void test("explicit reshare fences the old projection and keeps a split pin denied after restart", async (t) => {
-  const origin = "https://alcove.example";
-  const directory = await mkdtemp(
-    path.join(process.env.OPENCLAW_PROTECTED_ISOLATED_SOCKET_DIR ?? "/tmp", "gsr-"),
-  );
-  const socketPath = path.join(directory, "entry.sock");
-  const transport = createProtectedRuntimeDisclosureTransport(socketPath);
-  const fixture = await createSharingFixture(t, undefined, undefined, {
-    proxyDisclosures: transport.register,
-  });
-  const { chats, databasePath, id, call, ok, restart } = fixture;
-  await fixture.app.startAutomations(() => {});
-  let bound = transport.bind(fixture.app, t.signal);
-  const listen = async (server: Server) => {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    t.after(() => {
-      server.closeAllConnections();
-      return new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
-    });
-    const address = server.address();
-    assert.ok(address && typeof address !== "string");
-    return `http://127.0.0.1:${address.port}`;
-  };
-  const runtimeUrl = await listen(
-    createProtectedServer(origin, (request, settled) => bound.fetch(request, settled)),
-  );
-  const finishRead = createDeferredCore();
-  let publicClosed = createDeferredCore();
-  const disclosures = createProtectedEntryDisclosures();
-  const entry = createProtectedReleaseEntry({
-    origin,
-    runtimeUrl,
-    disclosures,
-    async fetch(input, init) {
-      const response = await fetch(input, init);
-      if (!new Headers(init?.headers).has("x-test-hold") || !response.ok) {
-        return response;
-      }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      return new Response(
-        new ReadableStream({
-          start: (controller) => controller.enqueue(bytes),
-          async pull(controller) {
-            await finishRead.promise;
-            controller.close();
-          },
-        }),
-        response,
-      );
-    },
-  });
-  const control = await createProtectedDeploymentControl(
-    socketPath,
-    entry.control,
-    "entry",
-    disclosures,
-    (target, generation, signal, localClosed, publish) =>
-      entry.closeDisclosureAdmission(target, generation, signal, localClosed, (phase) => {
-        publish(phase);
-        if (phase === "closing") {
-          publicClosed.resolve();
-        }
-      }),
-  );
-  t.after(async () => {
-    finishRead.resolve();
-    await control.close();
-    await rm(directory, { recursive: true });
-  });
-  const publicUrl = await listen(createProtectedServer(origin, entry.fetch));
-  const remote = (member: Member, route: string, method = "GET", hold = false) =>
-    fetch(`${publicUrl}/api/protected/v1${route}`, {
-      method,
-      headers: {
-        origin,
-        "x-test-subject": subjects[member],
-        "x-grogu-profile": id(member),
-        ...(hold && { "x-test-hold": "1" }),
-      },
-    });
-  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
-  const owner = { profileId: id("owner"), assertCurrent() {} };
-  const epoch = async () => (await chats.readEntry(owner, chat.id)).protectedShareDisclosureEpoch;
-  const append = (text: string) => sendSyntheticChatTurn(call, "owner", chat.id, text);
-  const route = `/chats/${chat.id}/share`;
-  const shared = `/shared/chats/${owner.profileId}/${chat.id}`;
-  const publish = () => remote("owner", route, "POST");
-  const read = (member: Member = "recipient") => remote(member, shared);
-  const texts = async (response: Response) =>
-    (await ok(response)).chat.messages
-      .filter(({ role }: ProtectedMessage) => role === "user")
-      .map(({ text }: ProtectedMessage) => text);
-  const sql = (statement: string) => {
-    const db = new DatabaseSync(databasePath);
-    try {
-      db.exec(statement);
-    } finally {
-      db.close();
-    }
-  };
-  await append("First published message");
-  const { share } = await ok(await publish());
-  assert.equal(await epoch(), undefined, "a new link remains live");
-  for (const member of ["recipient", "second"] as const) {
-    await ok(await remote(member, `/shares/${share.id}/claim`, "POST"));
-  }
-  const originalShare = (await ok(await call("owner", route))).share;
-  assert.equal((await call("owner", route, { method: "POST" })).status, 503);
-  assert.deepEqual((await ok(await publish())).share, originalShare);
-  const firstEpoch = await epoch();
-  assert.ok(firstEpoch);
-  await append("Next message");
-  assert.deepEqual(await texts(await read()), ["First published message"]);
-
-  const old = await remote("recipient", shared, "GET", true);
-  publicClosed = createDeferredCore();
-  const refresh = publish();
-  try {
-    await publicClosed.promise;
-    assert.equal(await epoch(), firstEpoch, "the native epoch cannot precede response settlement");
-    assert.equal((await read()).status, 503);
-  } finally {
-    finishRead.resolve();
-  }
-  assert.deepEqual(await texts(old), ["First published message"]);
-  assert.deepEqual((await ok(await refresh)).share, originalShare);
-  assert.notEqual(await epoch(), firstEpoch);
-  assert.deepEqual(await texts(await read()), ["First published message", "Next message"]);
-  assert.equal((await remote("recipient", `${shared}/artifacts`)).status, 404);
-
-  const main = await ok(await call("admin", "/conversations/main", {}));
-  const mainOwner = { profileId: id("admin"), assertCurrent() {} };
-  const mainRoute = `/chats/${main.chatId}/share`;
-  const sharedMain = `/shared/chats/${mainOwner.profileId}/${main.chatId}`;
-  await sendSyntheticChatTurn(call, "admin", main.chatId, "Main message at the cutoff");
-  const initialMainShare = (await ok(await remote("admin", mainRoute, "POST"))).share;
-  await ok(await remote("recipient", `/shares/${initialMainShare.id}/claim`, "POST"));
-  const mainAtCutoff = await texts(await remote("recipient", sharedMain));
-  assert.ok(mainAtCutoff.includes("Main message at the cutoff"));
-  assert.equal((await ok(await remote("admin", mainRoute, "POST"))).share.id, initialMainShare.id);
-  await sendSyntheticChatTurn(call, "admin", main.chatId, "Later Main message");
-  assert.deepEqual(await texts(await remote("recipient", sharedMain)), mainAtCutoff);
-  assert.equal((await ok(await remote("admin", mainRoute, "POST"))).share.id, initialMainShare.id);
-  const { chat: currentMain } = await ok(await call("admin", `/chats/${main.chatId}`));
-  const [user, reply] = (currentMain.messages as ProtectedMessage[]).slice(-2);
-  assert.ok(user?.role === "user" && reply?.role === "assistant");
-  await ok(
-    await call("admin", `/chats/${main.chatId}/messages/tail`, {
-      method: "DELETE",
-      headers: { "if-match": currentMain.version },
-      body: { userMessageId: user.id, replyMessageId: reply.id },
-    }),
-    204,
-  );
-  assert.equal((await remote("recipient", sharedMain)).status, 404);
-  await ok(await remote("admin", mainRoute, "DELETE"), 204);
-  assert.equal((await remote("recipient", sharedMain)).status, 404);
-
-  const goodEpoch = await epoch();
-  await append("Visible only after explicit recovery");
-  sql(`CREATE TRIGGER refuse_pin BEFORE UPDATE ON protected_chat_share_pins
-    BEGIN SELECT RAISE(ABORT, 'synthetic pin refusal'); END`);
-  try {
-    assert.equal((await publish()).ok, false);
-  } finally {
-    sql("DROP TRIGGER refuse_pin");
-  }
-  const splitEpoch = await epoch();
-  assert.ok(splitEpoch);
-  assert.notEqual(splitEpoch, goodEpoch, "the native marker precedes the failed shared write");
-  assert.equal((await read()).status, 404);
-  await restart();
-  bound = transport.bind(fixture.app, t.signal);
-  assert.equal(await epoch(), splitEpoch);
-  assert.equal((await read()).status, 404);
-  assert.deepEqual(await texts(await call("owner", `/chats/${chat.id}`)), [
-    "First published message",
-    "Next message",
-    "Visible only after explicit recovery",
-  ]);
-  assert.deepEqual((await ok(await publish())).share, originalShare);
-
-  let revokedLinkId: string | undefined;
-  for (const rotate of [true, false]) {
-    const pending = holdNextNativeReply(
-      t,
-      (command) =>
-        command.type === "session.entry.patch.commit" &&
-        isRecord(command.input) &&
-        isRecord(command.input.next) &&
-        typeof command.input.next.protectedShareDisclosureEpoch === "string",
-    );
-    const reshare = publish();
-    const release = await Promise.race([
-      pending,
-      reshare.then((response) => assert.fail(`Reshare returned early: ${response.status}`)),
-    ]);
-    try {
-      await ok(
-        await call("owner", rotate ? `${route}/recipients/${id("recipient")}` : route, {
-          method: "DELETE",
-        }),
-        rotate ? 200 : 204,
-      );
-    } finally {
-      release();
-    }
-    assert.equal((await reshare).status, 409);
-    t.mock.restoreAll();
-    assert.equal((await read("second")).status, 404);
-    const current = (await ok(await call("owner", route))).share;
-    if (rotate) {
-      assert.notEqual(current.id, originalShare.id);
-      revokedLinkId = current.id;
-      assert.deepEqual(
-        current.recipients,
-        originalShare.recipients.filter(
-          (grant: { personId: string }) => grant.personId !== id("recipient"),
-        ),
-      );
-      assert.equal(
-        (await remote("recipient", `/shares/${originalShare.id}/claim`, "POST")).status,
-        404,
-      );
-      assert.deepEqual((await ok(await publish())).share, current);
-      assert.equal((await read()).status, 404);
-      assert.equal((await read("second")).status, 200);
-    } else {
-      assert.equal(current, null);
-    }
-  }
-  const revokedEpoch = await epoch();
-  assert.ok(revokedEpoch);
-  assert.ok(revokedLinkId);
-  sql(`CREATE TRIGGER refuse_pin_insert BEFORE INSERT ON protected_chat_share_pins
-    BEGIN SELECT RAISE(ABORT, 'synthetic pin insert refusal'); END`);
-  try {
-    assert.equal((await publish()).ok, false);
-    assert.equal((await ok(await call("owner", route))).share, null);
-    assert.notEqual(await epoch(), undefined);
-  } finally {
-    sql("DROP TRIGGER refuse_pin_insert");
-  }
-  const { share: recreated } = await ok(await publish());
-  assert.notEqual(recreated.id, revokedLinkId);
-  const recreatedEpoch = await epoch();
-  assert.ok(recreatedEpoch);
-  assert.notEqual(recreatedEpoch, revokedEpoch);
-  assert.deepEqual(recreated.recipients, []);
-  await ok(await remote("recipient", `/shares/${recreated.id}/claim`, "POST"));
-  assert.deepEqual(await texts(await read()), [
-    "First published message",
-    "Next message",
-    "Visible only after explicit recovery",
-  ]);
-  assert.equal((await remote("second", `/shares/${revokedLinkId}/claim`, "POST")).status, 404);
-  assert.equal((await read("second")).status, 404);
 });
 
 void test("chat downloads serve the original HEIC bytes with their detected image type", async (t) => {
@@ -8229,7 +7927,7 @@ void test("deleting a published automation unpublishes it and removes its follow
   }
 });
 
-void test("reused files and widgets remain available in shared chats", async (t) => {
+void test("sharing again preserves live replies, reused files, and widgets", async (t) => {
   const { call, ok, id, chats, restart, usersRoot, encryption } = await createSharingFixture(
     t,
     undefined,
@@ -8266,13 +7964,23 @@ void test("reused files and widgets remain available in shared chats", async (t)
   assert.ok(widgetArtifact);
   await ok(await link(destination.id, file));
   await ok(await link(destination.id, widgetArtifact));
-  const { share } = await ok(
-    await call("owner", `/chats/${destination.id}/share`, { method: "POST" }),
-  );
+  await sendSyntheticChatTurn(call, "owner", destination.id, "First shared message");
+  const shareRoute = `/chats/${destination.id}/share`;
+  const { share } = await ok(await call("owner", shareRoute, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const currentShare = await ok(await call("owner", shareRoute));
+  assert.deepEqual(await ok(await call("owner", shareRoute, { method: "POST" })), currentShare);
   await restart();
 
   const shared = `/shared/chats/${authority.profileId}/${destination.id}`;
+  await sendSyntheticChatTurn(call, "owner", destination.id, "Later shared message");
+  const live = (await ok(await call("recipient", shared))).chat;
+  assert.deepEqual(
+    live.messages
+      .filter(({ role }: ProtectedMessage) => role === "user")
+      .map(({ text }: ProtectedMessage) => text),
+    ["First shared message", "Later shared message"],
+  );
   const listed = await ok(await call("recipient", `${shared}/artifacts`, {}));
   assert.deepEqual(
     listed.artifacts.map((artifact: { id: string }) => artifact.id).toSorted(),

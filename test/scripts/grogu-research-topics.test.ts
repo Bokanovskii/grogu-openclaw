@@ -678,6 +678,9 @@ describe("research_topics v2", () => {
         "Invalid research_topics lookup arguments. Unknown: query. Allowed: queries, automationId, status, sessionKey, category, limit.",
       ),
     );
+    expect(() => parseRequest({ action: "lookup", id: "socks" })).toThrow(
+      /Use queries: \[topic ID\] for lookup, or use get with id to read one topic\./,
+    );
     expect(() =>
       parseRequest({ action: "source_attempt", id: "socks", sourceId: "web-search.duckduckgo" }),
     ).toThrow(

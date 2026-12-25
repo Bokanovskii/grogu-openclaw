@@ -720,6 +720,19 @@ reports its private path under `/private/var/db/ai.grogu.host-storage/tmp-retiri
 It keeps that tree for inspection and does not retry the removal there.
 Continue to use the managed stage or media helper for new work.
 
+After a release settles or is rejected, its owner can remove its controller
+from `/private/tmp` without waiting 24 hours. Save the small release receipts
+first. Release all producer leases and remove the controller from the keep list.
+Run closeout only for the exact controller from that release:
+
+```sh
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  closeout-controller charlieward GROGU_SCRATCH_BASENAME
+```
+
+Closeout uses the same release custody, keep, lease, and open-file checks.
+It does not sweep other paths.
+
 For the first upgrade, run the verified helper from the source checkout.
 Record all live and candidate keeps in one `keep` command before installation.
 Use `keep` with no basenames only when there are no paths to keep.

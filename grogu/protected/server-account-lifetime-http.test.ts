@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Check } from "typebox/value";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
 import {
@@ -15,6 +16,7 @@ import {
   describeHostToolValidation,
   nativeHostToolFailureReason,
   nativeSendErrorDiagnostic,
+  projectNativeToolDefinitions,
   recoveredPostRefusalFailure,
 } from "./native-protected-turn.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
@@ -238,6 +240,24 @@ test("native send diagnostics name a terminal journal mismatch without copying i
   assert.doesNotMatch(diagnostic, /Synthetic private reply text|Exception message withheld/u);
 });
 
+test("the native SDK projection accepts both edit and check items under updates", () => {
+  const [tool] = projectNativeToolDefinitions([
+    {
+      name: "research_topics",
+      description: "Maintain Research topics",
+      parameters: memberToolSchema,
+    },
+  ]);
+  assert.ok(tool);
+  const topic = { id: "museum-hours", expectedRevision: 1 };
+  for (const input of [
+    { action: "update", updates: [{ ...topic, changes: { notes: "Revised hours." } }] },
+    { action: "record_check", updates: [{ ...topic, observation: "No new hours." }] },
+  ]) {
+    assert.equal(Check(tool.parameters, input), true, input.action);
+  }
+});
+
 test("invalid research arguments name the failing field of the requested action", () => {
   const update = {
     action: "update",
@@ -304,7 +324,7 @@ test("Research refusals name only extra fields declared by another action", () =
     updates: [{ id: "topic", expectedRevision: 1, changes: { [key]: "private" } }],
   });
   for (const [input, field, location] of [
-    [{ action: "lookup", id: "topic" }, "id", "id"],
+    [{ action: "lookup", queries: ["Topic"], id: "topic" }, "id", "id"],
     [{ action: "lookup", privateSubmittedKey: "private" }, "unknown_field", "root"],
     [recordCheck("reason"), "reason", "reason"],
     [recordCheck("privateSubmittedKey"), "unknown_field", "root"],

@@ -797,6 +797,50 @@ class BootstrapTests(unittest.TestCase):
                     boot.reply(replay)
             self.assertEqual(setter.call_count, 2)
 
+    def test_idle_clock_correction_defers_active_work_and_keeps_readiness_on_failure(self):
+        hello = {"version": "member-worker-boot-v1", "op": "hello",
+                 "bootId": "11111111-1111-4111-8111-111111111111"}
+        epoch = 1796000000000000000
+        with patch.object(control.os, "geteuid", return_value=0), \
+                patch.object(control.time, "clock_settime_ns") as setter, \
+                patch.object(control.time, "time_ns", return_value=epoch), \
+                patch.object(control.threading, "Thread"):
+            boot = control.GuestBoot({})
+            ack = boot.reply(hello)
+            clock = {**hello, "op": "clock", "guestBootId": ack["guestBootId"],
+                     "sampledUnixTimeNs": epoch}
+            boot.reply(clock)
+            boot.reply_sent(clock)
+            boot.phase = "ready"
+            spare = SimpleNamespace(job=None, closing=False, file_busy=False)
+            boot.relay = SimpleNamespace(
+                lock=threading.Lock(), workspaces={"active": object(), "spare": spare},
+                warm={"spare": SimpleNamespace(sdk_ready=False)}, opening=set(),
+            )
+            ready = {**hello, "op": "ready", "guestBootId": ack["guestBootId"], "control": True}
+            correction = {**clock, "sampledUnixTimeNs": epoch + 1, "idleOnly": True}
+            with patch.object(boot, "live_failure", return_value=None):
+                self.assertEqual(boot.reply(correction), {**correction, "deferred": True})
+                setter.assert_called_once()
+                self.assertTrue(boot.reply(ready)["ready"])
+                del boot.relay.workspaces["active"]
+                with boot.relay.lock:
+                    self.assertEqual(boot.reply(correction), {**correction, "deferred": True})
+                setter.assert_called_once()
+                spare.job = object()
+                self.assertEqual(boot.reply(correction), {**correction, "deferred": True})
+                boot.relay.warm["spare"].sdk_ready = True
+                setter.side_effect = OSError("clock write failed")
+                with self.assertRaises(OSError):
+                    boot.reply(correction)
+                self.assertEqual(boot.reply(ready), {
+                    **ready, "ready": True, "sampledUnixTimeNs": epoch, "readbackUnixTimeNs": epoch,
+                })
+                setter.side_effect = None
+                control.time.time_ns.return_value = epoch + 1
+                self.assertEqual(boot.reply(correction), {**correction, "readbackUnixTimeNs": epoch + 1})
+                self.assertEqual(boot.reply(ready)["sampledUnixTimeNs"], epoch + 1)
+
     def test_production_composition_refuses_absent_admission_before_outputs(self):
         sources = {name: "pass\n" for name in prepare.RELAY_FILES}
         for admission in (None, {}, {

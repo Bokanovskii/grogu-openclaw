@@ -430,18 +430,28 @@ Native wall time must also progress within the existing five-second exchange
 bound. For readiness, let `W` be actual host wall time at request sampling and
 `D` the measured wall-time span of the latest clock exchange. Guest readback
 must be at least `W - D`. This rejects stale guest time when host wall time
-advances independently of uptime (sleep or clock correction). If an admitted
-control reports a bound clock outside either interval, refuse that request
-before dispatch and refresh the clock through the native boot owner.
-The refusal log distinguishes `behind-sampled-interval`, `ahead-of-sampled-interval`,
-`ahead-of-host-clock`, and `behind-host-clock` without retaining clock values.
+advances independently of uptime (sleep or clock correction). Startup and
+resume still require an in-bounds proof. On an already admitted boot, a valid
+readiness proof outside the interval triggers a separate clock exchange.
+The exchange does not revoke admission or block member requests on that boot.
+The host marks this correction with `idleOnly: true`; the guest echoes it on
+success. The guest can correct the clock with idle warm spares open. It defers
+while active work holds a workspace, while a workspace opens, or when it cannot
+take the relay lock immediately. This protects active wall-clock deadlines.
+The host waits at least 60 seconds between unconfirmed attempts. It logs
+drift detection, the first busy or failed result of each kind, and confirmed
+correction.
+A readiness reply can carry the newer epoch before the host receives the
+correction acknowledgement. Both boot IDs and the readiness fields still
+must match. Refusal and correction logs record the signed error in nanoseconds,
+not the clock values.
 
 The networkless guest clock free-runs, while the host wall clock is disciplined.
 Every control request repeats the readiness proof, so exact bounds failed live
 after about eight minutes and destroyed the VM. Each bound above therefore widens
 by a drift allowance of 100 ppm of the elapsed host monotonic interval since the
 clock anchor: about 60 ms after ten minutes and 8.6 seconds after one day. A sleep
-or wall-clock step larger than that still fails closed.
+or wall-clock step larger than that fails closed during startup or resume.
 
 For startup polling, `control: false` ends the connection after the proof.
 For admitted controls, `control: true` requires a fresh ready proof followed by

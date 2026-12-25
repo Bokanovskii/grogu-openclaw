@@ -192,11 +192,11 @@ do {
     }, reconnect: { refusals.append($0) })
     precondition(proof == nil && refusals.count == 1)
     let message = refusals[0].logMessage(boot: hostBoot, generation: 7)
-    try require(message ==
-      "Guest transport unavailable before member dispatch: stage=handshake-validate field=\(field) reason=\(reason) boot=\(hostBoot) generation=7",
+    try require(message.hasPrefix(
+      "Guest transport unavailable before member dispatch: stage=handshake-validate field=\(field) reason=\(reason) boot=\(hostBoot) generation=7"),
       "Expected \(reason), got \(message)")
-    try require(refusals[0].refreshClock == (field == "readbackUnixTimeNs"),
-                "Verified control clock interval refusals must request re-admission.")
+    try require(message.contains("clockErrorNs=") == (field == "readbackUnixTimeNs"),
+                "Only clock interval refusals must log the signed error.")
   }
   // After a cold boot, timed slews the host wall clock about 700 ppm while the guest follows
   // host monotonic time. That slew is admitted; a lag beyond it still refuses.
@@ -221,8 +221,6 @@ do {
     try require((proof != nil) == admitted && slewRefusals.map(\.reason) == (admitted ? [] : ["behind-host-clock"]),
                 "A \(ppm) ppm host wall slew was \(proof == nil ? "refused" : "admitted").")
   }
-  if CommandLine.arguments.last == "member-clock-handshake" { exit(0) }
-  guard let clockRefusal = refusals.last else { preconditionFailure("Expected a diagnosed clock refusal.") }
   var admitted = WorkerStartup(now: 0)
   let bootClock = BootClock(sample: sample, acknowledgedAt: 105, wallRoundTrip: 10)
   let startupResults: [BootResult] = [.hello(guestBoot), .clock(bootClock), .ready(true)]
@@ -231,34 +229,64 @@ do {
     try require(try admitted.accept(BootProof(result: result, observedAt: 110, expiresAt: 120),
                                     token: token, now: 110), "The control fixture was not admitted.")
   }
-  let configuration = VZVirtualMachineConfiguration()
-  let bootLoader = VZEFIBootLoader()
-  let variables = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-    .appendingPathComponent("clock-recovery-efi")
-  bootLoader.variableStore = try VZEFIVariableStore(creatingVariableStoreAt: variables)
-  defer { _ = unlink(variables.path) }
-  configuration.bootLoader = bootLoader
-  configuration.cpuCount = VZVirtualMachineConfiguration.minimumAllowedCPUCount
-  configuration.memorySize = VZVirtualMachineConfiguration.minimumAllowedMemorySize
-  try configuration.validate()
-  let worker = WorkerService(
-    configuration: configuration, listener: -1, disk: -1,
-    peer: PeerIdentity(uid: getuid(), gid: getgid()), console: Pipe())
-  worker.startup = admitted
-  worker.refreshGuestClock(after: clockRefusal, boot: hostBoot, generation: admitted.generation)
-  worker.refreshGuestClock(after: clockRefusal, boot: admitted.bootId, generation: admitted.generation - 1)
-  try require(worker.startup.admitted, "A stale refusal revoked current clock custody.")
-  worker.refreshGuestClock(after: clockRefusal, boot: admitted.bootId, generation: admitted.generation)
-  try require(worker.startup.phase == .clock, "The current clock refusal did not start re-admission.")
-  do {
-    _ = try worker.startup.exchange(control: true)
-    preconditionFailure("Control remained available without acknowledged clock custody.")
-  } catch WorkerError.refused {}
-  let generation = worker.startup.generation
-  worker.refreshGuestClock(after: clockRefusal, boot: admitted.bootId, generation: admitted.generation)
-  try require(worker.startup.generation == generation, "A concurrent refusal restarted re-admission.")
+  let control = try admitted.exchange(control: true)
+  func liveProof(
+    _ changes: [String: Any], exchange: BootExchange,
+    sent: HostClockSample = sent, received: HostClockSample = received
+  ) throws -> BootProof? {
+    let frame = try JSONSerialization.data(withJSONObject: valid.merging(
+      ["bootId": admitted.bootId]) { _, new in new }.merging(changes) { _, new in new })
+    return prepareGuestDispatch({ stage, failure in
+      stage = .validate
+      return try exchange.validate(frame, sent: sent, received: received) { failure = $0 }
+    }, reconnect: { _ in })
+  }
+  for (time, error) in [(received.unixNs + 1, 1), (sent.unixNs - 8, -3)] {
+    let proof = try liveProof(["readbackUnixTimeNs": time], exchange: control)
+    guard let proof, case .ready(true) = proof.result else {
+      preconditionFailure("Clock drift refused an admitted member dispatch.")
+    }
+    precondition(proof.clockDrift?.clockErrorNs == error)
+  }
+  let correction = try admitted.clockCorrection()
+  let generation = admitted.generation
+  let concurrent = try admitted.exchange(control: true)
+  let clockReply = try JSONSerialization.data(withJSONObject: [
+    "version": bootVersion, "op": "clock", "bootId": admitted.bootId, "guestBootId": guestBoot,
+    "sampledUnixTimeNs": sent.unixNs, "readbackUnixTimeNs": sent.unixNs, "idleOnly": true,
+  ])
+  let correctionProof = try correction.validate(clockReply, sent: sent, received: received)
+  let deferredReply = try JSONSerialization.data(withJSONObject: [
+    "version": bootVersion, "op": "clock", "bootId": admitted.bootId, "guestBootId": guestBoot,
+    "sampledUnixTimeNs": sent.unixNs, "idleOnly": true, "deferred": true,
+  ])
+  let deferred = try correction.validate(deferredReply, sent: sent, received: received)
+  guard case .clockDeferred = deferred.result else {
+    preconditionFailure("Busy guest did not return a clock deferral.")
+  }
+  var schedule = GuestClockCorrectionSchedule()
+  precondition(schedule.begin(now: 100) == true && schedule.record(.busy))
+  precondition(schedule.begin(now: 60_000_000_099) == nil)
+  precondition(schedule.begin(now: 60_000_000_100) == false && !schedule.record(.busy))
+  precondition(schedule.record(.failed))
+  precondition(!schedule.record(.busy))
+  precondition(schedule.begin(now: 120_000_000_099) == nil)
+  let concurrentProof = try liveProof(["sampledUnixTimeNs": sent.unixNs], exchange: concurrent)
+  guard let concurrentProof, case .ready(true) = concurrentProof.result else {
+    preconditionFailure("A Send racing the clock acknowledgement lost admission.")
+  }
+  try admitted.acceptClockCorrection(correctionProof, now: received.monotonicNs)
+  precondition(admitted.admitted && admitted.generation == generation)
+  let updated = try admitted.exchange(control: true)
+  let updatedProof = try liveProof(
+    ["sampledUnixTimeNs": sent.unixNs, "readbackUnixTimeNs": received.unixNs],
+    exchange: updated, sent: received, received: received)
+  precondition(updatedProof != nil && updatedProof?.clockDrift == nil)
+  let stale = try liveProof([:], exchange: updated, sent: received, received: received)
+  let wrongBoot = try liveProof(["guestBootId": hostBoot, "readbackUnixTimeNs": 1], exchange: control)
+  precondition(stale == nil && wrongBoot == nil)
 }
-if CommandLine.arguments.last == "member-handshake" { exit(0) }
+if ["member-handshake", "member-clock-handshake"].contains(CommandLine.arguments.last) { exit(0) }
 
 do {
   let identity = "11111111-1111-4111-8111-111111111111"

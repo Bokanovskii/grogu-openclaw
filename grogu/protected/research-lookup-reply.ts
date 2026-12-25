@@ -4,8 +4,14 @@ import { Value } from "typebox/value";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 
-export function compactResearchLookupReply(result: unknown) {
-  if (!isRecord(result) || !Array.isArray(result.topics) || !Array.isArray(result.results)) {
+export function compactResearchReadReply(result: unknown) {
+  if (!isRecord(result) || !Array.isArray(result.topics)) {
+    return undefined;
+  }
+  if ("nextCursor" in result) {
+    return fitResearchPage(result, result.topics);
+  }
+  if (!Array.isArray(result.results)) {
     return undefined;
   }
   const topics = [];
@@ -30,6 +36,41 @@ export function compactResearchLookupReply(result: unknown) {
     return { text, details, count: topics.length };
   }
   return fitResearchLookupTopics(topics, result.results);
+}
+
+function fitResearchPage(result: Record<string, unknown>, topics: unknown[]) {
+  if (
+    topics.length < 2 ||
+    !(result.nextCursor === null || Value.Check(ProtectedResearchTopicIdSchema, result.nextCursor))
+  ) {
+    return undefined;
+  }
+  let bytes = Buffer.byteLength(JSON.stringify({ ...result, topics: [], nextCursor: "" }));
+  let page: { count: number; nextCursor: string } | undefined;
+  for (
+    let index = 0;
+    index < topics.length - 1 && bytes < MEMBER_WORKER_TOOL_RESULT_BYTES;
+    index++
+  ) {
+    const last = topics[index];
+    if (!isRecord(last) || !Value.Check(ProtectedResearchTopicIdSchema, last.id)) {
+      return undefined;
+    }
+    bytes += Buffer.byteLength(JSON.stringify(last)) + Number(index > 0);
+    if (bytes + last.id.length <= MEMBER_WORKER_TOOL_RESULT_BYTES) {
+      page = { count: index + 1, nextCursor: last.id };
+    }
+  }
+  return (
+    page && {
+      count: page.count,
+      text: JSON.stringify({
+        ...result,
+        topics: topics.slice(0, page.count),
+        nextCursor: page.nextCursor,
+      }),
+    }
+  );
 }
 
 // Returns the largest leading set of topics that fits, so a big lookup reads as a

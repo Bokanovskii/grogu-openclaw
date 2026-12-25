@@ -642,6 +642,7 @@ describe("research_topics v2", () => {
       expect(Check(tool.parameters, request)).toBe(true);
       expect(parseRequest(request)).toEqual(request);
     }
+    expect(Check(tool.parameters, { action: "lookup", id: "train-fares" })).toBe(true);
     for (const request of [
       {
         action: "lookup",
@@ -650,7 +651,6 @@ describe("research_topics v2", () => {
         sessionId: "current",
         reason: "unused",
       },
-      { action: "lookup", id: "train-fares" },
       { action: "lookup", query: "train fares" },
       { action: "update", id: "train-fares", expectedRevision: 1, changes: { priority: "high" } },
       {
@@ -694,8 +694,8 @@ describe("research_topics v2", () => {
         "Invalid research_topics lookup arguments. Unknown: query. Allowed: queries, automationId, status, sessionKey, category, limit.",
       ),
     );
-    expect(() => parseRequest({ action: "lookup", id: "socks" })).toThrow(
-      /Use queries: \[topic ID\] for lookup, or use get with id to read one topic\./,
+    expect(() => parseRequest({ action: "lookup", id: "socks", queries: ["socks"] })).toThrow(
+      /Unknown: queries/,
     );
     expect(() =>
       parseRequest({ action: "source_attempt", id: "socks", sourceId: "web-search.duckduckgo" }),
@@ -810,7 +810,8 @@ describe("research_topics v2", () => {
       origin: "noticed",
     });
     const other = await open(ledger.databasePath);
-    expect(await other.run({ action: "get", id: "rail" })).toMatchObject({
+    const detail = await other.run({ action: "get", id: "rail" });
+    expect(detail).toMatchObject({
       brief: "Private working brief ".repeat(1_000),
       workState: "ready",
       nextDueAtMs: null,
@@ -818,6 +819,19 @@ describe("research_topics v2", () => {
       completionRule: null,
       sessionRefs: [firstSession],
     });
+    expect(await other.run({ action: "lookup", id: "rail" })).toEqual(detail);
+    await other.run({ action: "add", id: "zebra", title: "Zebra watch" });
+    const browse = { action: "lookup", status: "active", limit: 1 } as const;
+    const first = await other.run(browse);
+    expect(first).toMatchObject({ topics: [{ id: "rail" }], nextCursor: "rail" });
+    const after = stringField(first, "nextCursor");
+    expect(await other.run({ ...browse, after })).toMatchObject({
+      topics: [{ id: "zebra" }],
+      nextCursor: null,
+    });
+    await expect(other.run({ ...browse, after, queries: ["rail"] })).rejects.toThrow(
+      /Invalid research_topics lookup/,
+    );
     expect(
       await other.run({
         action: "lookup",

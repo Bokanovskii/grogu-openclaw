@@ -11,6 +11,7 @@ import {
 import { loadPluginParameters } from "./copilot-base-tools.mjs";
 import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
+import { toolDetails, toolResultText } from "./copilot-tool-details.mjs";
 
 const maxFrameBytes = 96 * 1024;
 const relayEnvelopeReserveBytes = 1024;
@@ -142,18 +143,22 @@ function writeFrame(socket, frame) {
   socket.write(Buffer.concat([header, value]));
 }
 
+function redactCredentials(value, credentials) {
+  let text = value;
+  for (const secret of credentials) {
+    if (secret) {
+      text = text.replaceAll(secret, "[redacted]");
+    }
+  }
+  return text;
+}
+
 function providerDiagnostic(error, credentials, messageLimit = 800) {
   const bounded = (value, limit) => {
     if (typeof value !== "string") {
       return "";
     }
-    let text = value;
-    for (const secret of credentials) {
-      if (secret) {
-        text = text.replaceAll(secret, "[redacted]");
-      }
-    }
-    const safe = text
+    const safe = redactCredentials(value, credentials)
       .replace(/\b(?:Bearer|Basic)\s+\S+/giu, "[redacted]")
       .replace(/\b(?:gh[pousr]_|github_pat_|sk-|alcove_reports_)[A-Za-z0-9_-]+/gu, "[redacted]")
       .replace(
@@ -981,6 +986,7 @@ function observeTools(
   definitions,
 ) {
   const calls = new Map();
+  const redact = (text) => redactCredentials(text, credentials);
   const toolFinishes = new Map();
   let lastUsage;
   const browserCalls = new Map();
@@ -1113,6 +1119,7 @@ function observeTools(
       const args = data.arguments;
       calls.set(callId, {
         name,
+        arguments: args,
         started: performance.now(),
         nativeFetch,
         nativeShellSession: !server && name === "read_bash",
@@ -1144,7 +1151,7 @@ function observeTools(
           timeoutMs: browserTimeout(stage, data.arguments, browserTimeouts),
         });
       }
-      // The worker sends only a target, never the argument bag or input values.
+      const details = toolDetails(args, undefined, redact);
       const target = browser
         ? browserActivityTarget(name, data.arguments)
         : nativeFetch
@@ -1160,6 +1167,7 @@ function observeTools(
           inputBytes: Buffer.byteLength(JSON.stringify(data.arguments)),
         }),
         ...(target && { target }),
+        ...(details && { details }),
       });
     } else if (type === "tool.execution_complete") {
       const { toolCallId: callId, success } = data;
@@ -1254,12 +1262,14 @@ function observeTools(
           httpStatus,
         );
       const shellExitCode = call.name === "bash" ? data.shellExecution?.exitCode : undefined;
+      const details = toolDetails(call.arguments, toolResultText(data), redact);
       publish({
         type: "activity",
         turnId,
         callId,
         name: call.name,
         status: success ? "done" : "failed",
+        ...(details && { details }),
         ...(Number.isInteger(shellExitCode) &&
           shellExitCode >= 0 &&
           shellExitCode <= 255 && { shellExitCode }),

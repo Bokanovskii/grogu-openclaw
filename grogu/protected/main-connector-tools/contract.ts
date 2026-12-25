@@ -25,7 +25,7 @@ export const MAIN_CONNECTOR_MESSAGES_TOOL_NAMES = [
 ] as const satisfies readonly MainConnectorToolName[];
 
 const windowTimeZone =
-  "Without an offset, times use the owner's local time. Use Z for UTC or an offset for another zone.";
+  "Dates use local time. Date-times require Z or an offset (e.g. 2026-01-02T15:00:00Z).";
 export const MAIN_CONNECTOR_DESCRIPTIONS = {
   calendar_list_events:
     "Read up to 10 events from the first reviewed calendar over the next 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned events here.",
@@ -290,6 +290,21 @@ export function messagesWindowProblem(
       "mixed_window",
       "Use day or since/until, not both. Remove day to read a custom range.",
     );
+  }
+  for (const [field, input] of [
+    ["since", args.since],
+    ["until", args.until],
+  ] as const) {
+    if (typeof input !== "string") {
+      continue;
+    }
+    const match = isoInstant.exec(input);
+    if (!match || (match[4] && !match[8])) {
+      return messagesWindowProblemWithCode(
+        `invalid_${field}`,
+        `Use YYYY-MM-DD or an ISO 8601 date-time for ${field}. Add Z for UTC or an offset for another zone. Current local time: ${localClock(nowMs)}.`,
+      );
+    }
   }
   const since = typeof args.since === "string" ? resolveInstant(args.since, false) : undefined;
   const until = typeof args.until === "string" ? resolveInstant(args.until, true) : undefined;

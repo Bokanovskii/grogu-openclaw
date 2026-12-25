@@ -146,7 +146,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
       assert.ok(isRecord(parameter), `${name}.${field}`);
       assert.match(
         String(parameter.description),
-        /Without an offset, times use the owner's local time\. Use Z for UTC or an offset for another zone\./u,
+        /Dates use local time\. Date-times require Z or an offset \(e\.g\. 2026-01-02T15:00:00Z\)\./u,
         `${name}.${field}`,
       );
     }
@@ -204,10 +204,30 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
     messagesWindowFailureCode: "mixed_window",
   });
   assert.equal(lastReadArgs, undefined);
+  for (const [field, value] of [
+    ["since", "2026-01-02T15:00:00"],
+    ["until", "2026-01-02t15:00:00"],
+  ] as const) {
+    const ambiguous = await messages.execute("fixture-offsetless-window", {
+      [field]: value,
+    });
+    assert.partialDeepStrictEqual(ambiguous.details, {
+      status: "unavailable",
+      messagesWindowFailureCode: `invalid_${field}`,
+    });
+    assert.match(
+      JSON.stringify(ambiguous.content),
+      /Add Z for UTC or an offset.*Current local time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}/u,
+    );
+    assert.equal(lastReadArgs, undefined);
+  }
+  const retry = { since: "2026-01-02T15:00:00Z", until: "2026-01-02T16:00:00+00:00" };
+  await messages.execute("fixture-explicit-window", retry);
+  assert.deepEqual(lastReadArgs, retry);
   rejectMessagesWindow = true;
   for (const [args, code] of [
     [{ day: "2026-02-31" }, "invalid_day"],
-    [{ since: "synthetic bad time" }, "invalid_since"],
+    [{ since: "2026-02-31" }, "invalid_since"],
   ] as const) {
     const invalid: typeof rejected = await messages.execute("fixture-invalid-window", args);
     assert.deepEqual(invalid.details, {
@@ -313,9 +333,6 @@ void test("a late topic lookup cannot replace the citation from a newer exact re
 
 void test("Messages windows the reader would reject explain the exact fix", () => {
   const now = Date.UTC(2026, 11, 22, 11);
-  const local = new Date(now + 3_600_000);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  const naiveNextHour = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}T${pad(local.getHours())}:00:00`;
   for (const [args, problem] of [
     [{ day: "today", until: "2026-12-22" }, /^Use day or since\/until, not both\./u],
     [
@@ -324,15 +341,14 @@ void test("Messages windows the reader would reject explain the exact fix", () =
     ],
     [{ since: "2026-12-22T12:00:00Z" }, /is in the future; without until the window ends now,/u],
     [{ since: "2026-12-22T12:00:00+0100" }, /is in the future/u],
-    [{ since: naiveNextHour }, /Without an offset, times use the owner's local time/u],
     [{ since: "2026-12-22T10:00:00+01" }, undefined],
     [{ since: "2026-12-21", until: "2026-12-21" }, undefined],
     [{ since: "2026-12-22T09:30:00.25-01:30", until: "2026-12-22T11:01Z" }, undefined],
-    [{ since: "last Tuesday" }, undefined],
+    [{ since: "last Tuesday" }, /Use YYYY-MM-DD or an ISO 8601 date-time for since/u],
     [{ day: "yesterday" }, undefined],
     [{ since: "2026-12-32" }, undefined],
     [{ since: "2026-02-30", until: "2026-03-01" }, undefined],
-    [{ since: "2026-02-29T25:00" }, undefined],
+    [{ since: "2026-02-29T25:00Z" }, undefined],
   ] as const) {
     const found = messagesWindowProblem(args, now);
     if (problem) {
@@ -345,10 +361,7 @@ void test("Messages windows the reader would reject explain the exact fix", () =
 
 void test("a rejected future Messages window suggests a since that passes", () => {
   const now = Date.UTC(2026, 11, 22, 11, 50);
-  const local = new Date(now + 86_400_000);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  // The live Luna and Haiku 5.5 replay sent tomorrow at 09:00 with no offset and no until.
-  const tomorrowNine = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}T09:00:00`;
+  const tomorrowNine = "2026-12-23T09:00:00Z";
   for (const args of [{ since: tomorrowNine }, { since: tomorrowNine, until: "2026-12-21" }]) {
     const problem = messagesWindowProblem(args, now)?.message ?? "";
     const suggested = /since "([^"]+)"/u.exec(problem)?.[1];

@@ -889,9 +889,6 @@ function mcpToolReportedReason(text) {
 }
 
 function browserFailureCode(text, stage) {
-  if (text.includes("Navigation is already in progress on the selected tab.")) {
-    return "navigation-in-progress";
-  }
   if (text.includes("No open pages available.")) {
     return "no-page";
   }

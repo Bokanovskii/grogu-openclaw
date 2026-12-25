@@ -6,7 +6,7 @@
 // stops answering is retired, so its stuck calls fail and the next call can start it again.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { addAbortListener, once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
@@ -402,6 +402,7 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
   const transport = new mcp.StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
   const progress = new Map();
   const requests = new Map();
+  const waiting = new Map();
   const cancelledBeforeCall = new Set();
   const clearRequest = (id) => {
     progress.delete(requests.get(id)?.token);
@@ -418,6 +419,35 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
   };
   let initialize;
   let backend;
+  let turnSignal;
+  let turnCancellation;
+  let admittedCall;
+  const awaitingAdmission = new Map();
+  const clearAdmission = () => {
+    admittedCall = undefined;
+    for (const { resolve } of awaitingAdmission.values()) {
+      resolve();
+    }
+    awaitingAdmission.clear();
+  };
+  const cancelReply = (id) =>
+    send({ id, error: { code: -32800, message: "Browser action cancelled." } });
+  const pump = () => {
+    if (!waiting.size || turnSignal?.aborted) {
+      return;
+    }
+    if (backend?.cancelled) {
+      backend.fail("Browser action cancelled.");
+    }
+    const current = backend ?? start();
+    if (!current.ready || current.activeId !== undefined) {
+      return;
+    }
+    const [id, line] = waiting.entries().next().value;
+    waiting.delete(id);
+    current.activeId = id;
+    current.watchdog.fromClient(line);
+  };
   const start = () => {
     const child = spawn(command, args, {
       cwd: workingDirectory,
@@ -425,7 +455,7 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       detached: true,
       stdio: ["pipe", "pipe", "inherit"],
     });
-    const state = { child, ready: false, waiting: new Map() };
+    const state = { child, ready: false, activeId: undefined, cancelled: false };
     backend = state;
     const retire = () => {
       backend = undefined;
@@ -434,10 +464,10 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       }
     };
     const failWaiting = (message) => {
-      for (const id of state.waiting.keys()) {
+      for (const id of waiting.keys()) {
         send({ id, result: { isError: true, content: [{ type: "text", text: message }] } });
       }
-      state.waiting.clear();
+      waiting.clear();
     };
     const fail = (message) => {
       if (backend !== state) {
@@ -445,7 +475,9 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       }
       retire();
       watchdog.failPending(() => message);
-      failWaiting(message);
+      if (!state.ready) {
+        failWaiting(message);
+      }
     };
     const watchdog = createPageWatchdog({
       toServer: (line) => child.stdin.write(`${line}\n`),
@@ -466,6 +498,10 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
           send(packet);
           if (closed) {
             fail("Playwright transport closed: the browser was closed.");
+          }
+          if (method === undefined && id === state.activeId) {
+            state.activeId = undefined;
+            queueMicrotask(pump);
           }
           return;
         }
@@ -500,18 +536,18 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
           );
         } else {
           state.ready = true;
-          for (const request of state.waiting.values()) {
-            watchdog.fromClient(request);
-          }
+          pump();
         }
-        state.waiting.clear();
       },
       restart() {
         retire();
-        failWaiting("Playwright transport closed: the server stopped answering during startup.");
+        if (!state.ready) {
+          failWaiting("Playwright transport closed: the server stopped answering during startup.");
+        }
       },
     });
     state.watchdog = watchdog;
+    state.fail = fail;
     child.on("error", (error) => fail(`Playwright could not start: ${error.message}`));
     child.on("close", (code, signal) =>
       fail(`Playwright exited before answering (${signal ?? `exit ${code}`}).`),
@@ -526,6 +562,9 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
     return state;
   };
   const stop = () => {
+    turnCancellation?.[Symbol.dispose]();
+    clearAdmission();
+    waiting.clear();
     requests.clear();
     progress.clear();
     cancelledBeforeCall.clear();
@@ -555,8 +594,8 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
     } else if (method === "ping") {
       send({ id, result: {} });
     } else if (method === "tools/call" && initialize) {
-      if (cancelledBeforeCall.delete(id)) {
-        send({ id, error: { code: -32800, message: "Browser action cancelled." } });
+      if (cancelledBeforeCall.delete(id) || turnSignal?.aborted) {
+        cancelReply(id);
         return;
       }
       const token = params?._meta?.progressToken;
@@ -564,12 +603,8 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       if (token !== undefined) {
         progress.set(token, id);
       }
-      const current = backend ?? start();
-      if (current.ready) {
-        current.watchdog.fromClient(line);
-      } else {
-        current.waiting.set(id, line);
-      }
+      waiting.set(id, line);
+      pump();
     } else if (method === "notifications/cancelled") {
       const requestId = params?.requestId;
       if (!clearRequest(requestId)) {
@@ -583,8 +618,12 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
           return;
         }
         cancelledBeforeCall.add(requestId);
-      } else if (backend && !backend.waiting.delete(requestId) && backend.ready) {
+      } else if (!waiting.delete(requestId) && backend?.activeId === requestId) {
+        // Cancellation has no reply and does not prove the page stopped changing.
+        backend.cancelled = true;
         backend.watchdog.fromClient(line);
+        backend.activeId = undefined;
+        pump();
       }
     } else if (backend?.ready && method !== "notifications/initialized") {
       backend.watchdog.fromClient(line);
@@ -614,6 +653,50 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       url: `http://127.0.0.1:${server.address().port}/mcp`,
       headers: { authorization: `Bearer ${key}` },
       deferTools: "never",
+    },
+    setTurnSignal(signal) {
+      turnCancellation?.[Symbol.dispose]();
+      turnSignal = signal;
+      turnCancellation = addAbortListener(signal, () => {
+        clearAdmission();
+        for (const id of waiting.keys()) {
+          cancelReply(id);
+        }
+        waiting.clear();
+        if (backend?.activeId !== undefined) {
+          backend.cancelled = true;
+        }
+      });
+    },
+    admitToolCall(id) {
+      // Wait before Copilot starts its MCP request timeout, not only at the HTTP relay.
+      if (turnSignal?.aborted || admittedCall === id) {
+        return;
+      }
+      if (admittedCall === undefined) {
+        admittedCall = id;
+        return;
+      }
+      if (!awaitingAdmission.has(id)) {
+        awaitingAdmission.set(id, Promise.withResolvers());
+      }
+      return awaitingAdmission.get(id).promise;
+    },
+    finishToolCall(id) {
+      if (admittedCall !== id) {
+        const queued = awaitingAdmission.get(id);
+        if (queued) {
+          awaitingAdmission.delete(id);
+          queued.resolve();
+        }
+        return;
+      }
+      const next = awaitingAdmission.entries().next().value;
+      admittedCall = next?.[0];
+      if (next) {
+        awaitingAdmission.delete(admittedCall);
+        next[1].resolve();
+      }
     },
     async close() {
       server.close();

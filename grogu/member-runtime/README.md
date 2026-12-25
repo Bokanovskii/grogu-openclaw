@@ -116,8 +116,11 @@ Native sessions include Playwright actions in the first model request; the
 first browser action starts X11 and Playwright on demand. The SDK connects to
 the watchdog inside the worker over an authenticated loopback MCP endpoint.
 The watchdog answers discovery from the local catalog. It holds actions until
-Chromium is ready, drops cancelled actions from that queue, then forwards calls
-and cancellations to Playwright. The catalog comes from
+Chromium is ready, then sends them to Playwright one at a time in arrival order.
+Each navigation returns its own page result before the next action starts.
+Copilot waits for its slot before starting the MCP request timer. The watchdog
+times only actions sent to Playwright. Cancellation drops queued actions
+without running them. The catalog comes from
 the pinned MCP package. After changing that package, run
 `node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
 If SDK discovery fails, the turn records the phase, duration, and a redacted

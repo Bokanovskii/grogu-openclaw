@@ -245,6 +245,124 @@ test("a slow page on a responsive server keeps loading without a cap", (t) => {
   watchdog.close();
 });
 
+test("the browser relay gives parallel navigations their own page results in arrival order", async (t) => {
+  let started = Promise.withResolvers();
+  let release = Promise.withResolvers();
+  const gate = createServer(async (_req, res) => {
+    started.resolve();
+    await release.promise;
+    res.end();
+  }).listen(0, "127.0.0.1");
+  t.after(() => {
+    release.resolve();
+    gate.closeAllConnections();
+    gate.close();
+  });
+  await once(gate, "listening");
+  const proxy = await openBrowserEndpoint({
+    command: process.execPath,
+    args: [
+      "-e",
+      `const { createInterface } = require("node:readline");
+       let page;
+       let pending = false;
+       const send = (id, text, isError) => console.log(JSON.stringify({
+         jsonrpc: "2.0", id, result: { isError, content: [{ type: "text", text }] },
+       }));
+       createInterface({ input: process.stdin }).on("line", async (line) => {
+         const { id, method, params } = JSON.parse(line);
+         if (method === "initialize") {
+           console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { capabilities: {} } }));
+         } else if (method === "tools/call" && params.name === "browser_wait_for") {
+           send(id, "Either time, text or textGone must be provided", true);
+         } else if (method === "tools/call") {
+           if (pending) return send(id, "Page changed before the previous result was ready", true);
+           if (params.name === "browser_navigate") {
+             page = params.arguments.url;
+             if (page === "https://example.test/first") {
+               pending = true;
+               await fetch(${JSON.stringify(`http://127.0.0.1:${gate.address().port}`)});
+               pending = false;
+             }
+           }
+           send(id, page);
+         }
+       });`,
+    ],
+  });
+  t.after(() => proxy.close());
+  const client = new mcp.Client({ name: "fixture", version: "1" });
+  t.after(() => client.close());
+  const transport = new mcp.StreamableHTTPClientTransport(new URL(proxy.config.url), {
+    requestInit: { headers: proxy.config.headers },
+  });
+  await client.connect(transport);
+  const actions = [
+    ["browser_navigate", "https://example.test/first"],
+    ["browser_navigate", "https://example.test/second"],
+    ["browser_snapshot"],
+    ["browser_navigate", "https://example.test/third"],
+  ];
+  const batch = async (offset) => {
+    const response = await fetch(proxy.config.url, {
+      method: "POST",
+      headers: {
+        ...proxy.config.headers,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-session-id": transport.sessionId,
+      },
+      body: JSON.stringify(
+        actions.map(([name, url], id) => ({
+          jsonrpc: "2.0",
+          id: id + offset,
+          method: "tools/call",
+          params: { name, arguments: url ? { url } : {} },
+        })),
+      ),
+    });
+    assert.equal(response.status, 200);
+    return (await response.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice(6)));
+  };
+  const parallel = batch(0);
+  await started.promise;
+  release.resolve();
+  assert.deepEqual(
+    (await parallel).map(({ id, result }) => [id, result.content[0].text]),
+    [
+      [0, actions[0][1]],
+      [1, actions[1][1]],
+      [2, actions[1][1]],
+      [3, actions[3][1]],
+    ],
+  );
+  started = Promise.withResolvers();
+  release = Promise.withResolvers();
+  const turn = new AbortController();
+  proxy.setTurnSignal(turn.signal);
+  const interrupted = batch(4);
+  await started.promise;
+  turn.abort();
+  release.resolve();
+  assert.deepEqual(
+    (await interrupted).filter(({ error }) => error).map(({ id, error }) => [id, error.code]),
+    [
+      [5, -32800],
+      [6, -32800],
+      [7, -32800],
+    ],
+  );
+  proxy.setTurnSignal(new AbortController().signal);
+  const next = await client.callTool({
+    name: "browser_navigate",
+    arguments: { url: actions[3][1] },
+  });
+  assert.equal(next.content[0].text, actions[3][1]);
+});
+
 test("the browser endpoint stays lazy and recovers from exit or page crash without replay", async (t) => {
   let startups = 0;
   const firstStartup = Promise.withResolvers();

@@ -5975,6 +5975,100 @@ void test("one automation run delivers four topic posts and one push to the earl
 void test("a run whose two Main posts are deferred sends one push after restart", (t) =>
   automationTopicPush(t, true));
 
+void test("a daily automation posts and pushes when Main's turn releases it", async (t) => {
+  const headline = "The daily fixture report is ready.";
+  const entered = createDeferredCore<void>();
+  const releaseMain = createDeferredCore<void>();
+  t.signal.addEventListener("abort", () => releaseMain.resolve(), { once: true });
+  const { app, call, ok, stop } = await createSharingFixture(t, async (turn) => {
+    if (!turn.decideNotification) {
+      entered.resolve();
+      await releaseMain.promise;
+      return;
+    }
+    turn.decideNotification(true);
+    await publishSyntheticReply(
+      turn,
+      `[[GROGU_NOTIFICATION]]\n${headline}\n[[/GROGU_NOTIFICATION]]`,
+    );
+    return true;
+  });
+  const { chatId: main } = await ok(await call("owner", "/conversations/main"));
+  const { defaultAgentId: agentId } = await ok(await call("owner", "/automations/catalog"));
+  const { automation } = await ok(
+    await call("owner", "/automations", {
+      method: "POST",
+      body: {
+        name: "Daily fixture",
+        instructions: "Report the synthetic daily summary.",
+        whenToNotify: "Notify for the daily summary.",
+        agentId,
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 86_400_000 },
+      },
+    }),
+    201,
+  );
+  const deferred = createDeferredCore<unknown>();
+  const stderr = process.stderr.write;
+  t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
+    const line = String(args[0]);
+    if (line.startsWith('{"event":"automation-alert-push"')) {
+      const diagnostic = JSON.parse(line);
+      if (diagnostic.outcome === "deferred-main") {
+        deferred.resolve(diagnostic);
+      }
+    }
+    return Reflect.apply(stderr, process.stderr, args);
+  });
+  const submitted = createDeferredCore<{ body: string; url: string }>();
+  const send = t.mock.method(
+    webPush.runtime,
+    "sendNotification",
+    async (_subscription: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
+      submitted.resolve(JSON.parse(String(payload)));
+      return { statusCode: 201 };
+    },
+  );
+  await ok(
+    await call("owner", "/push/subscribe", {
+      method: "POST",
+      body: {
+        endpoint: "https://push.example.invalid/daily",
+        keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
+      },
+    }),
+  );
+  await app.startAutomations(() => {});
+  const mainTurn = await call("owner", `/chats/${main}/turns`, {
+    method: "POST",
+    body: { provider: "sparky", model: "synthetic", text: "Keep Main busy for the daily run." },
+  });
+  let deferral: unknown;
+  try {
+    assert.equal(mainTurn.status, 200);
+    await entered.promise;
+    await ok(await call("owner", `/automations/${automation.id}/run`, { method: "POST" }), 202);
+    deferral = await deferred.promise;
+    assert.equal(send.mock.callCount(), 0);
+  } finally {
+    releaseMain.resolve();
+  }
+  assert.match(await mainTurn.text(), /"type":"done"/u);
+  // Do not read the inbox or wake the automation: either can mask lost recovery.
+  const push = await submitted.promise;
+  assert.partialDeepStrictEqual(deferral, { reason: "busy" });
+  const { chat } = await ok(await call("owner", `/chats/${main}`));
+  const posts = (chat.messages as ProtectedMessage[]).filter(
+    ({ automationAlert }) => automationAlert?.automationId === automation.id,
+  );
+  assert.equal(posts.length, 1);
+  assert.equal(push.url, `/#main/${main}/${posts[0]?.id}`);
+  assert.equal(push.body, headline);
+  await stop();
+  assert.equal(send.mock.callCount(), 1);
+});
+
 async function automationTopicPush(t: TestContext, deferMain: boolean) {
   const stories = [
     {
@@ -6130,6 +6224,8 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
         0,
       );
       assert.equal(notifications.length, 0);
+      // Preserve the startup-recovery case: the release signal must skip maintenance.
+      await app.drainUserRequests(AbortSignal.abort());
     } finally {
       releaseBusy.resolve();
     }

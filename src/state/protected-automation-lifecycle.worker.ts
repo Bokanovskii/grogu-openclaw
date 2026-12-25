@@ -1,4 +1,5 @@
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
+import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import {
   isProtectedScheduledAutomationOccurrenceCurrent,
   markProtectedAutomationInboxRead,
@@ -12,10 +13,13 @@ import {
   readProtectedIsolatedAutomationRunChat,
   readProtectedAutomationInterruptedRun,
 } from "./protected-automation-lifecycle-read.js";
+import { typed } from "./protected-automation-lifecycle-storage.js";
 import {
+  admit,
   commitProtectedAutomationLifecycle,
   prepareProtectedAutomationLifecycle,
 } from "./protected-automation-lifecycle.js";
+import { isOwner } from "./protected-automation-results.js";
 import {
   automationConversationPost,
   readProtectedConversationPosts,
@@ -56,6 +60,58 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedAutomationOwnerInbox>[1],
     { open },
   ) => readProtectedAutomationOwnerInbox(open(), input),
+  "protectedAutomationLifecycle.pushPending": (
+    input: { profileId: string; automationId: string; claim: string; runIds: string[] },
+    { open },
+  ) => {
+    const database = open();
+    admit(database);
+    if (!isOwner(database, input.profileId, input.automationId)) {
+      return [];
+    }
+    const query = typed(database.db)
+      .selectFrom("protected_automation_owner_inbox")
+      .select(["profile_id as profileId", "run_id as runId", "push_delivery as delivery"])
+      .where("automation_id", "=", input.automationId)
+      .where("run_id", "in", input.runIds)
+      .where(({ or, eb }) =>
+        or([eb("push_delivery", "=", "pending"), eb("push_delivery", "like", "claim:%")]),
+      )
+      .where("push_delivery", "!=", input.claim)
+      .orderBy("sequence");
+    return executeSqliteQuerySync(database.db, query).rows;
+  },
+  "protectedAutomationLifecycle.updatePushDelivery": (
+    input: {
+      profileId: string;
+      automationId: string;
+      runId: string;
+      ownerProfileId: string;
+      previous: string;
+      next: string;
+    },
+    { writeAdmitted },
+  ) =>
+    writeAdmitted(
+      (database) => {
+        const { profileId, automationId, runId, ownerProfileId, previous, next } = input;
+        if (!isOwner(database, ownerProfileId, automationId)) {
+          return false;
+        }
+        const result = executeSqliteQuerySync(
+          database.db,
+          typed(database.db)
+            .updateTable("protected_automation_owner_inbox")
+            .set({ push_delivery: next })
+            .where("profile_id", "=", profileId)
+            .where("automation_id", "=", automationId)
+            .where("run_id", "=", runId)
+            .where("push_delivery", "=", previous),
+        );
+        return result.numAffectedRows === 1n;
+      },
+      { receipt: "result" },
+    ),
   "protectedAutomationLifecycle.conversationPosts": (
     input: Parameters<typeof readProtectedConversationPosts>[1],
     { open },

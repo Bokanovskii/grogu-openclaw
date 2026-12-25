@@ -56,6 +56,7 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       created_at_ms: number;
       charged_bytes: number;
       read_at_ms: Generated<number | null>;
+      push_delivery: Generated<string | null>;
     };
     protected_conversation_posts: {
       sequence: Generated<number>;

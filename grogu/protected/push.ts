@@ -271,6 +271,7 @@ async function notifyProtectedOwner(params: {
     postCount: number;
     /** The automation's push-silence window; the Main alert is already committed. */
     quietHours?: ProtectedAutomationQuietHours;
+    onOutcome?(outcome: string): void;
     revalidate(): Promise<void>;
     assertCurrent(): void;
   };
@@ -464,6 +465,7 @@ async function notifyProtectedOwner(params: {
     }
   } finally {
     if (params.automation) {
+      params.automation.onOutcome?.(outcome);
       process.stderr.write(
         `${JSON.stringify({
           event: "automation-alert-push",
@@ -656,6 +658,16 @@ export async function notifyProtectedAutomationAlert(params: {
   const suffix = postCount > 1 ? ` (+${postCount - 1} more)` : "";
   const headline = automationAlertPreview(text, automationAlertPreviewLimit - suffix.length);
   if (!headline) {
+    const outcome = "no-preview";
+    owner.automation.onOutcome?.(outcome);
+    process.stderr.write(
+      `${JSON.stringify({
+        event: "automation-alert-push",
+        runId: owner.automation.runId,
+        postCount,
+        outcome,
+      })}\n`,
+    );
     return;
   }
   await notifyProtectedOwner({

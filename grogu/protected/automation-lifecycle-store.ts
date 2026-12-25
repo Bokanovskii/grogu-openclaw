@@ -537,6 +537,64 @@ export async function listProtectedAutomationOwnerInbox(
   return result;
 }
 
+export async function readProtectedAutomationPushPending(
+  stateDir: string,
+  authority: ReadAuthority,
+  input: { automationId: string; claim: string; runIds: string[] },
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    authority.assertCurrent();
+  };
+  await authority.revalidate();
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomationLifecycle.pushPending",
+        input: { ...input, profileId: authority.profileId },
+      }),
+    { assertCurrent },
+  );
+}
+
+export async function updateProtectedAutomationPushDelivery(
+  stateDir: string,
+  authority: ReadAuthority,
+  input: { automationId: string; profileId: string; runId: string; previous: string; next: string },
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    authority.assertCurrent();
+  };
+  await authority.revalidate();
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomationLifecycle.updatePushDelivery",
+        input: { ...input, ownerProfileId: authority.profileId },
+      }),
+    {
+      assertCurrent,
+      createAdmission: () => ({
+        nativeLocations: [context.admission.databasePath],
+        admission: createSqliteWorkerOperationAdmission((request, grant) => {
+          if (request.stage !== "transaction" && request.stage !== "commit") {
+            throw new Error("Automation push write admission is invalid.");
+          }
+          assertCurrent();
+          if (!grant()) {
+            throw new Error("Automation push write admission expired.");
+          }
+        }),
+      }),
+    },
+  );
+}
+
 export async function listProtectedMainPosts(
   stateDir: string,
   authority: ReadAuthority,

@@ -2390,7 +2390,8 @@ async function captureLunaResponses(
     lunaRequests.push(JSON.parse(Buffer.concat(chunks)));
     const request = lunaRequests.at(-1);
     const call = calls[lunaRequests.length - 1];
-    const useTool = call && request.tools?.some(({ name }) => name === call.name);
+    const useTool = call && (call.force || request.tools?.some(({ name }) => name === call.name));
+    const text = typeof answer === "function" ? answer(lunaRequests.length) : answer;
     const item = useTool
       ? {
           type: "function_call",
@@ -2405,7 +2406,7 @@ async function captureLunaResponses(
           id: "msg_fixture",
           role: "assistant",
           status: "completed",
-          content: [{ type: "output_text", text: answer, annotations: [] }],
+          content: [{ type: "output_text", text, annotations: [] }],
         };
     const response = {
       id: "resp_fixture",
@@ -2436,7 +2437,7 @@ async function captureLunaResponses(
             item_id: item.id,
             output_index: 0,
             content_index: 0,
-            delta: answer,
+            delta: text,
           },
       { type: "response.output_item.done", output_index: 0, item },
       { type: "response.completed", response },
@@ -4841,6 +4842,62 @@ test("a native Luna automation finishes after settled tool work without replay",
 test("a native Haiku chat finishes after settled tool work without replay", (t) =>
   checkNativeSettledToolsWithoutReply(t, { model: "claude-haiku-5.5", retained: true }));
 
+test("a native Luna chat finishes after an empty reply without sending twice", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-luna-chat-continuation-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const model = "gpt-6-luna";
+  const github = { kind: "delegated-copilot", token: "github_pat_synthetic_fixture_token" };
+  const turnId = randomUUID();
+  const answer = "The message was sent.";
+  const call = { name: "sessions_send", arguments: { text: "Synthetic post." } };
+  const requests = await captureLunaResponses(t, (index) => (index === 2 ? "" : answer), [
+    call,
+    null,
+    { ...call, force: true },
+  ]);
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
+  void worker.catch(() => {});
+  try {
+    send({ type: "open", sessionId: randomUUID(), model, github, sparky: null });
+    assert.equal((await receive()).type, "ready");
+    send({
+      type: "turn",
+      turnId,
+      clientTurnId: randomUUID(),
+      model,
+      prompt: "Send the synthetic post and confirm.",
+      tools: [{ name: call.name, description: "Send a post.", parameters: { type: "object" } }],
+    });
+    let sent = 0;
+    let continued = false;
+    for (;;) {
+      const event = await receive();
+      assert.notEqual(event.type, "requestFailed", JSON.stringify(event));
+      if (event.type === "tool") {
+        assert.equal(event.name, call.name);
+        sent++;
+        send({ type: "toolResult", turnId, callId: event.callId, text: "Synthetic post sent." });
+      } else if (event.type === "continuationReady") {
+        continued = true;
+        send({ type: "continueSettledTurn", turnId, selection: { model, github } });
+      } else if (event.type === "complete") {
+        assert.equal(event.text, answer);
+        break;
+      }
+    }
+    assert.equal(sent, 1);
+    assert.ok(continued);
+    assert.equal(requests.length, 4);
+    assert.match(JSON.stringify(requests[2].input), /Synthetic post sent/u);
+    assert.ok(!requests[2].tools?.some(({ name }) => name === call.name));
+  } finally {
+    disconnect();
+    await worker.catch(() => {});
+  }
+});
+
 async function checkNativeSettledToolsWithoutReply(t, { model, retained, automation = false }) {
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_fixture_token" };
   const clientTurnId = retained ? randomUUID() : undefined;
@@ -4949,7 +5006,7 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
       assert.equal(sendAndWait.mock.callCount(), 1);
       assert.deepEqual(
         sendMessages.mock.calls.map(({ arguments: args }) => args),
-        [[{ messages: [], clientTurnId, wait: true, maxToolTurns: 1 }]],
+        [[{ messages: [], clientTurnId, wait: true }]],
       );
       assert.equal(setTools.mock.callCount(), 2);
       assert.deepEqual(

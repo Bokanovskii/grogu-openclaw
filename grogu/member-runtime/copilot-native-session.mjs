@@ -25,6 +25,7 @@ const sdkSessionErrorTypes = new Set([
   "authentication",
   "authorization",
   "context_limit",
+  "max_tool_turns",
   "policy",
   "query",
   "quota",
@@ -174,7 +175,13 @@ function providerDiagnostic(error, credentials, messageLimit = 800) {
           error?.data?.code ??
           error?.code,
         96,
-      ) || (sdkSessionErrorTypes.has(error?.data?.errorType) ? error.data.errorType : ""),
+      ) ||
+      (sdkSessionErrorTypes.has(error?.data?.errorType) ? error.data.errorType : "") ||
+      (/^Execution failed: Reached maxToolTurns \(\d+\) before completing the request$/u.test(
+        error?.message ?? "",
+      )
+        ? "max_tool_turns"
+        : ""),
   };
 }
 

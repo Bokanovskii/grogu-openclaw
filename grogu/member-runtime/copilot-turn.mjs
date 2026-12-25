@@ -454,7 +454,6 @@ async function sendTurn(
     commitFirstMessage,
     resumeFirstMessage,
     finishWithCurrentHistory,
-    finishWithTools,
     onContinuationReply,
     native,
     replayEmptySparkyResponse,
@@ -496,8 +495,8 @@ async function sendTurn(
     commitFirstMessage || resumeFirstMessage || finishWithCurrentHistory,
   );
   // The first-message continuation starts only after the host acknowledges its saved input.
-  let replaySafe = true;
-  let noResponseReplaySafe = true;
+  let replaySafe = !finishWithCurrentHistory;
+  let noResponseReplaySafe = replaySafe;
   const blockReplay = () => {
     replaySafe = noResponseReplaySafe = false;
   };
@@ -735,7 +734,6 @@ async function sendTurn(
           messages: [],
           clientTurnId,
           wait: true,
-          ...(finishWithCurrentHistory && !finishWithTools && { maxToolTurns: 1 }),
         })
         .then(() => {
           if (continuationError) {
@@ -2026,6 +2024,7 @@ export async function createNativeCopilotSession({
                 });
               }
               const resumeAutomation = sparkyTurn && fallback.resumeAutomation === true;
+              // Refuse unavailable tools without cutting off the model before it can answer.
               finishOnly = !resumeAutomation;
               publishGeneratedImages = undefined;
               if (!resumeAutomation) {
@@ -2097,7 +2096,6 @@ export async function createNativeCopilotSession({
               const reply = await sendTurn(session, {
                 clientTurnId: turn.clientTurnId,
                 finishWithCurrentHistory: true,
-                finishWithTools: resumeAutomation || finishToolNames.size > 0,
                 onContinuationReply: fallback.onReply,
                 native: true,
                 signal,
@@ -2113,7 +2111,10 @@ export async function createNativeCopilotSession({
             }
           }
         } catch (recoveryError) {
-          failure = signal.aborted ? recoveryError : nativeRequestFailure(recoveryError, false);
+          failure =
+            signal.aborted || recoveryError instanceof NativeCopilotRequestFailure
+              ? recoveryError
+              : nativeRequestFailure(recoveryError, false);
         } finally {
           if (!completed) {
             currentTurn.abort();

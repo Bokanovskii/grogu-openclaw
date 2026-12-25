@@ -7,6 +7,7 @@ export const sdkFailureCodes = [
   "main_journal_resume_failed",
   "main_journal_open_failed",
   "operation_failed",
+  "max_tool_turns",
   "no_response",
   "sdk_error",
 ] as const;

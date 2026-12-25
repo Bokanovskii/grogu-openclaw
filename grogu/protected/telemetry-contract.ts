@@ -15,6 +15,10 @@ import {
   journalProjectionMismatches,
   workerCleanupFailureCodes,
 } from "../../src/state/protected-run-details.js";
+import {
+  isConnectorReadStage,
+  type ConnectorReadStage,
+} from "../../src/state/protected-tool-telemetry.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
 import { automationValidationCodes } from "./automations.js";
 import {
@@ -396,6 +400,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
         .union([
           z.literal("unmapped_failure"),
           z.custom<MessagesWindowFailureCode>(isMessagesWindowFailureCode),
+          z.custom<ConnectorReadStage>(isConnectorReadStage),
         ])
         .optional(),
       duration_ms: time,

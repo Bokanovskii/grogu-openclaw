@@ -115,6 +115,9 @@ export default definePluginEntry({
                         : undefined;
                     return textResult(serializeMainConnectorResult(unavailable), {
                       ...unavailable,
+                      ...("connectorReadStage" in outcome && {
+                        connectorReadStage: outcome.connectorReadStage,
+                      }),
                       ...("gmailReadFailure" in outcome && {
                         gmailReadFailure: outcome.gmailReadFailure,
                       }),

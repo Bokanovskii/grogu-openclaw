@@ -1,6 +1,9 @@
 import { Type, type TObject } from "typebox";
 import { Value } from "typebox/value";
-import type { MessagesReadFailureCode } from "../../../src/state/protected-tool-telemetry.js";
+import type {
+  ConnectorReadStage,
+  MessagesReadFailureCode,
+} from "../../../src/state/protected-tool-telemetry.js";
 
 export const MAIN_CONNECTOR_PLUGIN_ID = "alcove-main-connectors";
 
@@ -170,6 +173,7 @@ export type MainConnectorReadOutcome =
   | Readonly<{
       status: "unavailable";
       message: string;
+      connectorReadStage?: ConnectorReadStage;
       gmailReadFailure?: string;
       gmailHttpStatus?: number;
       messagesReadFailure?: MessagesReadFailureCode;

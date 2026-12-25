@@ -82,6 +82,37 @@ export function isMessagesReadFailureCode(value: unknown): value is MessagesRead
   return Value.Check(messagesReadFailureCode, value);
 }
 
+const connectorReadStages = [
+  "invalid-request",
+  "connection-unavailable",
+  "selection-unavailable",
+  "contract-unavailable",
+  "status-disconnected",
+  "broker-refused",
+  "approval-mismatch",
+  "read-declined",
+  "run-ended",
+  "timeout",
+  "control-failed",
+  "control-refused",
+  "admit-binding-mismatch",
+  "reader-not-ready",
+  "reader-binding-mismatch",
+  "retire-unconfirmed",
+  "read-failed",
+  "refresh-failed",
+  "credential-unavailable",
+  "read-error-result",
+  "read-unsupported-content",
+  "read-too-large",
+] as const;
+
+export type ConnectorReadStage = MessagesReadFailureCode | (typeof connectorReadStages)[number];
+
+export function isConnectorReadStage(value: unknown): value is ConnectorReadStage {
+  return connectorReadStages.some((stage) => stage === value) || isMessagesReadFailureCode(value);
+}
+
 export function isMessagesReadTool(tool: unknown) {
   return tool === "recent_messages" || tool === "count_messages" || tool === "search_messages";
 }

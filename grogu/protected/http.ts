@@ -1909,6 +1909,7 @@ export function createProtectedHttp(options: {
           return {
             status: "unavailable",
             message,
+            ...(stage !== "unclassified" && { connectorReadStage: stage }),
             ...(gmailReadFailure && { gmailReadFailure }),
             ...(gmailHttpStatus !== undefined && { gmailHttpStatus }),
             ...(isMessagesReadTool(name) &&

@@ -18,6 +18,7 @@ import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js
 import {
   isMessagesReadTool,
   protectedToolCallLimit,
+  type ConnectorReadStage,
   type ProtectedToolCall,
   type ProtectedToolEvidence,
 } from "../../src/state/protected-tool-telemetry.js";
@@ -300,6 +301,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     argumentFailure?: ToolArgumentFacts;
     messagesRead?: MessagesReadFacts;
     messagesReadPhases?: Partial<Record<MessagesReadPhase, number>>;
+    connectorReadStage?: ConnectorReadStage;
     reportedEnd?: number;
     hostFailure?: {
       operation: string;
@@ -363,6 +365,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       isMessagesWindowFailureCode(argumentCode)
         ? argumentCode
         : undefined;
+    const cause = messagesWindowCause ?? call.connectorReadStage;
     const unmapped =
       evidence.status === "failed" &&
       call.shellExitCode === undefined &&
@@ -393,9 +396,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...(call.shellExitCode !== undefined && { exit_code: call.shellExitCode }),
         ...(call.attemptId && { attempt_id: call.attemptId }),
         ...(call.action && { action: call.action }),
-        ...(messagesWindowCause
-          ? { cause_code: messagesWindowCause }
-          : unmapped && { cause_code: "unmapped_failure" }),
+        ...(cause ? { cause_code: cause } : unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
         earlier_identical_calls: call.earlierIdenticalCalls ?? null,
         ...call.messagesReadPhases,
@@ -593,6 +594,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           call.argumentFailure ??= facts;
+          call.written = false;
+        }
+      },
+      noteConnectorReadStage(id: string, stage: ConnectorReadStage) {
+        const call = calls.get(id);
+        if (call) {
+          call.connectorReadStage = stage;
           call.written = false;
         }
       },

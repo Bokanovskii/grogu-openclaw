@@ -153,7 +153,7 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
   }
 });
 
-test("automation replies save only the answer after the last tool", async () => {
+test("reopened replies keep notes with their tools and only the final answer in chat", async () => {
   const events = [
     {
       type: "user.message",
@@ -187,35 +187,63 @@ test("automation replies save only the answer after the last tool", async () => 
       data: { turnId: "final", originatingMessageId: "u", content: "The library opens at nine." },
     },
     { type: "assistant.turn_end", id: "final-end", data: { turnId: "final" } },
+    {
+      type: "tool.execution_start",
+      id: "late-tool",
+      data: { turnId: "call-0", toolCallId: "old-tool" },
+    },
+    {
+      type: "tool.execution_start",
+      id: "child-tool",
+      agentId: "child",
+      data: { turnId: "final", toolCallId: "another-tool" },
+    },
   ];
   const cache = createSdkJournalProjectionCache();
   const scope = { profileId: "member", chatId, lifecycleRevision: "revision" };
-  const read = (finalReplyOnly: boolean, records = events, generation = "generation") =>
+  const read = (records = events, generation = "generation") =>
     cache.read(
-      { ...scope, finalReplyOnly },
+      scope,
       generation,
       () => {},
       () => records.map((event) => ({ event })),
+      new Map([
+        [
+          "note-0",
+          {
+            id: "note-0",
+            role: "assistant",
+            native: true,
+            activityOrder: [
+              { activityId: "tool-0", reasoningOffset: 0 },
+              { activityId: "tool-1", reasoningOffset: 0 },
+            ],
+          },
+        ],
+      ]),
     );
-  const result = await read(true);
+  const result = await read();
   assert.equal(result.messages.length, 2);
   assert.equal(result.messages[1]?.status, "complete");
   assert.equal(result.messages[1]?.text, "The library opens at nine.");
   assert.equal(result.replyEventByMessageId.get(result.messages[1]!.id), "note-0");
 
-  const chat = await read(false);
-  assert.equal(
-    chat.messages[1]?.text,
-    "Looking up the hours.\n\nChecking the exceptions.\n\nThe library opens at nine.",
-  );
+  const first = "Looking up the hours.\n\n";
+  const work = `${first}\n\nChecking the exceptions.\n\n`;
+  assert.equal(result.messages[1]?.reasoning, work);
+  assert.deepEqual(result.messages[1]?.activityOrder, [
+    { activityId: "tool-0", reasoningOffset: first.length },
+    { activityId: "tool-1", reasoningOffset: work.length },
+  ]);
 
   const blankEvents = structuredClone(events);
   const answer = blankEvents.find(({ id }) => id === "answer");
   assert.ok(answer && "content" in answer.data);
   answer.data.content = "";
-  const blank = await read(true, blankEvents, "blank");
+  const blank = await read(blankEvents, "blank");
   assert.equal(blank.messages[1]?.text, "");
   assert.notEqual(blank.messages[1]?.status, "complete");
+  assert.equal(blank.messages[1]?.reasoning, work);
 });
 
 test("counts repeated words before joining final SDK messages and after save for the exact reply", async () => {
@@ -354,7 +382,16 @@ test("a model continuation binds only its approved SDK answer to the original re
     },
     { type: "assistant.turn_end", id: "end", data: { turnId: "0" } },
     { type: "assistant.turn_start", id: "continue", data: { turnId: "0" } },
-    { type: "assistant.message", id: "answer", data: { turnId: "0", content: "Luna answer" } },
+    {
+      type: "assistant.message",
+      id: "first-chunk",
+      data: { turnId: "0", apiCallId: "luna", content: "Found it." },
+    },
+    {
+      type: "assistant.message",
+      id: "answer",
+      data: { turnId: "0", apiCallId: "luna", content: "Luna answer" },
+    },
     { type: "assistant.turn_end", id: "done", data: { turnId: "0" } },
   ].map((event) => ({ event }));
   const identity = {
@@ -367,7 +404,13 @@ test("a model continuation binds only its approved SDK answer to the original re
   const projected = await projectSdkJournal(chatId, records, new Map([["answer", identity]]));
   assert.deepEqual(projected.messages, [
     pending.messages[0],
-    { id: "answer", role: "assistant", text: "Luna answer", status: "complete" },
+    {
+      id: "answer",
+      role: "assistant",
+      text: "Found it.\n\nLuna answer",
+      reasoning: "Reading the thread.\n\n",
+      status: "complete",
+    },
   ]);
   assert.deepEqual(sdkJournalTailBoundary(projected, "prompt-id", "answer"), {
     eventId: "prompt",

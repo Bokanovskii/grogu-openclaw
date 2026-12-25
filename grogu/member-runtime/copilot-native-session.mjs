@@ -2393,6 +2393,16 @@ export async function runNativeCopilotSocket(
               markPublicDelta(text, true);
               writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });
             },
+            onNarration: (text) => {
+              markPublicDelta(text);
+              const note = { type: "narration", turnId: accepted.id, text };
+              // An oversized note was already streamed. Reclassify the buffered
+              // deltas rather than exceeding the relay's frame budget.
+              writeFrame(
+                socket,
+                fitsExposureFrame(socket, note) ? note : { type: "narration", turnId: accepted.id },
+              );
+            },
             onReasoning: (text) => {
               markPublicDelta(text);
               writeFrame(socket, { type: "reasoning", turnId: accepted.id, text });

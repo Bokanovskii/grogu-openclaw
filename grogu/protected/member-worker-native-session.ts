@@ -128,6 +128,7 @@ type Output = Extract<
     type:
       | "delta"
       | "reasoning"
+      | "narration"
       | "usage"
       | "activity"
       | "modelCall"
@@ -183,7 +184,7 @@ type SealedSdkJournal = {
 type SettledContinuation = {
   selection: NativeSettledTurnSelection;
   authority: Authority;
-  onStart(): void;
+  onStart(): void | Promise<void>;
   planTool?(event: Tool): "execute" | { type: "reply"; text: string } | undefined;
   assertComplete?(): void;
 };
@@ -1568,7 +1569,9 @@ export async function openMemberWorkerNativeSession(options: {
                 await continuing.authority.revalidate();
                 signal.throwIfAborted();
                 continuing.authority.assertCurrent();
-                continuing.onStart();
+                await continuing.onStart();
+                signal.throwIfAborted();
+                continuing.authority.assertCurrent();
               }
               outbound = {
                 type: "continueSettledTurn",
@@ -1607,6 +1610,7 @@ export async function openMemberWorkerNativeSession(options: {
               );
             }
             case "reasoning":
+            case "narration":
             case "delta":
             case "activity":
             case "sources":

@@ -34,6 +34,7 @@ import {
   isProtectedConnectorCountTool,
 } from "../../src/state/protected-tool-telemetry.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
+import { copilotWorkNote } from "../member-runtime/copilot-assistant-text.mjs";
 import {
   githubSearchToolName,
   loadPluginParameters,
@@ -1125,6 +1126,19 @@ export async function runNativeProtectedTurn(options: {
   let attemptId = randomUUID();
   let attemptKind: Parameters<NonNullable<ProtectedTurn["modelAttempt"]>>[0]["kind"] = "primary";
   let emittedAnswer = false;
+  let streamedAnswer = "";
+  let hasWorkText = false;
+  const moveNarration = async (text: string) => {
+    if (emittedAnswer) {
+      turn.resetAnswer?.();
+    }
+    emittedAnswer = false;
+    streamedAnswer = "";
+    if (text.trim()) {
+      await turn.reasoning(copilotWorkNote(text, hasWorkText));
+      hasWorkText = true;
+    }
+  };
   let lastNativeEvent: NativeSendEvent | undefined;
   let lastNativeTool: string | undefined;
   let nativeToolSeen = false;
@@ -1284,12 +1298,7 @@ export async function runNativeProtectedTurn(options: {
     inputReported = true;
     outputReported = true;
     cacheReadReported = false;
-    if (continuing) {
-      if (emittedAnswer) {
-        turn.resetAnswer?.();
-      }
-      emittedAnswer = false;
-    } else {
+    if (!continuing) {
       automationGuidanceLoaded = Boolean(turn.preloadSkill);
       automationProposalCalled = false;
     }
@@ -1993,7 +2002,10 @@ export async function runNativeProtectedTurn(options: {
         turn.markTiming("firstProviderOutputMs", attemptNumber);
       }
       emittedAnswer = true;
+      streamedAnswer += event.text;
       await turn.delta(event.text);
+    } else if (event.type === "narration") {
+      await moveNarration(event.text ?? streamedAnswer);
     } else if (event.type === "compaction") {
       compaction(event.status, !turn.automationTrigger || (!emittedAnswer && !reasoning.length));
     } else if (event.type === "reasoning") {
@@ -2001,6 +2013,7 @@ export async function runNativeProtectedTurn(options: {
         turn.markTiming("firstProviderOutputMs", attemptNumber);
       }
       reasoning.push(event.text);
+      hasWorkText = true;
       reasoningOffset += event.text.length;
       turn.reasoningLength(event.text.length);
       await turn.reasoning(event.text);
@@ -2470,7 +2483,10 @@ export async function runNativeProtectedTurn(options: {
           ...finalization,
           selection: { model, github, ...(automationReply && { automationReply }) },
           authority: current,
-          onStart: () => beginNextAttempt(true),
+          async onStart() {
+            await moveNarration(streamedAnswer);
+            beginNextAttempt(true);
+          },
         };
       };
     }
@@ -2982,7 +2998,7 @@ export async function runNativeProtectedTurn(options: {
                     target.assertCurrent?.();
                   },
                 },
-                onStart() {
+                async onStart() {
                   if (failure.reason === "stream_disconnected" && fallbackIssue) {
                     // The recorded attempt issue becomes the run's degraded issue when it settles.
                     fallbackIssue.summary =
@@ -2991,6 +3007,7 @@ export async function runNativeProtectedTurn(options: {
                   acceptFallback(target);
                   selection = target;
                   reason = failure.reason;
+                  await moveNarration(streamedAnswer);
                   beginNextAttempt(true);
                 },
               };
@@ -3147,7 +3164,10 @@ export async function runNativeProtectedTurn(options: {
       JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, finalKind }),
     );
   }
-  if (!emittedAnswer) {
+  if (streamedAnswer !== reply.text) {
+    if (emittedAnswer) {
+      turn.resetAnswer?.();
+    }
     if (!reasoning.length) {
       turn.markTiming("firstProviderOutputMs");
     }

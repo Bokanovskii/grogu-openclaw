@@ -8,6 +8,7 @@ import {
   nativeAttachmentImageBatchBytes,
   nativeAttachmentImageBytes,
 } from "./attachment-image-limits.mjs";
+import { loadPluginParameters } from "./copilot-base-tools.mjs";
 import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 
@@ -1248,7 +1249,9 @@ function observeTools(
         !success &&
         sdkToolFailure(
           call,
-          definitions.find(({ name }) => name === call.name)?.parameters,
+          call.name === "load_plugin"
+            ? loadPluginParameters
+            : definitions.find(({ name }) => name === call.name)?.parameters,
           data,
           credentials,
           httpStatus,

@@ -3,8 +3,8 @@
 Travel bundles the Award flights and Travel dashboard skills, the dashboard
 template, and the Seats.aero connection. Alcove lists Travel in the native
 Copilot prompt for Main, chats, side chats, and scheduled runs.
-`load_plugin` with `name: "travel"` and `skill: "award-flights"` loads the award
-guidance and adds the Seats.aero tools to the session. Loading `skill: "travel-dashboard"` returns
+`load_plugin` with `name: "travel/award-flights"` loads the award
+guidance and adds the Seats.aero tools to the session. Loading `name: "travel/travel-dashboard"` returns
 the planning guidance and HTML template without contacting Seats.aero.
 
 ## Seats.aero permission

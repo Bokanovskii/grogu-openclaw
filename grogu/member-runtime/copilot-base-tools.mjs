@@ -3,6 +3,12 @@ const traditional = ["create", "edit", "grep"];
 const patch = ["apply_patch", "rg"];
 
 export const githubSearchToolName = "web_search";
+export const loadPluginParameters = {
+  type: "object",
+  properties: { name: { type: "string", description: "Exact plugin/skill ID from the catalog." } },
+  required: ["name"],
+  additionalProperties: false,
+};
 export const nativeAutomationAuthoringTools = new Set([
   "automations_list",
   "automations_read",

@@ -40,8 +40,8 @@ missing price and “seat count not published” for a missing count.
 Create an HTML file only if the member asks for a file, dashboard, page, or
 trip plan. For a trip plan alone, use Markdown as the Travel dashboard skill
 directs. When the member requests an HTML deliverable, load the Travel
-dashboard skill with `load_plugin` using `name: "travel"` and
-`skill: "travel-dashboard"`. Put the same shortlist in its Award flights
+dashboard skill with `load_plugin` using `name: "travel/travel-dashboard"`.
+Put the same shortlist in its Award flights
 table and attach the requested page to the chat.
 
 Put [Seats.aero](https://seats.aero/) next to each flight, deal, upgrade, or

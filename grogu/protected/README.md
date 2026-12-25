@@ -4471,8 +4471,10 @@ tools are available on the first request and start the browser on demand.
 The shared system message is the same on every route. Selected agent guidance
 and needed turn data such as attachments, reply context, or new Main posts go
 before the member's message. The model sees no trailing Alcove reminder. Tool
-guidance belongs to the tool that uses it. `load_plugin` lists the shared
-plugins; turn context lists additional granted plugins.
+guidance belongs to the tool that uses it. Chats and scheduled runs share the
+`load_plugin` catalog, including `automations/automations`. Only turns with
+authoring tools can load that skill. The turn context lists System Admin only
+when the host grants access to it.
 
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.
@@ -6685,9 +6687,9 @@ and descriptions; `skills_read` loads the selected host skill's complete
 guidance on request without granting general filesystem reads. In native
 Copilot turns, Travel is discovered through `load_plugin` instead. The
 Travel plugin and the non-native skill reader use the same source assets.
-If a `load_plugin` selection is missing or invalid, the model gets a catalog
-correction and Health records `invalid_arguments` without retaining the rejected
-selection.
+If a `load_plugin` selection is missing or invalid, the reply lists the valid
+IDs for that turn. Health records `invalid_arguments` without retaining the
+rejected selection.
 After reload, a completed native skill activity shows the same bounded skill
 name as the live activity. The activity row does not store the skill instructions.
 The runtime archive must include the declared skill assets. The catalog fails

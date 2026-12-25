@@ -127,7 +127,7 @@ const toolCall = (id, name, args) => [
 ];
 const turns = [
   [
-    toolCall("call_parity", "load_plugin", '{"name":"automations"}'),
+    toolCall("call_parity", "load_plugin", '{"name":"automations/automations"}'),
     toolCall("call_proposal", "automations_propose", '{"query":"new draft"}'),
     answer("Loaded."),
   ],

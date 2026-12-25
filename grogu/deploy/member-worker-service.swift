@@ -1616,10 +1616,10 @@ struct GuestHandshakeRefusal {
   let stage: String
   let field: String
   let reason: String
-  let refreshClock: Bool
+  var clockDiagnostic = ""
 
   func logMessage(boot: String, generation: UInt64) -> String {
-    "Guest transport unavailable before member dispatch: stage=\(stage) field=\(field) reason=\(reason) boot=\(boot) generation=\(generation)"
+    "Guest transport unavailable before member dispatch: stage=\(stage) field=\(field) reason=\(reason) boot=\(boot) generation=\(generation)\(clockDiagnostic)"
   }
 }
 
@@ -1629,9 +1629,9 @@ func prepareGuestDispatch<T>(
 ) -> T? {
   var stage = GuestHandshakeStage.socket
   var proofFailure: BootProofFailure?
-  func refuse(_ field: String, _ reason: String, refreshClock: Bool = false) {
+  func refuse(_ field: String, _ reason: String, clockDiagnostic: String = "") {
     reconnect(GuestHandshakeRefusal(
-      stage: stage.rawValue, field: field, reason: reason, refreshClock: refreshClock))
+      stage: stage.rawValue, field: field, reason: reason, clockDiagnostic: clockDiagnostic))
   }
   do {
     return try prepare(&stage, &proofFailure)
@@ -1642,15 +1642,9 @@ func prepareGuestDispatch<T>(
     refuse("socket", interruption.rawValue)
   } catch let frame as FramedSocket.InvalidFrame {
     refuse("frame", frame.rawValue)
-  } catch WorkerError.bootClockOutsideInterval where stage == .validate {
-    if let proofFailure {
-      refuse(proofFailure.field, proofFailure.reason, refreshClock: true)
-    } else {
-      refuse("proof", "invalid")
-    }
   } catch {
     if let proofFailure {
-      refuse(proofFailure.field, proofFailure.reason)
+      refuse(proofFailure.field, proofFailure.reason, clockDiagnostic: proofFailure.clockDiagnostic)
     } else {
       switch stage {
       case .clockSend, .clockReceive: refuse("hostClock", "capture-failed")
@@ -1764,6 +1758,7 @@ final class WorkerService: VMOwner {
   var bootConnection: VZVirtioSocketConnection?
   var bootProbePending = false
   var clockRefreshRequested = false
+  private var clockCorrectionPending = false
   private var powerPort: IONotificationPortRef?
   private var powerConnection: io_connect_t = 0
   private var powerNotifier: io_object_t = 0
@@ -1956,10 +1951,60 @@ final class WorkerService: VMOwner {
     probeBoot()
   }
 
-  func refreshGuestClock(after refusal: GuestHandshakeRefusal, boot: String, generation: UInt64) {
-    guard refusal.refreshClock, startup.admitted,
-      startup.bootId == boot, startup.generation == generation else { return }
-    refreshGuestClock()
+  private func correctGuestClock(_ drift: BootProofFailure, boot: BootExchange, generation: UInt64) {
+    guard !starting && !finishing && !clockCorrectionPending,
+      startup.generation == generation, startup.clockEpoch == boot.clock?.sample.unixNs,
+      let correction = try? startup.clockCorrection(),
+      let device = vm.socketDevices.first as? VZVirtioSocketDevice
+    else { return }
+    clockCorrectionPending = true
+    workerLog.notice("Correcting admitted guest clock: field=\(drift.field, privacy: .public) reason=\(drift.reason, privacy: .public) boot=\(boot.bootId, privacy: .public) generation=\(generation, privacy: .public)\(drift.clockDiagnostic, privacy: .public)")
+    var connecting = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+      guard connecting else { return }
+      connecting = false
+      self.clockCorrectionPending = false
+      workerLog.error("Admitted guest clock correction connection timed out.")
+    }
+    device.connect(toPort: guestPort) { result in
+      guard connecting, !self.finishing, self.startup.generation == generation else {
+        if connecting { self.clockCorrectionPending = false }
+        connecting = false
+        if case .success(let connection) = result { connection.close() }
+        return
+      }
+      connecting = false
+      guard case .success(let connection) = result else {
+        self.clockCorrectionPending = false
+        workerLog.error("Admitted guest clock correction connection failed.")
+        return
+      }
+      self.bootConnection = connection
+      DispatchQueue.global().async {
+        var failure: BootProofFailure?
+        let result = Result {
+          let socket = try FramedSocket(connection.fileDescriptor, seconds: 5)
+          let sent = try HostClockSample.capture()
+          try socket.writeFrame(correction.request(sent))
+          let reply = try socket.readFrame(maximum: bootFrameLimit)
+          return try correction.validate(reply, sent: sent, received: HostClockSample.capture()) {
+            failure = $0
+          }
+        }
+        let diagnostic = failure.map { " field=\($0.field) reason=\($0.reason)\($0.clockDiagnostic)" } ?? ""
+        DispatchQueue.main.async {
+          connection.close()
+          self.clockCorrectionPending = false
+          guard !self.finishing, self.startup.generation == generation else { return }
+          self.bootConnection = nil
+          do {
+            try self.startup.acceptClockCorrection(result.get(), now: DispatchTime.now().uptimeNanoseconds)
+          } catch {
+            workerLog.error("Admitted guest clock correction was not confirmed.\(diagnostic, privacy: .public)")
+          }
+        }
+      }
+    }
   }
 
   override func started() {
@@ -2057,6 +2102,9 @@ final class WorkerService: VMOwner {
       guard !starting && generation == startup.generation else {
         if reschedule { scheduleMaintenanceProbe() }
         return
+      }
+      if let drift = proof?.clockDrift {
+        correctGuestClock(drift, boot: exchange, generation: generation)
       }
       if let status = proof?.maintenance {
         maintenanceProbeFailed = false
@@ -2207,6 +2255,9 @@ final class WorkerService: VMOwner {
                 failure = BootProofFailure(field: "expiresAt", reason: "deadline")
               }
               try require(failure == nil, "Worker boot custody was revoked.")
+              if let drift = proof.clockDrift {
+                self.correctGuestClock(drift, boot: boot, generation: clockGeneration)
+              }
               stage = .dispatchPrefix
               let frameStarted = sendTransitRequestId.map { _ in DispatchTime.now().uptimeNanoseconds }
               return (try guest.startFrame(byteCount: request.bytes.count), frameStarted)
@@ -2295,7 +2346,7 @@ final class WorkerService: VMOwner {
   private func reconnect(_ request: ControlRequest, client: Int32, stage: String) {
     let refusal = GuestHandshakeRefusal(
       stage: stage, field: stage == "boot-custody" ? "generation" : "socket",
-      reason: stage == "connect-timeout" ? "deadline" : "unavailable", refreshClock: false)
+      reason: stage == "connect-timeout" ? "deadline" : "unavailable")
     reconnect(request, client: client, refusal: refusal, boot: startup.bootId, generation: startup.generation)
   }
 
@@ -2310,8 +2361,6 @@ final class WorkerService: VMOwner {
     }
     guests.removeValue(forKey: client)?.close()
     refuseUnavailable(request, client: client)
-    // Refresh for later requests without replaying this refused request.
-    refreshGuestClock(after: refusal, boot: boot, generation: generation)
   }
 
   private func refuseUnavailable(_ request: ControlRequest, client: Int32) {

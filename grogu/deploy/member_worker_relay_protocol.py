@@ -458,6 +458,8 @@ def validate_boot_request(value):
     if not isinstance(op, str) or op not in BOOT_FIELDS:
         raise Refused("unknown_operation")
     fields = {"version", "op", "bootId"} | BOOT_FIELDS[op]
+    if op == "clock" and value.get("idleOnly") is True:
+        fields = fields | {"idleOnly"}
     if op == "ready" and value.get("control") is False and value.get("sampleMemory") is True:
         fields = fields | {"sampleMemory"}
         if "memoryBudgetBytes" in value:

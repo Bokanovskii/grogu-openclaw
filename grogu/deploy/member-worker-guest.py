@@ -1341,20 +1341,14 @@ class GuestBoot:
                     reason = self.live_failure(self.boot_id, self.guest_id)
                     if reason is not None:
                         raise BootRefused(reason, "Guest engine custody is unavailable.")
-                if initial:
-                    self.phase = "clock-consumed"
-                self.sample = request["sampledUnixTimeNs"]
-                try:
-                    time.clock_settime_ns(time.CLOCK_REALTIME, self.sample)
-                    readback = time.time_ns()
-                    self.require_boot(type(readback) is int and 0 < readback <= 2**63 - 1,
-                                      "clock-readback", "Guest clock readback is unavailable.")
-                except (OSError, OverflowError, ValueError):
-                    self.phase = "failed"
-                    raise
-                if initial:
-                    self.phase = "clock-ack"
-                return {**request, "readbackUnixTimeNs": readback}
+                if request.get("idleOnly"):
+                    self.require_boot(self.phase == "ready", "clock-not-admitted",
+                                      "Idle clock correction requires an admitted guest.")
+                    with self.relay.lock:
+                        self.require_boot(not self.relay.workspaces and not self.relay.opening,
+                                          "clock-busy", "Idle clock correction deferred for active work.")
+                        return self.set_clock(request, initial=False)
+                return self.set_clock(request, initial=initial)
             self.require_boot(op == "ready" and self.phase in ("initializing", "ready"),
                               "clock-not-acknowledged", "Guest clock acknowledgement is incomplete.")
             if self.phase == "ready":
@@ -1388,6 +1382,24 @@ class GuestBoot:
                     except (OSError, ValueError):
                         pass  # The host observes a missing sample without losing boot or disk custody.
             return result
+
+    def set_clock(self, request, *, initial):
+        if initial:
+            self.phase = "clock-consumed"
+        sample = request["sampledUnixTimeNs"]
+        try:
+            time.clock_settime_ns(time.CLOCK_REALTIME, sample)
+            self.sample = sample
+            readback = time.time_ns()
+            self.require_boot(type(readback) is int and 0 < readback <= 2**63 - 1,
+                              "clock-readback", "Guest clock readback is unavailable.")
+        except (OSError, OverflowError, ValueError):
+            if not request.get("idleOnly"):
+                self.phase = "failed"
+            raise
+        if initial:
+            self.phase = "clock-ack"
+        return {**request, "readbackUnixTimeNs": readback}
 
     def reply_sent(self, request):
         if request["op"] != "clock":

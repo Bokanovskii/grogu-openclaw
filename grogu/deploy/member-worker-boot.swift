@@ -373,6 +373,7 @@ struct BootProof {
   let expiresAt: UInt64
   var maintenance: GuestMaintenance? = nil
   var memory: GuestMemory? = nil
+  var clockDrift: BootProofFailure? = nil
 }
 
 struct GuestMemory {
@@ -458,6 +459,11 @@ struct GuestDiskWarnings {
 struct BootProofFailure: Equatable {
   let field: String
   let reason: String
+  var clockErrorNs: Int? = nil
+
+  var clockDiagnostic: String {
+    clockErrorNs.map { " clockErrorNs=\($0)" } ?? ""
+  }
 }
 
 struct BootExchange {
@@ -468,11 +474,14 @@ struct BootExchange {
   let control: Bool
   var sampleMemory = false
   var memoryBudget: UInt64? = nil
+  var admitted = false
+  var idleClockCorrection = false
 
   func request(_ sample: HostClockSample) throws -> Data {
     var object: [String: Any] = ["version": bootVersion, "op": op, "bootId": bootId]
     if let guestBootId { object["guestBootId"] = guestBootId }
     if op == "clock" { object["sampledUnixTimeNs"] = sample.unixNs }
+    if idleClockCorrection { object["idleOnly"] = true }
     if op == "ready" { object["control"] = control }
     if sampleMemory { object["sampleMemory"] = true }
     if let memoryBudget { object["memoryBudgetBytes"] = memoryBudget }
@@ -531,6 +540,10 @@ struct BootExchange {
     let earliest: UInt64
     let wallMinimum: Int?
     if op == "clock" {
+      if idleClockCorrection {
+        try check(object["idleOnly"] as? Bool == true, "idleOnly", "mismatched", binding)
+        keys.insert("idleOnly")
+      }
       anchor = sent
       earliest = received.monotonicNs
       wallMinimum = nil
@@ -564,30 +577,40 @@ struct BootExchange {
       }
     }
     let unacknowledged = "Boot clock proof is stale or unacknowledged."
-    try check(epoch == anchor.unixNs, "sampledUnixTimeNs", "mismatched", unacknowledged)
+    let liveReady = admitted && op == "ready"
+    try check(epoch == anchor.unixNs || (liveReady && epoch > anchor.unixNs),
+              "sampledUnixTimeNs", "mismatched", unacknowledged)
     try check(sent.monotonicNs >= anchor.monotonicNs, "hostMonotonic", "before-clock-sample", unacknowledged)
-    if let wallMinimum, readback < wallMinimum {
-      report(BootProofFailure(field: "readbackUnixTimeNs", reason: "behind-host-clock"))
-      throw WorkerError.bootClockOutsideInterval
-    }
     let minimumElapsed = sent.monotonicNs > earliest ? sent.monotonicNs - earliest : 0
     let maximumElapsed = received.monotonicNs - anchor.monotonicNs
-    try check(maximumElapsed <= UInt64(Int.max - epoch), "sampledUnixTimeNs", "interval-overflow",
+    try check(maximumElapsed <= UInt64(Int.max - anchor.unixNs), "sampledUnixTimeNs", "interval-overflow",
               "Boot clock interval overflow.")
     // The networkless guest clock free-runs while the host wall clock is disciplined.
     let drift = guestDrift(maximumElapsed)
-    let intervalFailure: String?
-    if readback < epoch + Int(minimumElapsed) - drift {
-      intervalFailure = "behind-sampled-interval"
-    } else if readback > epoch + Int(maximumElapsed) + drift {
-      intervalFailure = "ahead-of-sampled-interval"
-    } else if readback > received.unixNs + drift + hostWallSlew(maximumElapsed) {
-      intervalFailure = "ahead-of-host-clock"
+    let intervalFailure: BootProofFailure?
+    let sampledMin = anchor.unixNs + Int(minimumElapsed) - drift
+    let sampledMax = anchor.unixNs + Int(maximumElapsed)
+    if epoch != anchor.unixNs {
+      intervalFailure = BootProofFailure(
+        field: "sampledUnixTimeNs", reason: "changed-during-admission", clockErrorNs: readback - received.unixNs)
+    } else if let wallMinimum, readback < wallMinimum {
+      intervalFailure = BootProofFailure(
+        field: "readbackUnixTimeNs", reason: "behind-host-clock", clockErrorNs: readback - wallMinimum)
+    } else if readback < sampledMin {
+      intervalFailure = BootProofFailure(
+        field: "readbackUnixTimeNs", reason: "behind-sampled-interval", clockErrorNs: readback - sampledMin)
+    } else if readback - sampledMax > drift {
+      intervalFailure = BootProofFailure(
+        field: "readbackUnixTimeNs", reason: "ahead-of-sampled-interval", clockErrorNs: readback - sampledMax - drift)
+    } else if readback - received.unixNs > drift + hostWallSlew(maximumElapsed) {
+      intervalFailure = BootProofFailure(
+        field: "readbackUnixTimeNs", reason: "ahead-of-host-clock",
+        clockErrorNs: readback - received.unixNs - drift - hostWallSlew(maximumElapsed))
     } else {
       intervalFailure = nil
     }
-    if let intervalFailure {
-      report(BootProofFailure(field: "readbackUnixTimeNs", reason: intervalFailure))
+    if let intervalFailure, !liveReady {
+      report(intervalFailure)
       throw WorkerError.bootClockOutsideInterval
     }
     if op == "ready", !control, let failure = object["failure"] {
@@ -630,7 +653,7 @@ struct BootExchange {
       result: .ready(try checking("ready", "invalid-boolean") { try boolean(object["ready"]) }),
       observedAt: received.monotonicNs,
       expiresAt: sent.monotonicNs + 5_000_000_000, maintenance: maintenance,
-      memory: memory)
+      memory: memory, clockDrift: intervalFailure)
   }
 }
 
@@ -645,6 +668,7 @@ struct WorkerStartup {
   private var guestBootId: String?
   private var clock: BootClock?
   var admitted: Bool { phase == .admitted }
+  var clockEpoch: Int? { clock?.sample.unixNs }
 
   init(now: UInt64) { deadline = now + 600_000_000_000 }
 
@@ -686,7 +710,23 @@ struct WorkerStartup {
     try require(memoryBudget == nil || sampleMemory, "A memory budget requires a memory sample.")
     return BootExchange(
       op: op, bootId: bootId, guestBootId: guestBootId, clock: clock, control: control,
-      sampleMemory: sampleMemory, memoryBudget: memoryBudget)
+      sampleMemory: sampleMemory, memoryBudget: memoryBudget, admitted: admitted)
+  }
+
+  func clockCorrection() throws -> BootExchange {
+    try require(admitted, "Clock correction requires an admitted boot.")
+    return BootExchange(
+      op: "clock", bootId: bootId, guestBootId: guestBootId, clock: nil, control: false,
+      idleClockCorrection: true)
+  }
+
+  mutating func acceptClockCorrection(_ proof: BootProof, now: UInt64) throws {
+    try require(admitted && now >= proof.observedAt && now < proof.expiresAt,
+                "Clock correction proof expired.")
+    guard case .clock(let corrected) = proof.result else {
+      throw WorkerError.refused("Unexpected clock correction proof.")
+    }
+    clock = corrected
   }
 
   mutating func accept(_ proof: BootProof, token: UInt64, now: UInt64) throws -> Bool {
@@ -785,13 +825,14 @@ extension WorkerService {
         case .success(let connection):
           self.bootConnection = connection
           DispatchQueue.global().async {
+            var failure: BootProofFailure?
             do {
               let socket = try FramedSocket(connection.fileDescriptor, seconds: 5)
               let sent = try HostClockSample.capture()
               try socket.writeFrame(exchange.request(sent))
               let bytes = try socket.readFrame(maximum: bootFrameLimit)
               let received = try HostClockSample.capture()
-              let proof = try exchange.validate(bytes, sent: sent, received: received)
+              let proof = try exchange.validate(bytes, sent: sent, received: received) { failure = $0 }
               DispatchQueue.main.async {
                 connection.close()
                 guard !self.finishing,
@@ -806,7 +847,8 @@ extension WorkerService {
               if error is FramedSocket.EndOfStream {
                 reason = "The guest closed before returning a boot frame."
               } else {
-                reason = (error as? WorkerError)?.errorDescription ?? "Boot exchange failed."
+                reason = ((error as? WorkerError)?.errorDescription ?? "Boot exchange failed.")
+                  + (failure?.clockDiagnostic ?? "")
               }
               DispatchQueue.main.async {
                 if !self.finishing,

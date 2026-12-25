@@ -32,7 +32,7 @@ export const MAIN_CONNECTOR_DESCRIPTIONS = {
   gmail_search_threads:
     "Search the owner's Gmail when a question depends on their own records, even if they do not say email. For a personal order, shipment, or card delivery, search Gmail for the merchant and shipping or tracking terms before guessing from the public web or asking for a tracking number. Open a matching thread with gmail_read_thread to verify tracking details. If the user asks to check tracking in a browser, use those details only on the official carrier site. Search returns up to 10 threads per page with sender, date, subject, snippet, and thread ID. Use Gmail query terms such as from:, subject:, or before:. An explicit query searches beyond the Inbox unless it includes in:inbox. With no query, list Inbox threads from the past 7 days. For another page pass nextPageToken as pageToken with the same query. For recent emails, show one row per thread in returned order with Sender, Subject, and Date. Mark missing fields as unavailable. Keep thread IDs and page tokens out of the reply.",
   gmail_read_thread:
-    "Personal Connections: pass topicIds with one Research topic ID for every read. Otherwise omit topicIds. Read plain text using a threadId from gmail_search_threads. For recent emails without a selection, open the first listed thread.",
+    "Personal Connections: pass topicIds only to link a source for Main. Read plain text using a threadId from gmail_search_threads. For recent emails without a selection, open the first listed thread.",
   count_messages:
     "Count the owner's Apple Messages: total, incoming and outgoing. With no dates, count the past 24 hours. Filter by chat_id or handle. Use this for questions such as how many texts arrived today.",
   search_messages:
@@ -126,7 +126,7 @@ export const personalConnectionsTopicIds = Type.Array(
     minItems: 1,
     maxItems: 1,
     description:
-      "One Research topic ID, for Personal Connections automation runs only. Required there for gmail_read_thread. Omit topicIds everywhere else.",
+      "For Personal Connections only: before citing a read in Main, pass the same Research topic ID as the post.",
   },
 );
 
@@ -142,9 +142,7 @@ export function connectorTopicSelectionProblem(
     return "Use topicIds with one current topic ID instead of topicDeliveryContextId.";
   }
   if (!("topicIds" in args)) {
-    return bindTopicReads && name === "gmail_read_thread"
-      ? "Retry gmail_read_thread with the same threadId and topicIds containing one current Research topic ID. This links the read to your Main post."
-      : undefined;
+    return;
   }
   if (!bindTopicReads || !isPersonalConnectionsSourceTool(name)) {
     return "Retry without topicIds. Only Personal Connections automation runs can bind an exact read.";

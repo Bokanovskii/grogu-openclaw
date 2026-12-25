@@ -3667,9 +3667,9 @@ it as context, even when a reply was already running when it arrived.
 For staged posts, the host resolves `main` or an exact linked reference from the
 selected topic. A topic post uses
 `topicIds` with one ID from `research_topics`; the host resolves its current
-revision. Exact Personal Connections reads use the same `topicIds` as the post.
-Connector schemas are shared with ordinary chats. The runtime rejects
-`gmail_read_thread` without `topicIds` during Personal Connections.
+revision. Personal Connections can read a Gmail thread without `topicIds`.
+Before citing a source in a topic post to Main, read that exact source with the same
+`topicIds` as the post. Connector schemas are shared with ordinary chats.
 Retries use the host's tool-call identity. The host binds the actual source, lane, and destination. Model
 arguments cannot choose native source identities. The tool returns
 `staged` with `pending-source-commit`, not a saved-message receipt. For an

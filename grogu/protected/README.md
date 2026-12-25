@@ -2363,6 +2363,12 @@ Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
 proof can immediately read the recorded timings. Health and existing stores
 are unchanged.
 
+The `sdk.compaction` event records one SDK compaction observed during a Send.
+It records start and end times, duration, execution mode, outcome, and available
+token counts. A worker close marks an observed start without a completion as
+`cancelled`. Background compaction does not show member progress or add to
+`sdkCompactionMs`, which measures blocking wait.
+
 For Sends and automation turns, `model.attempt` links to `turn.timing` and records
 the order of model choices. A skipped choice has a reason but no attempt number.
 An attempt without a terminal report is marked unreported. A reported attempt

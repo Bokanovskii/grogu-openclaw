@@ -52,6 +52,7 @@ import {
   bindSdkJournalWorkerTransfer,
   type SdkJournalSnapshotManifest,
 } from "./sdk-journal-snapshot.js";
+import type { SdkCompactionEvent } from "./telemetry-contract.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 
 export async function retryNativeWorkerCapacity<T>(
@@ -188,6 +189,7 @@ type SettledContinuation = {
 };
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
+  onSdkCompaction?(id: string, facts: SdkCompactionEvent["facts"]): void;
   traceSdk?: true;
   prepareContinuation?(authority: Authority): SettledContinuation | undefined;
   images?: NativeImages;
@@ -381,9 +383,44 @@ export async function openMemberWorkerNativeSession(options: {
   let guestCloseObserver:
     | { turnId: string; note: NonNullable<TurnInput["onSparkyGuestClose"]> }
     | undefined;
+  const sdkCompactions = new Map<
+    string,
+    {
+      id: string;
+      facts: SdkCompactionEvent["facts"];
+      publish: NonNullable<TurnInput["onSdkCompaction"]>;
+    }
+  >();
+  const settleCompaction = (
+    key: string,
+    outcome: "completed" | "failed" | "cancelled",
+    atMs: number,
+    counts?: SdkCompactionEvent["facts"]["counts"],
+  ) => {
+    const activeCompaction = sdkCompactions.get(key);
+    if (!activeCompaction) {
+      return;
+    }
+    sdkCompactions.delete(key);
+    const { id, facts, publish } = activeCompaction;
+    const endedAt = Math.max(atMs, facts.started_at_ms);
+    publish(id, {
+      ...facts,
+      outcome,
+      ended_at_ms: endedAt,
+      duration_ms: endedAt - facts.started_at_ms,
+      counts: { ...facts.counts, ...counts },
+    });
+  };
   const close = () => {
     lifetime.abort();
-    closing ??= Promise.resolve().then(settleWorkspace);
+    if (!closing) {
+      closing = Promise.resolve().then(settleWorkspace);
+      const atMs = Date.now();
+      for (const key of sdkCompactions.keys()) {
+        settleCompaction(key, "cancelled", atMs);
+      }
+    }
     return closing;
   };
   const retireAfterError = async (error: unknown, retire = close): Promise<never> => {
@@ -1587,6 +1624,27 @@ export async function openMemberWorkerNativeSession(options: {
             case "compaction":
               await onEvent(event);
               break;
+            case "sdkCompaction": {
+              const publish = input.onSdkCompaction;
+              if (!publish) {
+                break;
+              }
+              const key = `${turnId}:${event.sequence}`;
+              if (event.outcome !== "running") {
+                settleCompaction(key, event.outcome, event.atMs, event.counts);
+              } else if (!sdkCompactions.has(key)) {
+                const id = randomUUID();
+                const facts = {
+                  execution: event.execution,
+                  outcome: event.outcome,
+                  started_at_ms: event.atMs,
+                  counts: event.counts,
+                };
+                sdkCompactions.set(key, { id, facts, publish });
+                publish(id, facts);
+              }
+              break;
+            }
             case "modelCall":
               if (!input.turn.recordModelCalls) {
                 throw rejectEvent(event);

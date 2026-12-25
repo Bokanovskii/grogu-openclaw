@@ -2660,7 +2660,7 @@ test("a near-limit image turn compacts history before the image reaches Copilot"
   );
 });
 
-test("SDK compaction on the Send path reaches the host as progress", async (t) => {
+test("SDK compaction reports both modes but shows only blocking progress", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-sdk-compact-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const model = "gpt-6-luna";
@@ -2681,8 +2681,18 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
         const background = { compactionAttemptId: randomUUID(), execution: "background" };
         const blocking = { compactionAttemptId: randomUUID(), execution: "turn_blocking" };
         for (const [type, data] of [
-          ["session.compaction_start", background],
-          ["session.compaction_complete", { ...background, success: true }],
+          ["session.compaction_start", { ...background, currentTokens: 100 }],
+          [
+            "session.compaction_complete",
+            {
+              ...background,
+              success: true,
+              preCompactionTokens: 90,
+              postCompactionTokens: 28,
+              compactionTokensUsed: { inputTokens: 80, outputTokens: 24 },
+              summaryContent: "private summary must not cross",
+            },
+          ],
           ["session.compaction_start", blocking],
           ["session.compaction_complete", { ...blocking, success: false }],
         ]) {
@@ -2723,6 +2733,7 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
     tools: [],
   });
   const seen = [];
+  const reports = [];
   for (;;) {
     const event = await receive();
     if (event.type === "firstMessageSaved") {
@@ -2732,6 +2743,9 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
     if (event.type === "compaction") {
       assert.equal(event.turnId, turnId);
       seen.push(event.status);
+    } else if (event.type === "sdkCompaction") {
+      assert.equal(event.turnId, turnId);
+      reports.push(event);
     } else if (event.type === "delta") {
       seen.push("delta");
     }
@@ -2742,6 +2756,36 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   send({ type: "close" });
   await worker;
   assert.deepEqual(seen, ["running", "done", "delta"]);
+  assert.deepEqual(
+    reports.map(({ sequence, execution, outcome, counts }) => [
+      sequence,
+      execution,
+      outcome,
+      counts,
+    ]),
+    [
+      [1, "background", "running", { context_tokens: 100 }],
+      [
+        1,
+        "background",
+        "completed",
+        {
+          pre_compaction_tokens: 90,
+          post_compaction_tokens: 28,
+          input_tokens: 80,
+          output_tokens: 24,
+        },
+      ],
+      [2, "blocking", "running", {}],
+      [2, "blocking", "failed", {}],
+    ],
+  );
+  assert.ok(
+    reports.every(
+      ({ atMs }, index) => Number.isSafeInteger(atMs) && atMs >= (reports[index - 1]?.atMs ?? 0),
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(reports), /private summary|compactionAttemptId/u);
 });
 
 test("scheduled Sparky summarizes with the normal reasoning setting and carries facts into the next request", (t) =>

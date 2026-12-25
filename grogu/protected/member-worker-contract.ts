@@ -485,6 +485,18 @@ export function isNativeSdkTurnOrder(value: unknown): value is NativeSdkTurnOrde
 const nativeTokenCount = Type.Optional(
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
+export const nativeCompactionCounts = Type.Object(
+  {
+    context_tokens: nativeTokenCount,
+    pre_compaction_tokens: nativeTokenCount,
+    post_compaction_tokens: nativeTokenCount,
+    input_tokens: nativeTokenCount,
+    output_tokens: nativeTokenCount,
+    cache_read_tokens: nativeTokenCount,
+    cache_write_tokens: nativeTokenCount,
+  },
+  { additionalProperties: false },
+);
 const nativeProviderFailure = {
   reason: ProtectedProviderFailureReasonSchema,
   status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
@@ -633,6 +645,23 @@ const nativeEvent = Type.Union([
       type: Type.Literal("compaction"),
       turnId: nativeId,
       status: Type.Union([Type.Literal("running"), Type.Literal("done")]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("sdkCompaction"),
+      turnId: nativeId,
+      sequence: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+      atMs: profileCount,
+      execution: Type.Union([Type.Literal("background"), Type.Literal("blocking")]),
+      outcome: Type.Union([
+        Type.Literal("running"),
+        Type.Literal("completed"),
+        Type.Literal("failed"),
+        Type.Literal("cancelled"),
+      ]),
+      counts: nativeCompactionCounts,
     },
     { additionalProperties: false },
   ),

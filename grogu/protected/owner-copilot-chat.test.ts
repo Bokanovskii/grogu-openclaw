@@ -2639,6 +2639,20 @@ async function prepareNativeTurns(
                       admitted: true,
                       frame: { type: "delta", turnId: turn.turnId, text: " Reply resumed." },
                     };
+                  case 14:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "sdkCompaction",
+                        turnId: turn.turnId,
+                        sequence: 1,
+                        atMs: Date.now(),
+                        execution: "background",
+                        outcome: "running",
+                        counts: { context_tokens: 1234 },
+                      },
+                    };
                 }
                 pending.delete(request.jobId);
                 return {
@@ -3475,6 +3489,24 @@ async function prepareNativeTurns(
       ["Synthetic native reply.", "compacting", "responding", " Reply resumed."],
     );
     assert.equal(continuedEvents.at(-1)?.type, "done");
+    await waitForTelemetry(stateDir, { requestId: browserEvidenceRequestId });
+    {
+      using trace = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+        readOnly: true,
+      });
+      const rows = trace
+        .prepare(`SELECT facts_json FROM traces JOIN events USING (trace_id)
+                  WHERE request_id = ? AND type = 'sdk.compaction'`)
+        .all(browserEvidenceRequestId);
+      assert.equal(rows.length, 1);
+      const facts = JSON.parse(String(rows[0]?.facts_json));
+      assert.partialDeepStrictEqual(facts, {
+        execution: "background",
+        outcome: "cancelled",
+        counts: { context_tokens: 1234 },
+      });
+      assert.equal(facts.duration_ms, facts.ended_at_ms - facts.started_at_ms);
+    }
     assert.ifError(failure);
     assert.equal(prompts.length, 3);
     assert.equal(sharedNativeTurns, 3);

@@ -38,7 +38,11 @@ import type { NativeWorkerRequestFailure } from "./member-worker-native-session.
 import type { ProtectedCopilotModel } from "./models.js";
 import type { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type { OwnerRouteRule } from "./owner-route-counts.js";
-import type { ModelAttemptEvent, ModelRequestEvent } from "./telemetry-contract.js";
+import type {
+  ModelAttemptEvent,
+  ModelRequestEvent,
+  SdkCompactionEvent,
+} from "./telemetry-contract.js";
 import type { Source, Widget } from "./tool-events.js";
 import type { RetainedSdkFailure } from "./turn-diagnostics.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
@@ -208,6 +212,7 @@ export type ProtectedTurn = {
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
   modelCallTiming?: ProtectedTurnTimer["modelCall"];
+  sdkCompactionTelemetry?: (id: string, facts: SdkCompactionEvent["facts"]) => void;
   noteNativeToolExposure?: ProtectedTurnTimer["nativeToolExposure"];
   noteNativeSdkTurnOrder?: ProtectedTurnTimer["nativeSdkTurnOrder"];
   noteNativeSparkyRequestTools?: ProtectedTurnTimer["nativeSparkyRequestTools"];

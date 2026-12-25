@@ -94,6 +94,12 @@ const outcome = Type.Union([
   Type.Literal("skipped"),
 ]);
 const exactLookup = object({ action: Type.Literal("lookup"), id });
+const lookupBrowsePage = object({
+  action: Type.Literal("lookup"),
+  status: Type.Optional(status),
+  ...page,
+  after: id,
+});
 export const requestSchema = Type.Union([
   object({ action: Type.Literal("list"), status: Type.Optional(status), ...page }),
   object({ action: Type.Literal("get"), id }),
@@ -109,6 +115,7 @@ export const requestSchema = Type.Union([
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
   }),
   exactLookup,
+  lookupBrowsePage,
   object({ action: Type.Literal("add"), id, ...topicFields, title: nonblank(240) }),
   object({
     action: Type.Literal("update"),
@@ -796,8 +803,10 @@ export function describeInvalidRequest(
   const schemas =
     audience === "request" ? actionSchemas : [...actionSchemas, ...topicFollowRequest.anyOf];
   const schema =
-    action === "lookup" && input && Object.hasOwn(input, "id")
-      ? exactLookup
+    action === "lookup" && input && (Object.hasOwn(input, "id") || Object.hasOwn(input, "after"))
+      ? Object.hasOwn(input, "id")
+        ? exactLookup
+        : lookupBrowsePage
       : schemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
@@ -940,6 +949,9 @@ export function parseRequest(value: unknown): Request {
     if ("id" in value) {
       return { action: "get", id: value.id };
     }
+    if ("after" in value) {
+      return { action: "list", status: value.status, limit: value.limit, after: value.after };
+    }
     if (!value.queries && value.automationId === undefined) {
       if (value.sessionKey !== undefined || value.category !== undefined) {
         throw new ResearchCheckRefusal("lookupScope");
@@ -1055,7 +1067,7 @@ export function requireTopicEnd(fields: Parameters<typeof hasTopicEnd>[0]) {
 }
 
 const lookupDescription =
-  `lookup with only id reads one full topic; without queries or other scope it lists topics. Batch up to ${researchBatchLimit} search texts or ids in queries (limit per query, default 8, max 50). ` +
+  `lookup with only id reads one full topic; without queries or other scope it lists topics (pass nextCursor as after). Batch up to ${researchBatchLimit} search texts or ids in queries (limit per query, default 8, max 50). ` +
   "Use automationId alone or with queries to filter topics that automation added or updated. " +
   "The result lists each topic once in topics, and results gives {query, match, ids} per query. ";
 const toolIntroduction =
@@ -1118,7 +1130,7 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "lookup: id reads one full topic, queries batches searches, no scope browses. Read the brief before edits. " +
+  "lookup: id reads one full topic, queries batches searches, no scope browses (nextCursor goes in after). Read the brief before edits. " +
   "For add, supply a stable slug id, a 2–5 word title, and a deadline or completion rule. " +
   `Use ${updateShape}. Updates are atomic. Reread on conflict. ` +
   "Replace notes with a summary (max 2,000 characters). Put details in brief. " +

@@ -804,8 +804,17 @@ describe("research_topics v2", () => {
       sessionRefs: [firstSession],
     });
     expect(await other.run({ action: "lookup", id: "rail" })).toEqual(detail);
-    expect(await other.run({ action: "lookup", status: "active", limit: 1 })).toEqual(
-      await other.run({ action: "list", status: "active", limit: 1 }),
+    await other.run({ action: "add", id: "zebra", title: "Zebra watch" });
+    const browse = { action: "lookup", status: "active", limit: 1 } as const;
+    const first = await other.run(browse);
+    expect(first).toMatchObject({ topics: [{ id: "rail" }], nextCursor: "rail" });
+    const after = stringField(first, "nextCursor");
+    expect(await other.run({ ...browse, after })).toMatchObject({
+      topics: [{ id: "zebra" }],
+      nextCursor: null,
+    });
+    await expect(other.run({ ...browse, after, queries: ["rail"] })).rejects.toThrow(
+      /Invalid research_topics lookup/,
     );
     expect(
       await other.run({

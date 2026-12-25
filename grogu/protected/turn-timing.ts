@@ -16,10 +16,12 @@ import {
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
 import {
+  isMessagesReadTool,
   protectedToolCallLimit,
   type ProtectedToolCall,
   type ProtectedToolEvidence,
 } from "../../src/state/protected-tool-telemetry.js";
+import { isMessagesWindowFailureCode } from "./main-connector-tools/contract.js";
 import {
   maxNativeSparkyRequestToolLists,
   nativeSdkTurnOrderLimit,
@@ -354,6 +356,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
                   : evidence.fetchOutcome === "raw_html"
                     ? "ok"
                     : "unknown"));
+    const argumentCode = call.argumentFailure?.argument_code;
+    const messagesWindowCause =
+      reason === "invalid_arguments" &&
+      isMessagesReadTool(evidence.tool) &&
+      isMessagesWindowFailureCode(argumentCode)
+        ? argumentCode
+        : undefined;
     const unmapped =
       evidence.status === "failed" &&
       call.shellExitCode === undefined &&
@@ -384,7 +393,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...(call.shellExitCode !== undefined && { exit_code: call.shellExitCode }),
         ...(call.attemptId && { attempt_id: call.attemptId }),
         ...(call.action && { action: call.action }),
-        ...(unmapped && { cause_code: "unmapped_failure" }),
+        ...(messagesWindowCause
+          ? { cause_code: messagesWindowCause }
+          : unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
         earlier_identical_calls: call.earlierIdenticalCalls ?? null,
         ...call.messagesReadPhases,

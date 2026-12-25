@@ -54,7 +54,6 @@ import {
 } from "../../src/sessions/session-lifecycle-admission.js";
 import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
 import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
-import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { extractAutomationNotice } from "./automation-notification-text.js";
@@ -68,7 +67,7 @@ import {
   protectedChatSessionStore,
   validProtectedChatId as validId,
 } from "./chat-session-store.js";
-import { ProtectedError, publicError, unavailable } from "./errors.js";
+import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   createSdkJournalProjectionCache,
@@ -93,11 +92,7 @@ import {
   retireSdkJournalGeneration,
 } from "./sdk-journal-storage.js";
 import { composeSideReturnText } from "./side-return.js";
-import {
-  digestTranscriptRecords,
-  readVerifiedTranscriptPrefix,
-  type TranscriptPrefix,
-} from "./transcript-prefix.js";
+import { readVerifiedTranscriptPrefix, type TranscriptPrefix } from "./transcript-prefix.js";
 import { JournalProjectionMismatch, journalHistoryMismatch } from "./turn-diagnostics.js";
 
 export type ProtectedChatAuthority = {
@@ -1162,10 +1157,8 @@ export function createProtectedChats(options: {
       entry,
     };
   };
-  const shareMessages = (messages: readonly ProtectedMessage[]) =>
-    messages.map(({ id, role, text, status }) => ({ id, role, text, ...(status && { status }) }));
   const journalReportEvents = (messages: readonly ProtectedMessage[]) =>
-    shareMessages(messages).map(({ id, role, text, status }) => ({
+    messages.map(({ id, role, text, status }) => ({
       id,
       type: "message",
       message: { role, content: text, status },
@@ -2645,116 +2638,6 @@ export function createProtectedChats(options: {
         ),
         events,
       };
-    },
-    async readPinnedSharedChat(
-      authority: ProtectedChatAuthority,
-      id: string,
-      reference: ProtectedChatSharePin,
-    ): Promise<ProtectedChat | undefined> {
-      const entry = await readEntry(authority, id);
-      if (
-        reference.source !== "sdk-journal" ||
-        !entry.protectedSdkJournal ||
-        entry.protectedShareDisclosureEpoch !== reference.epoch ||
-        (!isOrdinaryProtectedChat(entry) && !isExactProtectedMainChat(entry, authority.profileId))
-      ) {
-        return undefined;
-      }
-      const { title, updatedAt } = reference;
-      const { chat } = await readWithUsage(authority, id, entry);
-      const messages = readVerifiedTranscriptPrefix(shareMessages(chat.messages), reference);
-      const current = await readEntry(authority, id);
-      return messages &&
-        current.protectedShareDisclosureEpoch === reference.epoch &&
-        current.protectedSdkJournal?.generation === entry.protectedSdkJournal.generation
-        ? { id, title, updatedAt, version: String(updatedAt), messages }
-        : undefined;
-    },
-    withRefreshedSharePin<T>(
-      authority: ProtectedChatAuthority,
-      id: string,
-      lifecycleRevision: string,
-      signal: AbortSignal,
-      publish: (pin: ProtectedChatSharePin) => Promise<T>,
-    ): Promise<T> {
-      const target = { ...scope(authority, id), sessionId: id };
-      return runExclusiveSessionLifecycle({
-        scope: storePath,
-        identities: [id, target.sessionKey],
-        signal,
-        run: async () => {
-          const entry = await readEntry(authority, id);
-          const owns = (current: InternalSessionEntry) =>
-            isExactProtectedOrdinaryChat(current, authority.profileId, id, lifecycleRevision) ||
-            (current.sessionId === id &&
-              current.lifecycleRevision === lifecycleRevision &&
-              current.archivedAt === undefined &&
-              isExactProtectedMainChat(current, authority.profileId));
-          if (!owns(entry)) {
-            return missing();
-          }
-          if (!entry.protectedSdkJournal) {
-            throw new ProtectedError(
-              409,
-              "share_cutoff_unavailable",
-              "No committed chat history is available to share.",
-            );
-          }
-          const generation = entry.protectedSdkJournal.generation;
-          const { chat } = await readWithUsage(authority, id, entry);
-          const messages = shareMessages(chat.messages);
-          if (!messages.length) {
-            throw new ProtectedError(
-              409,
-              "share_cutoff_unavailable",
-              "No committed chat history is available to share.",
-            );
-          }
-          const pin: ProtectedChatSharePin = {
-            source: "sdk-journal",
-            epoch: randomUUID(),
-            generation: generation.replaceAll("-", ""),
-            eventCount: messages.length,
-            digest: digestTranscriptRecords(messages),
-            title: chat.title,
-            updatedAt: chat.updatedAt,
-          };
-          const installed = await patchSessionEntryCore(
-            target,
-            (current) =>
-              owns(current) &&
-              current.protectedSdkJournal?.generation === generation &&
-              current.updatedAt === entry.updatedAt &&
-              current.protectedShareDisclosureEpoch === entry.protectedShareDisclosureEpoch
-                ? { protectedShareDisclosureEpoch: pin.epoch }
-                : null,
-            {
-              preserveActivity: true,
-              requireWriteSuccess: true,
-              skipMaintenance: true,
-              workerGuard: { assertCurrent: authority.assertCurrent },
-            },
-          );
-          if (installed?.protectedShareDisclosureEpoch !== pin.epoch) {
-            unavailable(
-              "The service could not confirm the committed share cutoff. Try sharing again.",
-            );
-          }
-          authority.assertCurrent();
-          const result = await publish(pin);
-          const current = await readEntry(authority, id);
-          if (
-            !owns(current) ||
-            current.protectedShareDisclosureEpoch !== pin.epoch ||
-            current.protectedSdkJournal?.generation !== generation
-          ) {
-            unavailable(
-              "The service could not verify the refreshed chat share. Try sharing again.",
-            );
-          }
-          return result;
-        },
-      });
     },
     capacityEntries,
     async saveLatestTurn(

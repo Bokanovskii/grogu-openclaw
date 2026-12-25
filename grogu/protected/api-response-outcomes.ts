@@ -179,8 +179,6 @@ const reasons = new Set([
   "script_workspace_busy",
   "service_maintenance",
   "session_unavailable",
-  "share_changed",
-  "share_cutoff_unavailable",
   "share_not_found",
   "sharing_unavailable",
   "side_unavailable",

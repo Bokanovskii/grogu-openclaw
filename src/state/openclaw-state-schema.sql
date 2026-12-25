@@ -3071,6 +3071,7 @@ CREATE TABLE IF NOT EXISTS protected_automation_owner_inbox (
   main_chat_id TEXT,
   main_lifecycle_revision TEXT,
   main_post_ciphertext TEXT,
+  push_delivery TEXT,
   UNIQUE (profile_id, run_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_protected_automation_owner_inbox_recipient

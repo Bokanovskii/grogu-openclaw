@@ -5332,7 +5332,9 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
       sdkTool(
         "search-call",
         "web_search",
-        { query: "synthetic topic news" },
+        {
+          query: "synthetic topic news https://alice:synthetic-private@example.test/?token=hidden",
+        },
         {
           start: { mcpServerName: "github-mcp-server" },
           done: {
@@ -5453,7 +5455,12 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
   let frame = await receive();
   while (frame.type !== "complete") {
     assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
-    if (frame.type === "activity" && frame.status !== "running") {
+    if (frame.type === "activity" && frame.status === "running" && frame.callId === "search-call") {
+      assert.deepEqual(frame.display, {
+        subject: "synthetic topic news example.test",
+        facts: [{ label: "Query", value: "synthetic topic news example.test", format: "text" }],
+      });
+    } else if (frame.type === "activity" && frame.status !== "running") {
       activity.push([frame.callId, frame.name, frame.status, frame.toolFailure]);
       assert.doesNotMatch(JSON.stringify(frame), /synthetic-private/u);
     } else if (frame.type === "tool") {
@@ -6669,7 +6676,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
           toolName: "web_search",
           mcpServerName: "github-mcp-server",
           mcpToolName: "web_search",
-          arguments: { query: "synthetic public query" },
+          arguments: { query: "synthetic public query ftp://fixture:secret@example.test/private" },
         },
       });
       emit({
@@ -6941,21 +6948,27 @@ test("native web and Playwright activity crosses the socket without host wrapper
     status: "running",
   });
   const receiveActivity = async (status) => {
-    const { inputBytes, outputBytes, durationMs, ...event } = await receive();
+    const { inputBytes, outputBytes, durationMs, display, ...event } = await receive();
     if (status === "running") {
       assert.ok(Number.isSafeInteger(inputBytes) && inputBytes > 0);
       assert.equal(durationMs, undefined);
     } else {
       assert.ok(Number.isSafeInteger(durationMs) && durationMs >= 0);
     }
-    return { event, inputBytes, outputBytes };
+    assert.doesNotMatch(JSON.stringify(display ?? null), /secret|739204|private-browser-marker/u);
+    return { event, inputBytes, outputBytes, display };
   };
   assert.deepEqual((await receiveActivity("done")).event, { ...first, status: "done" });
   const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
-  assert.deepEqual((await receiveActivity("running")).event, {
+  const fetchStart = await receiveActivity("running");
+  assert.deepEqual(fetchStart.event, {
     ...fetch,
     status: "running",
     target: "https://example.test",
+  });
+  assert.deepEqual(fetchStart.display, {
+    subject: "example.test",
+    facts: [{ label: "Site", value: "example.test", format: "text" }],
   });
   assert.deepEqual((await receiveActivity("failed")).event, {
     ...fetch,
@@ -7062,9 +7075,14 @@ test("native web and Playwright activity crosses the socket without host wrapper
     nativeFetchFailureCode: "http",
   });
   const githubSearch = { type: "activity", turnId, callId: "github-search", name: "web_search" };
-  assert.deepEqual((await receiveActivity("running")).event, {
+  const searchStart = await receiveActivity("running");
+  assert.deepEqual(searchStart.event, {
     ...githubSearch,
     status: "running",
+  });
+  assert.deepEqual(searchStart.display, {
+    subject: "synthetic public query example.test",
+    facts: [{ label: "Query", value: "synthetic public query example.test", format: "text" }],
   });
   assert.deepEqual((await receiveActivity("done")).event, { ...githubSearch, status: "done" });
   for (const field of ["fixtureInput", "undeclaredField"]) {
@@ -7115,7 +7133,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     argumentIssue: { kind: "empty_object" },
   });
   for (const [index, [name, target]] of [
-    ["browser_click", "Log in"],
+    ["browser_click", "e12"],
     ["browser_navigate", "example.test"],
     ["browser_type", "e17"],
     ["browser_type", undefined],

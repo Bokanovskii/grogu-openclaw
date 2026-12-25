@@ -70,7 +70,7 @@ COPY --from=build /opt/member-runtime /opt/member-runtime
 COPY --from=build /opt/python-site /opt/python-site
 COPY --from=build /opt/chromium /opt/chromium
 COPY --chmod=0644 smoke.py smoke.mjs browser-process.mjs copilot-assistant-text.mjs copilot-base-tools.mjs copilot-turn.mjs copilot-turn-proof.mjs copilot-control-proof.mjs /opt/member-runtime/
-COPY --chmod=0644 attachment-image-limits.mjs copilot-native-seats.mjs copilot-native-session.mjs copilot-native-sparky.mjs copilot-sdk-timing.mjs /opt/member-runtime/
+COPY --chmod=0644 attachment-image-limits.mjs copilot-native-seats.mjs copilot-native-session.mjs copilot-native-sparky.mjs copilot-sdk-timing.mjs copilot-tool-display.mjs /opt/member-runtime/
 COPY travel/ /opt/member-runtime/travel/
 COPY automations/ /opt/member-runtime/automations/
 COPY shopping/ /opt/member-runtime/shopping/

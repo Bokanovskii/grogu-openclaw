@@ -762,7 +762,7 @@ def prepare_runtime_base(context, recipe_files):
         "browser-window-manager.py", "copilot-control-proof.mjs",
         "copilot-assistant-text.mjs", "copilot-base-tools.mjs", "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
-        "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
+        "copilot-sdk-timing.mjs", "copilot-tool-display.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "generate-browser-tool-catalog.mjs", "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "shopping", "smoke.mjs", "smoke.py", "system-admin", "travel", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")

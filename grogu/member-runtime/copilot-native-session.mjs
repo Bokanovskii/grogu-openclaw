@@ -11,6 +11,7 @@ import {
 import { loadPluginParameters } from "./copilot-base-tools.mjs";
 import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
+import { toolDisplayInput } from "./copilot-tool-display.mjs";
 
 const maxFrameBytes = 96 * 1024;
 const relayEnvelopeReserveBytes = 1024;
@@ -454,10 +455,10 @@ function browserActivityTarget(name, args) {
     return reference(args?.target) ?? reference(args?.ref);
   }
   if (name === "browser_drag") {
-    return bounded(args?.endElement) ?? reference(args?.endTarget) ?? reference(args?.endRef);
+    return reference(args?.endTarget) ?? reference(args?.endRef);
   }
   if (browserElementTools.has(name)) {
-    return bounded(args?.element) ?? reference(args?.target) ?? reference(args?.ref);
+    return reference(args?.target) ?? reference(args?.ref);
   }
   return undefined;
 }
@@ -1144,7 +1145,12 @@ function observeTools(
           timeoutMs: browserTimeout(stage, data.arguments, browserTimeouts),
         });
       }
-      // The worker sends only a target, never the argument bag or input values.
+      const displayedPage = browser && name !== "browser_navigate" ? navigation?.origin : undefined;
+      const display = toolDisplayInput(
+        displayedPage ? "browser_navigate" : name,
+        displayedPage ? { url: displayedPage } : args,
+        (value) => providerDiagnostic(value, credentials, 8192).message,
+      );
       const target = browser
         ? browserActivityTarget(name, data.arguments)
         : nativeFetch
@@ -1160,6 +1166,7 @@ function observeTools(
           inputBytes: Buffer.byteLength(JSON.stringify(data.arguments)),
         }),
         ...(target && { target }),
+        ...(display && { display }),
       });
     } else if (type === "tool.execution_complete") {
       const { toolCallId: callId, success } = data;

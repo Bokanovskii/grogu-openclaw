@@ -260,11 +260,17 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   const managedGmail = managedTools.find(({ name }) => name === "gmail_read_thread");
   assert.ok(managedGmail);
   assert.deepEqual(managedGmail.parameters, gmail.parameters);
+  assert.equal(managedGmail.description, gmail.description);
+  assert.match(
+    gmail.description,
+    /^Personal Connections: pass topicIds with one Research topic ID/u,
+  );
   assert.deepEqual(
     (await managedGmail.execute("managed-without-topic", { threadId: "other-thread" })).details,
     {
       status: "unavailable",
-      message: "Set topicIds to one current Research topic ID for this Personal Connections read.",
+      message:
+        "Retry gmail_read_thread with the same threadId and topicIds containing one current Research topic ID. This links the read to your Main post.",
       gmailReadFailure: "gmail-invalid-request",
     },
   );

@@ -51,7 +51,9 @@ export function toolDisplayInput(input, redact) {
   /** @type {{label: string, value: string, format: "text" | "code" | "link"}[]} */
   const facts = [];
   const args = /** @type {Record<string, unknown>} */ (input);
-  const privatePayload = Object.keys(args).some((key) => privatePayloadKey.test(key));
+  const privatePayload = ["code", "fields", "function", "script", "text", "value", "values"].some(
+    (key) => Object.hasOwn(args, key),
+  );
   let remainingValues = 100;
   /** @param {string} value */
   const text = (value) => safeText(redact(value)).slice(0, maxFactLength);
@@ -86,7 +88,11 @@ export function toolDisplayInput(input, redact) {
     if (facts.length >= maxInputFacts) {
       break;
     }
-    if (!key.trim() || privateKey(key) || (privatePayload && /^(?:element|target)$/iu.test(key))) {
+    if (
+      !key.trim() ||
+      privateKey(key) ||
+      (privatePayload && /^(?:element|endElement|startElement)$/iu.test(key))
+    ) {
       continue;
     }
     const label = text(key).slice(0, 40);

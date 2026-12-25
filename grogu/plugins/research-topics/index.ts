@@ -24,6 +24,7 @@ import {
   researchReadActions,
   requireShortResearchTitle,
   requireTopicEnd,
+  ResearchCheckRefusal,
   toolSchema,
   toolDescription,
 } from "./schema.ts";
@@ -307,6 +308,9 @@ export function createResearchTopicsTool(
       }
       const producerCompletion = request.action === "complete" && canComplete;
       if (member?.producer && !producerActions.has(request.action) && !producerCompletion) {
+        if (request.action === "due") {
+          throw new ResearchCheckRefusal("managedDue");
+        }
         throw new Error(
           "Leave Research delivery, retirement, and due-queue selection to managed Research.",
         );

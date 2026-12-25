@@ -23,6 +23,7 @@ import {
 } from "../../grogu/plugins/research-topics/ledger.js";
 import {
   parseRequest,
+  readResearchCheckRefusal,
   toolSchema,
   type LedgerOperations,
 } from "../../grogu/plugins/research-topics/schema.js";
@@ -233,6 +234,7 @@ describe("research_topics v2", () => {
         delivery?: ResearchMemberBinding["delivery"];
         conversation?: typeof firstSession;
         execution?: typeof firstSession;
+        producer?: true;
       } = { delivery, conversation: firstSession },
     ) =>
       factory.create({
@@ -243,6 +245,7 @@ describe("research_topics v2", () => {
             ledger,
             ...(options.delivery ? { delivery: options.delivery } : {}),
             ...(options.conversation ? { conversation: options.conversation } : {}),
+            ...(options.producer ? { producer: true } : {}),
             assertCurrent: () => {
               if (!active) {
                 throw new Error("Member revoked");
@@ -258,6 +261,19 @@ describe("research_topics v2", () => {
       throw new Error("Expected member research tools");
     }
     try {
+      const producer = make(first, { producer: true });
+      if (!producer || Array.isArray(producer)) {
+        throw new Error("Expected producer research tool");
+      }
+      await expect(producer.execute("due", { action: "due", limit: 50 })).rejects.toSatisfy(
+        (error: unknown) => {
+          const refusal = readResearchCheckRefusal(error);
+          return (
+            refusal?.code === "research-check:managedDue" &&
+            /Only managed Research runs.*"lookup".*"list"/u.test(refusal.message)
+          );
+        },
+      );
       expect(one.description).toMatch(/sessions_send[^.]*exactly one topic ID/);
       expect(one.description).not.toContain("deliveryContextId");
       expect(one.description).not.toContain("contextId");

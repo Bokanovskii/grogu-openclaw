@@ -2675,16 +2675,23 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
         }
         return on(...args);
       });
-      // The fixture cannot run SDK compaction, so replay the events a blocking one publishes.
+      // Replay SDK compaction events at the guest's event boundary.
       t.mock.method(session, "sendAndWait", async (...args) => {
         const promise = sendAndWait(...args);
-        for (const type of ["session.compaction_start", "session.compaction_complete"]) {
+        const background = { compactionAttemptId: randomUUID(), execution: "background" };
+        const blocking = { compactionAttemptId: randomUUID(), execution: "turn_blocking" };
+        for (const [type, data] of [
+          ["session.compaction_start", background],
+          ["session.compaction_complete", { ...background, success: true }],
+          ["session.compaction_start", blocking],
+          ["session.compaction_complete", { ...blocking, success: false }],
+        ]) {
           const event = {
             id: randomUUID(),
             timestamp: new Date().toISOString(),
             parentId: null,
             type,
-            data: type === "session.compaction_start" ? {} : { success: true },
+            data,
           };
           for (const listener of listeners) {
             listener(event);
@@ -2734,7 +2741,7 @@ test("SDK compaction on the Send path reaches the host as progress", async (t) =
   }
   send({ type: "close" });
   await worker;
-  assert.deepEqual(seen.slice(0, 3), ["running", "done", "delta"]);
+  assert.deepEqual(seen, ["running", "done", "delta"]);
 });
 
 test("scheduled Sparky summarizes with the normal reasoning setting and carries facts into the next request", (t) =>

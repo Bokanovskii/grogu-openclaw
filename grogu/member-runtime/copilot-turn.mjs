@@ -1944,6 +1944,7 @@ export async function createNativeCopilotSession({
           }
         }
         let observedDispatch = false;
+        let blockingCompaction;
         const reply = await sendTurn(session, {
           ...turn,
           ...(promptContext.length && {
@@ -1967,9 +1968,19 @@ export async function createNativeCopilotSession({
               navigationCall = undefined;
             }
             if (!event.checkpoint && !event.agentId) {
-              if (event.type === "session.compaction_start") {
+              if (
+                event.type === "session.compaction_start" &&
+                event.data.execution !== "background"
+              ) {
+                blockingCompaction = event.data;
                 turn.onCompaction?.("running");
-              } else if (event.type === "session.compaction_complete") {
+              } else if (
+                event.type === "session.compaction_complete" &&
+                event.data.execution !== "background" &&
+                blockingCompaction &&
+                event.data.compactionAttemptId === blockingCompaction.compactionAttemptId
+              ) {
+                blockingCompaction = undefined;
                 turn.onCompaction?.("done");
               }
               if (event.type === "assistant.turn_start" && !observedDispatch) {

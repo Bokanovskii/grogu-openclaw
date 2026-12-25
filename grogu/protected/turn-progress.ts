@@ -94,7 +94,7 @@ export function createTurnProgress(
 
 /**
  * Native SDK compaction runs before the model request and can take minutes. Name it to the
- * member while nothing has streamed, and record when it started, settled and how long it ran.
+ * member when enabled, and record when it started, settled and how long it ran.
  */
 export function createNativeCompactionProgress(hooks: {
   progress?: (event: ProtectedTurnProgressEvent) => void;
@@ -105,14 +105,14 @@ export function createNativeCompactionProgress(hooks: {
   const { now = () => performance.now() } = hooks;
   let startedAt: number | undefined;
   let totalMs = 0;
-  return (status: "running" | "done", silent: boolean) => {
+  return (status: "running" | "done", showProgress: boolean) => {
     if (status === "running") {
       if (startedAt !== undefined) {
         return;
       }
       startedAt = now();
       hooks.markStep("sdkCompactionStarted", startedAt);
-      if (silent) {
+      if (showProgress) {
         hooks.progress?.({ type: "progress", phase: "compacting" });
       }
       return;
@@ -125,7 +125,7 @@ export function createNativeCompactionProgress(hooks: {
     totalMs += settledAt - startedAt;
     startedAt = undefined;
     hooks.noteTiming?.("sdkCompactionMs", Math.round(totalMs));
-    if (silent) {
+    if (showProgress) {
       hooks.progress?.({ type: "progress", phase: "responding" });
     }
   };

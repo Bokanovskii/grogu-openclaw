@@ -1987,7 +1987,7 @@ export async function runNativeProtectedTurn(options: {
       emittedAnswer = true;
       await turn.delta(event.text);
     } else if (event.type === "compaction") {
-      compaction(event.status, !emittedAnswer && !reasoning.length);
+      compaction(event.status, !turn.automationTrigger || (!emittedAnswer && !reasoning.length));
     } else if (event.type === "reasoning") {
       if (!emittedAnswer && !reasoning.length) {
         turn.markTiming("firstProviderOutputMs", attemptNumber);

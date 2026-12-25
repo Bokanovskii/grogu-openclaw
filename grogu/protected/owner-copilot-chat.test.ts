@@ -2617,6 +2617,23 @@ async function prepareNativeTurns(
                       };
                     }
                     break;
+                  case 11:
+                  case 12:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "compaction",
+                        turnId: turn.turnId,
+                        status: step === 11 ? "running" : "done",
+                      },
+                    };
+                  case 13:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: { type: "delta", turnId: turn.turnId, text: " Reply resumed." },
+                    };
                 }
                 pending.delete(request.jobId);
                 return {
@@ -2625,7 +2642,7 @@ async function prepareNativeTurns(
                   frame: {
                     type: "complete",
                     turnId: turn.turnId,
-                    text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
+                    text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : prompts.length === 3 ? " Reply resumed." : ""}`,
                   },
                 };
               }
@@ -3439,7 +3456,20 @@ async function prepareNativeTurns(
         requestId: browserEvidenceRequestId,
       },
     });
-    assert.match(await continued.text(), /Synthetic native reply/u);
+    const continuedEvents = (await continued.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const firstDelta = continuedEvents.findIndex(({ type }) => type === "delta");
+    assert.ok(firstDelta >= 0);
+    assert.deepEqual(
+      continuedEvents
+        .slice(firstDelta)
+        .filter(({ type }) => type === "delta" || type === "progress")
+        .map(({ type, text, phase }) => (type === "delta" ? text : phase)),
+      ["Synthetic native reply.", "compacting", "responding", " Reply resumed."],
+    );
+    assert.equal(continuedEvents.at(-1)?.type, "done");
     assert.ifError(failure);
     assert.equal(prompts.length, 3);
     assert.equal(sharedNativeTurns, 3);

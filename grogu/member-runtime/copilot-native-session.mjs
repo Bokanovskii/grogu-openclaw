@@ -143,18 +143,22 @@ function writeFrame(socket, frame) {
   socket.write(Buffer.concat([header, value]));
 }
 
+function redactSessionCredentials(value, credentials) {
+  let text = value;
+  for (const secret of credentials) {
+    if (secret) {
+      text = text.replaceAll(secret, "[redacted]");
+    }
+  }
+  return text;
+}
+
 function providerDiagnostic(error, credentials, messageLimit = 800) {
   const bounded = (value, limit) => {
     if (typeof value !== "string") {
       return "";
     }
-    let text = value;
-    for (const secret of credentials) {
-      if (secret) {
-        text = text.replaceAll(secret, "[redacted]");
-      }
-    }
-    const safe = text
+    const safe = redactSessionCredentials(value, credentials)
       .replace(/\b(?:Bearer|Basic)\s+\S+/giu, "[redacted]")
       .replace(/\b(?:gh[pousr]_|github_pat_|sk-|alcove_reports_)[A-Za-z0-9_-]+/gu, "[redacted]")
       .replace(
@@ -1145,14 +1149,14 @@ function observeTools(
           timeoutMs: browserTimeout(stage, data.arguments, browserTimeouts),
         });
       }
-      const displayedPage = browser && name !== "browser_navigate" ? navigation?.origin : undefined;
-      const display = toolDisplayInput(
-        displayedPage ? "browser_navigate" : name,
-        displayedPage ? { url: displayedPage } : args,
-        (value) => providerDiagnostic(value, credentials, 8192).message,
+      const display = toolDisplayInput(args, (value) =>
+        redactSessionCredentials(value, credentials),
       );
+      const elementKey =
+        name === "browser_drag" ? "endElement" : browserElementTools.has(name) ? "element" : "";
       const target = browser
-        ? browserActivityTarget(name, data.arguments)
+        ? (display?.facts.find(({ label }) => label === elementKey)?.value.slice(0, 256) ??
+          browserActivityTarget(name, data.arguments))
         : nativeFetch
           ? webActivityOrigin(data.arguments?.url)
           : undefined;

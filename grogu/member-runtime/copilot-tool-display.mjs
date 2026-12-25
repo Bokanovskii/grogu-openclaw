@@ -1,93 +1,117 @@
-const fileTools = new Set(["view", "create", "edit", "glob", "grep", "rg", "apply_patch"]);
+const credential = String.raw`(?:authorization|auth|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|signature)`;
+const sensitiveKey = new RegExp(`(?:^|[_-])${credential}(?:$|[_-])`, "iu");
+const privatePayloadKey =
+  /^(?:body|code|content|data|end_target|env|expression|fields|function|headers|input|patch|query_params|script|selector|start_target|target|text|value|values)$/iu;
 const shellCommands =
-  /^(?:cat|cd|curl|echo|find|git|grep|head|ls|node|npm|pnpm|pwd|python3?|rg|sed|tail|which)\b/u;
-const credentialField =
-  /\b(?:authorization|cookie|password|secret|(?:access[_-]?)?token|api[_-]?key)\s*[:=]/iu;
+  /^(?:cat|cd|curl|echo|find|git|grep|head|ls|node|npm|pnpm|printf|pwd|python3?|rg|sed|tail|which)\b/u;
+const credentialValue = new RegExp(
+  `((?:^|[^\\w-])(?:--?[\\w-]*${credential}[\\w-]*\\s+|[\\w-]*${credential}[\\w-]*["']?\\s*[:=]\\s*)(?:(?:Bearer|Basic)\\s+)?)(?:"[^"]*"|'[^']*'|[^\\s"'&;,}]+)`,
+  "giu",
+);
+const subjectKeys = ["query", "url", "command", "name", "path"];
+const maxFactLength = 2_000;
+const maxInputFacts = 8;
 
-/** @param {string} name @param {unknown} input @param {(value: string) => string} redact */
-export function toolDisplayInput(name, input, redact) {
+/** @param {string} key */
+function privateKey(key) {
+  const normalized = key.replace(/([a-z])([A-Z])/gu, "$1_$2");
+  return sensitiveKey.test(normalized) || privatePayloadKey.test(normalized);
+}
+
+/** @param {string} value */
+function safeText(value) {
+  return value
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/giu, (text) => {
+      const url = URL.parse(text);
+      if (!url || !/^(?:https?|ftp):$/u.test(url.protocol)) {
+        return "[redacted]";
+      }
+      url.username = "";
+      url.password = "";
+      for (const key of new Set(url.searchParams.keys())) {
+        if (privateKey(key) || /^(?:key|sig)$/iu.test(key)) {
+          url.searchParams.delete(key);
+        }
+      }
+      if (Array.from(new URLSearchParams(url.hash.slice(1)).keys()).some(privateKey)) {
+        url.hash = "";
+      }
+      return url.href;
+    })
+    .replace(credentialValue, "$1[redacted]")
+    .replace(/\b(Bearer|Basic)(\s+)[^\s"'<>]+/giu, "$1$2[redacted]")
+    .replace(/\b(?:gh[pousr]_|github_pat_|sk-|alcove_reports_)[A-Za-z0-9_-]+/gu, "[redacted]");
+}
+
+/** @param {unknown} input @param {(value: string) => string} redact */
+export function toolDisplayInput(input, redact) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return;
   }
+  /** @type {{label: string, value: string, format: "text" | "code" | "link"}[]} */
+  const facts = [];
   const args = /** @type {Record<string, unknown>} */ (input);
-  /** @param {unknown} value */
-  const text = (value) => {
-    if (typeof value !== "string" || value.length > 8192) {
+  const privatePayload = Object.keys(args).some((key) => privatePayloadKey.test(key));
+  let remainingValues = 100;
+  /** @param {string} value */
+  const text = (value) => safeText(redact(value)).slice(0, maxFactLength);
+  /**
+   * @param {unknown} value
+   * @param {number} depth
+   * @returns {unknown}
+   */
+  const structured = (value, depth) => {
+    if (remainingValues-- <= 0 || depth > 4) {
       return;
     }
-    const safe = value
-      .replace(
-        /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/giu,
-        (url) => URL.parse(url)?.hostname ?? "[redacted]",
-      )
-      .replace(/\b(?:Bearer|Basic)\s+\S+/giu, "[redacted]")
-      .replace(/\b[A-Za-z0-9_+/=-]{24,}\b/gu, (word) =>
-        /\d/u.test(word) && /[a-z]/iu.test(word) ? "[redacted]" : word,
+    if (typeof value === "string") {
+      return text(value);
+    }
+    if (value === null || typeof value === "number" || typeof value === "boolean") {
+      return value;
+    }
+    if (Array.isArray(value)) {
+      return value.slice(0, 12).map((item) => structured(item, depth + 1));
+    }
+    if (value && typeof value === "object") {
+      return Object.fromEntries(
+        Object.entries(value)
+          .slice(0, 12)
+          .filter(([key]) => !privateKey(key))
+          .map(([key, item]) => [text(key), structured(item, depth + 1)]),
       );
-    if (!credentialField.test(safe)) {
-      return redact(safe)
-        .replace(/[\s\p{Cc}]+/gu, " ")
-        .trim()
-        .slice(0, 200);
     }
   };
-  /** @param {string} label @param {string | undefined} subject @param {"text" | "code"} format */
-  const fact = (label, subject, format = "text") =>
-    subject ? { subject, facts: [{ label, value: subject, format }] } : undefined;
-
-  if (
-    [
-      "web_search",
-      "sessions_search",
-      "memory_search",
-      "gmail_search_threads",
-      "search_messages",
-    ].includes(name)
-  ) {
-    return fact("Query", text(args.query ?? args.search_query));
+  for (const [key, value] of Object.entries(args)) {
+    if (facts.length >= maxInputFacts) {
+      break;
+    }
+    if (!key.trim() || privateKey(key) || (privatePayload && /^(?:element|target)$/iu.test(key))) {
+      continue;
+    }
+    const label = text(key).slice(0, 40);
+    const shown =
+      key === "command"
+        ? typeof value === "string"
+          ? shellCommands.exec(value.trimStart())?.[0]
+          : undefined
+        : structured(value, 0);
+    const isStructured = shown !== null && typeof shown === "object";
+    if (label && shown !== undefined && shown !== "") {
+      facts.push({
+        label,
+        value: isStructured ? JSON.stringify(shown).slice(0, maxFactLength) : String(shown),
+        format: isStructured || key === "command" ? "code" : "text",
+      });
+    }
   }
-  if (name === "load_plugin" || name === "skill" || name === "skills_read") {
-    return fact("Plugin", text(args.name ?? args.skill), "code");
-  }
-  if (name === "web_fetch" || name === "browser_navigate" || name === "browser_open") {
-    const url =
-      typeof args.url === "string" && args.url.length <= 8192 ? URL.parse(args.url) : null;
-    return fact("Site", url && /^https?:$/u.test(url.protocol) ? text(url.hostname) : undefined);
-  }
-  if (name.startsWith("browser_") || name === "open_alcove_browser") {
-    // Selectors, scripts, typed values and even element descriptions can include form contents.
-    return;
-  }
-  if (name === "bash") {
-    // Shell arguments may contain credentials with no label. Show only a known command name.
-    const command =
-      typeof args.command === "string" ? shellCommands.exec(args.command.trimStart()) : null;
-    return fact("Command", command?.[0], "code");
-  }
-  if (fileTools.has(name)) {
-    const path = args.path ?? args.file_path;
-    return fact(
-      "File",
-      typeof path === "string" && !path.includes("://")
-        ? text(path.split(/[/\\]/u).at(-1))
-        : undefined,
-      "code",
-    );
-  }
-  if (name === "get_flights" || name === "seats-aero-get_flights") {
-    return fact("Action", "Find award flights");
-  }
-  if (name === "find_deals" || name === "seats-aero-find_deals") {
-    return fact("Action", "Find award deals");
-  }
-  // An unknown tool's keys and values are not a display contract.
-  return {
-    facts: [
-      {
-        label: "Input fields",
-        value: String(Object.keys(args).length),
-        format: /** @type {const} */ ("text"),
-      },
-    ],
-  };
+  const subject = subjectKeys
+    .map((key) =>
+      facts
+        .find(({ label }) => label === key)
+        ?.value.trim()
+        .slice(0, 200),
+    )
+    .find(Boolean);
+  return facts.length ? { ...(subject && { subject }), facts } : undefined;
 }

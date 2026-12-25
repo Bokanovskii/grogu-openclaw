@@ -27,11 +27,33 @@ import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { chromium } from "playwright";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
 import { createNativeSdkTiming, maxSdkTimingSpans } from "./copilot-sdk-timing.mjs";
+import { toolDisplayInput } from "./copilot-tool-display.mjs";
 
 function withoutSdkTurnOrder({ sdkTurnOrder: _order, ...terminal }) {
   return terminal;
 }
 const browserDiscoveryRpc = { startServer: async () => {} };
+
+test("Worked steps use input field names, keep structured facts, and bound the display", () => {
+  const display = (input) => toolDisplayInput(input, (value) => value);
+  assert.deepEqual(display({ name: "award-flights", cabin: ["business", "first"], count: 3 }), {
+    subject: "award-flights",
+    facts: [
+      { label: "name", value: "award-flights", format: "text" },
+      { label: "cabin", value: '["business","first"]', format: "code" },
+      { label: "count", value: "3", format: "text" },
+    ],
+  });
+  const query = "library hours ".repeat(800);
+  const details = display({ query, command: "printf 'private argument'" });
+  assert.equal(details.subject.length, 200);
+  assert.deepEqual(details.facts[0], {
+    label: "query",
+    value: query.slice(0, 2_000),
+    format: "text",
+  });
+  assert.deepEqual(details.facts[1], { label: "command", value: "printf", format: "code" });
+});
 
 test("native SDK timing releases only fixed phases and removes its raw export", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
@@ -6967,8 +6989,8 @@ test("native web and Playwright activity crosses the socket without host wrapper
     target: "https://example.test",
   });
   assert.deepEqual(fetchStart.display, {
-    subject: "example.test",
-    facts: [{ label: "Site", value: "example.test", format: "text" }],
+    subject: "https://example.test/private#private",
+    facts: [{ label: "url", value: "https://example.test/private#private", format: "text" }],
   });
   assert.deepEqual((await receiveActivity("failed")).event, {
     ...fetch,
@@ -7081,8 +7103,14 @@ test("native web and Playwright activity crosses the socket without host wrapper
     status: "running",
   });
   assert.deepEqual(searchStart.display, {
-    subject: "synthetic public query example.test",
-    facts: [{ label: "Query", value: "synthetic public query example.test", format: "text" }],
+    subject: "synthetic public query ftp://example.test/private",
+    facts: [
+      {
+        label: "query",
+        value: "synthetic public query ftp://example.test/private",
+        format: "text",
+      },
+    ],
   });
   assert.deepEqual((await receiveActivity("done")).event, { ...githubSearch, status: "done" });
   for (const field of ["fixtureInput", "undeclaredField"]) {
@@ -7133,7 +7161,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     argumentIssue: { kind: "empty_object" },
   });
   for (const [index, [name, target]] of [
-    ["browser_click", "e12"],
+    ["browser_click", "Log in"],
     ["browser_navigate", "example.test"],
     ["browser_type", "e17"],
     ["browser_type", undefined],

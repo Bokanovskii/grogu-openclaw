@@ -516,6 +516,7 @@ import {
   projectProtectedReportChat,
   projectReportReaderActivity,
   redactReportReaderResponse,
+  withoutToolDetails,
 } from "./report-chat.js";
 import { maskProtectedReportReaderTokens } from "./report-reader.js";
 import {
@@ -10488,7 +10489,7 @@ export function createProtectedHttp(options: {
           const chatEvidence = mainPost
             ? { mainPost }
             : own && source
-              ? { chat: source.chat, usage: source.usage }
+              ? { chat: withoutToolDetails(source.chat), usage: source.usage }
               : retained
                 ? { chat: retained.chat, usage: retained.usage, transcript: retained.events }
                 : {};

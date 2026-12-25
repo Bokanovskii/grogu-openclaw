@@ -815,6 +815,88 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertTrue(other.exists())
 
+    def test_cleanup_retires_settled_worker_disks_and_keeps_recovery_evidence(self):
+        state = self.home / "state"
+        state.mkdir()
+        retiring = state / "retiring"
+        retiring.mkdir()
+        live = self.worker / "state" / "disk.img"
+        live.parent.mkdir()
+        live.write_bytes(b"live")
+
+        def quarantine(name):
+            folder = self.worker / name
+            folder.mkdir(mode=0o700)
+            image = folder / "disk.img"
+            image.write_bytes(b"disk")
+            image.chmod(0o400)
+            return image
+
+        eligible = quarantine(".quarantined-disk")
+        leased = quarantine(".quarantined-disk-20261210")
+        owned = quarantine(".quarantined-disk-20261211")
+        wrong_inode = quarantine(".quarantined-disk-20261218T013616Z-1")
+        held = quarantine(".quarantined-disk-20261212")
+        archived = quarantine(".quarantined-disk-20261213")
+        info = archived.stat()
+        archived_dir = archived.parent.with_name(f".quarantined-disk-20261218T013616Z-{info.st_ino}")
+        archived.parent.rename(archived_dir)
+        archived = archived_dir / "disk.img"
+        cutoff = min(disk.stat().st_ctime_ns for disk in (eligible, leased, owned, held, archived))
+        recently = {"removed": [], "kept": [], "failures": []}
+        receipt = "v1:cd5dc521-4d4b-4b61-9169-87153c461fbc:1797552787:init-exit"
+        result = {"removed": [], "kept": [], "failures": []}
+        grace = 7 * 24 * 3600 * 10**9
+        real_rmtree = cleanup.shutil.rmtree
+
+        def interrupt_once(path, *args, **kwargs):
+            if not eligible.parent.exists() and archived.parent.exists():
+                raise OSError("interrupted")
+            return real_rmtree(path, *args, **kwargs)
+
+        def xattr(command, *, timeout):
+            path = Path(command[-1])
+            if command[1] == "-px":
+                return receipt.encode().hex().encode()
+            suffix = "vm-owner" if path == owned else "last-panic"
+            return (cleanup.WORKER_ATTR_PREFIX + suffix + "\n").encode()
+
+        with (patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "WORKER_DISK_BYTES", 4),
+              patch.object(cleanup, "media_held", side_effect=lambda path: path == held.parent),
+              patch.object(cleanup.subprocess, "check_output", side_effect=xattr),
+              cleanup.lease(leased, os.O_RDONLY)):
+            with patch.object(cleanup.time, "time_ns", return_value=cutoff + grace - 1):
+                cleanup.retire_quarantined_disks(True, retiring, recently)
+            self.assertFalse(recently["removed"])
+            self.assertTrue(eligible.exists())
+            self.assertTrue(archived.exists())
+            old_enough = max(disk.stat().st_ctime_ns for disk in (eligible, leased, owned, held, archived))
+            with (patch.object(cleanup.time, "time_ns", return_value=old_enough + grace),
+                  patch.object(cleanup.shutil, "rmtree", side_effect=interrupt_once)):
+                cleanup.retire_quarantined_disks(True, retiring, result)
+            self.assertFalse(eligible.parent.exists())
+            held_disk, = retiring.glob("*/tree/disk.img")
+            self.assertEqual(held_disk.read_bytes(), b"disk")
+            with cleanup.lease(held_disk, os.O_RDONLY, shared=True):
+                blocked = cleanup.retire_state(True, retiring)
+                self.assertFalse(blocked["removed"])
+                self.assertTrue(held_disk.exists())
+            resumed = cleanup.retire_state(True, retiring)
+
+        self.assertTrue(any(x["path"] == str(eligible.parent) and x["reason"] == "interrupted"
+                            for x in result["failures"]))
+        self.assertEqual(len(resumed["removed"]), 1)
+        self.assertFalse(resumed["failures"])
+        self.assertFalse(held_disk.exists())
+        removed, = result["removed"]
+        self.assertEqual((removed["path"], removed["inode"], removed["logicalSize"]),
+                         (str(archived.parent), info.st_ino, 4))
+        saved = state / f"worker-disk-{info.st_ino}-{info.st_ctime_ns}.json"
+        self.assertEqual(json.loads(saved.read_text())["last-panic"], receipt)
+        self.assertFalse(archived.parent.exists())
+        self.assertTrue(all(path.exists() for path in (live, leased, owned, wrong_inode, held)))
+
     def test_cleanup_retires_only_settled_paired_previous_input(self):
         state = self.home / "state"
         state.mkdir()

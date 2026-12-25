@@ -229,6 +229,8 @@ import {
   canReadProtectedIsolatedAutomationRunChat,
   listProtectedAutomationLifecycleRuns,
   listProtectedAutomationOwnerInbox,
+  readProtectedAutomationPushPending,
+  updateProtectedAutomationPushDelivery,
   listProtectedMainPostHistory,
   listProtectedMainPosts,
   markProtectedAutomationInboxRead,
@@ -8356,6 +8358,12 @@ export function createProtectedHttp(options: {
     });
     const lifecycle = createAutomationPublicationAuthority(memberAuthority).lifecycle;
     let unsettledAssociation = false;
+    const deferredMain = new Map<string, string>();
+    const recordDeferredMain = (runId: string, reason: string | undefined) => {
+      if (reason) {
+        deferredMain.set(runId, reason);
+      }
+    };
     if (researchStorage) {
       const discardedRuns = new Set<string>();
       for (const lane of ["member", "isolated"] as const) {
@@ -8373,21 +8381,26 @@ export function createProtectedHttp(options: {
           const run = history?.find((item) => item.id === publication.runId);
           if (run?.status === "succeeded" && run.delivery === null) {
             unsettledAssociation = true;
+            if (publication.kind === "main") {
+              recordDeferredMain(publication.runId, "delivery_pending");
+            }
             continue;
           }
           if (publication.resultId !== null) {
-            await reconcileResearchResult(
+            const result = await reconcileResearchResult(
               memberAuthority,
               lane,
               { automationId, runId: publication.runId, resultId: publication.resultId },
               false,
             );
+            recordDeferredMain(publication.runId, result.pendingMainReason);
           } else if (run?.status === "succeeded" && run.resultId) {
-            await reconcileResearchResult(memberAuthority, lane, {
+            const result = await reconcileResearchResult(memberAuthority, lane, {
               automationId,
               runId: run.id,
               resultId: run.resultId,
             });
+            recordDeferredMain(run.id, result.pendingMainReason);
             for await (const staged of researchStorage.publications(lifecycle, lane, {
               automationId,
               runId: run.id,
@@ -8395,6 +8408,9 @@ export function createProtectedHttp(options: {
             })) {
               if (staged.resultId === null) {
                 unsettledAssociation = true;
+                if (staged.kind === "main") {
+                  recordDeferredMain(run.id, "delivery_pending");
+                }
               }
             }
           } else if (run?.status === "failed" || run?.status === "skipped") {
@@ -8434,7 +8450,6 @@ export function createProtectedHttp(options: {
         }
         if (delivered.status === "committed") {
           recordAutomationDelivery(run.id, "inbox_retry", null);
-          queueAutomationAlertPush(member, automationId, run.id);
         }
       } catch (error) {
         const issue = publicError(error);
@@ -8458,6 +8473,13 @@ export function createProtectedHttp(options: {
         );
         return unsettledAssociation;
       }
+    }
+    // Do not dispatch a run which finished after this pass took its publication snapshot.
+    const settledRunIds = (history ?? [])
+      .filter((run) => run.delivery !== null)
+      .map(({ id }) => id);
+    if (settledRunIds.length) {
+      queueAutomationAlertPush(member, automationId, deferredMain, settledRunIds);
     }
     return unsettledAssociation;
   };
@@ -8585,26 +8607,41 @@ export function createProtectedHttp(options: {
     }
     return projected;
   };
-  function queueAutomationAlertPush(owner: AutomationMember, automationId: string, runId: string) {
+  const automationPushClaim = `claim:${randomUUID()}`;
+  function queueAutomationAlertPush(
+    owner: AutomationMember,
+    automationId: string,
+    deferredMain: ReadonlyMap<string, string>,
+    runIds: string[],
+    selectedRunId?: string,
+  ) {
+    const recordPush = (id: string, outcome: string, reason?: string) =>
+      process.stderr.write(
+        `${JSON.stringify({ event: "automation-alert-push", runId: id, outcome, reason })}\n`,
+      );
     void track(
       (async () => {
         const ownerAuthority = automationAuthority(owner);
+        const access = { ...ownerAuthority.authority, revalidate: ownerAuthority.revalidate };
+        const deliveries = await readProtectedAutomationPushPending(options.stateDir, access, {
+          automationId,
+          runIds,
+          claim: automationPushClaim,
+        });
+        if (deliveries.length === 0) {
+          if (selectedRunId) {
+            recordPush(selectedRunId, "inbox-ineligible");
+          }
+          return;
+        }
         const definition = (
           await readOwnedProtectedAutomationStorageRecord(
             options.stateDir,
             automationId,
             ownerAuthority.authority,
-          ).catch((error: unknown) => {
-            process.stderr.write(
-              `Protected automation alert could not read its definition (${publicError(error).code}).\n`,
-            );
-            return undefined;
-          })
+          )
         )?.definition;
-        if (!definition) {
-          return;
-        }
-        const { quietHours } = definition;
+        const quietHours = definition?.quietHours;
         const admissions = await listProtectedAdmissions(options.stateDir);
         const members = admissions.filter(
           (member) =>
@@ -8613,12 +8650,39 @@ export function createProtectedHttp(options: {
             member.profileId &&
             member.subject,
         );
-        const seen = new Set<string>();
-        for (const member of members) {
-          if (!member.profileId || !member.subject || seen.has(member.profileId)) {
+        for (const { runId, profileId, delivery } of deliveries) {
+          const update = (previous: string, next: string) =>
+            updateProtectedAutomationPushDelivery(options.stateDir, access, {
+              automationId,
+              profileId,
+              runId,
+              previous,
+              next,
+            });
+          const finishWithoutSend = async (previous: string, outcome: string) => {
+            if (await update(previous, `outcome:${outcome}`)) {
+              recordPush(runId, outcome);
+            }
+          };
+          if (delivery !== "pending") {
+            if (delivery !== null) {
+              await finishWithoutSend(delivery, "provider-outcome-unknown");
+            }
             continue;
           }
-          seen.add(member.profileId);
+          const reason = deferredMain.get(runId);
+          if (reason) {
+            recordPush(runId, "deferred-main", reason);
+            continue;
+          }
+          const member = members.find((item) => item.profileId === profileId);
+          if (!member?.profileId || !member.subject || !definition) {
+            await finishWithoutSend(
+              "pending",
+              definition ? "member-unavailable" : "definition-unavailable",
+            );
+            continue;
+          }
           const grant = automationAuthority({
             id: member.id,
             profileId: member.profileId,
@@ -8628,18 +8692,17 @@ export function createProtectedHttp(options: {
           });
           const deliver = async () => {
             if (!automationMemberReady(grant.authority.profileId) || releaseMaintenance.active) {
+              recordPush(
+                runId,
+                "deferred",
+                releaseMaintenance.active ? "maintenance" : "member-not-ready",
+              );
               return;
             }
             const target = mainInboxTarget(grant.authority.profileId);
             const release = chatDisclosures.tryAcquireDisclosure(target);
             if (!release) {
-              process.stderr.write(
-                `${JSON.stringify({
-                  event: "automation-alert-push",
-                  runId,
-                  outcome: "main-admission-closed",
-                })}\n`,
-              );
+              recordPush(runId, "main-admission-closed");
               return;
             }
             const releaseDrain = releaseMaintenance.trackUser();
@@ -8651,7 +8714,16 @@ export function createProtectedHttp(options: {
                   { automationId, runId },
                 )
               ).find((item) => item.automationId === automationId && item.runId === runId);
-              if (!entry?.main) {
+              if (!entry) {
+                await finishWithoutSend("pending", "inbox-ineligible");
+                return;
+              }
+              if (!entry.main) {
+                if (isManagedResearchAutomation(owner.profileId, automationId)) {
+                  await finishWithoutSend("pending", "no-main-post");
+                } else {
+                  recordPush(runId, "deferred-main", "no-main-post");
+                }
                 return;
               }
               const { chatId } = entry.main;
@@ -8664,30 +8736,41 @@ export function createProtectedHttp(options: {
               // Main history is in ascending ledger sequence, including same-time posts.
               const first = posts[0]?.message;
               if (!first) {
+                recordPush(runId, "deferred-main", "missing-post");
                 return;
               }
               const { notifyProtectedAutomationAlert } = await loadProtectedPush();
-              // The copied preview stays admitted until the native send settles, not just prepares.
-              await notifyProtectedAutomationAlert({
-                stateDir: options.stateDir,
-                issuer: options.accessIssuer,
-                ownerSubject: options.ownerSubject,
-                main: { chatId, messageId: first.id },
-                automationName: entry.automationName,
-                text: first.text,
-                automation: {
-                  ...grant.authority,
-                  automationId,
-                  runId,
-                  postCount: posts.length,
-                  ...(quietHours ? { quietHours } : {}),
-                  revalidate: grant.revalidate,
-                },
-              });
+              await grant.revalidate();
+              if (!(await update("pending", automationPushClaim))) {
+                return;
+              }
+              // A recovered claim cannot tell whether the provider accepted the request.
+              let outcome = "failed";
+              try {
+                await notifyProtectedAutomationAlert({
+                  stateDir: options.stateDir,
+                  issuer: options.accessIssuer,
+                  ownerSubject: options.ownerSubject,
+                  main: { chatId, messageId: first.id },
+                  automationName: entry.automationName,
+                  text: first.text,
+                  automation: {
+                    ...grant.authority,
+                    automationId,
+                    runId,
+                    postCount: posts.length,
+                    onOutcome: (value) => {
+                      outcome = value;
+                    },
+                    ...(quietHours ? { quietHours } : {}),
+                    revalidate: grant.revalidate,
+                  },
+                });
+              } finally {
+                await update(automationPushClaim, `outcome:${outcome}`);
+              }
             } catch (error) {
-              process.stderr.write(
-                `Protected automation alert delivery failed for one recipient (${publicError(error).code}).\n`,
-              );
+              recordPush(runId, "failed", publicError(error).code);
             } finally {
               release();
               releaseDrain();
@@ -8700,7 +8783,15 @@ export function createProtectedHttp(options: {
             await deliver();
           }
         }
-      })(),
+      })().catch((error: unknown) => {
+        if (selectedRunId) {
+          recordPush(selectedRunId, "failed", publicError(error).code);
+        } else {
+          process.stderr.write(
+            `Protected automation alert recovery failed (${publicError(error).code}).\n`,
+          );
+        }
+      }),
     );
   }
   async function queueProtectedAutomationRun(
@@ -9232,6 +9323,7 @@ export function createProtectedHttp(options: {
           succeeded = true;
           record("complete", null, completedAtMs);
           committedCheck = completed.check;
+          const deferredMain = new Map<string, string>();
           if (researchStorage) {
             const delivery = await reconcileResearchResult(
               memberAuthority,
@@ -9242,6 +9334,9 @@ export function createProtectedHttp(options: {
                 resultId: finished.id,
               },
             );
+            if (delivery.pendingMainReason) {
+              deferredMain.set(runId, delivery.pendingMainReason);
+            }
             if (delivery.pendingReason !== undefined) {
               await recordAutomationDeliveryFailure(
                 {
@@ -9280,7 +9375,7 @@ export function createProtectedHttp(options: {
           deliveryStage = "post_result";
           if (delivered.status === "committed") {
             recordAutomationDelivery(runId, "inbox_write", null);
-            queueAutomationAlertPush(member, automation.id, runId);
+            queueAutomationAlertPush(member, automation.id, deferredMain, [runId], runId);
           }
           if (turn.researchTopicIds && pacingCatalog) {
             try {

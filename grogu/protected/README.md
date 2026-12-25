@@ -4130,10 +4130,15 @@ all topics from affected automations. Older releases reject the new definition f
 Automation IDs are canonical lowercase UUID v4 values. The protocol's
 `ProtectedAutomationIdSchema` defines the accepted form.
 
-For each queued automation push, runtime stderr records one JSON
-`automation-alert-push` event with its `runId`, saved `postCount` when known,
+For each queued automation push, runtime stderr records JSON
+`automation-alert-push` events with its `runId`, saved `postCount` when known,
 and a fixed `outcome`. A run sends one alert per device: it links to the earliest
 saved Main post and adds `(+N more)` to its headline if there are more posts.
+If Main publication is pending, the push waits for publication recovery and the
+log records why. The inbox retains the disposition per recipient, so restart
+recovery does not resend settled pushes or backfill old inbox entries. If a
+restart interrupts a claimed send, `provider-outcome-unknown` means it was not
+retried because the provider may already have accepted it.
 Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
 `owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`,
 `inbox-ineligible`, or `quiet-hours`. A completed transport records `attempted`, `accepted`,

@@ -1489,6 +1489,7 @@ export async function createNativeCopilotSession({
       onPluginLoad,
       preloadSkill,
       onGeneratedImages,
+      onSdkCompactionEvent,
       onFirstMessage,
       onFirstMessageSave,
       github: turnGithub,
@@ -1606,6 +1607,18 @@ export async function createNativeCopilotSession({
           clearTimeout(timer);
         }
       };
+      const unsubscribeCompaction =
+        onSdkCompactionEvent &&
+        session.on((event) => {
+          if (
+            !event.checkpoint &&
+            !event.agentId &&
+            (event.type === "session.compaction_start" ||
+              event.type === "session.compaction_complete")
+          ) {
+            onSdkCompactionEvent(event);
+          }
+        });
       try {
         if (browser) {
           const failure = await Promise.race([
@@ -2113,6 +2126,7 @@ export async function createNativeCopilotSession({
         }
         throw failure;
       } finally {
+        unsubscribeCompaction?.();
         publishGeneratedImages = undefined;
         currentTurn.abort();
         active = false;

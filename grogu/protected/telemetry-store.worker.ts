@@ -370,8 +370,10 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
           const { event_id: _eventId, ...latest } = event;
           executeSqliteQuerySync(
             database,
-            // Calls and attempts are written as they end and again if their facts change later.
-            row.type === "tool.call" || row.type === "model.attempt"
+            // Live lifecycle rows keep one identity as their facts change.
+            row.type === "tool.call" ||
+              row.type === "model.attempt" ||
+              row.type === "sdk.compaction"
               ? insert.onConflict((conflict) =>
                   conflict
                     .column("event_id")

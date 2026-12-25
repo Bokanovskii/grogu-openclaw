@@ -625,8 +625,7 @@ export function describeHostToolValidation(
     const siblingField =
       allowSiblingActionFields &&
       branch !== parameters &&
-      observedIssue?.keyword === "additionalProperties" &&
-      observedIssue.instancePath === ""
+      observedIssue?.keyword === "additionalProperties"
         ? observedIssue.params.additionalProperties.find((key) =>
             findToolActionBranch(
               parameters,

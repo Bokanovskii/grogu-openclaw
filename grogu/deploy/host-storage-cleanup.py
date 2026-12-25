@@ -55,6 +55,11 @@ TELEMETRY_LIMIT = 4 * 1024 * 1024
 DATA_VOLUME = Path("/System/Volumes/Data")
 SPOTLIGHT_INDEX = DATA_VOLUME / ".Spotlight-V100"
 LIVE_MEDIA = ("ai.grogu.member-worker", "ai.grogu.member-worker-payload")
+WORKER_QUARANTINE = re.compile(r"\.quarantined-disk(?:-[0-9]{8}(?:T[0-9]{6}Z-[1-9][0-9]*)?)?")
+WORKER_DISK_BYTES = 8 * GIB
+WORKER_QUARANTINE_GRACE_NS = 7 * 24 * 3600 * 10**9
+WORKER_DISK_RETIRING = ".grogu-worker-disk-retiring-"
+WORKER_ATTR_PREFIX = "com.grogu.member-worker."
 LEGACY_WORKER_PAYLOAD = re.compile(
     r"ai\.grogu\.member-worker-payload\.[a-z0-9-]+-(?:prior|reverse(?:[.-]used)?|displaced|recovery-saved|rollback)"
 )
@@ -154,11 +159,11 @@ def tree_bytes(path, device, *, idle_before=None):
     return total
 
 
-def remove_tree(path, original, hold_parent, *, legacy=False, idle_before=None):
+def remove_tree(path, original, hold_parent, *, legacy=False, idle_before=None, hold_prefix=None):
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("This Python does not support symlink-safe directory removal.")
     size = tree_bytes(path, original.st_dev, idle_before=idle_before)
-    hold = Path(tempfile.mkdtemp(prefix=LEGACY_QUARANTINE if legacy else QUARANTINE,
+    hold = Path(tempfile.mkdtemp(prefix=hold_prefix or (LEGACY_QUARANTINE if legacy else QUARANTINE),
                                 dir=hold_parent))
     moved = hold / "tree"
     if idle_before is not None:
@@ -509,7 +514,9 @@ def retire_state(apply, retiring):
             original = path.lstat()
             if original.st_uid != os.geteuid() or original.st_dev != device:
                 raise ValueError("Unexpected owner or volume.")
-            if stat.S_ISDIR(original.st_mode):
+            if path.parent == retiring and path.name.startswith(WORKER_DISK_RETIRING):
+                size = resume_worker_disk_retirement(path, original, apply)
+            elif stat.S_ISDIR(original.st_mode):
                 if (path.name.startswith(LEGACY_QUARANTINE) and (path / "tree").exists()
                         and media_held(path / "tree")):
                     raise ValueError("Legacy scratch is still open in private quarantine.")
@@ -556,6 +563,109 @@ def current_paired_disk():
     if not stat.S_ISREG(disk.st_mode) or disk.st_nlink != 1 or not disk.st_ino or not disk.st_size:
         raise ValueError("The live member disk has no valid identity.")
     return disk
+
+
+def quarantined_disk_receipts(path):
+    command = ["/usr/bin/xattr"]
+    names = subprocess.check_output([*command, str(path)], timeout=5).decode("ascii").splitlines()
+    if WORKER_ATTR_PREFIX + "vm-owner" in names:
+        raise ValueError("quarantined disk still has a VM owner")
+    receipts = {}
+    for key in ("last-panic", "root-check-failed"):
+        name = WORKER_ATTR_PREFIX + key
+        if name in names:
+            data = bytes.fromhex(subprocess.check_output(
+                [*command, "-px", name, str(path)], timeout=5).decode("ascii"))
+            if key == "root-check-failed" and data == b"\x01":
+                receipts[key] = True
+            elif key == "last-panic" and re.fullmatch(
+                    rb"v1:[0-9a-fA-F-]{36}:[1-9][0-9]{0,18}:[a-z0-9-]{1,32}", data):
+                receipts[key] = data.decode("ascii")
+            else:
+                raise ValueError("invalid quarantined disk receipt")
+    return receipts
+
+
+def resume_worker_disk_retirement(path, original, apply):
+    tree = path / "tree"
+    disk = tree / "disk.img"
+    with ExitStack() as held:
+        if (not stat.S_ISDIR(original.st_mode) or stat.S_IMODE(original.st_mode) != 0o700
+                or set(os.listdir(path)) - {"tree"}):
+            raise ValueError("Invalid worker disk retirement queue entry.")
+        if os.path.lexists(tree):
+            if not stat.S_ISDIR(tree.lstat().st_mode) or set(os.listdir(tree)) - {"disk.img"}:
+                raise ValueError("Unexpected content in worker disk retirement queue.")
+            if os.path.lexists(disk):
+                stream = held.enter_context(paired_file(disk, modes=(0o400,)))
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                info = os.fstat(stream.fileno())
+                if (os.path.samestat(info, current_paired_disk())
+                        or not os.path.samestat(info, disk.lstat()) or media_held(tree)):
+                    raise ValueError("Worker disk retirement is still in use.")
+        size = tree_bytes(path, original.st_dev)
+        if apply:
+            if not shutil.rmtree.avoids_symlink_attacks:
+                raise RuntimeError("This Python does not support symlink-safe directory removal.")
+            shutil.rmtree(path)
+            sync_directory(path.parent)
+        return size
+
+
+def retire_quarantined_disks(apply, retiring, record):
+    """Call under cleanup admission, which excludes installer and release writers."""
+    worker = HOST_DB / LIVE_MEDIA[0]
+    paths = sorted(path for path in worker.glob(".quarantined-disk*")
+                   if WORKER_QUARANTINE.fullmatch(path.name))
+    if not paths:
+        return
+    try:
+        live = current_paired_disk()
+    except (OSError, ValueError) as error:
+        record["failures"].append(entry(str(worker), f"cannot identify live disk: {error}"))
+        return
+    cutoff = time.time_ns() - WORKER_QUARANTINE_GRACE_NS
+    for path in paths:
+        try:
+            original = path.lstat()
+            if (not stat.S_ISDIR(original.st_mode) or original.st_uid != os.geteuid()
+                    or stat.S_IMODE(original.st_mode) != 0o700 or original.st_dev != live.st_dev):
+                raise ValueError("not a private worker quarantine directory")
+            disk = path / "disk.img"
+            with paired_file(disk, modes=(0o400,)) as stream:
+                info = os.fstat(stream.fileno())
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if (set(os.listdir(path)) != {"disk.img"} or info.st_dev != live.st_dev
+                        or info.st_ino == live.st_ino or info.st_size != WORKER_DISK_BYTES
+                        or ("T" in path.name and path.name.rsplit("-", 1)[-1] != str(info.st_ino))):
+                    raise ValueError("quarantine is not a settled replacement disk")
+                # The installer changes the image owner and mode when quarantine settles.
+                # Archiving renames its parent directory, not the image inode.
+                if info.st_ctime_ns > cutoff:
+                    record["kept"].append(entry(str(path), "worker disk quarantine grace period"))
+                    continue
+                if media_held(path):
+                    record["kept"].append(entry(str(path), "open in a running process"))
+                    continue
+                receipts = quarantined_disk_receipts(disk)
+                removal = {**entry(str(path), "settled worker disk", info.st_blocks * 512),
+                           "inode": info.st_ino, "logicalSize": info.st_size}
+                if apply:
+                    save({**removal, "diskChangedAtNs": info.st_ctime_ns, **receipts},
+                         f"worker-disk-{info.st_ino}-{info.st_ctime_ns}.json")
+                    current = disk.lstat()
+                    if (not os.path.samestat(original, path.lstat())
+                            or not os.path.samestat(info, current)
+                            or current.st_ctime_ns != info.st_ctime_ns
+                            or media_held(path)):
+                        raise ValueError("quarantine custody changed during retirement")
+                    remove_tree(path, original, retiring, legacy=True, hold_prefix=WORKER_DISK_RETIRING)
+                    sync_directory(worker)
+                record["removed"].append(removal)
+        except BlockingIOError:
+            record["kept"].append(entry(str(path), "disk lease held by a running process"))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            record["failures"].append(entry(str(path), str(error)))
 
 
 def paired_disk_witness(disk):
@@ -1100,6 +1210,7 @@ def cleanup(user, apply, *, history=None, worker_aliases=None, settled_controlle
             except (OSError, ValueError) as error:
                 record["failures"].append(entry("release media", f"not retired: {error}"))
             retire_tmp_scratch(user, apply, record)
+            retire_quarantined_disks(apply, retiring, record)
             retire_paired_previous_inputs(apply, retiring, record)
             retire_reader_releases(apply, retiring, record)
             for name in (LEGACY_SDK_SCRATCH, LEGACY_WM_SCRATCH):

@@ -665,6 +665,11 @@ and leased run media without an age wait. Leases are the custody record:
 the job removes a directory only when no process holds its lease. Legacy
 release media has a one-hour grace period.
 
+Quarantined worker disks have a seven-day grace period. The host job removes
+them only after release and recovery settle and no process holds the disk.
+It logs the quarantine name, inode, and size and saves any panic or root-check
+receipt. See [worker disk recovery](protected/member-worker-installation.md#recover-a-stopped-worker-disk).
+
 The job sends a warning after two hours of readings below 30 GiB. A reading
 of 30 GiB or more resets that timer. After a warning, free space must reach
 36 GiB before the job can start another warning timer. This prevents repeat

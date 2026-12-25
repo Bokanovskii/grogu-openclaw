@@ -135,10 +135,6 @@ import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import { createPermitPool } from "../../src/shared/permit-pool.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
-import {
-  matchesProtectedChatShare,
-  type ProtectedChatShareView,
-} from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
 import { protectedRatingStorageEntry } from "../../src/state/protected-feedback.js";
@@ -15244,31 +15240,6 @@ export function createProtectedHttp(options: {
       });
       const ownerChatSummary = async (ownerProfileId: string, chatId: string) =>
         (await chats.list(ownerAuthority(ownerProfileId))).find((chat) => chat.id === chatId);
-      const readShareView = async (
-        owner: ReturnType<typeof ownerAuthority>,
-        chatId: string,
-        view: ProtectedChatShareView,
-      ) => {
-        if (view.kind === "invalid") {
-          return { kind: "unavailable" } as const;
-        }
-        try {
-          if (view.kind === "pinned") {
-            const chat = await chats.readPinnedSharedChat(owner, chatId, view.pin);
-            return chat ? ({ kind: "pinned", chat } as const) : ({ kind: "unavailable" } as const);
-          }
-          const entry = await chats.readEntry(owner, chatId);
-          if (entry.protectedShareDisclosureEpoch !== undefined) {
-            return { kind: "unavailable" } as const;
-          }
-          return { kind: "live" } as const;
-        } catch (error) {
-          if (error instanceof ProtectedError && error.status === 404) {
-            return { kind: "missing" } as const;
-          }
-          throw error;
-        }
-      };
       const removeOrphanShare = async (ownerProfileId: string, chatId: string) =>
         retireSharing(
           await sharing("protectedSharing.delete", {
@@ -15290,21 +15261,9 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
         await holdChatDisclosure(target.ownerProfileId, target.chatId);
-        const view = await readShareView(
-          ownerAuthority(target.ownerProfileId),
-          target.chatId,
-          target.view,
-        );
-        const chat =
-          view.kind === "pinned"
-            ? view.chat
-            : view.kind === "live"
-              ? await ownerChatSummary(target.ownerProfileId, target.chatId)
-              : undefined;
+        const chat = await ownerChatSummary(target.ownerProfileId, target.chatId);
         if (!chat) {
-          if (target.view.kind === "live" && (view.kind === "live" || view.kind === "missing")) {
-            await removeOrphanShare(target.ownerProfileId, target.chatId);
-          }
+          await removeOrphanShare(target.ownerProfileId, target.chatId);
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
         const now = Date.now();
@@ -15321,7 +15280,6 @@ export function createProtectedHttp(options: {
                   expected: {
                     ownerProfileId: target.ownerProfileId,
                     chatId: target.chatId,
-                    view: target.view,
                   },
                 }),
             );
@@ -15333,8 +15291,7 @@ export function createProtectedHttp(options: {
         if (
           !current?.granted ||
           current.ownerProfileId !== target.ownerProfileId ||
-          current.chatId !== target.chatId ||
-          !isDeepStrictEqual(current.view, target.view)
+          current.chatId !== target.chatId
         ) {
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
@@ -15353,33 +15310,25 @@ export function createProtectedHttp(options: {
         requireSharing();
         const grants = await sharing("protectedSharing.sharedChats", { profileId: profile.id });
         const owned = new Map<string, ProtectedChatSummary[]>();
-        const grantKey = ({ ownerProfileId, chatId, grantedAt, view }: (typeof grants)[number]) =>
-          JSON.stringify([ownerProfileId, chatId, grantedAt, view]);
+        const grantKey = ({
+          ownerProfileId,
+          chatId,
+          grantedAt,
+          shareId,
+        }: (typeof grants)[number]) => JSON.stringify([ownerProfileId, chatId, grantedAt, shareId]);
         const shared = new Map<string, ProtectedSharedChatSummary>();
         for (const grant of grants) {
           await holdChatDisclosure(grant.ownerProfileId, grant.chatId);
         }
         for (const grant of grants) {
-          const owner = ownerAuthority(grant.ownerProfileId);
-          const view = await readShareView(owner, grant.chatId, grant.view);
-          if (view.kind === "unavailable") {
-            continue;
+          let ownerChats = owned.get(grant.ownerProfileId);
+          if (!ownerChats) {
+            ownerChats = await chats.list(ownerAuthority(grant.ownerProfileId));
+            owned.set(grant.ownerProfileId, ownerChats);
           }
-          let chat: Pick<ProtectedChatSummary, "id" | "title" | "updatedAt"> | undefined;
-          if (view.kind === "pinned") {
-            chat = view.chat;
-          } else if (view.kind === "live") {
-            let ownerChats = owned.get(grant.ownerProfileId);
-            if (!ownerChats) {
-              ownerChats = await chats.list(owner);
-              owned.set(grant.ownerProfileId, ownerChats);
-            }
-            chat = ownerChats.find((candidate) => candidate.id === grant.chatId);
-          }
+          const chat = ownerChats.find((candidate) => candidate.id === grant.chatId);
           if (!chat) {
-            if (grant.view.kind === "live") {
-              await removeOrphanShare(grant.ownerProfileId, grant.chatId);
-            }
+            await removeOrphanShare(grant.ownerProfileId, grant.chatId);
             continue;
           }
           shared.set(grantKey(grant), {
@@ -15421,26 +15370,21 @@ export function createProtectedHttp(options: {
         if (!access) {
           return notFound();
         }
-        const view = await readShareView(owner, chatId, access.view);
-        if (view.kind !== "live" && view.kind !== "pinned") {
-          return notFound();
-        }
+        await chats.readEntry(owner, chatId);
         const check = async () => {
           const current = await readAccess();
-          if (!current || !isDeepStrictEqual(current.view, access.view)) {
+          if (
+            !current ||
+            current.shareId !== access.shareId ||
+            current.grantedAt !== access.grantedAt
+          ) {
             notFound();
           }
           await revalidate();
         };
         await check();
-        if (sharedRest && view.kind === "pinned") {
-          return notFound();
-        }
         if (!sharedRest) {
-          const chat =
-            view.kind === "pinned"
-              ? view.chat
-              : (await readChat(chatId, owner, undefined, check)).chat;
+          const { chat } = await readChat(chatId, owner, undefined, check);
           delete chat.activeRun;
           delete chat.authoring;
           delete chat.side;
@@ -16034,114 +15978,18 @@ export function createProtectedHttp(options: {
           mutations.add(id);
           try {
             const now = Date.now();
+            holdLocalChatDisclosure(ref);
             const existing = await sharing("protectedSharing.read", ref);
-            const entry = existing ? chatEntry : await chats.readEntry(authority, id);
+            if (existing) {
+              await revalidate();
+              return json({
+                share: projectProtectedChatShare(existing),
+              } satisfies ProtectedChatShareResponse);
+            }
+            const entry = await chats.readEntry(authority, id);
             if (!entry.protectedSdkJournal) {
               await chats.readWithUsage(authority, id);
             }
-            if (existing || entry.protectedShareDisclosureEpoch !== undefined) {
-              const { lifecycleRevision } = entry;
-              if (!entryFenceReady || !holdAtEntry || !withClosedAdmission) {
-                unavailable("The live disclosure fence is required to refresh this link.");
-              }
-              if (!lifecycleRevision) {
-                return notFound();
-              }
-              const result = await withClosedAdmission(
-                ref,
-                request.signal,
-                async (fence) => {
-                  const assertFenced = () => {
-                    assertCurrent();
-                    assertStorageHostCurrent?.();
-                    fence.assertCurrent(ref);
-                  };
-                  const resolve = (shareId: string) =>
-                    runProtectedSharing(
-                      options.stateDir,
-                      "protectedSharing.resolve",
-                      { profileId: profile.id, shareId },
-                      assertFenced,
-                    );
-                  const changed = () => {
-                    throw new ProtectedError(
-                      409,
-                      "share_changed",
-                      "The share changed. Reload it before sharing again.",
-                    );
-                  };
-                  await checkGrant(assertFenced);
-                  const current = existing && (await resolve(existing.shareId));
-                  if (
-                    existing &&
-                    (!current ||
-                      current.access !== "owner" ||
-                      current.ownerProfileId !== ref.ownerProfileId ||
-                      current.chatId !== ref.chatId ||
-                      current.view.kind === "invalid")
-                  ) {
-                    return changed();
-                  }
-                  return await chats.withRefreshedSharePin(
-                    { profileId: profile.id, assertCurrent: assertFenced },
-                    id,
-                    lifecycleRevision,
-                    fence.signal,
-                    async (pin) => {
-                      await checkGrant(assertFenced);
-                      let shareId: string;
-                      if (existing && current) {
-                        const committed = await runProtectedSharing(
-                          options.stateDir,
-                          "protectedSharing.refreshPin",
-                          { ...ref, shareId: existing.shareId, view: current.view, pin },
-                          assertFenced,
-                        );
-                        if (!committed) {
-                          return changed();
-                        }
-                        shareId = existing.shareId;
-                      } else {
-                        const created = await storeSharingEntry(`chat-share:${id}:${now}`, () =>
-                          runProtectedSharing(
-                            options.stateDir,
-                            "protectedSharing.create",
-                            { ...ref, now, storageOverheadBytes, pin },
-                            assertFenced,
-                          ),
-                        );
-                        if (!created) {
-                          return changed();
-                        }
-                        shareId = created.share.shareId;
-                      }
-                      const saved = await resolve(shareId);
-                      if (
-                        !saved ||
-                        !matchesProtectedChatShare(saved, { ...ref, view: { kind: "pinned", pin } })
-                      ) {
-                        return changed();
-                      }
-                      const share = await sharing("protectedSharing.read", ref);
-                      if (share?.shareId !== shareId) {
-                        return changed();
-                      }
-                      return share;
-                    },
-                  );
-                },
-                "refuse_active_writes",
-              );
-              if (result.status !== "completed") {
-                throw new ProtectedError(409, "busy", "Try sharing again in a moment.");
-              }
-              await revalidate();
-              const response: ProtectedChatShareResponse = {
-                share: projectProtectedChatShare(result.value),
-              };
-              return json(response);
-            }
-            holdLocalChatDisclosure(ref);
             const created = await storeSharingEntry(`chat-share:${id}:${now}`, () =>
               sharing("protectedSharing.create", { ...ref, now, storageOverheadBytes }),
             );

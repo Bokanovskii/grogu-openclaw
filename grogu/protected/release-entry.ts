@@ -389,13 +389,10 @@ export function createProtectedReleaseEntry(options: {
           request.method === "PUT" &&
           path === `/api/protected/v1${personalConnectionsSettingsPath}`;
         const settingsDiscovery = request.method === "GET" && path === "/api/protected/v1/me";
-        const shareRefresh =
-          request.method === "POST" && /^\/api\/protected\/v1\/chats\/[^/]+\/share$/u.test(path);
-        const publicRequest =
-          onSettled && disclosures?.begin(onSettled, !settingsUpdate && !shareRefresh);
+        const publicRequest = onSettled && disclosures?.begin(onSettled, !settingsUpdate);
         if (publicRequest && disclosures) {
           headers.set(proxyDisclosureHeader, publicRequest.id);
-          if (settingsUpdate || settingsDiscovery || shareRefresh) {
+          if (settingsUpdate || settingsDiscovery) {
             headers.set(kindDisclosureHeader, entryFenceReadyKind);
           }
           const generation = disclosures.generation();

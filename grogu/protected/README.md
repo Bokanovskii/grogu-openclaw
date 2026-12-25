@@ -2960,19 +2960,10 @@ which records a durable read-only grant. Recipients list their grants with
 files, and widgets under `/api/protected/v1/shared/chats/:ownerId/:chatId`.
 They cannot write to, run, or pay for the chat.
 
-For an ordinary chat that already has a link, an explicit `POST .../share`
-refreshes the same link to the current committed chat history. It preserves the
-link ID and existing grants. The service waits for older recipient responses to
-settle before publishing the refreshed view. New messages are not included until
-the owner shares again. Pinned views do not serve linked files, widgets, or
-artifacts without proof of their exact version. `GET .../share` reads link
-information without changing the view.
-
-If the native chat and the share store do not agree on the saved cutoff, the
-link does not disclose chat content. The owner can retry the explicit share
-to publish a fresh cutoff. If the owner revoked the old link, sharing again
-creates a new link with a verified cutoff and no existing grants. The revoked
-link stays disabled. This does not change owner history, exports, or forks.
+Sharing a chat again returns its current link and keeps its existing grants.
+Recipients see later replies without a new link. If the owner revokes the
+link, sharing again creates a new link with no grants. The revoked link stays
+disabled.
 
 `DELETE .../share/recipients/:personId` removes one recipient and rotates the
 link, so the removed member cannot claim the old URL again. `DELETE
@@ -3427,9 +3418,8 @@ thresholds do not change.
 The journal records the start, result, and token counts reported by the provider.
 
 Requests do not migrate or rebuild legacy history, and chat reads do not open SDK sessions.
-Retained report excerpts and pinned shares are verified against the SDK
-journal only. Older references to the retired SQLite transcript no longer
-display a history excerpt.
+The service verifies retained report excerpts against the SDK journal.
+Older references to the retired SQLite transcript do not show an excerpt.
 
 If a Main reply asks to create an automation, the tool returns a queued
 result. The service saves the request with the reply before it creates or

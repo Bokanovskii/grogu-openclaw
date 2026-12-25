@@ -260,6 +260,11 @@ export type MessagesReadFacts = z.infer<z.ZodObject<typeof messagesReadFacts>>;
 const messagesReadPhaseFacts = {
   messages_queue_ms: time.optional(),
   messages_admission_ms: time.optional(),
+  messages_sudo_admit_ms: time.optional(),
+  messages_registration_ms: time.optional(),
+  messages_sudo_status_ms: z.array(time).optional(),
+  messages_ready_ms: time.optional(),
+  messages_ready_retries: time.optional(),
   messages_rpc_ms: time.optional(),
   messages_retirement_ms: time.optional(),
 };

@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createLocalConnectionRpcClient } from "./local-connection-rpc.js";
 import {
   connectorReadFailure,
+  messagesReadPhaseObserver,
   type ConnectorReadStage,
   type ForegroundPersonalReadOperator,
 } from "./personal-mcp-foreground-admission.js";
@@ -13,6 +14,7 @@ import {
   type LocalPersonalMcpBinding,
 } from "./personal-mcp-rpc-client.js";
 import type { ScheduledCalendarRead } from "./personal-mcp-scheduled-calendar.js";
+import type { MessagesReadPhase } from "./telemetry-contract.js";
 
 type Operator = Omit<ForegroundPersonalReadOperator, "sessionId" | "slot"> &
   Required<Pick<ForegroundPersonalReadOperator, "observeStatus">>;
@@ -25,6 +27,19 @@ type RuntimeTls = Omit<Parameters<typeof createLocalConnectionRpcClient>[0], "po
 const limit = 4096;
 const unavailable = (stage: ConnectorReadStage) =>
   connectorReadFailure(stage, "Personal reader control is unavailable.");
+
+async function measureReadPhase<T>(phase: MessagesReadPhase, operation: () => Promise<T>) {
+  const note = messagesReadPhaseObserver.getStore();
+  if (!note) {
+    return operation();
+  }
+  const started = performance.now();
+  try {
+    return await operation();
+  } finally {
+    note(phase, Math.round(performance.now() - started));
+  }
+}
 
 function control(
   action: "status" | "admit" | "retire",
@@ -87,12 +102,18 @@ async function waitForReader(
   signal: AbortSignal,
   verify?: () => Promise<void>,
 ) {
+  const note = messagesReadPhaseObserver.getStore();
   const deadline = Date.now() + 5_000;
   const waiting = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const started = performance.now();
+  let attempts = 0;
   try {
-    await probeReader(call, binding, deadline, waiting, verify);
+    await probeReader(call, binding, deadline, waiting, verify, () => attempts++);
+    note?.("messages_ready_ms", Math.round(performance.now() - started));
   } catch (error) {
     throw waiting.aborted && !signal.aborted ? unavailable("reader-not-ready") : error;
+  } finally {
+    note?.("messages_ready_retries", Math.max(0, attempts - 1));
   }
 }
 
@@ -102,6 +123,7 @@ async function probeReader(
   deadline: number,
   waiting: AbortSignal,
   verify?: () => Promise<void>,
+  onProbe?: () => void,
 ) {
   while (Date.now() < deadline) {
     await verify?.();
@@ -109,6 +131,7 @@ async function probeReader(
     const probeDeadline = Math.min(deadline, Date.now() + 500);
     let response: unknown;
     try {
+      onProbe?.();
       response = await call(
         { action: "ready", binding },
         { deadlineMs: probeDeadline, signal: waiting },
@@ -140,7 +163,7 @@ export function createPersonalReaderForegroundOperator({
   const call = createLocalConnectionRpcClient(rpc);
   const verify = async (binding: Registration, signal: AbortSignal) => {
     signal.throwIfAborted();
-    await assertEnabled(binding, signal);
+    await measureReadPhase("messages_registration_ms", () => assertEnabled(binding, signal));
     signal.throwIfAborted();
   };
   return {
@@ -149,7 +172,9 @@ export function createPersonalReaderForegroundOperator({
       const { generation: registrationGeneration, ...login } = binding;
       const registration = { ...login, registrationGeneration };
       await verify(registration, signal);
-      const status = await control("status", registration);
+      const status = await measureReadPhase("messages_sudo_status_ms", () =>
+        control("status", registration),
+      );
       await verify(registration, signal);
       if (isConnected(status)) {
         return { binding, state: "connected" };
@@ -167,7 +192,11 @@ export function createPersonalReaderForegroundOperator({
       } = binding;
       const registration = { profileId, sessionId, connectionId, registrationGeneration };
       await verify(registration, signal);
-      requireReceipt(await control("admit", binding), "launched", binding);
+      requireReceipt(
+        await measureReadPhase("messages_sudo_admit_ms", () => control("admit", binding)),
+        "launched",
+        binding,
+      );
       await waitForReader(
         call,
         { profileId, connectionId, generation: grantGeneration, runId },

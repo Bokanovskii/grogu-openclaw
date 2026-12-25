@@ -272,8 +272,8 @@ class Ledger {
   }
 
   execute(input: LedgerOperations["request"]["input"], prepared = false) {
-    const { request, now } = parseLedgerRequest(input);
-    const dispatch = () => this.dispatch(request, now, input);
+    const { request, now, flatCheck } = parseLedgerRequest(input);
+    const dispatch = () => this.dispatch(request, now, input, flatCheck);
     if (researchReadActions.has(request.action)) {
       return runSqliteDeferredTransactionSync(this.records.db, dispatch);
     }
@@ -287,7 +287,7 @@ class Ledger {
       const topicIds =
         request.action === "merge"
           ? [request.sourceId, request.id]
-          : request.action === "update"
+          : request.action === "update" || request.action === "record_check"
             ? request.updates.map((update) => update.id)
             : "id" in request && !request.action.startsWith("source_")
               ? [request.id]
@@ -536,9 +536,10 @@ class Ledger {
   }
 
   private dispatch(
-    request: Request,
+    request: ReturnType<typeof parseLedgerRequest>["request"],
     now: number,
     evidence: LedgerOperations["request"]["input"],
+    flatCheck: boolean,
   ): unknown {
     const { caller } = evidence;
     const r = this.records;
@@ -865,67 +866,96 @@ class Ledger {
         return r.delete(topic.id);
       }
       case "record_check": {
-        const topic = r.topic(request.id);
-        r.active(topic);
-        const signature = fingerprint([
-          request.expectedRevision,
-          request.workState ?? null,
-          request.monitoringReason ?? null,
-          request.nextDueAtMs === undefined ? "unset" : request.nextDueAtMs,
-          ...(request.observation ? [request.observation] : []),
-          ...(request.newInformation ? [true] : []),
-        ]);
-        if (topic.lastCheckOperationId === request.operationId) {
-          if (topic.lastCheckFingerprint !== signature) {
-            throw new ResearchCheckRefusal("operation");
+        const applyCheck = (check: (typeof request.updates)[number]) => {
+          const topic = r.topic(check.id);
+          const signature = fingerprint([
+            check.expectedRevision,
+            check.workState ?? null,
+            check.monitoringReason ?? null,
+            check.nextDueAtMs === undefined ? "unset" : check.nextDueAtMs,
+            ...(check.observation ? [check.observation] : []),
+            ...(check.newInformation ? [true] : []),
+          ]);
+          if (
+            topic.status !== "completion_pending" &&
+            topic.lastCheckOperationId === request.operationId
+          ) {
+            if (topic.lastCheckFingerprint !== signature) {
+              throw new ResearchCheckRefusal("operation");
+            }
+            return { ...r.get(topic.id), replayed: true as const };
           }
-          return { ...r.get(topic.id), replayed: true };
-        }
-        r.expectRevision(topic, request.expectedRevision);
-        if (request.newInformation && !request.observation) {
-          throw new ResearchCheckRefusal("observation");
-        }
-        const end =
-          r.member || usesResearchInactivity(topic.completionRule)
-            ? researchTopicEnd(topic, now, request.newInformation)
-            : topic;
-        if (end.expiresAtMs !== null && end.expiresAtMs <= now) {
-          return expireResearchTopic(r, topic, now, end);
-        }
-        const next = schedule(
-          request.workState === "monitoring" && topic.workState === "monitoring"
-            ? topic
-            : { workState: "ready", monitoringReason: "", nextDueAtMs: null },
-          request,
-        );
-        executeSqliteQuerySync(
-          db,
-          query
-            .updateTable("topics")
-            .set({
-              ...next,
-              completionRule: end.completionRule,
-              expiresAtMs: end.expiresAtMs,
-              ...(request.observation || evidence.observationSource
-                ? {
-                    observationsJson: recordTopicObservations(
-                      now,
-                      evidence.observationSource,
-                      request.observation ?? "Recorded a check.",
-                      readTopicObservations(topic.observationsJson),
-                    ),
-                  }
-                : {}),
-              lastCheckedAtMs: now,
-              ...(request.newInformation && { lastFindingAtMs: now }),
-              serviceCount: topic.serviceCount + 1,
-              waitingSinceMs: now,
+          r.active(topic);
+          r.expectRevision(topic, check.expectedRevision);
+          if (check.newInformation && !check.observation) {
+            throw new ResearchCheckRefusal("observation");
+          }
+          const end =
+            r.member || usesResearchInactivity(topic.completionRule)
+              ? researchTopicEnd(topic, now, check.newInformation)
+              : topic;
+          if (end.expiresAtMs !== null && end.expiresAtMs <= now) {
+            return expireResearchTopic(r, topic, now, end, {
               lastCheckOperationId: request.operationId,
               lastCheckFingerprint: signature,
-            })
-            .where("id", "=", topic.id),
-        );
-        return r.get(topic.id);
+            });
+          }
+          const next = schedule(
+            check.workState === "monitoring" && topic.workState === "monitoring"
+              ? topic
+              : { workState: "ready", monitoringReason: "", nextDueAtMs: null },
+            check,
+          );
+          executeSqliteQuerySync(
+            db,
+            query
+              .updateTable("topics")
+              .set({
+                ...next,
+                completionRule: end.completionRule,
+                expiresAtMs: end.expiresAtMs,
+                ...(check.observation || evidence.observationSource
+                  ? {
+                      observationsJson: recordTopicObservations(
+                        now,
+                        evidence.observationSource,
+                        check.observation ?? "Recorded a check.",
+                        readTopicObservations(topic.observationsJson),
+                      ),
+                    }
+                  : {}),
+                lastCheckedAtMs: now,
+                ...(check.newInformation && { lastFindingAtMs: now }),
+                serviceCount: topic.serviceCount + 1,
+                waitingSinceMs: now,
+                lastCheckOperationId: request.operationId,
+                lastCheckFingerprint: signature,
+              })
+              .where("id", "=", topic.id),
+          );
+          return r.get(topic.id);
+        };
+        const topics = request.updates.map((check, index) => {
+          try {
+            const topic = applyCheck(check);
+            if (flatCheck) {
+              return topic;
+            }
+            const { id, revision, status } = topic;
+            return { id, revision, status, ...("replayed" in topic && { replayed: true }) };
+          } catch (error) {
+            if (!flatCheck && error instanceof ResearchCheckRefusal) {
+              throw Object.assign(
+                new Error(`Check updates.${index}: ${error.message}`, { cause: error }),
+                {
+                  code: error.code,
+                },
+              );
+            }
+            throw error;
+          }
+        });
+        return flatCheck ? topics[0] : { topics };
       }
       case "source_list": {
         let sources = query.selectFrom("sources").selectAll();

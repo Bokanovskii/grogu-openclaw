@@ -679,9 +679,8 @@ export function createProtectedResearchStorage(input: {
                 input: {
                   request: {
                     action: "record_check",
-                    id,
-                    expectedRevision: revision,
                     operationId: `natural-expiry:${expiresAtMs}:${revision}`,
+                    updates: [{ id, expectedRevision: revision }],
                   },
                   now,
                 },

@@ -487,7 +487,7 @@ callers do not set service time.
 | `merge`              | Target `id`, `expectedRevision`, `sourceId`, `sourceRevision`, `changes` with required `title` and `brief`       | Target, `mergedId`, `affectedSessionRefs`; source row deleted atomically                                          |
 | `link_session`       | `id`                                                                                                             | Full topic with the current conversation linked; revision unchanged; rejected for scheduled runs                  |
 | `due`                | Optional `category`, `limit` (default 10, max 50)                                                                | `{topics}` with explainable `score`                                                                               |
-| `record_check`       | `id`, `expectedRevision`, `operationId`; optional scheduling fields                                              | Full topic; one service unit recorded                                                                             |
+| `record_check`       | `updates` with `id`, `expectedRevision`, and optional check fields per item; one `operationId` per call          | `{topics}` with one receipt per topic; all checks apply together                                                  |
 | `source_list`        | Optional `after`, `limit` (default 20, max 50)                                                                   | `{sources, nextCursor}`                                                                                           |
 | `source_set`         | `id`, `minimumIntervalMinutes`; `expectedRevision` required when source exists                                   | Full source                                                                                                       |
 | `source_attempt`     | `id`                                                                                                             | `{allowed:true, ...source}` including `attemptId`, or `{allowed:false, id, reason, nextAllowedAtMs}`              |
@@ -567,16 +567,20 @@ current round, even when a new high-priority topic arrives before every unit.
 Existing topics keep their service history. Merge preserves the higher service
 count, so deduplication does not reset that history.
 
-`record_check` checks the content revision, increments service count once, records
-`lastCheckedAtMs`, and puts unfinished work back in `ready` unless the caller
+`record_check` takes `updates: [{id, expectedRevision, observation, ...}]`. Put
+check fields directly in each item, not inside `changes`. The batch applies
+atomically and returns one receipt per topic. Each check validates the content
+revision, increments service count once, records `lastCheckedAtMs`, and puts
+unfinished work back in `ready` unless the caller
 explicitly supplies monitoring or waiting fields. It never replaces the brief.
 Keep `observation` to a short summary of the outcome, evidence or blocker, and
 next step. `newInformation: false` is equivalent to omitting it; use `true`
 only with an observation describing a new finding.
 For a topic already in monitoring, send `workState: "monitoring"` to keep
 its saved reason and due time. To start monitoring, provide both fields.
-Use one `operationId` per completed unit. Replaying the **last** operation with
-the same facts returns `replayed:true` without another count; changed facts fail.
+Use one `operationId` per call; the member host supplies it when omitted.
+Replaying a topic's **last** check with the same facts returns `replayed:true`
+without another count; changed facts fail.
 There is no operation history, so reread after uncertainty once later work has
 been recorded. Overlapping independently completed units are not exclusive.
 

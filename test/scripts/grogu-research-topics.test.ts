@@ -26,6 +26,7 @@ import {
   readResearchCheckRefusal,
   toolSchema,
   type LedgerOperations,
+  type TopicObservationSource,
 } from "../../grogu/plugins/research-topics/schema.js";
 import { convertResponsesToolPayload } from "../../packages/ai/src/providers/openai-responses-tools.js";
 import { validateToolArguments } from "../../packages/llm-core/src/validation.js";
@@ -62,11 +63,15 @@ async function open(databasePath = path.join(directory(), "ledger.sqlite"), call
     at: (time: number) => {
       now = time;
     },
-    run: async (value: unknown) => {
+    run: async (value: unknown, observationSource?: TopicObservationSource) => {
       const request = parseRequest(value);
       return runSqliteWorkerStoreWrite(
         store,
-        (scope) => scope.execute({ type: "request", input: { request, now, caller, mainSession } }),
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request, now, caller, mainSession, observationSource },
+          }),
         () => {},
         [databasePath],
       );
@@ -913,6 +918,57 @@ describe("research_topics v2", () => {
     expect(await ledger.run({ action: "lookup", queries: ["Topic"] })).toMatchObject({
       topics: [],
     });
+  });
+
+  it("records multiple checks atomically, preserving each finding and replaying without extra service", async () => {
+    const ledger = await open();
+    await ledger.run({ action: "add", id: "first", title: "First Topic" });
+    await ledger.run({ action: "add", id: "second", title: "Second Topic" });
+    await ledger.run({ action: "add", id: "ended", title: "Ended Topic", expiresAtMs: START });
+    const first = { id: "first", expectedRevision: 1, observation: "A new first finding." };
+    const second = { id: "second", expectedRevision: 1, observation: "A new second finding." };
+    const source = { kind: "chat", sessionId: firstSession.sessionId } as const;
+    const batch = { action: "record_check", operationId: "batch-check" };
+    await expect(
+      ledger.run({ ...batch, updates: [first, { ...second, expectedRevision: 2 }] }, source),
+    ).rejects.toThrow(/updates\.1.*revision changed/iu);
+    expect(await ledger.run({ action: "get", id: first.id })).toMatchObject({ serviceCount: 0 });
+    await expect(
+      ledger.run({ ...batch, updates: [first, { ...second, changes: { observation: "Nested" } }] }),
+    ).rejects.toThrow(/updates\.1\.changes/);
+    await expect(
+      ledger.run({ ...batch, updates: [{ ...first, outcome: "ok" }, second] }),
+    ).rejects.toThrow(/updates\.0\.outcome/);
+    await expect(ledger.run({ ...batch, updates: [first, first] })).rejects.toThrow(
+      /each topic id may appear once/iu,
+    );
+    const request = { ...batch, updates: [first, second, { id: "ended", expectedRevision: 1 }] };
+    expect(await ledger.run(request, source)).toMatchObject({
+      topics: [
+        { id: first.id, revision: 1 },
+        { id: second.id, revision: 1 },
+        { id: "ended", status: "expired" },
+      ],
+    });
+    ledger.at(START + MINUTE);
+    expect(await ledger.run(request, source)).toMatchObject({
+      topics: [
+        { id: first.id, replayed: true },
+        { id: second.id, replayed: true },
+        { id: "ended", replayed: true },
+      ],
+    });
+    for (const { id, observation, serviceCount } of [
+      { ...first, serviceCount: 1 },
+      { ...second, serviceCount: 2 },
+    ]) {
+      const detail = await ledger.run({ action: "get", id });
+      expect(detail).toMatchObject({
+        serviceCount,
+        lastCheckedAtMs: START,
+        observations: [{ text: observation }],
+      });
+    }
   });
 
   it("atomically merges reconciled content and all links, detects both revisions, and retains no source alias record", async () => {

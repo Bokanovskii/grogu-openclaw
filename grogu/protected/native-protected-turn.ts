@@ -44,6 +44,7 @@ import {
   describeInvalidRequest,
   readResearchCheckRefusal,
   researchCheckRefusalMessage,
+  researchUpdatesParameter,
 } from "../plugins/research-topics/schema.js";
 import { adminTelemetryTool } from "./admin-telemetry.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
@@ -768,7 +769,16 @@ function actionBranch(schema: TSchema, input: unknown): TSchema {
   if (!isRecord(input) || typeof input.action !== "string") {
     return schema;
   }
-  return findToolActionBranch(schema, (_branch, action) => action === input.action) ?? schema;
+  const batchCheck = input.action === "record_check" && Object.hasOwn(input, "updates");
+  return (
+    findToolActionBranch(
+      schema,
+      (branch, action) =>
+        action === input.action &&
+        (!batchCheck ||
+          (isRecord(branch.properties) && Object.hasOwn(branch.properties, "updates"))),
+    ) ?? schema
+  );
 }
 
 function findToolActionBranch(
@@ -972,7 +982,11 @@ export function projectNativeToolDefinitions(
       name,
       description: nativeSessionDescriptions.get(name) ?? description,
       parameters: variants
-        ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
+        ? normalizeToolParameterSchema({
+            ...variants,
+            properties: { updates: researchUpdatesParameter },
+            additionalProperties: false,
+          })
         : parameters,
     };
   });

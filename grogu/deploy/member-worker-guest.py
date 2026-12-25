@@ -1344,10 +1344,20 @@ class GuestBoot:
                 if request.get("idleOnly"):
                     self.require_boot(self.phase == "ready", "clock-not-admitted",
                                       "Idle clock correction requires an admitted guest.")
-                    with self.relay.lock:
-                        self.require_boot(not self.relay.workspaces and not self.relay.opening,
-                                          "clock-busy", "Idle clock correction deferred for active work.")
+                    if not self.relay.lock.acquire(blocking=False):
+                        return {**request, "deferred": True}
+                    try:
+                        # A prepared spare cannot run a turn until claim removes it from warm.
+                        if self.relay.opening or any(
+                            identity not in self.relay.warm
+                            or (workspace.job is not None and not self.relay.warm[identity].sdk_ready)
+                            or workspace.closing or workspace.file_busy
+                            for identity, workspace in self.relay.workspaces.items()
+                        ):
+                            return {**request, "deferred": True}
                         return self.set_clock(request, initial=False)
+                    finally:
+                        self.relay.lock.release()
                 return self.set_clock(request, initial=initial)
             self.require_boot(op == "ready" and self.phase in ("initializing", "ready"),
                               "clock-not-acknowledged", "Guest clock acknowledgement is incomplete.")

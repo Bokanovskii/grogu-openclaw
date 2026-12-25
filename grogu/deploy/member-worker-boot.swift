@@ -364,6 +364,7 @@ struct BootClock {
 enum BootResult {
   case hello(String)
   case clock(BootClock)
+  case clockDeferred
   case ready(Bool)
 }
 
@@ -532,6 +533,13 @@ struct BootExchange {
     keys.formUnion(["sampledUnixTimeNs", "readbackUnixTimeNs"])
     let epoch = try checking("sampledUnixTimeNs", "invalid-integer") {
       try boundedInteger(object["sampledUnixTimeNs"], maximum: Int.max, minimum: 1)
+    }
+    if idleClockCorrection, object["deferred"] != nil {
+      try check(Set(object.keys) == keys.subtracting(["readbackUnixTimeNs"]).union(["idleOnly", "deferred"])
+        && (try boolean(object["idleOnly"])) && (try boolean(object["deferred"]))
+        && epoch == sent.unixNs, "deferred", "invalid", binding)
+      return BootProof(result: .clockDeferred, observedAt: received.monotonicNs,
+                       expiresAt: sent.monotonicNs + 5_000_000_000)
     }
     let readback = try checking("readbackUnixTimeNs", "invalid-integer") {
       try boundedInteger(object["readbackUnixTimeNs"], maximum: Int.max, minimum: 1)

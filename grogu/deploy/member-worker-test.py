@@ -812,15 +812,24 @@ class BootstrapTests(unittest.TestCase):
             boot.reply(clock)
             boot.reply_sent(clock)
             boot.phase = "ready"
-            boot.relay = SimpleNamespace(lock=threading.RLock(), workspaces={"active": object()}, opening=set())
+            spare = SimpleNamespace(job=None, closing=False, file_busy=False)
+            boot.relay = SimpleNamespace(
+                lock=threading.Lock(), workspaces={"active": object(), "spare": spare},
+                warm={"spare": SimpleNamespace(sdk_ready=False)}, opening=set(),
+            )
             ready = {**hello, "op": "ready", "guestBootId": ack["guestBootId"], "control": True}
             correction = {**clock, "sampledUnixTimeNs": epoch + 1, "idleOnly": True}
             with patch.object(boot, "live_failure", return_value=None):
-                with self.assertRaisesRegex(ValueError, "deferred for active work"):
-                    boot.reply(correction)
+                self.assertEqual(boot.reply(correction), {**correction, "deferred": True})
                 setter.assert_called_once()
                 self.assertTrue(boot.reply(ready)["ready"])
-                boot.relay.workspaces.clear()
+                del boot.relay.workspaces["active"]
+                with boot.relay.lock:
+                    self.assertEqual(boot.reply(correction), {**correction, "deferred": True})
+                setter.assert_called_once()
+                spare.job = object()
+                self.assertEqual(boot.reply(correction), {**correction, "deferred": True})
+                boot.relay.warm["spare"].sdk_ready = True
                 setter.side_effect = OSError("clock write failed")
                 with self.assertRaises(OSError):
                     boot.reply(correction)

@@ -256,6 +256,21 @@ do {
     "sampledUnixTimeNs": sent.unixNs, "readbackUnixTimeNs": sent.unixNs, "idleOnly": true,
   ])
   let correctionProof = try correction.validate(clockReply, sent: sent, received: received)
+  let deferredReply = try JSONSerialization.data(withJSONObject: [
+    "version": bootVersion, "op": "clock", "bootId": admitted.bootId, "guestBootId": guestBoot,
+    "sampledUnixTimeNs": sent.unixNs, "idleOnly": true, "deferred": true,
+  ])
+  let deferred = try correction.validate(deferredReply, sent: sent, received: received)
+  guard case .clockDeferred = deferred.result else {
+    preconditionFailure("Busy guest did not return a clock deferral.")
+  }
+  var schedule = GuestClockCorrectionSchedule()
+  precondition(schedule.begin(now: 100) == true && schedule.record(.busy))
+  precondition(schedule.begin(now: 60_000_000_099) == nil)
+  precondition(schedule.begin(now: 60_000_000_100) == false && !schedule.record(.busy))
+  precondition(schedule.record(.failed))
+  precondition(!schedule.record(.busy))
+  precondition(schedule.begin(now: 120_000_000_099) == nil)
   let concurrentProof = try liveProof(["sampledUnixTimeNs": sent.unixNs], exchange: concurrent)
   guard let concurrentProof, case .ready(true) = concurrentProof.result else {
     preconditionFailure("A Send racing the clock acknowledgement lost admission.")

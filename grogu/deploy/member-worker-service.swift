@@ -1623,6 +1623,23 @@ struct GuestHandshakeRefusal {
   }
 }
 
+struct GuestClockCorrectionSchedule {
+  enum Outcome: Hashable { case busy, failed }
+  private var nextAttempt: UInt64 = 0
+  private var reported: Set<Outcome> = []
+
+  mutating func begin(now: UInt64) -> Bool? {
+    guard now >= nextAttempt else { return nil }
+    let first = nextAttempt == 0
+    nextAttempt = now + 60_000_000_000
+    return first
+  }
+
+  mutating func record(_ outcome: Outcome) -> Bool {
+    reported.insert(outcome).inserted
+  }
+}
+
 func prepareGuestDispatch<T>(
   _ prepare: (inout GuestHandshakeStage, inout BootProofFailure?) throws -> T,
   reconnect: (GuestHandshakeRefusal) -> Void
@@ -1759,6 +1776,7 @@ final class WorkerService: VMOwner {
   var bootProbePending = false
   var clockRefreshRequested = false
   private var clockCorrectionPending = false
+  private var clockCorrectionSchedule = GuestClockCorrectionSchedule()
   private var powerPort: IONotificationPortRef?
   private var powerConnection: io_connect_t = 0
   private var powerNotifier: io_object_t = 0
@@ -1927,6 +1945,7 @@ final class WorkerService: VMOwner {
     guard !finishing else { return }
     let wasAdmitted = startup.admitted
     if startup.refreshClock(now: DispatchTime.now().uptimeNanoseconds) {
+      clockCorrectionSchedule = GuestClockCorrectionSchedule()
       clockRefreshRequested = false
       if let bootConnection {
         shutdown(bootConnection.fileDescriptor, SHUT_RDWR)
@@ -1955,16 +1974,21 @@ final class WorkerService: VMOwner {
     guard !starting && !finishing && !clockCorrectionPending,
       startup.generation == generation, startup.clockEpoch == boot.clock?.sample.unixNs,
       let correction = try? startup.clockCorrection(),
-      let device = vm.socketDevices.first as? VZVirtioSocketDevice
+      let device = vm.socketDevices.first as? VZVirtioSocketDevice,
+      let first = clockCorrectionSchedule.begin(now: DispatchTime.now().uptimeNanoseconds)
     else { return }
     clockCorrectionPending = true
-    workerLog.notice("Correcting admitted guest clock: field=\(drift.field, privacy: .public) reason=\(drift.reason, privacy: .public) boot=\(boot.bootId, privacy: .public) generation=\(generation, privacy: .public)\(drift.clockDiagnostic, privacy: .public)")
+    if first {
+      workerLog.notice("Admitted guest clock drift detected: field=\(drift.field, privacy: .public) reason=\(drift.reason, privacy: .public) boot=\(boot.bootId, privacy: .public) generation=\(generation, privacy: .public)\(drift.clockDiagnostic, privacy: .public)")
+    }
     var connecting = true
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
       guard connecting else { return }
       connecting = false
       self.clockCorrectionPending = false
-      workerLog.error("Admitted guest clock correction connection timed out.")
+      if self.startup.generation == generation && self.clockCorrectionSchedule.record(.failed) {
+        workerLog.error("Admitted guest clock correction connection timed out.")
+      }
     }
     device.connect(toPort: guestPort) { result in
       guard connecting, !self.finishing, self.startup.generation == generation else {
@@ -1976,7 +2000,9 @@ final class WorkerService: VMOwner {
       connecting = false
       guard case .success(let connection) = result else {
         self.clockCorrectionPending = false
-        workerLog.error("Admitted guest clock correction connection failed.")
+        if self.clockCorrectionSchedule.record(.failed) {
+          workerLog.error("Admitted guest clock correction connection failed.")
+        }
         return
       }
       self.bootConnection = connection
@@ -1998,9 +2024,21 @@ final class WorkerService: VMOwner {
           guard !self.finishing, self.startup.generation == generation else { return }
           self.bootConnection = nil
           do {
-            try self.startup.acceptClockCorrection(result.get(), now: DispatchTime.now().uptimeNanoseconds)
+            let proof = try result.get()
+            let now = DispatchTime.now().uptimeNanoseconds
+            if case .clockDeferred = proof.result, now < proof.expiresAt {
+              if self.clockCorrectionSchedule.record(.busy) {
+                workerLog.notice("Admitted guest clock correction deferred: clock-busy.")
+              }
+              return
+            }
+            try self.startup.acceptClockCorrection(proof, now: now)
+            self.clockCorrectionSchedule = GuestClockCorrectionSchedule()
+            workerLog.notice("Admitted guest clock correction confirmed: boot=\(boot.bootId, privacy: .public) generation=\(generation, privacy: .public)")
           } catch {
-            workerLog.error("Admitted guest clock correction was not confirmed.\(diagnostic, privacy: .public)")
+            if self.clockCorrectionSchedule.record(.failed) {
+              workerLog.error("Admitted guest clock correction was not confirmed.\(diagnostic, privacy: .public)")
+            }
           }
         }
       }

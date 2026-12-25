@@ -485,6 +485,8 @@ BOOT_FAILURE_REASONS = {"refused", "no-space"}
 
 def validate_boot_response(request, value):
     fields = BOOT_RESPONSE_FIELDS[request["op"]]
+    if request.get("idleOnly") is True and isinstance(value, dict) and value.get("deferred") is True:
+        fields = {"deferred"}
     if (request["op"] == "ready" and not request["control"]
             and isinstance(value, dict) and "failure" in value):
         failure = value["failure"]

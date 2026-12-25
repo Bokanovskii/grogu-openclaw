@@ -435,8 +435,12 @@ resume still require an in-bounds proof. On an already admitted boot, a valid
 readiness proof outside the interval triggers a separate clock exchange.
 The exchange does not revoke admission or block member requests on that boot.
 The host marks this correction with `idleOnly: true`; the guest echoes it on
-success. The guest defers the write while a workspace is open or opening.
-This keeps the clock from stepping across a running job's wall-clock deadline.
+success. The guest can correct the clock with idle warm spares open. It defers
+while active work holds a workspace, while a workspace opens, or when it cannot
+take the relay lock immediately. This protects active wall-clock deadlines.
+The host waits at least 60 seconds between unconfirmed attempts. It logs
+drift detection, the first busy or failed result of each kind, and confirmed
+correction.
 A readiness reply can carry the newer epoch before the host receives the
 correction acknowledgement. Both boot IDs and the readiness fields still
 must match. Refusal and correction logs record the signed error in nanoseconds,

@@ -4010,7 +4010,9 @@ void test("member automation checks its followed Research topic on Run now", asy
       ]) {
         await assert.rejects(
           tool.execute("denied", request),
-          /Leave Research delivery, retirement, and due-queue selection/u,
+          request.action === "due"
+            ? /Only managed Research runs can use "due"/u
+            : /Leave Research delivery, retirement, and due-queue selection/u,
         );
       }
       const details = (await tool.execute("read", { action: "get", id: "producer-goal" })).details;

@@ -4124,7 +4124,9 @@ Automation IDs are canonical lowercase UUID v4 values. The protocol's
 `ProtectedAutomationIdSchema` defines the accepted form.
 
 For each queued automation push, runtime stderr records one JSON
-`automation-alert-push` event with its `runId` and a fixed `outcome`.
+`automation-alert-push` event with its `runId`, saved `postCount` when known,
+and a fixed `outcome`. A run sends one alert per device: it links to the earliest
+saved Main post and adds `(+N more)` to its headline if there are more posts.
 Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
 `owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`,
 `inbox-ineligible`, or `quiet-hours`. A completed transport records `attempted`, `accepted`,

@@ -8636,19 +8636,32 @@ export function createProtectedHttp(options: {
               if (!entry?.main) {
                 return;
               }
+              const { chatId } = entry.main;
+              const posts = await listProtectedMainPostHistory(
+                options.stateDir,
+                { ...grant.authority, revalidate: grant.revalidate },
+                chatId,
+                entry.resultId,
+              );
+              // Main history is in ascending ledger sequence, including same-time posts.
+              const first = posts[0]?.message;
+              if (!first) {
+                return;
+              }
               const { notifyProtectedAutomationAlert } = await loadProtectedPush();
               // The copied preview stays admitted until the native send settles, not just prepares.
               await notifyProtectedAutomationAlert({
                 stateDir: options.stateDir,
                 issuer: options.accessIssuer,
                 ownerSubject: options.ownerSubject,
-                main: entry.main,
+                main: { chatId, messageId: first.id },
                 automationName: entry.automationName,
-                text: entry.mainText ?? "",
+                text: first.text,
                 automation: {
                   ...grant.authority,
                   automationId,
                   runId,
+                  postCount: posts.length,
                   ...(quietHours ? { quietHours } : {}),
                   revalidate: grant.revalidate,
                 },

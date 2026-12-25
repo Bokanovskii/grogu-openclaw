@@ -2958,7 +2958,8 @@ member opens it and the client calls `POST /api/protected/v1/shares/:id/claim`,
 which records a durable read-only grant. Recipients list their grants with
 `GET /api/protected/v1/shared/chats` and read the owner's live chat, artifacts,
 files, and widgets under `/api/protected/v1/shared/chats/:ownerId/:chatId`.
-They cannot write to, run, or pay for the chat.
+Recipients can see the saved messages, reasoning, tool steps, and automation
+proposals. They cannot write to or run the chat, or apply its proposals.
 
 For an ordinary chat that already has a link, an explicit `POST .../share`
 refreshes the same link to the current committed chat history. It preserves the

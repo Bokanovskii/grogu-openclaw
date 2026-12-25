@@ -2574,6 +2574,20 @@ void test("Main proposes an edit to an enabled automation while its writes drain
       ?.automationProposal,
     proposal,
   );
+  const { share } = await ok(await call("admin", `/chats/${chatId}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const shared = await ok(await call("recipient", `/shared/chats/${id("admin")}/${chatId}`));
+  assert.deepEqual(shared.chat, chat);
+  assert.equal(
+    (
+      await call("recipient", route, {
+        method: "PATCH",
+        headers: { "if-match": proposal.expectedVersion },
+        body: proposal.patch,
+      })
+    ).status,
+    404,
+  );
   const unchanged = await ok(await call("admin", route));
   assert.equal(unchanged.automation.version, enabled.version);
   assert.equal(unchanged.automation.instructions, enabled.instructions);
@@ -7122,7 +7136,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     /Synthetic reply to Second synthetic question/u,
   );
 
-  // A reply the owner sends from a side chat is plain parent text for everyone else.
+  // Returning a reply does not grant access to its source side chat.
   // Sending a reply to the main chat writes through the process-wide state directory.
   const ambientStateDir = process.env.OPENCLAW_STATE_DIR;
   process.env.OPENCLAW_STATE_DIR = stateDir;
@@ -7155,7 +7169,8 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   assert.deepEqual(returned.sideNote, { chatId: side.id, title: "Side chat" });
   const sharedReply = (await ok(await call("recipient", shared, {}))).chat.messages.at(-1);
   assert.equal(sharedReply.text, "Synthetic reply to Side question");
-  assert.equal(sharedReply.sideNote, undefined);
+  assert.deepEqual(sharedReply.sideNote, returned.sideNote);
+  assert.equal((await call("recipient", `/shared/chats/${id("owner")}/${side.id}`)).status, 404);
 
   const artifacts = await ok(await call("recipient", `${shared}/artifacts`));
   assert.deepEqual(
@@ -8426,25 +8441,33 @@ void test("cross-chat history holds every exact target through detached delivery
   }
 });
 
-void test("shared recipients see which tools ran but not the owner's step details", async (t) => {
+void test("shared recipients see the same saved tool timeline as the chat owner", async (t) => {
   const connectors = [
     ["recent_messages", "call_messages", "done", "Reading Messages", "Messages"],
     ["gmail_search_threads", "call_gmail", "failed", "Searching Gmail", "Gmail"],
     ["calendar_list_events", "call_calendar", "done", "Reading calendar events", "Calendar"],
   ] as const;
-  const connectorRows = connectors.map(([, id, status, label, tool]) => ({
-    id,
-    kind: "tool" as const,
-    label,
-    tool,
-    status,
-  }));
   const connectorFinishedAt = Date.now();
+  const connectorRows = connectors.map(([, id, status, label, tool]): ProtectedActivity => {
+    const row: ProtectedActivity = {
+      id,
+      kind: "tool",
+      label,
+      tool,
+      status,
+      finishedAt: connectorFinishedAt,
+    };
+    if (id === "call_gmail") {
+      row.detail = { failure: "unavailable" };
+    }
+    return row;
+  });
   const { call, ok, id: profileId, useCanonicalTurns } = await createSharingFixture(t);
   useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
     run: (turn) =>
       publishSyntheticReply(turn, "Synthetic final reply", {
+        activityOrder: [{ activityId: "call_search", reasoningOffset: 12 }],
         activity: [
           {
             id: "call_search",
@@ -8455,11 +8478,7 @@ void test("shared recipients see which tools ran but not the owner's step detail
             finishedAt: connectorFinishedAt,
             detail: { query: "owner private query", count: 1 },
           },
-          ...connectorRows.map((row) => ({
-            ...row,
-            finishedAt: connectorFinishedAt,
-            ...(row.id === "call_gmail" ? { detail: { failure: "unavailable" as const } } : {}),
-          })),
+          ...connectorRows,
         ],
       }),
     async steer() {
@@ -8476,7 +8495,8 @@ void test("shared recipients see which tools ran but not the owner's step detail
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
   const activity = (body: { chat: { messages: { activity?: ProtectedActivity[] }[] } }) =>
     body.chat.messages.flatMap((message) => message.activity ?? []);
-  const owned = activity(await ok(await call("owner", `/chats/${chat.id}`, {})));
+  const ownerRead = await ok(await call("owner", `/chats/${chat.id}`, {}));
+  const owned = activity(ownerRead);
   assert.deepEqual(owned, [
     {
       id: "call_search",
@@ -8487,26 +8507,16 @@ void test("shared recipients see which tools ran but not the owner's step detail
       finishedAt: owned[0]?.finishedAt,
       detail: { query: "owner private query", count: 1 },
     },
-    ...connectorRows.map((row) => ({
-      ...row,
-      finishedAt: connectorFinishedAt,
-      ...(row.id === "call_gmail" ? { detail: { failure: "unavailable" as const } } : {}),
-    })),
+    ...connectorRows,
   ]);
   assert.ok(Number.isSafeInteger(owned[0]?.finishedAt));
   const sharedRoute = `/shared/chats/${profileId("owner")}/${chat.id}`;
   const shared = await ok(await call("recipient", sharedRoute, {}));
   assert.ok(Value.Check(ProtectedSharedChatResponseSchema, shared));
-  assert.deepEqual(activity(shared), [
-    {
-      id: "call_search",
-      kind: "search",
-      label: "Searching the web",
-      status: "done",
-      tool: "Web search",
-    },
-    ...connectorRows,
+  assert.deepEqual(ownerRead.chat.messages.at(-1)?.activityOrder, [
+    { activityId: "call_search", reasoningOffset: 12 },
   ]);
+  assert.deepEqual(shared.chat, ownerRead.chat);
 });
 void test("the revocable reports grant reads all members' reports and the owner's chat", async (t) => {
   const testClientId = "d".repeat(32) + ".access";

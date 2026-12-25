@@ -44,7 +44,6 @@ import {
   type ProtectedAutomationRecord,
   type ProtectedAutomationPatchRequest,
   type ProtectedAutomationResponse,
-  type ProtectedChat,
   type ProtectedChatModelFallbackStatus,
   type ProtectedSharedChatModel,
   type ProtectedChatStorage,
@@ -553,11 +552,10 @@ import {
   hasProtectedTelemetryDatabase,
 } from "./telemetry-store.js";
 import {
-  activityForOwner,
   activityFileId,
   createWidgetChain,
+  presentActivity,
   widgetIdPattern,
-  withoutOwnerActivityDetails,
 } from "./tool-events.js";
 import {
   getProtectedTopicClosure,
@@ -940,16 +938,6 @@ function accessReceipt(request: Request): string | undefined {
   const value = cookie?.slice("protected_access_receipt=".length);
   return value && /^[A-Za-z0-9_-]{43}$/u.test(value) ? value : undefined;
 }
-/** A returned side reply names its side chat and its widgets live there; only the owner can follow it. */
-function withoutSideNotes(chat: ProtectedChat) {
-  for (const message of chat.messages) {
-    if (message.sideNote) {
-      delete message.sideNote;
-      delete message.widgets;
-    }
-  }
-}
-
 export function createProtectedHttp(options: {
   origin: string;
   stateDir: string;
@@ -6229,7 +6217,7 @@ export function createProtectedHttp(options: {
                     },
                     activity: async (item) => {
                       const { script, durationMs, tool, finishedAt, detail, ...legacy } =
-                        activityForOwner(item);
+                        presentActivity(item);
                       if (item.status === "failed" || (detail?.httpStatus ?? 0) >= 400) {
                         degradedIssue ??= toolTurnIssue(
                           tool ?? item.label,
@@ -12187,7 +12175,7 @@ export function createProtectedHttp(options: {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
-        if (!chat.automationRun && !chat.authoring && owner.profileId === authority.profileId) {
+        if (!chat.automationRun && !chat.authoring) {
           const posts = await listProtectedMainPostHistory(
             options.stateDir,
             {
@@ -12205,11 +12193,6 @@ export function createProtectedHttp(options: {
               return Object.assign(message, { createdAt: postedAt });
             }),
           ].toSorted((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
-        }
-        if (owner.profileId !== authority.profileId) {
-          for (const message of chat.messages) {
-            delete message.activityOrder;
-          }
         }
         if (chat.automationRun) {
           for (const message of chat.messages) {
@@ -12231,70 +12214,47 @@ export function createProtectedHttp(options: {
         if (paged) {
           chat.messages = paged.messages;
         }
-        const ownsChat = owner.profileId === authority.profileId;
-        if (!ownsChat) {
-          for (const message of chat.messages) {
-            delete message.automationProposal;
+        for (const message of chat.messages) {
+          if (message.activity) {
+            message.activity = message.activity.map(presentActivity);
           }
         }
-        if (ownsChat) {
-          for (const message of chat.messages) {
-            if (message.activity) {
-              message.activity = message.activity.map(activityForOwner);
-            }
-          }
-        }
-        if (!ownsChat) {
-          for (const message of chat.messages) {
-            for (const activity of message.activity ?? []) {
-              withoutOwnerActivityDetails(activity);
-            }
-          }
-        } else {
-          // A step names a file only while the owner still has it.
-          const named = chat.messages.flatMap((message) =>
-            (message.activity ?? []).flatMap((activity) => {
-              const fileId = activityFileId(activity);
-              return fileId ? [{ activity, fileId }] : [];
-            }),
-          );
-          if (named.length) {
-            await files(
-              async (owned) => {
-                const present = new Map<string, boolean>();
-                for (const { activity, fileId } of named) {
-                  if (!present.has(fileId)) {
-                    try {
-                      await memberArtifacts.resolve(artifactReadScope(owned), fileId);
-                      present.set(fileId, true);
-                    } catch (error) {
-                      if (!(error instanceof ProtectedError && error.status === 404)) {
-                        throw error;
-                      }
-                      present.set(fileId, false);
+        const named = chat.messages.flatMap((message) =>
+          (message.activity ?? []).flatMap((activity) => {
+            const fileId = activityFileId(activity);
+            return fileId ? [{ activity, fileId }] : [];
+          }),
+        );
+        if (named.length) {
+          await files(
+            async (owned) => {
+              const present = new Map<string, boolean>();
+              // The saved step supplies the name; resolving it here only proves the file still exists.
+              const scope = artifactScope(owned, undefined, owner, sharedCheck);
+              for (const { activity, fileId } of named) {
+                if (!present.has(fileId)) {
+                  try {
+                    await memberArtifacts.resolve(scope, fileId);
+                    present.set(fileId, true);
+                  } catch (error) {
+                    if (!(error instanceof ProtectedError && error.status === 404)) {
+                      throw error;
                     }
-                  }
-                  if (!present.get(fileId) && activity.detail) {
-                    delete activity.detail.file;
-                    if (!Object.keys(activity.detail).length) {
-                      delete activity.detail;
-                    }
+                    present.set(fileId, false);
                   }
                 }
-              },
-              owner.assertCurrent,
-              request.signal,
-              owner.profileId,
-            );
-          }
-        }
-        if (owner.profileId !== authority.profileId) {
-          delete chat.main;
-          delete chat.automationReply;
-          for (const message of chat.messages) {
-            delete message.automationAlert;
-            delete message.automationCreated;
-          }
+                if (!present.get(fileId) && activity.detail) {
+                  delete activity.detail.file;
+                  if (!Object.keys(activity.detail).length) {
+                    delete activity.detail;
+                  }
+                }
+              }
+            },
+            owner.assertCurrent,
+            request.signal,
+            owner.profileId,
+          );
         }
         if (chat.messages.some((message) => message.files?.length)) {
           await files(
@@ -12324,9 +12284,6 @@ export function createProtectedHttp(options: {
           );
         }
         delete chat.authoring;
-        if (owner.profileId !== authority.profileId) {
-          withoutSideNotes(chat);
-        }
         if (chat.messages.some((message) => message.widgets?.length)) {
           await files(
             async (owned) => {
@@ -15347,8 +15304,6 @@ export function createProtectedHttp(options: {
               ? view.chat
               : (await readChat(chatId, owner, undefined, check)).chat;
           delete chat.activeRun;
-          delete chat.authoring;
-          delete chat.side;
           await check();
           const response: ProtectedSharedChatResponse = {
             chat,

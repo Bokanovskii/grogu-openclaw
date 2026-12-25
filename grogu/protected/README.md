@@ -5336,8 +5336,10 @@ The [pinned Seaglass dispatcher](https://github.com/Bokanovskii/seaglass/blob/92
 without importing Seaglass's MCP server or CLI. It accepts only
 `count_messages`, `search_messages`, and `get_conversation`. The trusted host
 supplies the connection, not the request. Count and search take
-one window: `day` (`today`, `yesterday`, or `YYYY-MM-DD`) or `since`/`until`,
-resolved in the Mac's local time zone. A date-only `until` includes that day.
+one window: `day` (`today`, `yesterday`, or `YYYY-MM-DD`) or `since`/`until`.
+Calendar dates use the Mac's local time zone. A date-only `until` includes that day.
+The chat and automation tools require a time zone for date-times, such as
+`2026-01-02T15:00:00Z` for UTC.
 They can filter by `chat_id` or `handle`. Leave `query` out to list recent messages
 (past 24 hours by default). With `query`, the reader matches literal text
 without regard to case and searches all history if no dates are given. It does

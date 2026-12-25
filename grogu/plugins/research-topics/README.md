@@ -441,7 +441,7 @@ Provider schema projection and execution use the same action contract.
 
 1. Call `lookup` using the subject's ordinary words, optionally narrowing by
    `sessionKey` or `category` (an exact tag). No raw FTS syntax is accepted.
-2. Review the bounded candidates semantically. Call `get` for the relevant brief.
+2. Review the candidates. Call `lookup` with the topic `id` to read the full brief.
 3. Add a new stable ID only when no existing topic fits. Otherwise patch with
    `update`, or supply a reconciled title and brief to `merge`.
 4. If either revision changed, reread both records and reconcile again. Never
@@ -481,7 +481,6 @@ callers do not set service time.
 | Action               | Arguments besides `action`                                                                                              | Result                                                                                                            |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `lookup`             | Exact `id` alone; or `queries` and/or `automationId` with optional filters; or `status`, `limit`, and `after` to browse | Full topic for exact `id`, `{topics, results}` for search, or `{topics, nextCursor}` for browsing                 |
-| `get`                | `id`                                                                                                                    | Full topic, links, sources, and completion destinations                                                           |
 | `list`               | Optional `status`, `after`, `limit` (default 20, max 50)                                                                | `{topics, nextCursor}`, ordered by ID                                                                             |
 | `add`                | `id`, `title`, optional topic fields                                                                                    | Full topic; duplicate IDs fail                                                                                    |
 | `update`             | `id`, `expectedRevision`, `changes`                                                                                     | Patched full topic; content revision increments                                                                   |

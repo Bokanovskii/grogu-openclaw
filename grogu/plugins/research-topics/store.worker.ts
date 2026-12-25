@@ -253,7 +253,7 @@ class Ledger {
   }
 
   memberTopic(input: LedgerOperations["memberTopic"]["input"]) {
-    parseRequest({ action: "get", id: input.id });
+    parseRequest({ action: "lookup", id: input.id });
     const topic = this.records.findTopic(input.id);
     const closed = executeSqliteQuerySync(
       this.records.db,
@@ -550,9 +550,10 @@ class Ledger {
     const r = this.records;
     const { db, query } = r;
     switch (request.action) {
-      case "get":
-        return r.get(request.id);
       case "lookup": {
+        if ("id" in request) {
+          return r.get(request.id);
+        }
         let candidates = query.selectFrom("topics").select(summaryColumns);
         if (request.automationId !== undefined) {
           candidates = candidates.where("topics.automationId", "=", request.automationId);

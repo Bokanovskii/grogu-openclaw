@@ -193,7 +193,7 @@ test("native Research diagnostics explain invalid titles and missing topics with
       reason: /Use a plain Research title of 2–5 words/u,
     },
     {
-      call: () => researchReadResult({ action: "get", id: privateInput }, []),
+      call: () => researchReadResult({ action: "lookup", id: privateInput }, []),
       reason: /Unknown research topic\. Use lookup to find its id\./u,
     },
   ];

@@ -352,7 +352,7 @@ export async function canonicalProtectedTurns(
                       type: "function",
                       function: {
                         name: "research_topics",
-                        arguments: JSON.stringify({ action: "get", id: "scheduled-ready" }),
+                        arguments: JSON.stringify({ action: "lookup", id: "scheduled-ready" }),
                       },
                     },
                   ]),

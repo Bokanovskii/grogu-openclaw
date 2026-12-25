@@ -1963,7 +1963,7 @@ async function prepareNativeTurns(
                       turnId: frame.turnId,
                       callId: "managed-research-check-target",
                       name: "research_topics",
-                      arguments: { action: "get", id: "native-research" },
+                      arguments: { action: "lookup", id: "native-research" },
                     },
                   };
                 }
@@ -2182,7 +2182,7 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "booking-get",
                     name: "research_topics",
-                    arguments: { action: "get", id: matches[0].id },
+                    arguments: { action: "lookup", id: matches[0].id },
                   },
                 };
               }
@@ -2304,7 +2304,7 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "managed-research-check-target",
                     name: "research_topics",
-                    arguments: { action: "get", id: "native-research" },
+                    arguments: { action: "lookup", id: "native-research" },
                   },
                 };
               }

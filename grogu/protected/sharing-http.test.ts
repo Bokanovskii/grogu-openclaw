@@ -2267,7 +2267,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
       (scope) =>
         scope.execute({
           type: "request",
-          input: { request: { action: "get", id: "synthetic-goal" }, now: Date.now() },
+          input: { request: { action: "lookup", id: "synthetic-goal" }, now: Date.now() },
         }),
       authority.assertCurrent,
       false,
@@ -3924,7 +3924,7 @@ void test("member automation checks its followed Research topic on Run now", asy
           assert.match(turn.input.text, /Record each linked check with record_check/u);
           assert.match(turn.input.text, /even if no source worked or nothing changed/u);
           const selected = (
-            await tool.execute("get-linked", { action: "get", id: "producer-goal" })
+            await tool.execute("get-linked", { action: "lookup", id: "producer-goal" })
           ).details;
           assert.ok(isRecord(selected) && typeof selected.revision === "number");
           const checked = (
@@ -4015,7 +4015,8 @@ void test("member automation checks its followed Research topic on Run now", asy
             : /Leave Research delivery, retirement, and due-queue selection/u,
         );
       }
-      const details = (await tool.execute("read", { action: "get", id: "producer-goal" })).details;
+      const details = (await tool.execute("read", { action: "lookup", id: "producer-goal" }))
+        .details;
       found.set("member", details);
     },
     undefined,
@@ -4385,7 +4386,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
         await tool.execute(
           "fixture-topic",
           notify
-            ? { action: "get", id: "fixture-booking" }
+            ? { action: "lookup", id: "fixture-booking" }
             : { action: "add", id: "fixture-booking", title: "Fixture booking" },
         )
       ).details;
@@ -4455,8 +4456,9 @@ void test("scheduled Personal Connections keeps its notification decision and st
             action: "update",
             updates: [{ id: topic.id, expectedRevision, changes: { title } }],
           });
-          const edited = (await tool.execute("read-edited-topic", { action: "get", id: topic.id }))
-            .details;
+          const edited = (
+            await tool.execute("read-edited-topic", { action: "lookup", id: topic.id })
+          ).details;
           assert.ok(isRecord(edited) && typeof edited.revision === "number");
           assert.equal(edited.title, title);
           assert.ok(edited.revision > expectedRevision);

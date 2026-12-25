@@ -133,7 +133,6 @@ const lookupBrowsePage = object({
 });
 export const requestSchema = Type.Union([
   object({ action: Type.Literal("list"), status: Type.Optional(status), ...page }),
-  object({ action: Type.Literal("get"), id }),
   object({
     action: Type.Literal("lookup"),
     queries: Type.Optional(
@@ -268,10 +267,7 @@ export const memberToolSchema = Type.Intersect(
   { type: "object" },
 );
 
-export type Request = Exclude<
-  Static<typeof requestSchema>,
-  Static<typeof exactLookup | typeof lookupBrowsePage>
->;
+export type Request = Exclude<Static<typeof requestSchema>, Static<typeof lookupBrowsePage>>;
 const shortTitleGuidance =
   "Use a plain Research title of 2–5 words, such as Fed December decision. Put longer descriptions in brief.";
 
@@ -308,7 +304,7 @@ const researchCheckRefusals = {
   shortTitle: shortTitleGuidance,
   missingTopic: "Unknown research topic. Use lookup to find its id.",
   missingSource: "Unknown research source. Use source_list to find its id.",
-  duplicateTopic: "Research topic already exists. Use get/update; add never overwrites.",
+  duplicateTopic: "Research topic already exists. Use lookup or update; add never overwrites.",
   closedTopic: "Research goal is closed. Its stable id cannot be added again.",
   inactivityDeadline: "The inactivity policy must keep its deadline in expiresAtMs.",
   topicEndRequired: topicEndRequiredText,
@@ -402,7 +398,6 @@ export function researchCheckRefusalMessage(error: unknown) {
   return readResearchCheckRefusal(error)?.message;
 }
 export const producerActions: ReadonlySet<Request["action"]> = new Set([
-  "get",
   "lookup",
   "list",
   "add",
@@ -416,7 +411,6 @@ export function parseTopicFollowRequest(value: unknown) {
   return Check(topicFollowRequest, value) ? value : undefined;
 }
 export const researchReadActions: ReadonlySet<Request["action"]> = new Set([
-  "get",
   "lookup",
   "list",
   "due",
@@ -468,9 +462,10 @@ export function researchUpdateReceipt(
 
 export function researchReadResult(request: Request, rows: readonly { id: string }[]): unknown {
   switch (request.action) {
-    case "get":
-      return requireResearchTopic(rows[0]);
     case "lookup":
+      if ("id" in request) {
+        return requireResearchTopic(rows[0]);
+      }
       // Only reached for a ledger with no rows yet; matches the worker's empty batch shape.
       return {
         topics: [],
@@ -986,7 +981,7 @@ export function parseRequest(value: unknown): Request {
   }
   if (value.action === "lookup") {
     if ("id" in value) {
-      return { action: "get", id: value.id };
+      return value;
     }
     if ("after" in value) {
       return { action: "list", status: value.status, limit: value.limit, after: value.after };

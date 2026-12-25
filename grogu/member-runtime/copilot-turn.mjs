@@ -7,7 +7,11 @@ import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
 import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json" };
-import { createCopilotAssistantStream } from "./copilot-assistant-text.mjs";
+import {
+  createCopilotAssistantStream,
+  isCopilotReplyToolStart,
+  joinCopilotAssistantText,
+} from "./copilot-assistant-text.mjs";
 import {
   githubSearchToolName,
   loadPluginParameters,
@@ -443,6 +447,7 @@ async function sendTurn(
     timeoutMs,
     signal,
     onDelta,
+    onNarration,
     onReasoning,
     onUsage,
     onModelCall,
@@ -459,6 +464,7 @@ async function sendTurn(
     recoverSparkyTurn,
     sparkyRelayStopped,
     wasSparkyToolCutoff,
+    replyToolStarts = new Set(),
   },
 ) {
   signal.throwIfAborted();
@@ -505,6 +511,8 @@ async function sendTurn(
   // narration, so a blank final message after tools is no_response, not that narration.
   let lastReplyText;
   let finalReplyText;
+  let finalReplyEvent;
+  let replyTurnId;
   let sawFinalMessage = false;
   const requestedTools = new Set();
   let contentFiltered = false;
@@ -513,7 +521,18 @@ async function sendTurn(
   const finishedTools = new Set();
   let firstModelTurnId;
   let sawText = false;
-  const assistantStream = native ? createCopilotAssistantStream() : undefined;
+  let assistantStream = native ? createCopilotAssistantStream() : undefined;
+  let streamedReplyText = "";
+  const moveNarration = () => {
+    const text = finalReplyText ?? streamedReplyText + (assistantStream?.finish() ?? "");
+    finalReplyText = undefined;
+    finalReplyEvent = undefined;
+    streamedReplyText = "";
+    if (text?.trim()) {
+      onNarration?.(text);
+    }
+    assistantStream = createCopilotAssistantStream();
+  };
   const activeTools = new Set();
   const disconnected = sparkyRelayStopped && Promise.withResolvers();
   let relayInterruptedTool = false;
@@ -561,9 +580,6 @@ async function sendTurn(
     }
     if (event.type === "tool.execution_start" && !event.checkpoint) {
       startedTools.add(event.data.toolCallId);
-      // A reply candidate that precedes tool work is narration, even if the
-      // SDK did not put toolRequests on that assistant message.
-      finalReplyText = undefined;
     } else if (event.type === "tool.execution_complete" && !event.checkpoint) {
       finishedTools.add(event.data.toolCallId);
     } else if (
@@ -573,6 +589,15 @@ async function sendTurn(
       untrackedWork = true;
     }
     try {
+      if (native && isCopilotReplyToolStart(event, replyTurnId)) {
+        const { toolCallId } = event.data;
+        if (!toolCallId || !replyToolStarts.has(toolCallId)) {
+          moveNarration();
+          if (toolCallId) {
+            replyToolStarts.add(toolCallId);
+          }
+        }
+      }
       if (event.type === "assistant.turn_start" && !event.agentId) {
         firstModelTurnId ??= event.data.turnId;
         if (event.data.turnId !== firstModelTurnId) {
@@ -630,14 +655,23 @@ async function sendTurn(
         const requests = event.data.toolRequests ?? [];
         for (const request of requests) {
           requestedTools.add(request.toolCallId);
+          replyToolStarts.add(request.toolCallId);
         }
-        finalReplyText = requests.length ? undefined : event.data.content;
+        replyTurnId = event.data.turnId;
+        if (event.data.content?.trim()) {
+          finalReplyText = joinCopilotAssistantText(finalReplyText, event.data.content);
+          finalReplyEvent = event;
+        }
+        if (requests.length) {
+          moveNarration();
+        }
       }
       if (continueSavedTurn && !event.checkpoint) {
         if (
           event.type === "assistant.message" &&
           !event.ephemeral &&
           !event.data.fusion &&
+          event.data.content?.trim() &&
           !event.data.toolRequests?.length
         ) {
           continuationMessage = event;
@@ -651,7 +685,11 @@ async function sendTurn(
       }
       if (event.type === "assistant.message_delta") {
         const { messageId, deltaContent } = event.data;
+        replyTurnId = event.data.turnId ?? replyTurnId;
         const text = assistantStream ? assistantStream.push(messageId, deltaContent) : deltaContent;
+        if (native) {
+          streamedReplyText += text;
+        }
         if (native && !sawText && text.trim()) {
           sawText = true;
           const elapsed = Math.round(performance.now() - startedAt);
@@ -848,7 +886,7 @@ async function sendTurn(
     if (
       typeof reply?.id !== "string" ||
       reply.data.originatingMessageId !== undefined ||
-      reply.data.content !== text
+      reply !== finalReplyEvent
     ) {
       throw new Error("The SDK continuation did not return a bound journal event.");
     }
@@ -1535,6 +1573,7 @@ export async function createNativeCopilotSession({
       const setupCancellation = addAbortListener(signal, () => setup.reject(signal.reason));
       let exposureBudget = 8;
       let firstResponseSnapshot;
+      const replyToolStarts = new Set();
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const boundTools = [];
       let offeredTools;
@@ -1940,6 +1979,7 @@ export async function createNativeCopilotSession({
         let blockingCompaction;
         const reply = await sendTurn(session, {
           ...turn,
+          replyToolStarts,
           ...(promptContext.length && {
             prompt: [...promptContext, turn.prompt].join("\n\n"),
             displayPrompt: turn.displayPrompt ?? turn.prompt,
@@ -1980,6 +2020,7 @@ export async function createNativeCopilotSession({
             turn.onEvent?.(event);
           },
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
+          onNarration: turn.onNarration,
           signal,
           native: true,
           replayEmptySparkyResponse: sparkyTurn,
@@ -2093,6 +2134,7 @@ export async function createNativeCopilotSession({
               turn.onOrderContinuation?.();
               const reply = await sendTurn(session, {
                 clientTurnId: turn.clientTurnId,
+                replyToolStarts,
                 finishWithCurrentHistory: true,
                 onContinuationReply: fallback.onReply,
                 native: true,
@@ -2105,6 +2147,7 @@ export async function createNativeCopilotSession({
                   }
                 },
                 onDelta: turn.onDelta,
+                onNarration: turn.onNarration,
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,
                 onModelCall: turn.onModelCall,

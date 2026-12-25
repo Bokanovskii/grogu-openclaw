@@ -428,12 +428,21 @@ test("blank or absent final messages after tools fail as no_response instead of 
         signal,
       });
       try {
-        await assert.rejects(session.send({ prompt: "Synthetic user text.", signal }), (error) => {
-          assert.ok(error instanceof NativeCopilotRequestFailure);
-          assert.equal(error.reason, "no_response");
-          assert.equal(error.journalContinuation, settled ? "settled-tools" : undefined);
-          return true;
-        });
+        const notes = [];
+        await assert.rejects(
+          session.send({
+            prompt: "Synthetic user text.",
+            signal,
+            onNarration: (text) => notes.push(text),
+          }),
+          (error) => {
+            assert.ok(error instanceof NativeCopilotRequestFailure);
+            assert.equal(error.reason, "no_response");
+            assert.equal(error.journalContinuation, settled ? "settled-tools" : undefined);
+            return true;
+          },
+        );
+        assert.deepEqual(notes, ["web_fetch received an error (HTTP 404)."]);
       } finally {
         await session.close();
       }
@@ -4957,7 +4966,7 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
   const finalReply = {
     type: "assistant.message",
     id: randomUUID(),
-    data: { content: "The messages check is complete." },
+    data: { apiCallId: "fallback", content: "The messages check is complete." },
   };
   let emit;
   let preTool;
@@ -4970,7 +4979,12 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
     if (automation) {
       assert.equal(preTool({ toolName: "automation_state" }).permissionDecision, "deny");
     }
-    return emit(finalReply);
+    emit({
+      type: "assistant.message",
+      data: { apiCallId: "fallback", content: "I found the saved result." },
+    });
+    emit(finalReply);
+    emit({ type: "subagent.started", data: { toolCallId: "fixture-private-call-id" } });
   });
   const sendAndWait = t.mock.fn(async () => {
     const narration = {
@@ -5036,9 +5050,13 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
       clientTurnId,
     });
     let frame;
+    let workNote;
     do {
       frame = await receive();
-      if (frame.type === "continuationReady") {
+      if (frame.type === "narration") {
+        assert.equal(workNote, undefined);
+        workNote = frame.text;
+      } else if (frame.type === "continuationReady") {
         assert.ok(retained);
         send({
           type: "continueSettledTurn",
@@ -5049,9 +5067,10 @@ async function checkNativeSettledToolsWithoutReply(t, { model, retained, automat
         assert.ok(["activity", "requestFailed", "complete"].includes(frame.type), frame.type);
       }
     } while (frame.type !== "requestFailed" && frame.type !== "complete");
+    assert.equal(workNote, "Synthetic Messages page read. Per-item lookups for this page:");
     if (retained) {
       assert.equal(frame.type, "complete", JSON.stringify(frame));
-      assert.equal(frame.text, finalReply.data.content);
+      assert.equal(frame.text, `I found the saved result.\n\n${finalReply.data.content}`);
       assert.equal(frame.continuationReplyEventId, finalReply.id);
       assert.equal(frame.sdkTurnOrder?.[1].events.at(-1).kind, "final");
       assert.equal(sendAndWait.mock.callCount(), 1);
@@ -5842,6 +5861,10 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     }
     const delta = next
       ? {
+          ...(providerReady &&
+            userText.includes("Best flights to France") && {
+              content: "Checking the award search.",
+            }),
           tool_calls: [
             {
               index: 0,
@@ -5981,15 +6004,21 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     providerReady = true;
     for (const nextTool of ["get_flights", "updated_fixture_awards"]) {
       searchTool = nextTool;
+      const notes = [];
       assert.match(
         await session.send({
           prompt: nextTool === "get_flights" ? "Best flights to France" : "Seattle",
           signal,
           openSeats,
           onPluginLoad,
+          onNarration: (text) => notes.push(text),
         }),
         /2 fixture award seats/u,
       );
+      if (nextTool === "get_flights") {
+        assert.ok(notes.length > 0);
+        assert.ok(notes.every((text) => text === "Checking the award search."));
+      }
       const offered = catalogs.find((definitions) =>
         definitions.some(({ name }) => name === `seats-aero-${nextTool}`),
       );

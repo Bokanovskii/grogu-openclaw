@@ -261,21 +261,29 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.ok(managedGmail);
   assert.deepEqual(managedGmail.parameters, gmail.parameters);
   assert.equal(managedGmail.description, gmail.description);
+  const unlinked = await managedGmail.execute("managed-without-topic", {
+    threadId: "fixture-thread",
+  });
+  const unlinkedBody = unlinked.content[0];
+  assert.ok(unlinkedBody?.type === "text");
+  assert.equal(JSON.parse(unlinkedBody.text).status, "ok");
+  assert.match(unlinkedBody.text, /Synthetic thread body\./u);
+  assert.deepEqual(lastReadArgs, { threadId: "fixture-thread" });
   assert.match(
     gmail.description,
-    /^Personal Connections: pass topicIds with one Research topic ID/u,
+    /Personal Connections: pass topicIds only to link a source for Main/u,
   );
-  assert.deepEqual(
-    (await managedGmail.execute("managed-without-topic", { threadId: "other-thread" })).details,
-    {
-      status: "unavailable",
-      message:
-        "Retry gmail_read_thread with the same threadId and topicIds containing one current Research topic ID. This links the read to your Main post.",
-      gmailReadFailure: "gmail-invalid-request",
-    },
-  );
-  assert.deepEqual(lastReadArgs, { handle: "+15550100" });
   await managedGmail.execute("managed-topic-read", topicRead);
+  assert.deepEqual(lastReadArgs, topicRead);
+  const invalidTopicRead = await managedGmail.execute("invalid-topic-read", {
+    threadId: "other-thread",
+    topicIds: [],
+  });
+  assert.deepEqual(invalidTopicRead.details, {
+    status: "unavailable",
+    message: "Set topicIds to an array with one current topic ID.",
+    gmailReadFailure: "gmail-invalid-request",
+  });
   assert.deepEqual(lastReadArgs, topicRead);
   const legacyRead = { threadId: "other-thread", topicDeliveryContextId: "old-handle" };
   const legacy = await managedGmail.execute("legacy-topic-read", legacyRead);

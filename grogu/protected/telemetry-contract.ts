@@ -17,7 +17,11 @@ import {
 } from "../../src/state/protected-run-details.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
 import { automationValidationCodes } from "./automations.js";
-import { messagesWindowFailureFields } from "./main-connector-tools/contract.js";
+import {
+  isMessagesWindowFailureCode,
+  messagesWindowFailureFields,
+  type MessagesWindowFailureCode,
+} from "./main-connector-tools/contract.js";
 import {
   nativeWorkerFailureCodesSchema,
   type NativeWorkerFailureCodes,
@@ -388,7 +392,12 @@ export const telemetryEvent = z.discriminatedUnion("type", [
         .string()
         .regex(/^[a-z_]{1,40}$/u)
         .optional(),
-      cause_code: z.literal("unmapped_failure").optional(),
+      cause_code: z
+        .union([
+          z.literal("unmapped_failure"),
+          z.custom<MessagesWindowFailureCode>(isMessagesWindowFailureCode),
+        ])
+        .optional(),
       duration_ms: time,
       earlier_identical_calls: time.nullable().optional(),
       ...messagesReadPhaseFacts,

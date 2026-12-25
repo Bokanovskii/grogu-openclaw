@@ -543,6 +543,7 @@ export async function listProtectedMainPosts(
   input: {
     chatId: string;
     postId?: string;
+    resultId?: string;
     resultIds?: readonly string[];
     after?: number;
     before?: number;
@@ -572,6 +573,7 @@ export async function listProtectedMainPostHistory(
   stateDir: string,
   authority: ReadAuthority,
   chatId: string,
+  resultId?: string,
 ) {
   const pageSize = 200;
   const posts: Awaited<ReturnType<typeof listProtectedMainPosts>> = [];
@@ -579,6 +581,7 @@ export async function listProtectedMainPostHistory(
   for (;;) {
     const page = await listProtectedMainPosts(stateDir, authority, {
       chatId,
+      resultId,
       before,
       limit: pageSize,
     });

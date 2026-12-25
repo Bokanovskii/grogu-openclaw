@@ -5074,6 +5074,15 @@ async function prepareNativeTurns(
       /synthetic-private-model-value|synthetic-private-invalid-cron/u,
     );
     const invalidToolEvents = readToolEvents.all(toolValidationRequestId);
+    const futureWindow = invalidToolEvents
+      .map(({ facts_json }) => JSON.parse(String(facts_json)))
+      .find(({ argument_code }) => argument_code === "future_window");
+    assert.partialDeepStrictEqual(futureWindow, {
+      cause_code: "future_window",
+      argument_field: "since",
+      outcome: "refused",
+      failure_stage: "host",
+    });
     assert.deepEqual(
       invalidToolEvents
         .filter(

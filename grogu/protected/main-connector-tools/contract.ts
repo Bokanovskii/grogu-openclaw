@@ -21,8 +21,8 @@ export const MAIN_CONNECTOR_MESSAGES_TOOL_NAMES = [
   "search_messages",
 ] as const satisfies readonly MainConnectorToolName[];
 
-const window =
-  "Times use the owner's local time zone. Use day for one whole calendar day, or since and until for any other range; with neither, the window is the past 24 hours.";
+const windowTimeZone =
+  "Without an offset, times use the owner's local time. Use Z for UTC or an offset for another zone.";
 export const MAIN_CONNECTOR_DESCRIPTIONS = {
   calendar_list_events:
     "Read up to 10 events from the first reviewed calendar over the next 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned events here.",
@@ -30,7 +30,8 @@ export const MAIN_CONNECTOR_DESCRIPTIONS = {
     "Search the owner's Gmail when a question depends on their own records, even if they do not say email. For a personal order, shipment, or card delivery, search Gmail for the merchant and shipping or tracking terms before guessing from the public web or asking for a tracking number. Open a matching thread with gmail_read_thread to verify tracking details. If the user asks to check tracking in a browser, use those details only on the official carrier site. Search returns up to 10 threads per page with sender, date, subject, snippet, and thread ID. Use Gmail query terms such as from:, subject:, or before:. An explicit query searches beyond the Inbox unless it includes in:inbox. With no query, list Inbox threads from the past 7 days. For another page pass nextPageToken as pageToken with the same query. For recent emails, show one row per thread in returned order with Sender, Subject, and Date. Mark missing fields as unavailable. Keep thread IDs and page tokens out of the reply.",
   gmail_read_thread:
     "Read the plain-text messages in one Gmail thread. Use a thread ID returned by gmail_search_threads. When asked to open recent emails without a selection, start with the first listed thread.",
-  count_messages: `Count the owner's Apple Messages in a time window: total, incoming and outgoing. ${window} Filter by chat_id or handle. Use this for questions such as how many texts arrived today.`,
+  count_messages:
+    "Count the owner's Apple Messages: total, incoming and outgoing. With no dates, count the past 24 hours. Filter by chat_id or handle. Use this for questions such as how many texts arrived today.",
   search_messages:
     "Leave query out to list recent Apple Messages. Use query only for exact words to match in message text (case-insensitive); add dates, chat_id, or handle when known. With no dates, listing covers the past 24 hours and a query searches all history. Use day for a whole local calendar day, or since/until for a custom range. Results are newest first. Refer to people by sender and chats by name; show a handle only when no name is given, and never show chat_id. Pass next_cursor as cursor with the same filters to continue.",
 } satisfies Record<MainConnectorToolName, string>;
@@ -46,15 +47,14 @@ const selection = {
     Type.String({
       minLength: 1,
       maxLength: 40,
-      description: "Inclusive ISO 8601 start: a date or a date-time. Not with day.",
+      description: `Inclusive ISO 8601 start: a date or date-time. Not with day. ${windowTimeZone}`,
     }),
   ),
   until: Type.Optional(
     Type.String({
       minLength: 1,
       maxLength: 40,
-      description:
-        "Exclusive ISO 8601 end. A date-only value includes that whole day. Not with day.",
+      description: `Exclusive ISO 8601 end. A date-only value includes that whole day. Not with day. ${windowTimeZone}`,
     }),
   ),
   chat_id: Type.Optional(
@@ -294,7 +294,7 @@ export function messagesWindowProblem(
   if (since === undefined) {
     return undefined;
   }
-  const local = `Times without an offset are the owner's local time; it is now ${localClock(nowMs)}. Add Z or an offset only for times in another zone.`;
+  const local = `${windowTimeZone} It is now ${localClock(nowMs)}.`;
   const lastDay = `since "${localClock(nowMs - 86_400_000)}" for the last 24 hours`;
   if (until !== undefined && since >= until) {
     return messagesWindowProblemWithCode(

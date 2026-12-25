@@ -138,6 +138,19 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   });
   assert.ok(Array.isArray(tools));
   assert.deepEqual(tools.map(({ name }) => name).toSorted(), binding.names);
+  for (const name of ["count_messages", "search_messages"]) {
+    const tool: AnyAgentTool | undefined = tools.find((entry) => entry.name === name);
+    assert.ok(tool && isRecord(tool.parameters) && isRecord(tool.parameters.properties), name);
+    for (const field of ["since", "until"]) {
+      const parameter: unknown = tool.parameters.properties[field];
+      assert.ok(isRecord(parameter), `${name}.${field}`);
+      assert.match(
+        String(parameter.description),
+        /Without an offset, times use the owner's local time\. Use Z for UTC or an offset for another zone\./u,
+        `${name}.${field}`,
+      );
+    }
+  }
   const gmail = tools.find(({ name }) => name === "gmail_read_thread");
   assert.ok(gmail);
   const result = await gmail.execute("fixture-call", { threadId: "fixture-thread" });
@@ -293,11 +306,11 @@ void test("Messages windows the reader would reject explain the exact fix", () =
     [{ day: "today", until: "2026-12-22" }, /^Use day or since\/until, not both\./u],
     [
       { since: "2026-12-22T10:00:00Z", until: "2026-12-22T09:00:00Z" },
-      /^since must be before until: .*it is now \d{4}-\d{2}-\d{2}T/u,
+      /^since must be before until: .*It is now \d{4}-\d{2}-\d{2}T/u,
     ],
     [{ since: "2026-12-22T12:00:00Z" }, /is in the future; without until the window ends now,/u],
     [{ since: "2026-12-22T12:00:00+0100" }, /is in the future/u],
-    [{ since: naiveNextHour }, /Times without an offset are the owner's local time/u],
+    [{ since: naiveNextHour }, /Without an offset, times use the owner's local time/u],
     [{ since: "2026-12-22T10:00:00+01" }, undefined],
     [{ since: "2026-12-21", until: "2026-12-21" }, undefined],
     [{ since: "2026-12-22T09:30:00.25-01:30", until: "2026-12-22T11:01Z" }, undefined],

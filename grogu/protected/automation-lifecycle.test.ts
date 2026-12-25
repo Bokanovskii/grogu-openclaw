@@ -4186,6 +4186,7 @@ void test("quiet decisions retain results without owner or follower notification
         profileId: r.f.ownerId,
         automationId: r.f.automationId,
         runId,
+        postCount: 1,
         assertCurrent() {},
         revalidate,
       },
@@ -4198,7 +4199,12 @@ void test("quiet decisions retain results without owner or follower notification
       .filter((line) => line.startsWith('{"event":"automation-alert-push"'))
       .map((line) => JSON.parse(line));
   assert.deepEqual(outcomes(), [
-    { event: "automation-alert-push", runId: quiet.runId, outcome: "inbox-ineligible" },
+    {
+      event: "automation-alert-push",
+      runId: quiet.runId,
+      postCount: 1,
+      outcome: "inbox-ineligible",
+    },
   ]);
   assert.equal(sends.length, 0);
   assert.deepEqual(await r.inbox(r.f.ownerId), []);
@@ -4242,6 +4248,7 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(outcomes().at(-1), {
     event: "automation-alert-push",
     runId: alert.runId,
+    postCount: 1,
     outcome: "accepted",
     attempted: 1,
     accepted: 1,
@@ -4300,6 +4307,7 @@ void test("quiet decisions retain results without owner or follower notification
       profileId: follower.id,
       automationId: r.f.automationId,
       runId: alert.runId,
+      postCount: 1,
       assertCurrent() {},
       revalidate: async () => {},
     },
@@ -4323,6 +4331,7 @@ void test("quiet decisions retain results without owner or follower notification
         profileId: r.f.ownerId,
         automationId: r.f.automationId,
         runId: alert.runId,
+        postCount: 1,
         quietHours: { start: hhmm(start), end: hhmm(end), tz: "UTC" },
         assertCurrent() {},
         revalidate: async () => {},
@@ -4333,6 +4342,7 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(outcomes().at(-1), {
     event: "automation-alert-push",
     runId: alert.runId,
+    postCount: 1,
     outcome: "quiet-hours",
   });
   assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
@@ -4353,6 +4363,7 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(outcomes().at(-1), {
     event: "automation-alert-push",
     runId: alert.runId,
+    postCount: 1,
     outcome: "failed",
   });
   for (const text of ["NO_REPLY", "HEARTBEAT_OK"]) {
@@ -4395,6 +4406,7 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(outcomes().at(-1), {
     event: "automation-alert-push",
     runId: alert.runId,
+    postCount: 1,
     outcome: "rejected",
     attempted: 1,
     accepted: 0,
@@ -4407,6 +4419,7 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(outcomes().at(-1), {
     event: "automation-alert-push",
     runId: alert.runId,
+    postCount: 1,
     outcome: "expired",
     attempted: 1,
     accepted: 0,
@@ -4418,6 +4431,7 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(outcomes().at(-1), {
     event: "automation-alert-push",
     runId: alert.runId,
+    postCount: 1,
     outcome: "no-enabled-owner-subscriptions",
   });
   assert.equal(

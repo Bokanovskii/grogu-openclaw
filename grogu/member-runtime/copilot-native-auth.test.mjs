@@ -7606,7 +7606,9 @@ test("the native SDK dispatches an exposed browser click and reports failures th
         type: "function",
         function: {
           name: navigate.function.name,
-          arguments: JSON.stringify({ url: `data:text/html,${encodeURIComponent(page)}` }),
+          arguments: JSON.stringify({
+            url: `data:text/html,${encodeURIComponent(`<!-- ${id} -->${page}`)}`,
+          }),
         },
       })),
     },
@@ -7622,39 +7624,34 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   };
   const statuses = (id) =>
     activities.filter(({ callId }) => callId === id).map(({ status }) => status);
-  const completedNavigations = navigationIds.filter((id) => statuses(id).at(-1) === "done");
-  assert.equal(completedNavigations.length, 1);
-  const [completedNavigation] = completedNavigations;
-  const rejectedNavigation = navigationIds.find((id) => id !== completedNavigation);
-  const navigation = toolResult(navigated, completedNavigation);
+  for (const id of navigationIds) {
+    const result = toolResult(navigated, id);
+    assert.deepEqual(statuses(id), ["running", "done"], result);
+    assert.match(result, new RegExp(`%3C!--%20${id}%20--%3E`, "u"));
+  }
   const targetKey = Object.hasOwn(click.function.parameters.properties, "target")
     ? "target"
     : "ref";
-  assert.deepEqual(statuses(completedNavigation), ["running", "done"], navigation);
-  assert.match(toolResult(navigated, rejectedNavigation), /navigation is already in progress/iu);
-  assert.equal(
-    activities.find(({ callId, status }) => callId === rejectedNavigation && status === "failed")
-      ?.browserFailure?.error,
-    "navigation-in-progress",
+  const navigationSnapshots = new Set(
+    (await readdir(browserDir)).filter((name) => name.endsWith(".yml")),
   );
-  const navigationSnapshot = (await readdir(browserDir)).find((name) => name.endsWith(".yml"));
-  assert.ok(navigationSnapshot, navigation);
-  const target = /link "Fixture link" \[ref=(e\d+)\]/u.exec(
-    await readFile(join(browserDir, navigationSnapshot), "utf8"),
-  )?.[1];
-  assert.ok(target, "The synthetic link must have a Playwright reference.");
+  const navigationSnapshot = [...navigationSnapshots].toSorted().at(-1);
+  assert.ok(navigationSnapshot);
+  const snapshotText = await readFile(join(browserDir, navigationSnapshot), "utf8");
+  const target = /link "Fixture link" \[ref=([a-z0-9]+)\]/u.exec(snapshotText)?.[1];
+  assert.ok(target, `The synthetic link must have a Playwright reference: ${snapshotText}`);
   callTool(navigated.requestId, "click-call", click.function.name, {
     [targetKey]: target,
     element: "Fixture link",
   })();
   const next = await readRequest();
   const clicked = toolResult(next, "click-call");
-  assert.deepEqual(statuses("click-call"), ["running", "done"]);
+  assert.deepEqual(statuses("click-call"), ["running", "done"], clicked);
   assert.ok(
     activities.some(({ name, callId }) => name === "browser_click" && callId === "click-call"),
   );
   const after = (await readdir(browserDir)).find(
-    (name) => name.endsWith(".yml") && name !== navigationSnapshot,
+    (name) => name.endsWith(".yml") && !navigationSnapshots.has(name),
   );
   assert.ok(after, clicked);
   assert.match(await readFile(join(browserDir, after), "utf8"), /heading "Reached target"/u);

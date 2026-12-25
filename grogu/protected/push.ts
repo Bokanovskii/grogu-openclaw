@@ -268,6 +268,7 @@ async function notifyProtectedOwner(params: {
     profileId: string;
     automationId: string;
     runId: string;
+    postCount: number;
     /** The automation's push-silence window; the Main alert is already committed. */
     quietHours?: ProtectedAutomationQuietHours;
     revalidate(): Promise<void>;
@@ -467,6 +468,7 @@ async function notifyProtectedOwner(params: {
         `${JSON.stringify({
           event: "automation-alert-push",
           runId: params.automation.runId,
+          postCount: params.automation.postCount,
           outcome,
           ...delivery,
         })}\n`,
@@ -603,7 +605,10 @@ export const COPILOT_TOKEN_SETTINGS_URL = "/settings/models/github-copilot";
 const automationAlertPreviewLimit = 120;
 
 /** Plain-text headline of a Main alert: its first meaningful line, Markdown removed, emoji kept. */
-export function automationAlertPreview(text: string): string | undefined {
+export function automationAlertPreview(
+  text: string,
+  limit = automationAlertPreviewLimit,
+): string | undefined {
   for (const line of text.split(/\r?\n/u)) {
     if (/^\*\*From .+\*\*$/u.test(line)) {
       continue;
@@ -627,12 +632,12 @@ export function automationAlertPreview(text: string): string | undefined {
       new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(plain),
       ({ segment }) => segment,
     );
-    if (graphemes.length <= automationAlertPreviewLimit) {
+    if (graphemes.length <= limit) {
       return plain;
     }
-    const cut = graphemes.slice(0, automationAlertPreviewLimit - 1).join("");
+    const cut = graphemes.slice(0, limit - 1).join("");
     const word = cut.lastIndexOf(" ");
-    return `${(word > automationAlertPreviewLimit / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
+    return `${(word > limit / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
   }
   return undefined;
 }
@@ -647,7 +652,9 @@ export async function notifyProtectedAutomationAlert(params: {
   text: string;
 }) {
   const { text, automationName, ...owner } = params;
-  const headline = automationAlertPreview(text);
+  const { postCount } = owner.automation;
+  const suffix = postCount > 1 ? ` (+${postCount - 1} more)` : "";
+  const headline = automationAlertPreview(text, automationAlertPreviewLimit - suffix.length);
   if (!headline) {
     return;
   }
@@ -655,7 +662,7 @@ export async function notifyProtectedAutomationAlert(params: {
     ...owner,
     payload: {
       title: `Grogu · ${automationName}`,
-      body: headline,
+      body: headline + suffix,
       tag: `automation-alert:${owner.main.messageId}`,
       url: `/#main/${encodeURIComponent(owner.main.chatId)}/${encodeURIComponent(owner.main.messageId)}`,
     },

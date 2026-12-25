@@ -29,7 +29,6 @@ Keep only the useful parts of large results. Do not repeat earlier summaries or 
 // DOMContentLoaded blocks every later step until the SDK's MCP request timeout. 60 s is
 // Playwright's own default and leaves a 1-CPU guest room for slow script-heavy pages.
 export const nativeBrowserTimeouts = { action: 5000, navigation: 60_000 };
-const nativeBrowserNavigationTool = /^(?:alcove_browser-)?browser_navigate(?:_back)?$/u;
 const nativeImageTool = "image_generation";
 const nativeGithubServer = "github-mcp-server";
 const nativeGithubSearchStartupLimitMs = 8_000;
@@ -999,8 +998,7 @@ export async function createNativeCopilotSession({
   let publishGeneratedImages;
   let finishOnly = false;
   const finishToolNames = new Set();
-  let navigationCall;
-  function preToolDecision(toolName, toolCallId, toolArgs) {
+  function preToolDecision(toolName, toolArgs) {
     if (
       finishOnly &&
       (!finishToolNames.has(toolName) ||
@@ -1023,17 +1021,6 @@ export async function createNativeCopilotSession({
         permissionDecisionReason: "Image attachments are unavailable in this turn.",
       };
     }
-    if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
-      return;
-    }
-    if (navigationCall && navigationCall !== toolCallId) {
-      return {
-        permissionDecision: "deny",
-        permissionDecisionReason:
-          "Navigation is already in progress on the selected tab. Wait for it to finish before navigating again.",
-      };
-    }
-    navigationCall = toolCallId;
   }
 
   let runtimeStartMs = 0;
@@ -1159,8 +1146,13 @@ export async function createNativeCopilotSession({
             ...(allowCopilotInference && { imageGeneration: { enabled: true, saveToDisk: false } }),
           },
           hooks: {
-            onPreToolUse({ toolName, toolCallId, toolArgs }) {
-              return preToolDecision(toolName, toolCallId, toolArgs);
+            onPreToolUse({ toolName, toolArgs }) {
+              return preToolDecision(toolName, toolArgs);
+            },
+            async onPreMcpToolCall({ serverName, toolCallId }) {
+              if (serverName === nativeBrowserServer && toolCallId) {
+                await browser?.admitToolCall(toolCallId);
+              }
             },
             onPostToolUse({ toolName, toolResult }) {
               if (toolName === nativeImageTool && toolResult.resultType === "success") {
@@ -1516,6 +1508,12 @@ export async function createNativeCopilotSession({
         throw new Error("Copilot already has an active turn.");
       }
       active = true;
+      browser?.setTurnSignal(signal);
+      const finishBrowserCall = (event) => {
+        if (!event.checkpoint && event.type === "tool.execution_complete") {
+          browser?.finishToolCall(event.data.toolCallId);
+        }
+      };
       const sparkyTurn = (model ?? initialModel).startsWith("sparky/");
       publishGeneratedImages =
         !sparkyTurn && onGeneratedImages
@@ -1942,13 +1940,7 @@ export async function createNativeCopilotSession({
             },
           }),
           onEvent(event) {
-            if (
-              !event.checkpoint &&
-              event.type === "tool.execution_complete" &&
-              event.data.toolCallId === navigationCall
-            ) {
-              navigationCall = undefined;
-            }
+            finishBrowserCall(event);
             if (!event.checkpoint && !event.agentId) {
               if (
                 event.type === "session.compaction_start" &&
@@ -2093,7 +2085,12 @@ export async function createNativeCopilotSession({
                 native: true,
                 signal,
                 onOrderEvent: turn.onOrderEvent,
-                onEvent: resumeAutomation ? turn.onEvent : undefined,
+                onEvent(event) {
+                  finishBrowserCall(event);
+                  if (resumeAutomation) {
+                    turn.onEvent?.(event);
+                  }
+                },
                 onDelta: turn.onDelta,
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,
@@ -2117,7 +2114,6 @@ export async function createNativeCopilotSession({
         throw failure;
       } finally {
         publishGeneratedImages = undefined;
-        navigationCall = undefined;
         currentTurn.abort();
         active = false;
       }

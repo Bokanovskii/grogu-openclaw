@@ -2319,6 +2319,8 @@ For `search_messages`, `messages_mode` distinguishes listing from literal search
 `messages_explicit_dates` records whether the call supplied `day`, `since`, or
 `until`, without retaining the value. `messages_truncated` records whether a
 successful reply reports an unfinished search, not whether it has another page.
+For both Messages tools, a rejected time window records its specific code in
+`cause_code` without recording the submitted dates.
 For native calls, `attempt_id` identifies the `model.attempt` event that owned
 the call. It does not change if another model takes over the run.
 
@@ -3148,9 +3150,8 @@ Native Playwright steps show the exact tool name in live and saved chats.
 The owner also sees a short, redacted target, such as `browser_click · Log in`.
 Navigation shows only the host. Form steps show only element references, not
 selectors, descriptions, or values.
-Playwright navigation uses the selected tab. If that tab is already navigating,
-the next navigation is refused with a clear reason. It can be retried after the
-first navigation finishes.
+Playwright actions share the selected tab and run in the order they reach the
+relay. Each navigation returns its own page result before the next action starts.
 Saved native steps retain the redacted target, not the tool arguments.
 Report telemetry includes a fixed reason for each failed step when one is
 available, or `not-reported` when the tool does not supply one. It does not
@@ -4124,7 +4125,9 @@ Automation IDs are canonical lowercase UUID v4 values. The protocol's
 `ProtectedAutomationIdSchema` defines the accepted form.
 
 For each queued automation push, runtime stderr records one JSON
-`automation-alert-push` event with its `runId` and a fixed `outcome`.
+`automation-alert-push` event with its `runId`, saved `postCount` when known,
+and a fixed `outcome`. A run sends one alert per device: it links to the earliest
+saved Main post and adds `(+N more)` to its headline if there are more posts.
 Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
 `owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`,
 `inbox-ineligible`, or `quiet-hours`. A completed transport records `attempted`, `accepted`,

@@ -1013,7 +1013,7 @@ async function verifyNativeToolCatalog(t, model) {
             assert.ok(offered.has("sessions_search"));
             assert.match(
               description("memory_search"),
-              /If memory does not have the fact and `sessions_search` is available, use it without a `sessionKey`/u,
+              /If neither has the fact, try sessions_search/u,
             );
             assert.match(
               description("memory_store"),

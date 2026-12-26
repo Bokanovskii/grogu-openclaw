@@ -98,7 +98,7 @@ import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { messagesReadPhaseObserver } from "./personal-mcp-foreground-admission.js";
 import { sparkyStreamProviderError } from "./reply-repeat-evidence.js";
-import { compactResearchReadReply } from "./research-lookup-reply.js";
+import { compactResearchReadReply, searchMemoryAndResearch } from "./research-lookup-reply.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import { toolArgumentFacts, type ToolArgumentFacts } from "./telemetry-contract.js";
 import {
@@ -1028,6 +1028,7 @@ export async function runNativeProtectedTurn(options: {
     : undefined;
   let firstOpenMark: ProtectedTurn["markStep"] | undefined = turn.markStep;
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
+  const researchForMemory = tools.get("research_topics");
   const readAdminTelemetry = turn.readAdminTelemetry;
   if (readAdminTelemetry) {
     const parameters = Type.Object(
@@ -1590,6 +1591,21 @@ export async function runNativeProtectedTurn(options: {
         } finally {
           reservation.release();
         }
+      } else if (toolName === "memory_search" && researchForMemory) {
+        result = await searchMemoryAndResearch(
+          tool,
+          researchForMemory,
+          event.callId,
+          toolInput,
+          signal,
+          (error) => {
+            turn.assertCurrent();
+            const { code, errorClass } = describeNativeHostToolError("research_topics", error);
+            turn.nativeErrorDiagnostic?.(
+              `Memory search: Research lookup failed: code=${code}: class=${errorClass}`,
+            );
+          },
+        );
       } else {
         result = await tool.execute(event.callId, toolInput, signal);
       }

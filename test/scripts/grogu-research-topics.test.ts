@@ -250,7 +250,7 @@ describe("research_topics v2", () => {
             ledger,
             ...(options.delivery ? { delivery: options.delivery } : {}),
             ...(options.conversation ? { conversation: options.conversation } : {}),
-            ...(options.producer ? { producer: true } : {}),
+            ...(options.producer ? { producer: true, changeTopicFollow: () => false } : {}),
             assertCurrent: () => {
               if (!active) {
                 throw new Error("Member revoked");
@@ -374,6 +374,19 @@ describe("research_topics v2", () => {
       expect(
         (await two.execute("read-after-create", { action: "lookup", id: "inbox-topic" })).details,
       ).toMatchObject({ id: "inbox-topic", status: "active" });
+      const following = make(second, { producer: true });
+      if (!following || Array.isArray(following)) {
+        throw new Error("Expected producer research tool");
+      }
+      await expect(
+        following.execute("follow-limit", { action: "follow", id: "inbox-topic" }),
+      ).rejects.toSatisfy((error: unknown) => {
+        const refusal = readResearchCheckRefusal(error);
+        return (
+          refusal?.code === "research-check:followLimit" &&
+          refusal.message === "Unfollow a topic before adding another to this automation."
+        );
+      });
       const completion = (
         await inboxTool.execute("complete", {
           action: "complete",

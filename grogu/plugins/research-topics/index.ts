@@ -299,7 +299,7 @@ export function createResearchTopicsTool(
       if (follow) {
         const changeTopicFollow = member?.changeTopicFollow;
         if (!changeTopicFollow) {
-          throw new Error("Following Research topics is only available to automations.");
+          throw new ResearchCheckRefusal("followAutomationOnly");
         }
         if (follow.action === "follow") {
           const topic = await ledger().readTopicDetail(follow.id, assertCurrent);
@@ -308,13 +308,13 @@ export function createResearchTopicsTool(
             topic.completionId !== null &&
             !(await ledger().readTopic(follow.id, assertCurrent)).closure;
           if (!topic || (topic.status !== "active" && !resumingCompletion)) {
-            throw new Error("Follow a Research topic from this member's topic list.");
+            throw new ResearchCheckRefusal("followTopic");
           }
           requireTopicEnd(topic);
         }
         assertCurrent();
         if (!changeTopicFollow(follow.id, follow.action === "follow")) {
-          throw new Error("Unfollow a topic before adding another to this automation.");
+          throw new ResearchCheckRefusal("followLimit");
         }
         const details = { status: "pending-run-commit", id: follow.id };
         return { content: [{ type: "text", text: JSON.stringify(details) }], details };

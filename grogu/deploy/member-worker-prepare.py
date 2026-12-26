@@ -359,7 +359,8 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
       StateDirectoryMode=0700
       ExecStart=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py
       ExecStopPost=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py --record-service-exit
-      KillMode=control-group
+      # Let the relay remove containers before systemd kills the remaining engine processes.
+      KillMode=mixed
       TimeoutStopSec=15
       Restart=no
   - path: /var/lib/cloud/scripts/per-boot/grogu-member-runtime

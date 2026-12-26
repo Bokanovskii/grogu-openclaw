@@ -148,6 +148,27 @@ void test("API Health counts only final non-success responses without identifier
     error: "TypeError",
     build: "f2bae188ea5a",
   };
+  const layout = {
+    scrollHeight: 1600,
+    clientHeight: 800,
+    scrollTop: -2,
+    paddingBottom: 18,
+    lastContentBottom: 1100,
+    composerTop: 740,
+    viewportHeight: 800,
+    viewportTop: -10,
+    streaming: false,
+    visible: true,
+    lowest: "measurement_frame",
+  };
+  const layoutWithFrame = { ...layout, frameTop: -20, frameHeight: 24 };
+  const layoutReport = {
+    kind: "layout",
+    reason: "transcript_overflow",
+    error: "TranscriptOverflow",
+    build: "f2bae188ea5a",
+    layout,
+  };
   for (const [input, status] of [
     [report, 204],
     [streamReport, 204],
@@ -155,6 +176,22 @@ void test("API Health counts only final non-success responses without identifier
     [{ ...streamReport, count: 9 }, 204],
     [crashReport, 204],
     [connectionReport, 204],
+    [layoutReport, 204],
+    [
+      {
+        ...layoutReport,
+        text: "private-text",
+        layout: { ...layoutWithFrame, text: "private-text" },
+      },
+      204,
+    ],
+    [{ ...layoutReport, layout: { ...layout, scrollHeight: 1_000_000_000 } }, 400],
+    [{ ...layoutReport, layout: { ...layout, scrollTop: -0.5 } }, 400],
+    [{ ...layoutReport, layout: { ...layout, frameHeight: 24 } }, 400],
+    [{ ...layoutReport, layout: { ...layout, streaming: 0 } }, 400],
+    [{ ...layoutReport, layout: { ...layout, lowest: "private-element" } }, 400],
+    [{ ...layoutReport, error: "private-error" }, 400],
+    [{ ...layoutReport, requestId: "private-request" }, 400],
     [{ ...report, build: "private build" }, 400],
     [{ ...streamReport, count: 0 }, 400],
     [{ ...streamReport, requestId: "has spaces in it" }, 400],
@@ -180,13 +217,17 @@ void test("API Health counts only final non-success responses without identifier
   assert.equal(refused.headers.has(protectedApiReasonHeader), false);
   await refused.body?.cancel();
   await fileLogTransport.flush();
-  assert.doesNotMatch(
-    await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"),
-    /private-|secret/u,
+  const outcomeLog = await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8");
+  assert.doesNotMatch(outcomeLog, /private-|secret/u);
+  const lines = outcomeLog.split("\n");
+  assert.deepEqual(
+    lines
+      .filter((line) => line.includes('"kind":"layout"'))
+      .map((line) => (JSON.parse(line) as { layout: unknown }).layout),
+    [layout, layoutWithFrame],
   );
   assert.deepEqual(
-    (await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"))
-      .split("\n")
+    lines
       .filter((line) => line.includes('"reason":"invalid_request"') && line.includes("/turns"))
       .map((line) => (JSON.parse(line) as { field?: string }).field),
     ["text", undefined],
@@ -239,7 +280,7 @@ void test("API Health counts only final non-success responses without identifier
         route: "/api/protected/v1/client-errors",
         status: 400,
         reason: "invalid_request",
-        count: 7,
+        count: 14,
       },
       {
         method: "DELETE",
@@ -295,6 +336,7 @@ void test("API Health counts only final non-success responses without identifier
         build: "f2bae188ea5a",
         count: 1,
       },
+      { ...layoutReport, layout: layoutWithFrame, count: 2 },
       {
         kind: "response",
         reason: "schema_mismatch",

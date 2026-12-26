@@ -394,8 +394,7 @@ function routeTemplate(pathname: string) {
   return undefined;
 }
 
-// One Alcove failure record: a response or stream it could not read, a request that never reached the server, or an
-// app crash. Fields are reporter codes, static schema text and class names only, never values or chat content.
+// One Alcove failure record. Layout reports carry allowlisted measurements, never page or chat content.
 type ClientFailure = {
   id?: string;
   kind: ClientFailureKind;
@@ -406,6 +405,7 @@ type ClientFailure = {
   status?: number;
   schemaPath?: string;
   requestId?: string;
+  layout?: NonNullable<ReturnType<typeof clientLayout>>;
   build: string;
   clientAt?: number;
   count: number;
@@ -424,6 +424,7 @@ const clientFailureReasons = {
   ]),
   connection: new Set(["network_error", "timeout"]),
   crash: new Set(["uncaught_error", "unhandled_rejection"]),
+  layout: new Set(["transcript_overflow"]),
 };
 const isClientFailureKind = (value: unknown): value is ClientFailureKind =>
   typeof value === "string" && Object.hasOwn(clientFailureReasons, value);
@@ -444,6 +445,74 @@ function schemaPathTemplate(value: string) {
 
 const optional = <T>(value: unknown, valid: (value: unknown) => value is T) =>
   value === undefined || valid(value);
+
+const layoutLowest = new Set([
+  "none",
+  "frame",
+  "measurement_frame",
+  "hidden",
+  "absolute",
+  "fixed",
+  "other",
+]);
+const maxLayoutPixels = 10_000_000;
+const isLayoutPosition = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && Math.abs(value) <= maxLayoutPixels;
+const isLayoutSize = (value: unknown): value is number => isLayoutPosition(value) && value >= 0;
+
+function clientLayout(input: unknown) {
+  if (!isRecord(input)) {
+    return undefined;
+  }
+  const {
+    scrollHeight,
+    clientHeight,
+    scrollTop,
+    paddingBottom,
+    lastContentBottom,
+    composerTop,
+    viewportHeight,
+    viewportTop,
+    frameTop,
+    frameHeight,
+    streaming,
+    visible,
+    lowest,
+  } = input;
+  if (
+    !isLayoutSize(scrollHeight) ||
+    !isLayoutSize(clientHeight) ||
+    !isLayoutPosition(scrollTop) ||
+    !isLayoutSize(paddingBottom) ||
+    !isLayoutPosition(lastContentBottom) ||
+    !isLayoutPosition(composerTop) ||
+    !isLayoutSize(viewportHeight) ||
+    !isLayoutPosition(viewportTop) ||
+    !optional(frameTop, isLayoutPosition) ||
+    !optional(frameHeight, isLayoutSize) ||
+    (frameTop === undefined) !== (frameHeight === undefined) ||
+    typeof streaming !== "boolean" ||
+    typeof visible !== "boolean" ||
+    typeof lowest !== "string" ||
+    !layoutLowest.has(lowest)
+  ) {
+    return undefined;
+  }
+  return {
+    scrollHeight,
+    clientHeight,
+    scrollTop,
+    paddingBottom,
+    lastContentBottom,
+    composerTop,
+    viewportHeight,
+    viewportTop,
+    streaming,
+    visible,
+    lowest,
+    ...(frameTop !== undefined && frameHeight !== undefined && { frameTop, frameHeight }),
+  };
+}
 
 function clientFailure(input: unknown): ClientFailure | undefined {
   if (!isRecord(input)) {
@@ -482,8 +551,18 @@ function clientFailure(input: unknown): ClientFailure | undefined {
   ) {
     return undefined;
   }
+  const layout = kind === "layout" ? clientLayout(input.layout) : undefined;
+  if (
+    kind === "layout" &&
+    (!layout ||
+      error !== "TranscriptOverflow" ||
+      schemaPath !== undefined ||
+      requestId !== undefined)
+  ) {
+    return undefined;
+  }
   let route: string | undefined;
-  if (kind !== "crash") {
+  if (kind !== "crash" && kind !== "layout") {
     if (
       typeof method !== "string" ||
       !methods.has(method) ||
@@ -509,6 +588,7 @@ function clientFailure(input: unknown): ClientFailure | undefined {
     ...(typeof status === "number" && { status }),
     ...(schemaPath !== undefined && { schemaPath: schemaPathTemplate(schemaPath) }),
     ...(requestId !== undefined && { requestId }),
+    ...(layout !== undefined && { layout }),
     build,
     ...(clientAt !== undefined && { clientAt }),
     count,

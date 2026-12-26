@@ -4491,13 +4491,23 @@ before probing through it; a backend-only release does not add the entry mark.
 The Health summary includes `apiResponses` for non-2xx app API replies. The
 public entry records forwarded replies once and records its own refusals.
 An installation without an entry records at its public runtime socket.
-The rotating host log stores only the time, method, route template, status,
-reason code, and time to response headers. Unknown routes, methods, and reasons
-use fixed labels. Health groups rows by method, route, status, and reason.
+For server replies, the rotating host log records the time, method, route
+template, status, reason code, time to response headers, and any server-named
+invalid request field. Unknown routes, methods, and reasons use fixed labels.
+Health groups server replies by method, route, status, and reason.
 Counts cover only the requested window in the current log. `oldestRecordedAt`
 names its first retained event. A missing log or any earlier period is not
 evidence of zero failures. Cloudflare edge responses do not reach this log.
 Exact run lookups do not include these counts.
+
+Alcove also posts client failure reports to `POST /api/protected/v1/client-errors`.
+The `layout` report (`transcript_overflow`, `TranscriptOverflow`) keeps only
+bounded integer CSS-pixel measurements, two booleans, and a fixed element
+category, alongside the standard report metadata. It does not record request
+details, chat IDs, URLs, or text. Individual reports are retained in
+`<stateDir>/logs/api-response-outcomes.log`, not `telemetry.sqlite`. The Health
+overview counts these reports and shows the last recorded layout in its selected
+window.
 
 An operator can run `turn-timings REQUEST_ID` to read the restricted
 `sdkErrorDiagnostic` for that run while the chat evidence exists. A terminal

@@ -145,6 +145,7 @@ serveWorkerTasks<EphemeralMemoryResult>(async (input, channel) => {
          FROM ranked JOIN ${fts} ON ${fts}.rowid = ranked.rowid
          ORDER BY matches DESC, relevance, ranked.rowid`,
       )
+      // SAFETY: the SELECT list above returns exactly these columns.
       .all(JSON.stringify(terms), task.limit) as Array<
       MemorySearchRow & { matches: number; relevance: number }
     >;

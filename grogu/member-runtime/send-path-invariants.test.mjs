@@ -134,10 +134,11 @@ test("native chat opens use one shared session builder", async () => {
     const source = await readFile(new URL(file, import.meta.url), "utf8");
     const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
     const calls = [];
-    function visit(node, owner) {
+    function visit(node, enclosing) {
       if (!node || typeof node !== "object") {
         return;
       }
+      const owner = node.type === "FunctionDeclaration" ? node.id.name : enclosing;
       if (node.type === "CallExpression") {
         const callee = node.callee;
         const name =
@@ -172,6 +173,8 @@ test("native chat opens use one shared session builder", async () => {
   assert.deepEqual(await sessionCalls("./copilot-turn.mjs"), [
     ["withDisposableCopilotSession", "createSession"],
     ["runCopilotTurn", "withDisposableCopilotSession"],
+    // Primes a second account's caches in a tool-free session. It never serves a chat.
+    ["prepareAlternateAccount", "createSession"],
     ["createNativeCopilotSession", "resumeSession"],
     ["createNativeCopilotSession", "createSession"],
   ]);

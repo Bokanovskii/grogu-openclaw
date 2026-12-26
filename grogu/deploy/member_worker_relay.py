@@ -379,6 +379,8 @@ class Relay:
                     return {"admitted": False, "frame": None}
                 outbound = request["frame"]
                 warm = self.warm.get(workspace.identity)
+                if outbound is not None and "alternateGithub" in outbound and warm is None:
+                    raise Refused("not-ready")
                 if warm is not None:
                     if time.monotonic() >= workspace.last_used + IDLE_SECONDS:
                         raise Refused("not-ready")

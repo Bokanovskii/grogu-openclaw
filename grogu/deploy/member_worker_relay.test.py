@@ -693,7 +693,9 @@ class FramingTest(unittest.TestCase):
             ])
             job.native_channel = SimpleNamespace(admitted=True, exchange=channel)
             opening = {"type": "open", "sessionId": WORKSPACE_ID, "model": "gpt-6-luna",
-                       "github": None, "sparky": None, "prepareSdk": True}
+                       "github": {"kind": "member-oauth", "token": "gho_synthetic"},
+                       "alternateGithub": {"kind": "delegated-copilot", "token": "github_pat_synthetic"},
+                       "sparky": None, "prepareSdk": True}
             for name in ("events.jsonl", "workspace.yaml"):
                 chunk = {"data": "YWJj", "totalBytes": 3, "eof": True}
                 restore_request = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
@@ -720,6 +722,8 @@ class FramingTest(unittest.TestCase):
                              "not-ready")
             self.assertTrue(relay.dispatch(request("native.claim", **scope))["claimed"])
             self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
+            self.assertEqual(relay.dispatch(request("native.exchange", **scope, frame=opening))["error"],
+                             "not-ready")
             self.assertIsNone(relay.dispatch(request("native.exchange", **scope, frame=turn))["frame"])
 
     def test_native_channel_distinguishes_worker_exit_from_truncated_frame(self):

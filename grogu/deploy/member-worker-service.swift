@@ -591,6 +591,12 @@ struct ControlRequest {
           keys.insert("prepareSdk")
           try require(try boolean(prepare), "Invalid native SDK preparation flag.")
         }
+        if type == "open", let alternate = frame["alternateGithub"] {
+          keys.insert("alternateGithub")
+          try require(frame["prepareSdk"] != nil && frame["historyOnly"] == nil
+            && nativeGithubCredential(frame["github"]) && nativeGithubCredential(alternate),
+            "Invalid alternate native Copilot credential.")
+        }
         if type == "open", let search = frame["githubSearchStartup"] {
           keys.insert("githubSearchStartup")
           try require(["bounded", "disabled"].contains(search as? String ?? "")

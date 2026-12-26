@@ -1335,6 +1335,87 @@ void test("unwritable turn diagnostics emit safe host facts and send no push", a
   });
 });
 
+void test("automation prompts use the run timezone for the start timestamp", async (t) => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = "Asia/Tokyo";
+  t.after(() => {
+    if (previousZone === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = previousZone;
+    }
+  });
+  const start = Date.parse("2026-07-14T18:25:30.123Z");
+  const observed: { text: string; timeZone?: string }[] = [];
+  const { app, call, ok } = await createSharingFixture(t, async ({ input }) => {
+    observed.push(input);
+  });
+  const jobs = new Map<string, Parameters<GatewayScheduler["schedule"]>[0]>();
+  const schedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, job: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (!job.id.startsWith("protected-automation:")) {
+        return schedule.call(this, job);
+      }
+      jobs.set(job.id, job);
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.startAutomations(() => {});
+  for (const { cadence, zone, local } of [
+    {
+      cadence: { kind: "cron", expr: "0 9 * * *", tz: "America/Los_Angeles" },
+      zone: "America/Los_Angeles",
+      local: "2026-07-14T11:25:30.123-07:00",
+    },
+    {
+      cadence: { kind: "every", everyMs: 3_600_000 },
+      zone: "Asia/Tokyo",
+      local: "2026-07-15T03:25:30.123+09:00",
+    },
+  ]) {
+    const { automation } = await ok(
+      await call("owner", "/automations", {
+        method: "POST",
+        body: {
+          name: `Synthetic ${cadence.kind} clock`,
+          instructions: "Read synthetic updates.",
+          whenToNotify: "Never.",
+          agentId: "grogu",
+          model: { provider: "sparky", id: "synthetic" },
+          contextAccess: "member",
+          schedule: cadence,
+        },
+      }),
+      201,
+    );
+    await ok(
+      await call("owner", `/automations/${automation.id}`, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: { enabled: true },
+      }),
+    );
+    const job = jobs.get(`protected-automation:${automation.id}`);
+    assert.ok(job);
+    const clock = t.mock.method(Date, "now", () => start);
+    try {
+      await job.run();
+    } finally {
+      clock.mock.restore();
+    }
+    const input = observed.shift();
+    assert.ok(input);
+    assert.equal(input.timeZone, zone);
+    assert.ok(
+      input.text.includes(`Run started at ${local} (${start} Unix milliseconds).`),
+      `Unexpected run clock: ${input.text.match(/Run started at [^\n]+/u)?.[0]}`,
+    );
+  }
+});
+
 void test("a release drain saves the interruption and waits for admitted automation writes", async (t) => {
   const entered = Promise.withResolvers<void>();
   const nativeWrite = Promise.withResolvers<void>();

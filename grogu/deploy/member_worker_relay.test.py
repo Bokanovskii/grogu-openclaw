@@ -840,7 +840,8 @@ class FramingTest(unittest.TestCase):
                 engine.available = True
                 policy = SimpleNamespace(reclaiming=True, sample=MagicMock())
                 relay = relay_module.Relay(engine, memory_admission=policy, sdk_idle=MagicMock())
-                now = time.monotonic()
+                # Whole seconds keep now + 1 + 1 == now + 2 exact when the clock starts near zero.
+                now = float(int(time.monotonic()))
 
                 def workspace(identity, last_used, parked=None):
                     job = None if parked is None else SimpleNamespace(

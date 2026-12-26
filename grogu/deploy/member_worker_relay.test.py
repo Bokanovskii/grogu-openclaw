@@ -609,7 +609,7 @@ class FramingTest(unittest.TestCase):
                 workspace.job = job
                 job.native_channel = SimpleNamespace(admitted=True)
                 relay.workspaces[WORKSPACE_ID] = workspace
-                spare = relay_module.WarmWorkspace(REQUEST_ID, now - 80, sdk_ready=True)
+                spare = relay_module.WarmWorkspace(False, now - 80, sdk_ready=True)
                 relay.warm[WORKSPACE_ID] = spare
                 claim = {**start, "op": "native.claim"}
                 if reason == "workspace-missing":
@@ -848,32 +848,47 @@ class FramingTest(unittest.TestCase):
                                            close=MagicMock())
 
                 warm = workspace("warm", now)
+                older_chat = workspace("older-chat", now - 1)
+                draft = workspace("draft", now - 10)
                 newest = workspace("newest", now - 2, parked=True)
                 oldest = workspace(WORKSPACE_ID, now - 3, parked=True)
                 active = workspace("active", now - 4, parked=False)
-                relay.workspaces = {entry.identity: entry for entry in (newest, oldest, active, warm)}
-                relay.warm[warm.identity] = relay_module.WarmWorkspace(REQUEST_ID, now)
+                relay.workspaces = {
+                    entry.identity: entry for entry in (newest, oldest, active, warm, older_chat, draft)
+                }
+                relay.warm = {
+                    warm.identity: relay_module.WarmWorkspace(True, now - 20),
+                    older_chat.identity: relay_module.WarmWorkspace(True, now - 10),
+                    draft.identity: relay_module.WarmWorkspace(False, now - 30),
+                    "constructing": relay_module.WarmWorkspace(True, now - 35),
+                }
+                relay.opening.add("constructing")
 
                 with patch.object(threading.Thread, "start") as cleanup:
                     self.assertFalse(relay.dispatch(request(
                         "workspace.status", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                     ))["settled"])
                     relay.expire(now)
-                    self.assertTrue(warm.closing)
+                    self.assertTrue(older_chat.closing)
+                    self.assertFalse(warm.closing)
+                    self.assertFalse(draft.closing)
                     self.assertFalse(oldest.closing)
                     relay.expire(now + 1)
                     cleanup.assert_called_once()
-                    self.assertIn(warm.identity, relay.workspaces)
+                    self.assertIn(older_chat.identity, relay.workspaces)
 
                     if cleanup_fails:
-                        warm.close.side_effect = OSError("synthetic teardown failure")
+                        older_chat.close.side_effect = OSError("synthetic teardown failure")
                         with self.assertLogs(relay_module.LOG, level="ERROR"):
-                            relay.close_workspace(warm)
+                            relay.close_workspace(older_chat)
                         self.assertFalse(engine.available)
                         self.assertEqual(engine.failure, "engine-workspace-cleanup")
                     else:
+                        relay.close_workspace(older_chat)
+                        self.assertNotIn(older_chat.identity, relay.workspaces)
+                        relay.expire(now + 2)
+                        self.assertTrue(warm.closing)
                         relay.close_workspace(warm)
-                        self.assertNotIn(warm.identity, relay.workspaces)
                     policy.reclaiming = False
                     relay.expire(now + 2)
                     self.assertFalse(oldest.closing)
@@ -882,7 +897,20 @@ class FramingTest(unittest.TestCase):
                     self.assertEqual(oldest.closing, not cleanup_fails)
                     self.assertFalse(newest.closing)
                     self.assertFalse(active.closing)
-                    self.assertEqual(cleanup.call_count, 1 if cleanup_fails else 2)
+                    self.assertFalse(draft.closing)
+                    self.assertEqual(cleanup.call_count, 1 if cleanup_fails else 3)
+                    if not cleanup_fails:
+                        relay.close_workspace(oldest)
+                        relay.expire(now + 4)
+                        self.assertTrue(newest.closing)
+                        relay.close_workspace(newest)
+                        relay.expire(now + 5)
+                        self.assertTrue(draft.closing)
+                        self.assertFalse(active.closing)
+                        self.assertFalse(relay.warm["constructing"].preempted)
+                        relay.close_workspace(draft)
+                        relay.expire(now + 6)
+                        self.assertTrue(relay.warm["constructing"].preempted)
 
     def test_foreground_reclaims_warm_only_when_admission_needs_capacity(self):
         observed = MagicMock(side_effect=[None, None, "memory-pressure", "memory-pressure"])
@@ -905,12 +933,11 @@ class FramingTest(unittest.TestCase):
             start_cleanup.assert_called_once()
             self.assertIn(warm, tuple(observed.call_args.args[0]))
 
-    def test_member_spare_does_not_preempt_another_members_spare_without_pressure(self):
+    def test_member_keeps_multiple_warm_chats_and_a_spare_without_pressure(self):
         policy = SimpleNamespace(capacity_refusal=MagicMock(return_value=None))
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
                                    memory_admission=policy)
         foreground_id = "44444444-4444-4444-8444-444444444444"
-        second_member = "55555555-5555-4555-8555-555555555555"
         another_workspace = "66666666-6666-4666-8666-666666666666"
         first = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False)
         second = SimpleNamespace(identity=TRANSFER_ID, job=None, closing=False)
@@ -918,16 +945,14 @@ class FramingTest(unittest.TestCase):
         foreground = SimpleNamespace(identity=foreground_id, job=None, closing=False)
         opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
                           priority="warm")
-        second_hint = {**opening, "workspaceId": TRANSFER_ID}
+        second_hint = {**opening, "priority": "chat-warm", "workspaceId": TRANSFER_ID}
         send = request("workspace.open", workspaceId=foreground_id, memberKey=REQUEST_ID)
         with (patch.object(relay_module, "Workspace", side_effect=[first, second, another, foreground]),
               patch.object(threading.Thread, "start") as cleanup):
             self.assertTrue(relay.dispatch(opening)["opened"])
             self.assertTrue(relay.dispatch(second_hint)["opened"])
-            third_hint = {**opening, "workspaceId": another_workspace}
-            self.assertEqual(relay.dispatch(third_hint)["workspaceOpenDiagnostic"],
-                             "admission:member-warm-custody")
-            self.assertTrue(relay.dispatch({**third_hint, "memberKey": second_member})["opened"])
+            third_hint = {**second_hint, "workspaceId": another_workspace}
+            self.assertTrue(relay.dispatch(third_hint)["opened"])
             self.assertTrue(relay.dispatch(send)["opened"])
             self.assertFalse(first.closing)
             self.assertFalse(second.closing)
@@ -950,7 +975,8 @@ class FramingTest(unittest.TestCase):
                 self.assertEqual(relay.dispatch(overflow)["error"], "capacity")
             return SimpleNamespace(identity=identity, job=None, closing=False)
 
-        with (patch.object(relay_module, "Workspace", side_effect=workspace),
+        with (patch.object(relay_module, "MAX_WORKSPACE_CUSTODY", 4),
+              patch.object(relay_module, "Workspace", side_effect=workspace),
               patch.object(threading.Thread, "start")):
             self.assertTrue(relay.dispatch(warm)["opened"])
             self.assertEqual(relay.dispatch(overflow)["error"], "capacity")
@@ -1968,7 +1994,7 @@ class IdleLifecycleTest(unittest.TestCase):
         self.assertEqual(self.relay.dispatch(renew)["error"], "workspace-missing")
 
     def test_warm_close_acknowledges_guest_retirement_without_a_second_request(self):
-        self.relay.warm[WORKSPACE_ID] = relay_module.WarmWorkspace(REQUEST_ID, 100)
+        self.relay.warm[WORKSPACE_ID] = relay_module.WarmWorkspace(False, 100)
         finish = threading.Event()
         cleanup = self.workspace.close
 
@@ -2192,7 +2218,7 @@ class WorkspaceCustodyTest(unittest.TestCase):
             relay = relay_module.Relay(engine, workspace_open_receipt=diagnostics.append)
             relay.memory_admission = MagicMock(capacity_refusal=MagicMock(return_value=None))
             relay.workspaces[WORKSPACE_ID] = workspace
-            relay.warm[WORKSPACE_ID] = relay_module.WarmWorkspace(REQUEST_ID, time.monotonic())
+            relay.warm[WORKSPACE_ID] = relay_module.WarmWorkspace(False, time.monotonic())
             workspace.job = job = engine_module.Job(
                 engine, workspace,
                 request("native.start", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID),

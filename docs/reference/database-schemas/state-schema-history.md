@@ -50,10 +50,18 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 28      | Grogu protected only: scheduled run and result disclosure fields                                                                                                                                                                                                                                                                | `Unreleased`        |
 | 35      | Grogu protected only: remove unused owner-private chat markers                                                                                                                                                                                                                                                                  | `Unreleased`        |
 | 36      | Grogu protected only: move Main posts to a recipient-scoped conversation post ledger                                                                                                                                                                                                                                            | `Unreleased`        |
+| 37      | Grogu protected only: store the owner-managed member telemetry grant on the admission row                                                                                                                                                                                                                                       | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
 `v2026.7.2-beta.4`, and schema 6 in `v2026.7.2-beta.5`.
+
+### Grogu protected state schema 37
+
+Protected startup adds a default-off telemetry grant to existing member
+admissions in the schema publication transaction. The grant is removed with
+the member; the telemetry database and query authorizer are unchanged. Schema
+36 builds refuse schema 37. The personal shared-state schema stays at 20.
 
 ### Grogu protected state schema 36
 

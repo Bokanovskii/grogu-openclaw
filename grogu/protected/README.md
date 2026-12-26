@@ -2294,6 +2294,25 @@ Report responses hold their exact chat targets at the runtime and public entry
 until delivery finishes or is canceled. Detailed Usage reads apply the marker
 at query time; they are not a drain for an existing-chat privacy transition.
 
+### Member telemetry access
+
+In **System admin → People**, the owner can give an approved member access to
+the `system-admin` skill and its read-only SQL tool. The grant is off by
+default. It gives the member's chat the same unfiltered telemetry query access
+as the owner, not access to admin pages or routes. Automations and background
+Research runs do not get the tool.
+
+The grant is checked on every query. Turning it off blocks the next call even
+in an ongoing reply. Removing the member clears the grant. The owner keeps
+access in ordinary chats without a grant.
+
+`GET /api/protected/v1/admin/people` includes `telemetryAccess` for eligible
+members and omits it for the owner and ineligible rows.
+`PUT /api/protected/v1/admin/people/{id}/telemetry-access` takes
+`{"enabled": true}` or `{"enabled": false}` and returns `{"telemetryAccess": …}`.
+Only the owner can use either route; the PUT returns `404` for an ineligible
+or missing member.
+
 ### Protected telemetry storage
 
 The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
@@ -6075,6 +6094,10 @@ compatible build. Schema 35 removed unused owner-private chat markers at startup
 The migration does not change chats, sharing, or reports. Older protected
 builds refuse schema 35. Use a compatible build for forward recovery.
 
+Protected schema 37 adds the member telemetry grant at startup. Existing
+members start with access off. Schema 36 builds refuse schema 37; recover
+with a compatible build. The guest image and worker protocol are unchanged.
+
 The protected runtime tracks active chat disclosures by owner and chat.
 Shared reads, exports, and admin feedback evidence hold their targets until the
 runtime response settles. When a request comes through the updated release entry,
@@ -7023,8 +7046,8 @@ permission-restricted witness outside the repository. Stop on an unsettled
 fixture and reconcile that fixture before another run.
 
 Record refused, failed, and uncovered cases separately. A listed model that
-cannot start a turn is not verified. The ordinary member cannot use the
-owner-only telemetry reader or personal connectors. Do not weaken those access
+cannot start a turn is not verified. An ordinary member without a telemetry grant cannot use the
+telemetry tool, and ordinary members cannot use owner-only personal connectors. Do not weaken those access
 rules to fill gaps in this matrix.
 
 ### Candidate proof lane

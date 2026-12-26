@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { Generated } from "kysely";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely as getTypedSqliteKysely,
@@ -9,6 +10,7 @@ import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
@@ -54,6 +56,7 @@ export type ProtectedAdmission = {
   status: "approved" | "removed";
   revision: number;
   policyState?: "pending" | "synced" | "failed" | "unknown";
+  telemetryAccess?: boolean;
 };
 
 export type ProtectedAdmissionRemovalInput = {
@@ -101,6 +104,7 @@ export type ProtectedAdmissionDatabase = {
     revision: number;
     created_at: number;
     updated_at: number;
+    telemetry_access: Generated<number>;
   };
   protected_admission_migrations: {
     issuer: string;
@@ -374,11 +378,13 @@ export function bindProtectedAdmission(
   runOpenClawStateWriteTransaction(
     ({ db }) => {
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: input.subject });
+      const protectedStorage = isSqliteStorageValueEncryptionStrict(db);
       const byEmail = executeSqliteQuerySync(
         db,
         getNodeSqliteKysely(db)
           .selectFrom("protected_admissions")
           .select(["id", "issuer", "subject", "profile_id", "status", "revision"])
+          .$if(protectedStorage, (query) => query.select("telemetry_access"))
           .where("email", "=", email),
       ).rows[0];
       const bySubject = executeSqliteQuerySync(
@@ -424,6 +430,7 @@ export function bindProtectedAdmission(
               email,
               revision,
               updated_at: input.now,
+              ...(mergedApproval && byEmail.telemetry_access === 1 && { telemetry_access: 1 }),
             })
             .where("id", "=", bySubject.id),
         );
@@ -464,39 +471,6 @@ export function bindProtectedAdmission(
     { operationLabel: "protected.admission.bind" },
   );
   return allowed;
-}
-
-export function listProtectedAdmissions(database: OpenClawStateDatabase): ProtectedAdmission[] {
-  ensureProtectedAdmissionSchema(database);
-  const rows = executeSqliteQuerySync(
-    database.db,
-    getNodeSqliteKysely(database.db)
-      .selectFrom("protected_admissions as admission")
-      .leftJoin("protected_policy_sync as sync", "sync.admission_id", "admission.id")
-      .select([
-        "admission.id",
-        "admission.email",
-        "admission.issuer",
-        "admission.subject",
-        "admission.profile_id",
-        "admission.last_active_at",
-        "admission.status",
-        "admission.revision",
-        "sync.state as policy_state",
-      ])
-      .orderBy("admission.updated_at", "desc"),
-  ).rows;
-  return rows.map((row) => ({
-    id: row.id,
-    email: row.email,
-    issuer: row.issuer,
-    subject: row.subject ?? undefined,
-    profileId: row.profile_id ?? undefined,
-    lastActiveAt: row.last_active_at ?? undefined,
-    status: row.status,
-    revision: row.revision,
-    policyState: row.policy_state ?? undefined,
-  }));
 }
 
 export function removeProtectedAdmission(
@@ -574,7 +548,12 @@ export function removeProtectedAdmission(
         db,
         getNodeSqliteKysely(db)
           .updateTable("protected_admissions")
-          .set({ status: "removed", revision, updated_at: input.now })
+          .set({
+            status: "removed",
+            revision,
+            updated_at: input.now,
+            ...(isSqliteStorageValueEncryptionStrict(db) && { telemetry_access: 0 }),
+          })
           .where("id", "=", admission.id),
       );
       executeSqliteQuerySync(

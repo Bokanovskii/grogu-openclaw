@@ -152,7 +152,10 @@ import {
   getUserPreferenceValues,
   setCanonicalUserPreferences,
 } from "../../src/state/user-preferences.js";
-import { updateCanonicalUserProfileAccess } from "../../src/state/user-profile-access.js";
+import {
+  admitCanonicalUserProfileAccess,
+  updateCanonicalUserProfileAccess,
+} from "../../src/state/user-profile-access.js";
 import {
   prepareCurrentUserProfileAliases,
   readVerifiedUserProfileDirectory,
@@ -189,9 +192,11 @@ import {
   readProtectedModelRecipient,
   removeProtectedAdmission,
   readProtectedStorageLimit,
+  readProtectedTelemetryAccess,
   retryProtectedPolicy,
   setProtectedRequestStatus,
   setProtectedStorageLimit,
+  setProtectedTelemetryAccess,
   submitProtectedAccessRequest,
   withdrawProtectedAccessRequest,
 } from "./admission-store.js";
@@ -4004,7 +4009,7 @@ export function createProtectedHttp(options: {
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
     interactiveOwner?: true;
-    allowAdminTelemetry?: true;
+    adminTelemetry?: "owner" | (() => Promise<boolean>);
     humanChat?: true;
     traceNativeSdk?: true;
     runId: string;
@@ -5952,7 +5957,7 @@ export function createProtectedHttp(options: {
                       },
                     },
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
-                    ...(context.allowAdminTelemetry &&
+                    ...(context.adminTelemetry &&
                       !context.automationRunId &&
                       !sessionEntry.protectedAutomationRunId &&
                       !sessionEntry.protectedAuthoringKind && {
@@ -5962,13 +5967,28 @@ export function createProtectedHttp(options: {
                               const lifetime = toolSignal
                                 ? AbortSignal.any([signal, toolSignal])
                                 : signal;
+                              const access = context.adminTelemetry;
+                              const denied = {
+                                failed: true,
+                                text: JSON.stringify({
+                                  error: "System telemetry access was turned off.",
+                                }),
+                              };
                               await checkRun();
+                              if (typeof access === "function" && !(await access())) {
+                                return denied;
+                              }
+                              lifetime.throwIfAborted();
+                              assertRun();
                               const result = await readAdminTelemetry(
                                 options.stateDir,
                                 sql,
                                 lifetime,
                               );
                               await checkRun();
+                              if (typeof access === "function" && !(await access())) {
+                                return denied;
+                              }
                               lifetime.throwIfAborted();
                               assertRun();
                               return result;
@@ -10119,21 +10139,35 @@ export function createProtectedHttp(options: {
         session.sessionHash,
         confinedAutomationModels,
       );
-      const touch = (action: "admit" | "validate" | "logout", assert = assertCurrent) =>
+      const touch = (action: "validate" | "logout", assert = assertCurrent) =>
         updateCanonicalUserProfileAccess(
-          action === "admit"
-            ? {
-                action,
-                ...session,
-                protectedIdentity: {
-                  issuer: identity.issuer,
-                  subject: identity.storageSubject ?? identity.subject,
-                },
-              }
-            : { action, ...session },
+          { action, ...session },
           { env: chats.env, assertCurrent: assert },
         );
-      if (!(await timing.admissionStep("sessionAdmission", () => touch("admit")))) {
+      const ordinaryHuman =
+        identity.kind === "human" &&
+        !identity.ownerTestLane &&
+        identity.storageSubject === undefined;
+      const sessionAdmission = await timing.admissionStep("sessionAdmission", () =>
+        admitCanonicalUserProfileAccess(
+          {
+            ...session,
+            protectedIdentity: {
+              issuer: identity.issuer,
+              subject: identity.storageSubject ?? identity.subject,
+            },
+            ...(!isOwner &&
+              ordinaryHuman &&
+              identity.issuer === options.accessIssuer &&
+              method === "POST" &&
+              (pathname === "/first-turns" || /^\/chats\/[^/]+\/turns$/u.test(pathname)) && {
+                includeTelemetryAccess: true,
+              }),
+          },
+          { env: chats.env, assertCurrent },
+        ),
+      );
+      if (!sessionAdmission.accepted) {
         return unauthorized();
       }
       timing.at("accessAdmitted");
@@ -10970,11 +11004,14 @@ export function createProtectedHttp(options: {
         return json({ requests, policyBlocked, blockedPersonId });
       }
       if (pathname === "/admin/people" && method === "GET") {
-        if (!isOwner) {
+        if (!isOwner || !options.ownerSubject) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
         }
         await revalidate();
-        const people = await listProtectedAdmissions(options.stateDir);
+        const people = await listProtectedAdmissions(options.stateDir, {
+          issuer: options.accessIssuer,
+          ownerSubject: options.ownerSubject,
+        });
         const counts = await readProtectedAutomationCountsByProfile(
           options.stateDir,
           assertCurrent,
@@ -10994,6 +11031,34 @@ export function createProtectedHttp(options: {
             });
           }),
         });
+      }
+      const telemetryPerson = /^\/admin\/people\/([a-f0-9-]{36})\/telemetry-access$/u.exec(
+        pathname,
+      );
+      if (telemetryPerson?.[1] && method === "PUT") {
+        if (!isOwner || !options.ownerSubject) {
+          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        }
+        const input = await body(request);
+        if (!isRecord(input) || typeof input.enabled !== "boolean") {
+          return invalid();
+        }
+        await revalidate();
+        const telemetryAccess = await setProtectedTelemetryAccess(
+          options.stateDir,
+          {
+            id: telemetryPerson[1],
+            issuer: options.accessIssuer,
+            ownerSubject: options.ownerSubject,
+            enabled: input.enabled,
+          },
+          assertCurrent,
+        );
+        assertCurrent();
+        if (telemetryAccess === undefined) {
+          throw new ProtectedError(404, "person_not_found", "Member not found.");
+        }
+        return json({ telemetryAccess });
       }
       const usagePerson = /^\/admin\/people\/([a-f0-9-]{36})\/usage$/u.exec(pathname);
       if (usagePerson && method === "GET") {
@@ -15108,11 +15173,18 @@ export function createProtectedHttp(options: {
           first,
           profile,
           ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
-          ...(isHumanOwner &&
-            !identity.ownerTestLane &&
-            identity.storageSubject === undefined && {
-              allowAdminTelemetry: true as const,
-            }),
+          ...(isOwner && ordinaryHuman
+            ? { adminTelemetry: "owner" as const }
+            : sessionAdmission.telemetryAccess
+              ? {
+                  adminTelemetry: () =>
+                    readProtectedTelemetryAccess(options.stateDir, {
+                      issuer: identity.issuer,
+                      subject: identity.subject,
+                      profileId: profile.id,
+                    }),
+                }
+              : {}),
           ...(identity.kind === "human" && { humanChat: true as const }),
           ...(usesNativeChatWarm && { allowNativeHot: true as const }),
           ...(usesNativeChatWarm &&

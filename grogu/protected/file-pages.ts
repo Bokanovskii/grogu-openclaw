@@ -1,4 +1,3 @@
-import type { ProtectedMemberArtifact } from "@openclaw/gateway-protocol/protected";
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { resolveByteResponse } from "../../src/gateway/http-byte-range.js";
 import { escapeHtml } from "../../src/shared/html-escape.js";
@@ -87,19 +86,4 @@ export function filePageListing(
       },
     },
   );
-}
-
-export function filePageNames(artifacts: readonly ProtectedMemberArtifact[]) {
-  const counts = new Map<string, number>();
-  const files = artifacts.filter((artifact) => artifact.kind === "file");
-  for (const { name } of files) {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  return files.map((file) => ({
-    file,
-    segment:
-      counts.get(file.name) === 1 && file.name.isWellFormed() && !/^\.{0,2}$/u.test(file.name)
-        ? encodeURIComponent(file.name).replaceAll("~", "%7E")
-        : `~${file.id}`,
-  }));
 }

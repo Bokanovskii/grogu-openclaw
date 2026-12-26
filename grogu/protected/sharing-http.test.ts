@@ -174,30 +174,24 @@ void test("saved file pages follow current chat access and open safe native rang
           body: { action: "create", filename, encoding: "utf8", content },
         }),
       )
-    ).artifact.id as string;
-  const htmlId = await save(chat.id, "demo.html", "<h1>Page</h1>");
-  for (const [filename, content] of [
-    ["demo.svg", "<svg/>"],
-    ["clip.mp4", "0123456789"],
-  ] as const) {
-    await save(chat.id, filename, content);
-  }
-  await sendSyntheticChatTurn(call, "owner", chat.id, "Start a side chat");
-  const { chat: side } = await ok(
-    await call("owner", `/chats/${chat.id}/side`, {
-      method: "POST",
-      body: { requestId: randomUUID(), title: "Side files" },
-    }),
-    201,
-  );
+    ).artifact as { id: string; version: string };
+  const html = await save(chat.id, "demo.html", "<h1>Page</h1>");
+  const page = `/files/${html.id}`;
+  const svg = await save(chat.id, "demo.svg", "<svg/>");
+  const clip = await save(chat.id, "clip.mp4", "0123456789");
   const owner = { profileId: id("owner"), assertCurrent() {} };
+  const side = await chats.create(owner, "Side files");
+  await patchSessionEntryCore(chats.scope(owner, side.id), () => ({
+    protectedSideParentId: chat.id,
+    protectedSideRequestId: randomUUID(),
+  }));
   const run = await chats.create(owner, "Run files", undefined, undefined, {
     chatId: randomUUID(),
     automationId: randomUUID(),
   });
   for (const item of [side, run]) {
-    const fileId = await save(item.id, "run.txt", "chat file");
-    assert.equal(await (await open("owner", `/files/${item.id}/~${fileId}`)).text(), "chat file");
+    const file = await save(item.id, "run.txt", "chat file");
+    assert.equal(await (await open("owner", `/files/${file.id}`)).text(), "chat file");
   }
   const index = await open("owner", "/files/");
   assert.equal(index.status, 200);
@@ -211,12 +205,12 @@ void test("saved file pages follow current chat access and open safe native rang
   );
   const listing = await open("owner", folder);
   assert.equal(listing.status, 200);
-  assert.match(await listing.text(), /href="demo.html"/u);
-  for (const [name, type] of [
-    ["demo.html", "text/html"],
-    ["demo.svg", "image/svg+xml"],
-  ]) {
-    const response = await open("owner", `${folder}${name}`, {
+  assert.ok((await listing.text()).includes(`href="${page}">demo.html</a>`));
+  for (const [pathname, type] of [
+    [page, "text/html"],
+    [`/files/${svg.id}`, "image/svg+xml"],
+  ] as const) {
+    const response = await open("owner", pathname, {
       origin: "null",
       "sec-fetch-site": "cross-site",
       "sec-fetch-mode": "navigate",
@@ -232,21 +226,19 @@ void test("saved file pages follow current chat access and open safe native rang
     assert.doesNotMatch(csp, /allow-same-origin/u);
     await response.arrayBuffer();
   }
-  const range = await open("owner", `${folder}clip.mp4`, { range: "bytes=2-5" });
+  const range = await open("owner", `/files/${clip.id}`, { range: "bytes=2-5" });
   assert.equal(range.status, 206);
   assert.equal(range.headers.get("content-type"), "video/mp4");
   assert.equal(range.headers.get("content-range"), "bytes 2-5/10");
   assert.equal(range.headers.get("content-security-policy"), "frame-ancestors 'none'");
   assert.equal(await range.text(), "2345");
-  const page = `${folder}~${htmlId}`;
   assert.equal((await open("outsider", page)).status, 404);
-  assert.equal((await open("owner", `${folder}%2Fdemo.html`)).status, 404);
+  for (const oldPath of [`${folder}demo.html`, `${folder}~${html.id}`, `${folder}%2Fdemo.html`]) {
+    assert.equal((await open("owner", oldPath)).status, 404);
+  }
   const sharePath = `/chats/${chat.id}/share`;
   const { share } = await ok(await call("owner", sharePath, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
-  assert.equal(await (await open("recipient", page)).text(), "<h1>Page</h1>");
-  await ok(await call("owner", sharePath, { method: "DELETE" }), 204);
-  assert.equal((await open("recipient", page)).status, 404);
   const { chat: stale } = await ok(
     await call("owner", "/chats", { method: "POST", body: { title: "Stale files" } }),
   );
@@ -255,9 +247,41 @@ void test("saved file pages follow current chat access and open safe native rang
   );
   await ok(await call("recipient", `/shares/${staleShare.id}/claim`, { method: "POST" }));
   await chats.delete(owner, stale.id, stale.version, async () => {});
+  const sharedListing = await open("recipient", folder);
+  assert.equal(sharedListing.status, 200);
+  assert.ok((await sharedListing.text()).includes(`href="${page}">demo.html</a>`));
+  assert.equal(await (await open("recipient", page)).text(), "<h1>Page</h1>");
+  await ok(await call("owner", sharePath, { method: "DELETE" }), 204);
+  assert.equal((await open("recipient", page)).status, 404);
   const sharedIndex = await open("recipient", "/files/");
   assert.equal(sharedIndex.status, 200);
   assert.doesNotMatch(await sharedIndex.text(), /Stale files/u);
+  await ok(
+    await call("owner", `/chats/${chat.id}/files`, {
+      method: "POST",
+      body: {
+        action: "rename",
+        id: html.id,
+        expectedVersion: html.version,
+        filename: "renamed.html",
+      },
+    }),
+  );
+  const renamed = await open("owner", page);
+  assert.equal(renamed.headers.get("content-disposition"), "inline; filename*=UTF-8''renamed.html");
+  assert.equal(await renamed.text(), "<h1>Page</h1>");
+  const { chat: current } = await ok(await call("owner", `/chats/${chat.id}`));
+  await ok(
+    await call("owner", `/chats/${chat.id}`, {
+      method: "DELETE",
+      headers: { "if-match": current.version },
+    }),
+  );
+  assert.equal(await (await open("owner", page)).text(), "<h1>Page</h1>");
+  const saved = await open("owner", "/files/saved/");
+  assert.equal(saved.status, 200);
+  assert.ok((await saved.text()).includes(`href="${page}">renamed.html</a>`));
+  assert.equal((await open("owner", `/files/saved/~${html.id}`)).status, 404);
   const opaque = { origin: "null", "sec-fetch-site": "cross-site" };
   for (const response of [
     await open("owner", "/api/protected/v1/me", { ...opaque, "sec-fetch-mode": "cors" }),

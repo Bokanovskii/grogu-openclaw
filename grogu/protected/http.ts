@@ -26,6 +26,7 @@ import {
   PROTECTED_TURN_TEXT_LIMIT,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
+  ProtectedArtifactIdSchema,
   isProtectedForegroundCalendarListInput,
   isProtectedForegroundMessagesConversationInput,
   isProtectedForegroundRecentMessagesInput,
@@ -48,7 +49,6 @@ import {
   type ProtectedSharedChatModel,
   type ProtectedChatStorage,
   type ProtectedChatSummary,
-  type ProtectedMemberArtifact,
   type ProtectedCreateSideChatResponse,
   type ProtectedFirstTurnRequest,
   type ProtectedMessage,
@@ -388,7 +388,7 @@ import {
   type ProtectedTurnTelemetryInput,
   readProtectedModelHealth,
 } from "./feedback-store.js";
-import { filePageDownload, filePageListing, filePageNames, isFilePage } from "./file-pages.js";
+import { filePageDownload, filePageListing, isFilePage } from "./file-pages.js";
 import {
   beginFirstTurnFiles,
   recoverFirstTurnFiles,
@@ -12699,7 +12699,7 @@ export function createProtectedHttp(options: {
         owner = authority,
         sharedCheck?: () => Promise<void>,
         sharedChatId?: string,
-        inline?: { chatId?: string },
+        inline = false,
       ) => {
         const check = sharedCheck ?? revalidate;
         const scope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
@@ -12725,12 +12725,6 @@ export function createProtectedHttp(options: {
             "version_mismatch",
             "The file changed. Read it before downloading.",
           );
-        }
-        if (
-          inline &&
-          (inline.chatId ? !file.chatIds.includes(inline.chatId) : file.chatIds.length)
-        ) {
-          return notFound();
         }
         let offset = 0;
         let end = file.size;
@@ -15637,14 +15631,37 @@ export function createProtectedHttp(options: {
         return { owner, check, access };
       };
       if (filePage) {
-        const parts = /^\/files\/(?:([a-f0-9-]{36}|saved)\/([^/]*))?$/u.exec(path);
+        const artifactId = path.slice("/files/".length);
+        if (Value.Check(ProtectedArtifactIdSchema, artifactId)) {
+          try {
+            return await artifactDownload(artifactId, authority, undefined, undefined, true);
+          } catch (error) {
+            if (!(error instanceof ProtectedError) || error.status !== 404) {
+              throw error;
+            }
+          }
+          if (identity.kind !== "development") {
+            for (const { ownerProfileId, chatId } of await sharedChatGrants()) {
+              try {
+                const { owner, check } = await sharedChatReader(ownerProfileId, chatId);
+                return await artifactDownload(artifactId, owner, check, chatId, true);
+              } catch (error) {
+                if (!(error instanceof ProtectedError) || error.status !== 404) {
+                  throw error;
+                }
+              }
+            }
+          }
+          return notFound();
+        }
+        const parts = /^\/files\/(?:([a-f0-9-]{36}|saved)\/)?$/u.exec(path);
         if (
           !parts ||
           (parts[1] !== undefined && parts[1] !== "saved" && !uuidPattern.test(parts[1]))
         ) {
           return notFound();
         }
-        const [, folder, name] = parts;
+        const [, folder] = parts;
         const head = method === "HEAD";
         const ownChats = folder === "saved" ? [] : await visibleChats();
         const ownChat = ownChats.find(({ id }) => id === folder);
@@ -15699,7 +15716,9 @@ export function createProtectedHttp(options: {
         const entries = await files(
           async (owned) => {
             const scope = artifactScope(owned, chatId, owner, shared ? check : undefined);
-            const artifacts: ProtectedMemberArtifact[] = [];
+            const links: { href: string; label: string }[] = [
+              { href: "../", label: "All saved files" },
+            ];
             let cursor: string | undefined;
             do {
               const result = await memberArtifacts.execute(scope, {
@@ -15710,41 +15729,24 @@ export function createProtectedHttp(options: {
               if (!("artifacts" in result)) {
                 throw new Error("Saved file listing is unavailable.");
               }
-              artifacts.push(...result.artifacts.filter((file) => chatId || !file.chatIds.length));
+              for (const artifact of result.artifacts) {
+                if (artifact.kind === "file" && (chatId || !artifact.chatIds.length)) {
+                  links.push({ href: `/files/${artifact.id}`, label: artifact.name });
+                }
+              }
               cursor = result.nextCursor;
             } while (cursor);
             await check();
-            return filePageNames(artifacts);
+            return links;
           },
           owner.assertCurrent,
           request.signal,
           owner.profileId,
         );
-        if (!name) {
-          return filePageListing(
-            ownChat?.title ?? (chatId ? "Shared chat files" : "Files without a chat"),
-            [
-              { href: "../", label: "All saved files" },
-              ...entries.map(({ file, segment }) => ({
-                href: segment,
-                label: file.name,
-              })),
-            ],
-            head,
-          );
-        }
-        const selected = entries.find(
-          ({ file, segment }) => segment === name || `~${file.id}` === name,
-        );
-        if (!selected) {
-          return notFound();
-        }
-        return await artifactDownload(
-          selected.file.id,
-          owner,
-          shared ? check : undefined,
-          shared ? chatId : undefined,
-          { chatId },
+        return filePageListing(
+          ownChat?.title ?? (chatId ? "Shared chat files" : "Files without a chat"),
+          entries,
+          head,
         );
       }
       const removeOrphanShare = async (ownerProfileId: string, chatId: string) =>

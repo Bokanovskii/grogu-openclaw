@@ -36,7 +36,7 @@ import {
   sdkFailureClasses,
   sdkFailureCodes,
 } from "./native-diagnostic-codes.js";
-import { nativeWarmMissMarks } from "./native-warm-marks.js";
+import { nativeWarmMissMarks, nativeWarmOrigins } from "./native-warm-marks.js";
 import {
   sparkyProviderErrorCodePattern,
   sparkyStreamProviderError,
@@ -157,6 +157,7 @@ const turnTimingFacts = z.strictObject({
   session_mode: z.enum(["fresh", "reopened"]).nullable(),
   warm_outcome: z.enum(["hit", "join", "miss", "no_lookup"]),
   warm_miss_reason: z.enum([...nativeWarmMissMarks, "unrecorded"]).nullable(),
+  warm_origin: z.enum(nativeWarmOrigins).optional(),
 });
 export type TurnTimingFacts = z.infer<typeof turnTimingFacts>;
 

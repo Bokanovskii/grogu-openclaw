@@ -50,6 +50,7 @@ import {
   retryNativeWorkerCapacity,
   type NativeSession,
 } from "./member-worker-native-session.js";
+import type { NativeWarmOrigin } from "./native-warm-marks.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 
 export type ScriptInvocation = {
@@ -204,6 +205,7 @@ const DRAFT_RETRY_BACKOFF_MS = 60_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
+  origin?: NativeWarmOrigin;
   keyParts: HotKeyParts;
   sparkyModel?: string;
   sparkyOnly: boolean;
@@ -218,7 +220,7 @@ type HotLease = {
   accountCurrent(): boolean;
   observeActivity(): void;
   renew(): Promise<void> | undefined;
-  refill(): void;
+  refill(origin?: NativeWarmOrigin): void;
   retire(cancelPreparation?: boolean): void;
   disarm(): void;
   session?: NativeSession;
@@ -303,6 +305,7 @@ export function createProtectedScriptBroker(options: {
   const hotMisses = new LruCache<{
     key: string;
     reason: HotMissReason;
+    origin?: NativeWarmOrigin;
     workerFailure?: ProtectedWorkerStartFailure;
   }>(HOT_MISS_LIMIT);
   const deferredHot = new Map<
@@ -1905,6 +1908,7 @@ export function createProtectedScriptBroker(options: {
     requestHot(
       invocation: Omit<NativeInvocation, "signal" | "prepareChatWorkspace"> & {
         shutdownSignal?: AbortSignal;
+        warmOrigin?: NativeWarmOrigin;
         chatStillOpen?: (signal: AbortSignal) => Promise<boolean>;
         prepareChatWorkspace?: (
           chatId: string,
@@ -1921,6 +1925,7 @@ export function createProtectedScriptBroker(options: {
       prime?: HotLease["prime"],
       refillMissing = false,
     ): Promise<void> | undefined {
+      const origin = invocation.warmOrigin;
       const journalGeneration = journal?.generation ?? undefined;
       const chatId =
         journalGeneration !== undefined || invocation.exactChat ? invocation.sessionId : undefined;
@@ -1935,7 +1940,7 @@ export function createProtectedScriptBroker(options: {
       const key = hotLeaseKey(keyParts);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
-          hotMisses.set(target, { key, reason, ...(workerFailure && { workerFailure }) });
+          hotMisses.set(target, { key, reason, origin, ...(workerFailure && { workerFailure }) });
         }
       };
       if (
@@ -1969,9 +1974,13 @@ export function createProtectedScriptBroker(options: {
         noteMiss("host-busy");
         return;
       }
-      const refill = (queuedPrime?: HotLease["prime"], missing = refillMissing) =>
+      const refill = (
+        queuedPrime?: HotLease["prime"],
+        missing = refillMissing,
+        warmOrigin = origin,
+      ) =>
         broker.requestHot(
-          invocation,
+          { ...invocation, warmOrigin },
           binding,
           model,
           github,
@@ -2032,6 +2041,7 @@ export function createProtectedScriptBroker(options: {
       const pendingFirstChatId = pendingFirstChatIds.get(invocation.memberId);
       const lease: HotLease = {
         key,
+        origin,
         keyParts,
         sparkyModel: sparky?.model,
         sparkyOnly: model.startsWith("sparky/"),
@@ -2096,7 +2106,8 @@ export function createProtectedScriptBroker(options: {
             });
           return renewing;
         },
-        refill: () => refill(lease.prime === "startup" ? true : lease.prime, false),
+        refill: (nextOrigin) =>
+          refill(lease.prime === "startup" ? true : lease.prime, false, nextOrigin),
         disarm() {
           clearTimeout(timer);
           clearTimeout(statusTimer);
@@ -2146,8 +2157,8 @@ export function createProtectedScriptBroker(options: {
           deferredHot.set(target, {
             key,
             start: workspaceMissing
-              ? () => refill(lease.prime === "startup" ? true : lease.prime, true)
-              : lease.refill,
+              ? () => refill(lease.prime === "startup" ? true : lease.prime, true, "workspace-lost")
+              : () => lease.refill("lease-expiry"),
             expires: performance.now() + HOT_MISS_MS,
           });
         }
@@ -2347,7 +2358,7 @@ export function createProtectedScriptBroker(options: {
               noteMiss(error.reason, nativeWorkerStartFailure(error) ?? lease.workerFailure);
               deferredHot.set(target, {
                 key,
-                start: lease.refill,
+                start: () => lease.refill(),
                 waiting: {
                   reason: error.reason,
                   ...(chatId === undefined && { draftRetryEpoch: draftRetryBeforeAttempt }),
@@ -2384,6 +2395,7 @@ export function createProtectedScriptBroker(options: {
       journalGeneration?: string,
       noteSetup?: ProtectedTurnTimer["note"],
       markLookup?: ProtectedTurnTimer["at"],
+      noteOrigin?: ProtectedTurnTimer["warmOrigin"],
     ): Promise<
       | { outcome: "no-lease"; reason: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
       | { outcome: "binding-mismatch"; mismatch: HotMismatch }
@@ -2395,12 +2407,20 @@ export function createProtectedScriptBroker(options: {
       const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
       const key = hotLeaseKey(keyParts);
       const noLease = (reason?: HotMissReason) => {
+        const previous = hotMisses.peek(target);
         if (reason) {
-          hotMisses.set(target, { key, reason });
+          hotMisses.set(target, {
+            key,
+            reason,
+            origin: previous?.key === key ? previous.origin : undefined,
+          });
         }
         const miss = hotMisses.peek(target);
         if (miss?.key !== key) {
           return { outcome: "no-lease", reason: miss ? "replaced" : "not-requested" } as const;
+        }
+        if (miss.origin) {
+          noteOrigin?.(miss.origin);
         }
         return {
           outcome: "no-lease",
@@ -2447,6 +2467,9 @@ export function createProtectedScriptBroker(options: {
       }
       if (!lease) {
         return noLease();
+      }
+      if (lease.origin) {
+        noteOrigin?.(lease.origin);
       }
       const reservedForAnotherChat = (candidate: HotLease) =>
         Boolean(
@@ -2541,14 +2564,14 @@ export function createProtectedScriptBroker(options: {
           async claim(current, resolveSparkyCredential, noteRefusal) {
             const claimed = await session.claim(current, resolveSparkyCredential, noteRefusal);
             if (claimed && !hotLeases.has(target)) {
-              hotMisses.set(target, { key, reason: "after-claim" });
+              hotMisses.set(target, { key, reason: "after-claim", origin: "after-claim" });
             }
             if (claimed) {
               drainDeferredHot();
             }
             // Refill at handoff; see "fresh and reopened Sends claim separate workers".
             if (chatId === undefined && !hotLeases.has(target) && !deferredHot.has(target)) {
-              lease.refill();
+              lease.refill("after-claim");
             }
             return claimed;
           },

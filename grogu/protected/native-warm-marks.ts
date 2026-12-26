@@ -1,5 +1,17 @@
 import type { NativeClaimRefusal } from "./member-worker-contract.js";
 
+export const nativeWarmOrigins = [
+  "startup",
+  "after-claim",
+  "lease-expiry",
+  "app-hint",
+  "account-change",
+  "chat-open",
+  "journal-refresh",
+  "workspace-lost",
+] as const;
+export type NativeWarmOrigin = (typeof nativeWarmOrigins)[number];
+
 export const nativeClaimRefusalMarks = {
   "workspace-missing": "nativeHotMissClaimWorkspaceMissing",
   "native-job-missing": "nativeHotMissClaimNativeJobMissing",

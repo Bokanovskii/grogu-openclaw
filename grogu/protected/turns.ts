@@ -115,6 +115,7 @@ export type ProtectedTurn = {
     binding: string;
   };
   nativeFirstChatId?: string;
+  noteWarmOrigin?: ProtectedTurnTimer["warmOrigin"];
   recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<
     | {

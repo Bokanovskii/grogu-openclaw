@@ -31,7 +31,7 @@ import {
   type NativeSdkTurnOrder,
   type NativeToolExposure,
 } from "./member-worker-contract.js";
-import { nativeWarmMissMarks } from "./native-warm-marks.js";
+import { nativeWarmMissMarks, type NativeWarmOrigin } from "./native-warm-marks.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import {
   appendSparkyRequestOutcome,
@@ -262,6 +262,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const entryMarks: Partial<Record<Phase, number>> = {};
   let firstOutputAttempt: number | null = null;
   let sessionMode: TurnTimingFacts["session_mode"] = null;
+  let warmOrigin: NativeWarmOrigin | undefined;
   let completedAt: number | undefined;
   const entryOffset = (now: number) => Math.round(now - startedAt);
   // Insertion order is the order the steps first happened.
@@ -708,6 +709,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     nativeSessionOpened(mode: NonNullable<TurnTimingFacts["session_mode"]>) {
       sessionMode ??= mode;
     },
+    warmOrigin(origin: NativeWarmOrigin) {
+      warmOrigin = origin;
+    },
     turnTiming(ending: TurnTimingFacts["ending"], clientVisible: boolean): TurnTimingFacts {
       const warm = protectedWorkerOutcome(marks);
       const lookup = marks.nativeHotLookupStarted !== undefined;
@@ -724,6 +728,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         completion_ms: entryOffset(completedAt ?? performance.now()),
         session_mode: sessionMode,
         warm_outcome: !lookup ? "no_lookup" : warm === "claimed" ? "hit" : miss ? "miss" : "join",
+        ...(lookup && warmOrigin && { warm_origin: warmOrigin }),
         warm_miss_reason: miss
           ? (nativeWarmMissMarks.find(
               (mark) => `cold:${mark.slice("nativeHotMiss".length)}` === warm,

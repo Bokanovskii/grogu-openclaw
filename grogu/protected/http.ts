@@ -483,6 +483,7 @@ import {
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
+import type { NativeWarmOrigin } from "./native-warm-marks.js";
 import type { createOwnerGmail } from "./owner-gmail.js";
 import { createOwnerRouteCounts } from "./owner-route-counts.js";
 import { bindPersonalConnectionsSources } from "./personal-connections-source.js";
@@ -3046,7 +3047,7 @@ export function createProtectedHttp(options: {
     sessionId: string,
     account: NonNullable<Awaited<ReturnType<typeof prepareOwnCopilotWarmAccount>>>,
     isHumanOwner: boolean,
-    prime: true | "startup" = true,
+    warmOrigin: "startup" | "account-change" | "chat-open" | "app-hint",
   ) => {
     const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
     const github = nativeSessionCredential(account.credential.accessToken);
@@ -3071,6 +3072,7 @@ export function createProtectedHttp(options: {
         assertCurrent: account.assertCurrent,
         revalidate: account.revalidateOwnSelection,
         warmAlternate,
+        warmOrigin,
         shutdownSignal: shutdown.signal,
         prepareChatWorkspace: await warmMemberFiles(memberId, account.assertCurrent),
       },
@@ -3080,7 +3082,7 @@ export function createProtectedHttp(options: {
       undefined,
       "github-copilot",
       undefined,
-      prime,
+      warmOrigin === "startup" ? "startup" : true,
     );
   };
   let memberFilesRoot: ReturnType<typeof openProtectedMemberFilesRoot> | undefined;
@@ -5991,6 +5993,7 @@ export function createProtectedHttp(options: {
                         },
                         ...(context.first && { nativeFirstChatId: id }),
                         recordWarmWorkerFailure: timing.warmWorkerFailure,
+                        noteWarmOrigin: timing.warmOrigin,
                       }),
                     ...((context.interactiveOwner || context.automationOwner) &&
                       context.automationContextAccess !== "isolated" && {
@@ -12788,7 +12791,7 @@ export function createProtectedHttp(options: {
       };
       if (pathname === "/me" && method === "GET") {
         void (proposalModelKey ? warmAutomationModels() : warmOwnCopilotCatalog());
-        primeChatDefault(protectedConversationId(profile.id, "main"));
+        primeChatDefault(protectedConversationId(profile.id, "main"), undefined, "app-hint");
         let personalConnectionsSettings: ProtectedPersonalConnectionsSettings | undefined;
         if (canAccessPersonalConnectionsSettings && privacyRegister) {
           const owner = await settingsOwner();
@@ -14897,6 +14900,7 @@ export function createProtectedHttp(options: {
                   protectedConversationId(profile.id, "main"),
                   account,
                   ownerWarmAlternate,
+                  "account-change",
                 );
               }
               await warmCopilotAccount(account);
@@ -14912,6 +14916,7 @@ export function createProtectedHttp(options: {
         model: string,
         journalGeneration?: string | null,
         prime?: true | "idle",
+        warmOrigin: NativeWarmOrigin = "app-hint",
       ) {
         const warm = options.turns.requestNativeChatWarm;
         if (!warm) {
@@ -15011,6 +15016,7 @@ export function createProtectedHttp(options: {
               assertCurrent: assertWarmCurrent,
               revalidate: revalidateWarm,
               warmAlternate,
+              warmOrigin,
               shutdownSignal: shutdown.signal,
               prepareChatWorkspace,
               ...(exactChatId && {
@@ -15069,8 +15075,9 @@ export function createProtectedHttp(options: {
       function primeChatDefault(
         id: string,
         generation?: string | null,
-        prime: true | "idle" = true,
+        warmOrigin: "app-hint" | "chat-open" | "journal-refresh" = "chat-open",
       ) {
+        const prime = warmOrigin === "journal-refresh" ? "idle" : true;
         if (usesNativeChatWarm) {
           options.turns.observeNativeChatWarmActivity?.(profile.id);
           if (generation === undefined) {
@@ -15113,6 +15120,7 @@ export function createProtectedHttp(options: {
                 selected.id,
                 generation,
                 prime,
+                warmOrigin,
               );
             } else if (!hasPersonalModel && sharedChatModel) {
               await prepareChatWarm(
@@ -15124,6 +15132,7 @@ export function createProtectedHttp(options: {
                 sharedChatModel.id,
                 generation,
                 prime,
+                warmOrigin,
               );
             } else if (generation !== undefined) {
               const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
@@ -15134,6 +15143,7 @@ export function createProtectedHttp(options: {
                   model.id,
                   generation,
                   prime,
+                  warmOrigin,
                 );
               }
             } else {
@@ -15144,7 +15154,13 @@ export function createProtectedHttp(options: {
               });
               if (account) {
                 account.assertCurrent();
-                await startOwnCopilotSpare(profile.id, id, account, ownerWarmAlternate);
+                await startOwnCopilotSpare(
+                  profile.id,
+                  id,
+                  account,
+                  ownerWarmAlternate,
+                  warmOrigin === "app-hint" ? "app-hint" : "chat-open",
+                );
                 options.turns.observeNativeChatWarmActivity?.(profile.id);
               }
             }
@@ -15178,7 +15194,7 @@ export function createProtectedHttp(options: {
             !traceNativeSdk && {
               onCommittedSdkJournal(generation: string) {
                 if (!releaseMaintenance.active) {
-                  primeChatDefault(id, generation, "idle");
+                  primeChatDefault(id, generation, "journal-refresh");
                 }
               },
             }),

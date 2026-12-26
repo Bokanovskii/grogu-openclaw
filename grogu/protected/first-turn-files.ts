@@ -5,10 +5,12 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { chatFilesDirectory, removeChatFilesDirectory } from "./chat-files.js";
-import { legacyFirstTurnChatId, type ProtectedChats } from "./chats.js";
+import { validProtectedChatId } from "./chat-session-store.js";
+import type { ProtectedChats } from "./chats.js";
 
 const stagingRoot = "first-turn-files";
-const chatMarker = (id: string) => `chat-${id}`;
+const chatMarkerPrefix = "chat-";
+const chatMarker = (id: string) => `${chatMarkerPrefix}${id}`;
 
 function isMissing(error: unknown) {
   return error instanceof FsSafeError && error.code === "not-found";
@@ -27,13 +29,8 @@ export async function beginFirstTurnFiles(files: AuthorizedUserFiles, id: string
   await files.mkdir(`${stagingRoot}/${chatMarker(id)}`);
 }
 
-export async function settleFirstTurnFiles(
-  files: AuthorizedUserFiles,
-  id: string,
-  saved: boolean,
-  markerName = chatMarker(id),
-) {
-  const marker = `${stagingRoot}/${markerName}`;
+export async function settleFirstTurnFiles(files: AuthorizedUserFiles, id: string, saved: boolean) {
+  const marker = `${stagingRoot}/${chatMarker(id)}`;
   try {
     if ((await files.list(marker)).length !== 0) {
       throw new Error("Unexpected data in a first-turn upload marker.");
@@ -67,17 +64,17 @@ export async function recoverFirstTurnFiles(
       throw error;
     }
     for (const marker of requests) {
-      const id =
-        /^chat-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u.exec(marker)?.[1] ??
-        // Remove after the first reserved-ID release.
-        legacyFirstTurnChatId(directory, marker);
+      const id = marker.slice(chatMarkerPrefix.length);
+      if (!marker.startsWith(chatMarkerPrefix) || !validProtectedChatId(id)) {
+        continue;
+      }
       saved ??= new Set(
         (await chats.capacityEntries()).map(
           (entry) => `${authorizedUserFilesDirectory(entry.profileId)}/${entry.id}`,
         ),
       );
       options.assertCurrent();
-      await settleFirstTurnFiles(files, id, saved.has(`${directory}/${id}`), marker);
+      await settleFirstTurnFiles(files, id, saved.has(`${directory}/${id}`));
     }
   });
 }

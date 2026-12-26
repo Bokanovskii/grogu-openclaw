@@ -9,7 +9,6 @@ import { setImmediate } from "node:timers/promises";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { crc32, deflateSync } from "node:zlib";
-import { patchSessionEntryCore } from "../../src/config/sessions/session-accessor.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { isRecord } from "../../src/utils.js";
@@ -19,8 +18,6 @@ import { protectedApiReasonHeader } from "./api-response-outcomes.js";
 import { attachmentPath } from "./attachments.js";
 import { measureStorageLimits } from "./capacity.js";
 import { chatFilesDirectory } from "./chat-files.js";
-import { protectedChatSessionStore } from "./chat-session-store.js";
-import { legacyFirstTurnChatId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { openProtectedMemberFilesRoot, retainedMemberAttachmentPath } from "./member-files.js";
@@ -89,7 +86,6 @@ void test("first turn admission at the member storage limit", async (t) => {
   let photoFailure: unknown;
   const requestedFile = "Requested first-turn result.";
   let expireAfterUpload: (() => Promise<boolean>) | undefined;
-  let nextFirstChatId: string | undefined;
   const availableAfterHold = 68 * 1024;
   const appOptions: Parameters<typeof createProtectedHttp>[0] = {
     origin,
@@ -125,11 +121,6 @@ void test("first turn admission at the member storage limit", async (t) => {
       };
     },
     turns: {
-      takeNativeFirstChatId() {
-        const id = nextFirstChatId;
-        nextFirstChatId = undefined;
-        return id;
-      },
       models: [
         {
           provider: "sparky",
@@ -261,7 +252,7 @@ void test("first turn admission at the member storage limit", async (t) => {
       },
     },
   };
-  let app = createProtectedHttp(appOptions);
+  const app = createProtectedHttp(appOptions);
   scope.defer(() => app.shutdown());
   scope.defer(() => resume.resolve());
   scope.defer(() => detachedReply.resolve());
@@ -711,23 +702,20 @@ void test("first turn admission at the member storage limit", async (t) => {
   // Before the next listener opens, an interrupted upload is either accepted or unowned.
   // Recreate both directory states and leave an unrelated file directory with no upload marker.
   const member = path.join(workspaceRoot.rootReal, memberDirectory);
-  const interruptedNonce = randomUUID();
-  const interrupted = path.join(
-    member,
-    "chats",
-    legacyFirstTurnChatId(memberDirectory, interruptedNonce),
-  );
+  const interruptedId = randomUUID();
+  const interrupted = path.join(member, "chats", interruptedId);
   const untouched = path.join(member, "chats", randomUUID());
   await mkdir(interrupted, { mode: 0o700 });
   await writeFile(path.join(interrupted, "unfinished"), "unaccepted fixture", { mode: 0o600 });
   await mkdir(untouched, { mode: 0o700 });
   const markers = path.join(member, "first-turn-files");
-  await mkdir(path.join(markers, interruptedNonce), { mode: 0o700 });
+  await mkdir(path.join(markers, "chat-not-a-uuid"), { mode: 0o700 });
+  await mkdir(path.join(markers, `chat-${interruptedId}`), { mode: 0o700 });
   await mkdir(path.join(markers, `chat-${start.chatId}`), { mode: 0o700 });
   const [filename] = await readdir(actualFiles);
   assert.deepEqual(await readFile(path.join(actualFiles, filename!)), draftFile);
   await app.recoverFirstTurnFiles(() => {});
-  assert.deepEqual(await readdir(markers), []);
+  assert.deepEqual(await readdir(markers), ["chat-not-a-uuid"]);
   assert.equal(existsSync(interrupted), false);
   assert.equal(existsSync(untouched), true);
   assert.deepEqual(await readFile(path.join(actualFiles, filename!)), draftFile);
@@ -797,58 +785,4 @@ void test("first turn admission at the member storage limit", async (t) => {
     );
   }
   assert.equal(reopened.messages.at(-1)?.text, "Both photos received");
-
-  const legacy = { ...request, requestId: randomUUID(), text: "Before cutover" };
-  const legacyId = legacyFirstTurnChatId(authorizedUserFilesDirectory(bob), legacy.requestId);
-  nextFirstChatId = legacyId;
-  const legacyResponse = await call("bob", "/first-turns", bob, legacy);
-  assert.equal(legacyResponse.status, 200);
-  const legacyEvents = (await legacyResponse.text())
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  const legacyStart = legacyEvents.find(({ type }) => type === "start");
-  assert.equal(legacyStart.chatId, legacyId);
-  assert.ok(legacyEvents.some(({ type }) => type === "done"));
-  const { store, prefix } = protectedChatSessionStore(stateDir);
-  await patchSessionEntryCore(
-    { ...store, sessionKey: `${prefix(bob)}${legacyId}` },
-    () => ({ protectedFirstTurnRequestId: undefined }),
-    { requireWriteSuccess: true },
-  );
-  await app.shutdown();
-  app = createProtectedHttp(appOptions);
-
-  const legacyReceipt = `/first-turns/${legacy.requestId}`;
-  const recoveredLegacy = await (await call("bob", legacyReceipt, bob)).json();
-  assert.equal(recoveredLegacy.chat.id, legacyId);
-  assert.equal(recoveredLegacy.chat.messages.at(-1)?.runId, legacyStart.runId);
-  const beforeLegacyReplay = dispatches;
-  const legacyWorkspace = path.join(
-    workspaceRoot.rootReal,
-    authorizedUserFilesDirectory(bob),
-    "chats",
-    legacyId,
-  );
-  assert.deepEqual(await readdir(legacyWorkspace), []);
-  const noDuplicate = await call("bob", "/first-turns", bob, upload(legacy, file));
-  assert.equal(noDuplicate.status, 409, await noDuplicate.clone().text());
-  assert.equal(noDuplicate.headers.get(protectedApiReasonHeader), "turn_admitted_before_upgrade");
-  assert.equal(dispatches, beforeLegacyReplay);
-  assert.deepEqual(await (await call("bob", legacyReceipt, bob)).json(), recoveredLegacy);
-  assert.deepEqual(await readdir(legacyWorkspace), []);
-
-  const notSent = { ...legacy, requestId: randomUUID(), text: "Not sent before cutover" };
-  const freshReceipt = `/first-turns/${notSent.requestId}`;
-  assert.equal((await call("bob", freshReceipt, bob)).status, 404);
-  const sent = await call("bob", "/first-turns", bob, notSent);
-  assert.equal(sent.status, 200);
-  assert.match(await sent.text(), /"type":"done"/u);
-  assert.equal((await call("bob", "/first-turns", bob, notSent)).status, 409);
-  const { chat: freshChat } = await (await call("bob", freshReceipt, bob)).json();
-  assert.notEqual(
-    freshChat.id,
-    legacyFirstTurnChatId(authorizedUserFilesDirectory(bob), notSent.requestId),
-  );
-  assert.equal(dispatches, beforeLegacyReplay + 1);
 });

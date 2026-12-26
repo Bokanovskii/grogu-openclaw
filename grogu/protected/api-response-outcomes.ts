@@ -188,7 +188,6 @@ const reasons = new Set([
   "thinking_unavailable",
   "topic_changed",
   "topic_closed",
-  "topic_end_required",
   "topic_history_unavailable",
   "topic_unavailable",
   "travel_oauth_connected",

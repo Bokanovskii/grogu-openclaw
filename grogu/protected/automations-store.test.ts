@@ -730,28 +730,6 @@ void test("encrypted automation writes admit and settle actual stored bytes", as
     changedDefinition,
   );
 
-  const follow = {
-    profileId: profile.id,
-    automationId: created.automation.id,
-    expectedRevision: 2,
-    expectedResearchTopicIds: [],
-    topicsOnly: true,
-    definition: { ...changedDefinition, researchTopicIds: ["course-watch"] },
-    now: 4,
-  };
-  const followed = await patchProtectedAutomationWithAdmission(context, follow, authority);
-  assert.equal(followed.status, "updated");
-  if (followed.status === "updated") {
-    assert.equal(followed.automation.definitionRevision, 2);
-    assert.equal(followed.automation.updatedAt, 3);
-    assert.deepEqual(followed.automation.definition.researchTopicIds, ["course-watch"]);
-  }
-  const stale = await patchProtectedAutomationWithAdmission(
-    context,
-    { ...follow, definition: { ...changedDefinition, researchTopicIds: ["other-watch"] } },
-    authority,
-  );
-  assert.equal(stale.status, "version_mismatch");
   const ordinaryEdit = await patchProtectedAutomationWithAdmission(
     context,
     {
@@ -766,7 +744,6 @@ void test("encrypted automation writes admit and settle actual stored bytes", as
   assert.equal(ordinaryEdit.status, "updated");
   if (ordinaryEdit.status === "updated") {
     assert.equal(ordinaryEdit.automation.definitionRevision, 3);
-    assert.deepEqual(ordinaryEdit.automation.definition.researchTopicIds, ["course-watch"]);
   }
 
   const legacy = await createProtectedAutomationWithAdmission(

@@ -241,15 +241,11 @@ export const requestSchema = Type.Union([
 
 // Keep an object root without flattening away each action's allowed fields.
 export const toolSchema = Type.Intersect([Type.Object({}), requestSchema], { type: "object" });
-const topicFollowRequest = Type.Union([
-  object({ action: Type.Literal("follow"), id }),
-  object({ action: Type.Literal("unfollow"), id }),
-]);
 export const memberToolSchema = Type.Intersect(
   [
     Type.Object({}),
-    Type.Union([
-      ...requestSchema.anyOf.filter(
+    Type.Union(
+      requestSchema.anyOf.filter(
         (schema) =>
           ![
             "post_update",
@@ -261,8 +257,7 @@ export const memberToolSchema = Type.Intersect(
             "merge",
           ].includes(schema.properties.action.const),
       ),
-      ...topicFollowRequest.anyOf,
-    ]),
+    ),
   ],
   { type: "object" },
 );
@@ -317,9 +312,6 @@ const researchCheckRefusals = {
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
   managedDue:
     'Only managed Research runs can use "due". Use "lookup" to find topics or "list" to browse them.',
-  followAutomationOnly: "Following Research topics is only available to automations.",
-  followTopic: "Follow a Research topic from this member's topic list.",
-  followLimit: "Unfollow a topic before adding another to this automation.",
   notesTooLong:
     "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
@@ -408,9 +400,6 @@ export const producerActions: ReadonlySet<Request["action"]> = new Set([
   "source_attempt",
   "source_result",
 ]);
-export function parseTopicFollowRequest(value: unknown) {
-  return Check(topicFollowRequest, value) ? value : undefined;
-}
 export const researchReadActions: ReadonlySet<Request["action"]> = new Set([
   "lookup",
   "list",
@@ -830,8 +819,6 @@ export function describeInvalidRequest(
 ): string {
   const input = typeof value === "object" && value !== null ? value : undefined;
   const action = input && "action" in input ? input.action : undefined;
-  const schemas =
-    audience === "request" ? actionSchemas : [...actionSchemas, ...topicFollowRequest.anyOf];
   const batchCheck = action === "record_check" && input && Object.hasOwn(input, "updates");
   const schema = batchCheck
     ? checkBatch
@@ -839,7 +826,7 @@ export function describeInvalidRequest(
       ? exactLookup
       : action === "lookup" && input && Object.hasOwn(input, "after")
         ? lookupBrowsePage
-        : schemas.find((candidate) => candidate.properties.action.const === action);
+        : actionSchemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -1187,12 +1174,11 @@ const memberResultDescription =
 export const memberToolDescription =
   "Find and maintain Research topics. You can update a matching topic with new facts. Do not guess or write if nothing changed. " +
   memberEditingDescription +
-  "If duplicate goals exist, update the best match and leave the others. " +
+  "Look for a matching goal before adding a topic. If several match, use the best one. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +
   "If the member says they already booked, use lookup for the matching active topic before replying. Match the item and dates. A quoted post is not confirmation. " +
   "In that case, complete only if the booking meets the goal. Expire an obsolete watch and record why. Ask if the match is unclear. " +
   "Reopen only on an explicit member correction, then use the returned revision. " +
-  "In automations, make one bounded intake pass. If given your automation ID, look up its active topics. Read existing observations and preserve conversation links. " +
-  "Only automations can follow or unfollow topics; leave due-queue selection to managed Research. " +
+  "Only managed Research checks topics routinely. Other automations propose topics and save new evidence they find in their own work. " +
   memberCheckDescription +
   memberResultDescription;

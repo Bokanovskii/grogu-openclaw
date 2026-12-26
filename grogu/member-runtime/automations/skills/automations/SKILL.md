@@ -22,16 +22,13 @@ check the member already described.
 
 - In **What to check**, write only what the member wants watched and what they
   expect to learn. Keep execution steps, labels, and failure handling out of
-  the draft; plugin guidance and linked Research topics handle those. Use the
-  notification condition for when to alert, including every run if requested.
+  the draft. Use the notification condition for when to alert, including
+  every run if requested.
   Only add a completion rule for a goal that should stop on its own.
 - Put progress markers, such as the last item checked, in `automation_state`.
-  Put findings and supporting sources in the result or linked Research topic,
+  Put findings and supporting sources in the result or matching Research topic,
   not in progress markers. Never store credentials there.
-- For a Research goal, look for an existing topic before adding one. Link the
-  relevant IDs using `researchTopicIds` and ask the run to save verified findings,
-  sources, and remaining uncertainties to those topics. Isolated runs cannot
-  link Research topics.
+- If a run needs a specific topic, name it in the instructions.
 
 ## Set the schedule, model, and access
 

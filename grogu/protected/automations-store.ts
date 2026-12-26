@@ -36,35 +36,6 @@ import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type SyntheticPatch = NonNullable<ReturnType<SyntheticScheduledPersonalReadOwner["beginPatch"]>>;
 
-async function requireNewResearchFollowEnds(
-  stateDir: string,
-  previous: readonly string[],
-  next: readonly string[],
-  authority: Pick<ProtectedAutomationMutationAuthority, "profileId" | "assertCurrent">,
-  revalidate: () => Promise<void>,
-) {
-  const additions = next.filter((id) => !previous.includes(id));
-  if (!additions.length) {
-    return;
-  }
-  const { readProtectedResearchTopic } = await import("./research-storage.js");
-  const { hasTopicEnd, topicEndRequiredText } =
-    await import("../plugins/research-topics/schema.js");
-  for (const id of additions) {
-    const { topic } = await readProtectedResearchTopic(
-      stateDir,
-      { id, lane: "member", expiry: true },
-      { ...authority, revalidate },
-    );
-    if (topic.status !== "active") {
-      throw new ProtectedError(409, "topic_unavailable", "Follow an active Research topic.");
-    }
-    if (!hasTopicEnd(topic)) {
-      throw new ProtectedError(422, "topic_end_required", topicEndRequiredText);
-    }
-  }
-}
-
 type ScheduledReadPatchOwner = {
   beginPatch(
     profileId: string,
@@ -234,13 +205,6 @@ export async function createProtectedAutomationRecord(
   safety?: ProtectedAutomationCreationSafety,
 ): Promise<StoredAutomationRecord | undefined> {
   const workerContext = context(stateDir);
-  await requireNewResearchFollowEnds(
-    stateDir,
-    [],
-    input.definition.researchTopicIds ?? [],
-    authority,
-    async () => authority.assertCurrent(),
-  );
   if (input.definition.contextAccess !== "isolated") {
     const result = await createProtectedAutomationWithAdmission(workerContext, input, {
       ...authority,
@@ -400,8 +364,6 @@ async function patchProtectedAutomationRecord(
     automationId: string;
     expectedRevision: number;
     definition?: ProtectedAutomationDraft;
-    expectedResearchTopicIds?: readonly string[];
-    topicsOnly?: boolean;
     enabled?: boolean;
     now: number;
   },
@@ -499,7 +461,7 @@ async function patchProtectedAutomationRecord(
 }
 
 export type SaveProtectedAutomationPatchResult =
-  | { status: "updated"; automation: StoredAutomationRecord; topicsOnly?: true }
+  | { status: "updated"; automation: StoredAutomationRecord }
   | { status: "not_found" }
   | { status: "version_mismatch"; currentVersion?: string }
   | { status: "automation_busy" }
@@ -516,7 +478,6 @@ export async function saveProtectedAutomationPatch(
     automationId: string;
     expectedVersion: string;
     patch: ProtectedAutomationPatchRequest;
-    expectedResearchTopicIds?: readonly string[];
     catalog: AutomationValidationCatalog;
     retainedAgent: (agentId: string) => { id: string } | undefined;
   },
@@ -593,8 +554,6 @@ export async function saveProtectedAutomationPatch(
         }
       : input.catalog;
   const pauseOnly = input.patch.enabled === false && Object.keys(input.patch).length === 1;
-  const topicsOnly =
-    input.patch.researchTopicIds !== undefined && Object.keys(input.patch).length === 1;
   let definition: ProtectedAutomationDraft | undefined;
   // Pausing preserves the stored definition, even if its model or schedule is no longer selectable.
   if (!pauseOnly) {
@@ -626,15 +585,6 @@ export async function saveProtectedAutomationPatch(
   if (!deps.admitStorage) {
     return { status: "storage_unavailable" };
   }
-  if (input.patch.researchTopicIds !== undefined) {
-    await requireNewResearchFollowEnds(
-      stateDir,
-      current.researchTopicIds ?? [],
-      input.patch.researchTopicIds,
-      authority,
-      revalidate,
-    );
-  }
   const storage = await deps.admitStorage();
   try {
     await revalidate();
@@ -647,13 +597,6 @@ export async function saveProtectedAutomationPatch(
         automationId: input.automationId,
         expectedRevision: Number(input.expectedVersion),
         ...(definition ? { definition } : {}),
-        ...(input.patch.researchTopicIds !== undefined
-          ? {
-              expectedResearchTopicIds:
-                input.expectedResearchTopicIds ?? current.researchTopicIds ?? [],
-            }
-          : {}),
-        ...(topicsOnly ? { topicsOnly: true } : {}),
         enabled: input.patch.enabled ?? current.enabled,
         now: Date.now(),
       },
@@ -665,14 +608,13 @@ export async function saveProtectedAutomationPatch(
         },
       },
       storage,
-      topicsOnly ? undefined : deps.scheduledRead,
+      deps.scheduledRead,
     );
     if (!("status" in updated)) {
       authority.assertCurrent();
       return {
         status: "updated",
         automation: updated,
-        ...(topicsOnly ? { topicsOnly: true } : {}),
       };
     }
     switch (updated.status) {

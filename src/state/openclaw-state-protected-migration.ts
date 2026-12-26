@@ -39,6 +39,7 @@ import {
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION,
   PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
@@ -56,7 +57,10 @@ import {
   widenProtectedCronScratchInDatabase,
 } from "./openclaw-state-protected-schema.js";
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
-import { migrateProtectedAutomationsToEncryptedStorageInDatabase } from "./protected-automation-storage-codec.js";
+import {
+  migrateProtectedAutomationsToEncryptedStorageInDatabase,
+  retireProtectedAutomationResearchFollowsInTransaction,
+} from "./protected-automation-storage-codec.js";
 import { initializeProtectedAutomationUsage } from "./protected-automation-usage.js";
 import {
   migrateProtectedConversationPostsInTransaction,
@@ -142,7 +146,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION
     | typeof PROTECTED_RUN_CHAT_SCHEMA_VERSION
     | typeof PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION
-    | typeof PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION,
+    | typeof PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION
+    | typeof PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -255,8 +260,11 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "Protected conversation posts",
     PROTECTED_CONVERSATION_POSTS_SCHEMA,
   );
-  if (previousVersion < PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+  if (previousVersion < PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION) {
     installProtectedTelemetryAccessInTransaction(db);
+  }
+  if (previousVersion <= PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION) {
+    retireProtectedAutomationResearchFollowsInTransaction(db);
   }
   const updated = db
     .prepare(

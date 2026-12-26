@@ -19,11 +19,9 @@ import {
   memberToolDescription,
   memberToolSchema,
   parseRequest,
-  parseTopicFollowRequest,
   producerActions,
   researchReadActions,
   requireShortResearchTitle,
-  requireTopicEnd,
   ResearchCheckRefusal,
   toolSchema,
   toolDescription,
@@ -295,26 +293,6 @@ export function createResearchTopicsTool(
         member?.assertCurrent();
       };
       assertCurrent();
-      const follow = member && parseTopicFollowRequest(value);
-      if (follow) {
-        const changeTopicFollow = member?.changeTopicFollow;
-        if (!changeTopicFollow) {
-          throw new ResearchCheckRefusal("followAutomationOnly");
-        }
-        if (follow.action === "follow") {
-          const topic = await ledger().readTopicDetail(follow.id, assertCurrent);
-          if (topic?.status !== "active") {
-            throw new ResearchCheckRefusal("followTopic");
-          }
-          requireTopicEnd(topic);
-        }
-        assertCurrent();
-        if (!changeTopicFollow(follow.id, follow.action === "follow")) {
-          throw new ResearchCheckRefusal("followLimit");
-        }
-        const details = { status: "pending-run-commit", id: follow.id };
-        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
-      }
       let request = parseRequest(value);
       if (member) {
         requireShortResearchTitle(request);
@@ -553,19 +531,7 @@ export function createResearchTopicsTool(
       ) {
         recordMainPost?.();
       }
-      const result =
-        request.action === "add" &&
-        member?.changeTopicFollow &&
-        details &&
-        typeof details === "object"
-          ? {
-              ...details,
-              followStatus: member.changeTopicFollow(request.id, true)
-                ? "pending-run-commit"
-                : "limit-reached",
-            }
-          : details;
-      return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
     },
   };
 }

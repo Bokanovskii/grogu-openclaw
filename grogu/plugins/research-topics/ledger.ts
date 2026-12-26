@@ -93,7 +93,6 @@ export type ResearchMemberBinding = {
   checkRunId?: string;
   onTopicUpdated?: () => void;
   producer?: true;
-  changeTopicFollow?: (id: string, follow: boolean) => boolean;
   conversation?: NonNullable<LedgerOperations["request"]["input"]["caller"]>;
   observationSource?: LedgerOperations["request"]["input"]["observationSource"];
   resultScope?: {
@@ -162,14 +161,9 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
     return false;
   }
   if (
-    ("changeTopicFollow" in value &&
-      value.changeTopicFollow !== undefined &&
-      (!("producer" in value) ||
-        value.producer !== true ||
-        typeof value.changeTopicFollow !== "function")) ||
-    ("retainCompletion" in value &&
-      value.retainCompletion !== undefined &&
-      typeof value.retainCompletion !== "function")
+    "retainCompletion" in value &&
+    value.retainCompletion !== undefined &&
+    typeof value.retainCompletion !== "function"
   ) {
     return false;
   }

@@ -78,8 +78,9 @@ plugin only its own binding. Do not use the legacy unscoped `toolBindings`.
 
 Member chats and member automation runs get the same `research_topics`
 description and schema. The binding still controls which actions can run.
-Following topics requires the automation's follow binding. Merge and forget
-are not offered to members.
+Managed Research handles routine checks. Other automations and chats look up
+matching topics before adding them and can record new evidence on them. Merge
+and forget are not offered to members.
 
 The host can set `conversation` to the originating native session key and ID.
 Without an origin, intake adds no conversation links and `link_session` is

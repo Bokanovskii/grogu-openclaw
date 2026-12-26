@@ -59,30 +59,6 @@ export const managedResearchInstructions = [
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",
 ].join("\n");
 
-export function managedResearchCoverage(
-  researchId: string,
-  automations: readonly {
-    id: string;
-    enabled: boolean;
-    definition: Pick<ProtectedAutomationDraft, "contextAccess" | "researchTopicIds">;
-  }[],
-): string[] {
-  const ids = new Set<string>();
-  for (const { id, enabled, definition } of automations) {
-    if (id !== researchId && enabled && definition.contextAccess !== "isolated") {
-      for (const topicId of definition.researchTopicIds ?? []) {
-        ids.add(topicId);
-      }
-    }
-  }
-  return ids.size
-    ? [
-        `Topics followed by another enabled automation (IDs): ${JSON.stringify([...ids].toSorted().slice(0, 48))}`,
-        "If one of these topics is due, read its saved evidence. Pass on work or a finding already covered by fresh linked evidence when nothing else needs attention. A link alone is not evidence that a check happened. Keep the normal due check when evidence is missing or stale, and act on distinct findings, needed decisions, or deadlines.",
-      ]
-    : [];
-}
-
 export type ManagedResearchCadence = Pick<ProtectedAutomationDraft, "schedule" | "pacing">;
 /** Research chooses its next check within personal Grogu's 1-20 minute range; the fallback must fit the bounds. */
 export const managedResearchCadence = {
@@ -212,10 +188,9 @@ const managedResearchWhenToNotify =
   "Useful verified findings, material uncertainty, and completed goals.";
 const managedPersonalConnectionsInstructions = [
   "Review new incoming Messages and Gmail for updates worth tracking. Skip messages and emails I sent, and routine account, security, billing, and sign-in notices from services I use.",
-  "Process each connector page before reading the next. Call research_topics lookup once per page with status active and one query per email or message. Use each item's distinctive names, organizations, or events. Give each email in a thread its own query. Do not replace these queries with a topic list or a single query for the whole page. Get matching topics and use record_check for verified findings. Put all topic edits for the page in one update call with an updates list. Do not advance a source's progress marker past an item whose lookup did not finish. Distinguish an empty read from a failed read.",
-  "Compare the evidence with the compact list of all active Research topics, not just topics this automation follows. A lookup match is only a lead. Read the topic's brief and the actual source, not just the email subject. Check that they concern the same subject and, when relevant, the same event, location, and dates. If they do not match, do not update or close the topic or notify about it. A shared keyword or organization is not enough.",
-  "For each matching topic, record what you checked, even if nothing changed. Update the topic with any verified new evidence. When the evidence shows a topic's goal is already done, such as a booking, registration, or purchase confirmation, close the topic in this run: use complete when it has a completion rule, otherwise set its expiresAtMs to now. Tell me about any remaining step, such as a waiver to sign, before you close it; that step does not keep the topic open.",
-  "A provider's confirmation or reminder of my upcoming reservation, addressed to me for the same item and dates, shows that I booked it. It meets completion rules such as 'until the owner confirms booking'; do not wait for me to confirm it again. Mail older than the progress marker can still close a topic: for each active topic this automation follows whose goal is a booking, registration, or purchase, search Gmail once with its key terms, such as the provider and dates, and read any matching confirmation or reminder. This search does not move the progress marker.",
+  "Process each connector page before reading the next. Call research_topics lookup once per page with status active and one query per email or message. Use each item's distinctive names, organizations, or events. Give each email in a thread its own query. Do not replace these queries with a topic list or a single query for the whole page. Save verified findings in one update call with an updates list. For each new finding, put observation and newInformation:true inside changes. Do not advance a source's progress marker past an item whose lookup did not finish. Distinguish an empty read from a failed read.",
+  "Read the topic brief and the actual message, not just the subject. Match the subject and relevant event, location, and dates before updating, closing, or notifying. A shared keyword is not enough.",
+  "When new evidence proves the goal is done, close the topic in this run: use complete if it has a completion rule, otherwise set expiresAtMs to now. A confirmation or reminder sent to me for the same reservation and dates is proof of booking. Report any remaining step, such as a waiver, without keeping the topic open.",
   "Start a new topic only when the evidence supports a concrete goal and no existing topic fits. Keep private message text, contact details, and private links out of notes and reports. Do not send external messages, change my email, or submit forms. A qualifying alert staged in Alcove Main is not an external message.",
   "Read the exact Gmail thread or Messages row with one ID in topicIds before posting that topic to Main with the same topicIds. For Messages, use limit: 1 and narrow the time or query to the match. Inbox previews do not qualify. If the read fails or does not match, do not post the finding. The host adds the source date and subject when available. Omit those, senders, links, and IDs from the report.",
 ].join("\n");

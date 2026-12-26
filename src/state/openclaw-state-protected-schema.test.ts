@@ -5,13 +5,99 @@ import {
   type SqliteSchemaCompatibility,
 } from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import { createStorageValueEncryption } from "../storage/encryption.js";
+import {
+  disposeSqliteStorageValueEncryption,
+  registerSqliteStorageValueEncryption,
+  sealSqliteStoragePlaintext,
+} from "../storage/sqlite-encryption.js";
 import { ensureFirstUseStateColumns } from "./openclaw-state-db-schema-helpers.js";
+import { assertSupportedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
+import {
+  createProtectedSharedStateKeyCheck,
+  PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+} from "./openclaw-state-protected-marker.js";
+import { migrateExistingProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
 import {
   detachProtectedModelGrantCredentialsInTransaction,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
   widenProtectedCronScratchInDatabase,
 } from "./openclaw-state-protected-schema.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import {
+  parseProtectedAutomationDefinition,
+  protectedAutomationDefinitionContext,
+} from "./protected-automation-storage-codec.js";
+
+it("removes Research follows from a v37 encrypted definition without resetting the run cursor", () => {
+  using db = new DatabaseSync(":memory:");
+  registerSqliteStorageValueEncryption(db, createStorageValueEncryption(Buffer.alloc(32, 7)));
+  try {
+    db.exec(`
+      PRAGMA user_version = 37;
+      CREATE TABLE user_profiles (id TEXT PRIMARY KEY, merged_into TEXT) STRICT;
+      INSERT INTO user_profiles (id) VALUES ('member');
+      ${PROTECTED_SHARED_STATE_SCHEMA_SQL}
+      INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', 37, 1, 1);
+      INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+        VALUES ('state.schema.contentVersion', '37', 1);
+    `);
+    db.prepare("INSERT INTO grogu_protected_shared_state VALUES (1, ?, 0)").run(
+      createProtectedSharedStateKeyCheck(db),
+    );
+    const id = "00000000-0000-4000-8000-000000000001";
+    const definition = {
+      name: "Fixture",
+      instructions: "Read the fare report.",
+      whenToNotify: "Only on change.",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 60_000 },
+    };
+    const old = { ...definition, researchTopicIds: ["fare-watch"] };
+    const ciphertext = JSON.stringify(
+      sealSqliteStoragePlaintext(db, JSON.stringify(old), protectedAutomationDefinitionContext(id)),
+    );
+    db.prepare(`
+      INSERT INTO protected_automations
+        (id, creator_profile_id, central_owner_profile_id, provider, definition_json,
+         definition_revision, visibility, created_at, updated_at)
+        VALUES (?, 'member', 'member', 'sparky', ?, 7, 'private', 11, 13)
+    `).run(id, ciphertext);
+    db.prepare(`
+      INSERT INTO protected_automation_run_chats
+        (automation_id, profile_id, chat_id, last_scheduled_at_ms, charged_bytes)
+        VALUES (?, 'member', 'chat', 42, 512)
+    `).run(id);
+    const readCursor = () => db.prepare("SELECT * FROM protected_automation_run_chats").get();
+    const cursor = readCursor();
+    const readRow = db.prepare("SELECT * FROM protected_automations WHERE id = ?");
+    const before = readRow.get(id);
+    db.exec("BEGIN IMMEDIATE");
+    migrateExistingProtectedSharedStateInTransaction(db, 37);
+    db.exec("COMMIT");
+    expect(assertSupportedStateSchemaVersion(db, ":memory:")).toBe(
+      PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+    );
+    const row = readRow.get(id);
+    if (typeof row?.definition_json !== "string" || typeof row.id !== "string") {
+      throw new Error("Migrated automation definition is missing.");
+    }
+    expect(row).toEqual({ ...before, definition_json: expect.stringMatching(/^"OCSEAL1:/u) });
+    expect(
+      parseProtectedAutomationDefinition(db, {
+        id: row.id,
+        definition_json: row.definition_json,
+        pacing_min_ms: null,
+        pacing_max_ms: null,
+      }),
+    ).toEqual(definition);
+    expect(readCursor()).toEqual(cursor);
+  } finally {
+    disposeSqliteStorageValueEncryption(db);
+  }
+});
 
 it("detaches credentials without changing model grant IDs and limits", () => {
   using db = new DatabaseSync(":memory:");

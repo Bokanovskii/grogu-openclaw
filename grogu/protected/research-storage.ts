@@ -266,10 +266,7 @@ export async function readProtectedResearchTopic(
   if (!record || (record.status === "expired" && !input.expiry)) {
     throw new ProtectedError(404, "topic_unavailable", "This topic is unavailable.");
   }
-  let history: Pick<
-    ProtectedResearchTopicDetail,
-    "history" | "relatedAutomations" | "learnedFetchFlow"
-  > = {};
+  let history: Pick<ProtectedResearchTopicDetail, "history" | "learnedFetchFlow"> = {};
   if (input.history) {
     const { readChatName } = input.history;
     const names = new Map<string, string | undefined>();
@@ -279,10 +276,6 @@ export async function readProtectedResearchTopic(
         names.set(source.sessionId, (await readChatName(source.sessionId))?.trim().slice(0, 160));
       }
     }
-    const related =
-      input.lane === "member"
-        ? await listOwnedProtectedAutomationStorageRecords(stateDir, authority)
-        : [];
     await authority.revalidate();
     authority.assertCurrent();
     const learned = record.brief
@@ -293,10 +286,6 @@ export async function readProtectedResearchTopic(
       .slice(0, 4_000);
     history = {
       ...(learned && { learnedFetchFlow: learned }),
-      relatedAutomations: related
-        .filter(({ definition }) => definition.researchTopicIds?.includes(record.id))
-        .slice(0, 50)
-        .map(({ id, definition }) => ({ id, name: definition.name })),
       // Stored observations may exceed the member detail contract's 1,000-character history text.
       history: record.observations.map(({ source, atMs, text }) => ({
         atMs,
@@ -603,13 +592,13 @@ export function createProtectedResearchStorage(input: {
     },
     async endAutomationTopics(
       authority: Authority,
-      automation: { id: string; researchTopicIds?: readonly string[] },
+      automation: { id: string; endingTopicIds: readonly string[] },
     ) {
-      if (!automation.researchTopicIds?.length) {
+      if (!automation.endingTopicIds.length) {
         return;
       }
       const ledger = owner.ledger(authority, "member");
-      for (const id of automation.researchTopicIds) {
+      for (const id of automation.endingTopicIds) {
         await authority.revalidate();
         await owner.mutate(authority, "member", (assertAdmission, admission) =>
           ledger.run(
@@ -676,10 +665,10 @@ export function createProtectedResearchStorage(input: {
       if (linked.size) {
         const current = await listOwnedProtectedAutomationStorageRecords(input.stateDir, authority);
         const byId = new Map(current.map((automation) => [automation.id, automation]));
-        for (const [id, researchTopicIds] of linked) {
+        for (const [id, endingTopicIds] of linked) {
           const automation = byId.get(id);
           if (!automation || automation.completedAtMs !== undefined) {
-            await owner.endAutomationTopics(authority, { id, researchTopicIds });
+            await owner.endAutomationTopics(authority, { id, endingTopicIds });
           }
         }
       }

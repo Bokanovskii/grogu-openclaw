@@ -33,6 +33,8 @@
     "dist/",
     "extensions/diffs/assets/viewer-runtime.js",
     "extensions/browser/chrome-extension/modules/copilot-runtime.js",
+    // The page content is joined after this file, so its tags must stay open.
+    "grogu/member-runtime/travel/skills/travel-dashboard/page/base.html",
     "**/*.json",
     "node_modules/",
     "patches/",

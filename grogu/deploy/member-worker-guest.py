@@ -772,7 +772,7 @@ def prepare_runtime_base(context, recipe_files):
     } == {
         "connectors.json", ".plugin/plugin.json",
         "skills/award-flights/SKILL.md",
-        "skills/travel-dashboard/SKILL.md", "skills/travel-dashboard/template.html",
+        "skills/travel-dashboard/SKILL.md", "skills/travel-dashboard/page/base.html",
     }, "The reviewed Travel plugin has unknown or missing files.")
     for plugin, label in (("automations", "Automations"), ("shopping", "Shopping"), ("system-admin", "System Admin")):
         root = context / plugin

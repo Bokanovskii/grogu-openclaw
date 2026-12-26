@@ -56,13 +56,16 @@ void test("the host skill reader offers Travel only outside the native plugin pa
     assert.equal(agent.id, "grogu");
     assert.ok(agent);
     assert.match(agent.systemPrompt, /- Travel dashboard: Plan a trip step by step/u);
-    assert.doesNotMatch(agent.systemPrompt, /work like a careful travel planner|trip-head/iu);
+    assert.doesNotMatch(
+      agent.systemPrompt,
+      /work like a careful travel planner|page\/base\.html/iu,
+    );
     const skills = agent.skillsSnapshot.discoverySkills?.filter(
       (skill) => skill.name === "Travel dashboard",
     );
     assert.equal(skills?.length, 1);
     assert.match(skills?.[0]?.readContent ?? "", /Work like a careful travel planner/u);
-    assert.match(skills?.[0]?.readContent ?? "", /trip-head/u);
+    assert.match(skills?.[0]?.readContent ?? "", /page\/base\.html/u);
     assert.doesNotMatch(agent.native.systemPrompt, /Travel dashboard/u);
     assert.ok(!agent.native.tools.includes("skills_read"));
     assert.equal(agent.native.skillsSnapshot.discoverySkills?.length, 0);

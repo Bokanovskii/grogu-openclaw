@@ -299,11 +299,7 @@ function loadSkill(id: string, directory: URL): Readonly<ProtectedAgentSkillDefi
   const { frontmatter, issues } = parseFrontmatterBlockResult(source);
   const name = frontmatter.name?.trim() ?? "";
   const description = frontmatter.description?.trim() ?? "";
-  let guidance = stripFrontmatterBlock(source);
-  if (id === travelSkill.id) {
-    const template = readFileSync(new URL("template.html", directory), "utf8").trim();
-    guidance += `\n\n\`\`\`html\n${template}\n\`\`\``;
-  }
+  const guidance = stripFrontmatterBlock(source);
   if (
     issues.length ||
     !name ||

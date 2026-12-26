@@ -5866,7 +5866,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     let next;
     let args;
     if (automation) {
-      if (toolResult?.includes("Put progress markers")) {
+      if (toolResult?.includes("## Write the instructions for the run")) {
         assert.match(toolResult, /goal and filters forward from the preceding conversation/u);
         assert.match(toolResult, /“Notify me on each run” is a complete notification rule/u);
         assert.match(toolResult, /Omit `model` unless the member/u);
@@ -6105,7 +6105,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
       /(?:\n|; )shopping\/shopping: /u,
     );
     assert.ok(!catalogs[0].some(({ name }) => name.startsWith("seats-aero-")));
-    const skillMarker = /Put progress markers.*automation_state/u;
+    const skillMarker = /## Write the instructions for the run/u;
     assert.doesNotMatch(JSON.stringify(prompts[0]), skillMarker);
     assert.doesNotMatch(JSON.stringify(prompts[0]), /## Additional plugins/u);
     const setup = await createNativeCopilotSession({

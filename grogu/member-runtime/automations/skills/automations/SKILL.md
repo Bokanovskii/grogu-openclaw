@@ -25,9 +25,7 @@ check the member already described.
   the draft. Use the notification condition for when to alert, including
   every run if requested.
   Only add a completion rule for a goal that should stop on its own.
-- Put progress markers, such as the last item checked, in `automation_state`.
-  Put findings and supporting sources in the result or matching Research topic,
-  not in progress markers. Never store credentials there.
+- Keep working notes out of the draft. Runs can save them in `automation_state`.
 - If a run needs a specific topic, name it in the instructions.
 
 ## Set the schedule, model, and access

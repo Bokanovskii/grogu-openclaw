@@ -4222,11 +4222,16 @@ void test("protected topics and result posts bind ordinary and side turns to the
 void test("member automation adds a topic and records fresh evidence by name on Run now", async (t) => {
   const factory = memberResearchFactory();
   const observed = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
+  let isolatedJobId: string | undefined;
+  let runIsolatedAgain: Parameters<GatewayScheduler["schedule"]>[0]["run"] | undefined;
   const schedule = GatewayScheduler.prototype.schedule;
   t.mock.method(
     GatewayScheduler.prototype,
     "schedule",
     function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id === isolatedJobId) {
+        runIsolatedAgain = input.run;
+      }
       const pass = observed.get(input.id);
       return schedule.call(
         this,
@@ -4250,7 +4255,9 @@ void test("member automation adds a topic and records fresh evidence by name on 
   t.mock.method(Date, "now", () => wallNow() + offset);
   const found = new Map<string, unknown>();
   const manualCheck = createDeferredCore<void>();
+  const isolatedNotes = { sourceMethod: "Use the public catalog feed", lastTotal: 12 };
   const isolatedModelRequestId = randomUUID();
+  let isolatedRunId: string | undefined;
   const fixture = await createSharingFixture(
     t,
     async (turn) => {
@@ -4261,12 +4268,21 @@ void test("member automation adds a topic and records fresh evidence by name on 
         toolRuntimeBindings: { [AUTOMATIONS_CHAT_PLUGIN_ID]: controls.bindings },
       });
       assert.ok(state);
-      assert.match(turn.input.text, /Save findings in Research topics, not automation state/u);
       assert.match(turn.input.text, /Run started at .+ \(\d+ Unix milliseconds\)/u);
       assert.doesNotMatch(turn.input.text, /Process each connector page before reading the next/u);
       if (turn.automationContextAccess === "isolated") {
         assert.equal(turn.researchTopics, undefined);
         assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
+        if (isolatedRunId) {
+          assert.ok(turn.input.text.includes(JSON.stringify(isolatedNotes)));
+          assert.deepEqual((await state.execute("read-notes", { action: "get" })).details, {
+            status: "ok",
+            markers: isolatedNotes,
+          });
+          assert.ok(turn.decideNotification);
+          turn.decideNotification(false);
+          return;
+        }
         turn.toolCalls?.start("isolated-get", "automation_state");
         assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
           status: "ok",
@@ -4276,6 +4292,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
           status: "done",
           operation: "synthetic private operation",
         });
+        await state.execute("save-notes", { action: "set", markers: isolatedNotes });
         turn.modelRequest({
           requestId: isolatedModelRequestId,
           provider: "sparky",
@@ -4482,7 +4499,6 @@ void test("member automation adds a topic and records fresh evidence by name on 
   assert.equal(afterChoice.thinking, "low");
   assert.equal(afterChoice.name, beforeChoice.name);
   const catalog = await ok(await invoke("owner", "/automations/catalog"));
-  let isolatedRunId: string | undefined;
   for (const lane of ["isolated", "member"] as const) {
     const { automation } = await ok(
       await invoke("owner", "/automations", {
@@ -4500,7 +4516,11 @@ void test("member automation adds a topic and records fresh evidence by name on 
       201,
     );
     const pass = createDeferredCore<void>();
-    observed.set(`protected-automation:${automation.id}`, pass);
+    const jobId = `protected-automation:${automation.id}`;
+    observed.set(jobId, pass);
+    if (lane === "isolated") {
+      isolatedJobId = jobId;
+    }
     await ok(
       await invoke("owner", `/automations/${automation.id}`, {
         method: "PATCH",
@@ -4516,6 +4536,12 @@ void test("member automation adds a topic and records fresh evidence by name on 
     assert.equal(history.runs[0].status, "succeeded");
     if (lane === "isolated") {
       isolatedRunId = history.runs[0].id;
+      assert.ok(runIsolatedAgain);
+      offset += 61_000;
+      await runIsolatedAgain();
+      const next = await ok(await invoke("owner", `/automations/${automation.id}/run-history`));
+      assert.equal(next.runs.length, 2);
+      assert.equal(next.runs[0].status, "succeeded");
     }
     const saved = await ok(await invoke("owner", `/automations/${automation.id}`));
     await ok(

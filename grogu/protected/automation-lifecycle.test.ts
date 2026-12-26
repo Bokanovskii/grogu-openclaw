@@ -3053,6 +3053,9 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
     now: now + 13,
   };
   assert.deepEqual(await write({ ...queue, trigger: "scheduled" }), { status: "disabled" });
+  assert.deepEqual(await write({ ...queue, trigger: "manual", requireEnabled: true }), {
+    status: "disabled",
+  });
   assert.deepEqual(
     await write({ ...queue, trigger: "manual" }),
     queuedAdmission(queue.definitionRevision, "member"),
@@ -3060,6 +3063,10 @@ void test("paused automations allow manual lifecycle runs but refuse scheduled r
   assert.deepEqual(await write({ ...queue, runId: randomUUID(), trigger: "manual" }), {
     status: "busy",
   });
+  assert.deepEqual(
+    await write({ kind: "start", runId: queue.runId, chatId, now: now + 14, requireEnabled: true }),
+    { status: "disabled" },
+  );
   assert.deepEqual(await write({ kind: "start", runId: queue.runId, chatId, now: now + 14 }), {
     status: "committed",
   });

@@ -153,6 +153,80 @@ process.stderr.write("SEAGLASS_FAILURE:" + cause + "\\nSeaglass reader could not
   });
 });
 
+void test("a count poll skips a busy reader and does not refuse a waiting chat read", async () => {
+  await withTestDir({ prefix: "seaglass-count-slot-" }, async (dir) => {
+    const tls = certificates(dir);
+    const reservation = createTcpServer();
+    const port = await bind(reservation);
+    await reservation[Symbol.asyncDispose]();
+    const signal = new AbortController().signal;
+    const authority = { profileId: "owner", signal, assertCurrent() {}, async revalidate() {} };
+    const pollDispatched = createDeferredCore<void>();
+    const releasePoll = createDeferredCore<void>();
+    const calls: string[] = [];
+    let server: Awaited<ReturnType<typeof listenLocalConnectionRpc>> | undefined;
+    const bounds = { since: "2026-01-01T00:00:00Z", until: "2026-01-02T00:00:00Z" };
+    const source = createForegroundRecentMessages({
+      id: "messages",
+      profileId: authority.profileId,
+      revoked: signal,
+      operator: {
+        sessionId: "session",
+        generation: "registration",
+        async observeStatus(binding) {
+          return { binding, state: "connected" };
+        },
+        async admit(binding) {
+          server = await listenLocalConnectionRpc(
+            { ...tls.server, port },
+            createLocalPersonalMcpRpcDispatch(binding, authority, {
+              revoked: signal,
+              readTools: sealedSeaglassReadTools,
+              connector: {
+                async call(tool, args) {
+                  calls.push(tool);
+                  assert.deepEqual(JSON.parse(args), bounds);
+                  if (calls.length === 1) {
+                    pollDispatched.resolve();
+                    await releasePoll.promise;
+                  }
+                  return {
+                    content: [
+                      {
+                        type: "text",
+                        text: JSON.stringify({ ...bounds, incoming: 1, outgoing: 0, total: 1 }),
+                      },
+                    ],
+                  };
+                },
+              },
+            }),
+          );
+          return { binding, rpc: { ...tls.client, port } };
+        },
+        async retire() {
+          await server?.[Symbol.asyncDispose]();
+        },
+      },
+    });
+    const bound = source.prepareOwnerRead(authority);
+    assert.ok(bound);
+    const poll = bound.readCountIfIdle(bounds);
+    await pollDispatched.promise;
+    const liveRead = bound.read({ tool: "count_messages", args: bounds });
+    try {
+      assert.equal(await bound.readCountIfIdle(bounds), null);
+    } finally {
+      releasePoll.resolve();
+    }
+    const [count, live] = await Promise.all([poll, liveRead]);
+    assert.ok(count);
+    assert.equal(JSON.parse(count).incoming, 1);
+    assert.equal(JSON.parse(live).incoming, 1);
+    assert.deepEqual(calls, ["count_messages", "count_messages"]);
+  });
+});
+
 void test("concurrent Messages reads on one login wait their turn instead of failing", async () => {
   const signal = new AbortController().signal;
   const authority = { profileId: "owner", signal, assertCurrent() {}, async revalidate() {} };

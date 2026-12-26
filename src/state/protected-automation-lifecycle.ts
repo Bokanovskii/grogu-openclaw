@@ -340,7 +340,10 @@ export function prepareProtectedAutomationLifecycle(
     if (automation.definitionRevision !== command.definitionRevision) {
       return { status: "definition-changed" };
     }
-    if (command.trigger === "scheduled" && !automation.enabled) {
+    if (
+      (command.trigger === "scheduled" || (command.kind === "queue" && command.requireEnabled)) &&
+      !automation.enabled
+    ) {
       return { status: "disabled" };
     }
     if (
@@ -460,7 +463,7 @@ export function prepareProtectedAutomationLifecycle(
       if (row.status !== "queued" || command.now < row.queued_at_ms) {
         return { status: "conflict" };
       }
-      if (row.trigger === "scheduled" && !automation.enabled) {
+      if ((row.trigger === "scheduled" || command.requireEnabled) && !automation.enabled) {
         return { status: "disabled" };
       }
       if (automation.definitionRevision !== row.definition_revision) {

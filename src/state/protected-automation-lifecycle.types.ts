@@ -123,6 +123,7 @@ export type ProtectedAutomationLifecycleCommand = {
       definitionRevision: number;
       contextAccess: "member" | "isolated";
       trigger: "scheduled" | "manual";
+      requireEnabled?: true;
       scheduledAtMs: number;
       now: number;
     }
@@ -139,6 +140,7 @@ export type ProtectedAutomationLifecycleCommand = {
       kind: "start";
       runId: string;
       chatId: string;
+      requireEnabled?: true;
       now: number;
     }
   | {

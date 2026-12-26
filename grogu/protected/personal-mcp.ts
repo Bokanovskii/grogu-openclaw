@@ -262,7 +262,7 @@ export function createForegroundRecentMessages(
         return undefined;
       }
       // The owner's assistant reads message text and handles, with model-chosen arguments.
-      return bindMainForegroundRead<OwnerMessagesRead>(
+      const bound = bindMainForegroundRead<OwnerMessagesRead>(
         authority,
         revoked,
         status ?? syntheticConnectionStatus(revoked),
@@ -273,6 +273,15 @@ export function createForegroundRecentMessages(
           );
         },
       );
+      return {
+        ...bound,
+        // The broker acquires the slot synchronously before its first await.
+        readCountIfIdle({ since, until }: { since: string; until: string }, signal?: AbortSignal) {
+          return admission?.isBusy()
+            ? Promise.resolve(null)
+            : bound.read({ tool: "count_messages", args: { since, until } }, signal);
+        },
+      };
     },
     prepare(
       authority: RunAuthority,

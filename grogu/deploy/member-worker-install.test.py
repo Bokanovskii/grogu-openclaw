@@ -759,6 +759,13 @@ class WorkerCustodyTest(unittest.TestCase):
         lifecycle.assert_not_called()
 
     def test_production_media_transition_is_forward_only(self):
+        if worker.MEDIA_REPLACEMENT_FROM_PINS is None:
+            with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+                for action in ("replace-guest-media", "rollback-guest-media"):
+                    with self.subTest(action=action), \
+                            self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
+                        worker.main([action])
+            return
         previous, target, changed = worker.media_replacement_contract()
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
             with self.assertRaisesRegex(worker.Refused, "forward-only"):

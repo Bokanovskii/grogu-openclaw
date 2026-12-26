@@ -611,6 +611,9 @@ guard let productionBoot = production.bootLoader as? VZLinuxBootLoader,
 else { fatalError("Linux boot loader is absent.") }
 let productionMasks = [
   "systemd.mask=dpkg-db-backup.service", "systemd.mask=dpkg-db-backup.timer",
+  "systemd.mask=apt-daily.timer", "systemd.mask=apt-daily-upgrade.timer",
+  "systemd.mask=apt-daily.service", "systemd.mask=apt-daily-upgrade.service",
+  "systemd.mask=unattended-upgrades.service",
   "systemd.mask=grogu-member-worker.service",
   "systemd.mask=grogu-member-runtime.service",
 ]
@@ -623,6 +626,7 @@ guard let operatorBoot = operatorConfiguration.bootLoader as? VZLinuxBootLoader 
   fatalError("Operator boot loader is absent.")
 }
 precondition(operatorBoot.commandLine == prototypeBoot.commandLine)
+if CommandLine.arguments.last == "production-masks" { exit(0) }
 let nativeProduction = try makeConfiguration(
   stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
   production: true, nativeNetwork: true)

@@ -26,6 +26,7 @@ import {
   parseRequest,
   type MemberMutationProjection,
   type MemberCommittedBytes,
+  type TopicObservation,
   type TopicObservationSource,
 } from "./schema.js";
 
@@ -85,6 +86,7 @@ const run = (
   owner = ledger,
   selectedCaller = caller,
   observationSource?: TopicObservationSource,
+  atMs = now,
 ) => {
   const request = parseRequest(value);
   const mutation = !["lookup", "list", "due", "source_list"].includes(request.action);
@@ -92,7 +94,7 @@ const run = (
     (scope) =>
       scope.execute({
         type: "request",
-        input: { request, now, caller: selectedCaller, mainSession, observationSource },
+        input: { request, now: atMs, caller: selectedCaller, mainSession, observationSource },
       }),
     assertCurrent,
     mutation,
@@ -161,12 +163,6 @@ describe("encrypted MEMBER research owner", () => {
       title: "Course registration",
       completionRule: "A provider lists an open place in the course.",
     };
-    const duplicate = {
-      action: "add",
-      id: "course-watch",
-      title: "Course registration watch",
-      expiresAtMs: Date.now() + 86_400_000,
-    };
     await expect(
       tool.execute("long-title", {
         ...target,
@@ -186,23 +182,6 @@ describe("encrypted MEMBER research owner", () => {
         ],
       }),
     ).rejects.toThrow(/2–5 words/u);
-    await tool.execute("add-duplicate", duplicate);
-    const merge = {
-      action: "merge",
-      id: target.id,
-      expectedRevision: 1,
-      sourceId: duplicate.id,
-      sourceRevision: 1,
-      changes: { title: target.title, brief: "Watch for registration dates." },
-    };
-    expect(Check(tool.parameters, merge)).toBe(false);
-    await expect(tool.execute("unadmitted-merge", merge)).rejects.toThrow(/owned by the host/u);
-    for (const { id, title } of [target, duplicate]) {
-      await expect(tool.execute(`get-${id}`, { action: "lookup", id })).resolves.toMatchObject({
-        details: { id, title, revision: 1 },
-      });
-    }
-
     const producer = factory?.create({
       ...caller,
       assertInvocationCurrent: assertCurrent,
@@ -735,6 +714,69 @@ describe("encrypted MEMBER research owner", () => {
         reason: confirmation,
       }),
     ).resolves.toMatchObject({ details: { id: "workshop-booking", deleted: true } });
+    await news.execute("add-fares-duplicate", {
+      action: "add",
+      id: "rail-fares-duplicate",
+      title: "Rail fare watch",
+      completionRule: "The rail fare drops.",
+      findingsRef: "private-fare-comparison",
+      observation: "News recorded the latest fare.",
+    });
+    const findings: TopicObservation[] = [];
+    const firstFindingAt = Date.now() + 1_000;
+    for (let round = 0; round < 7; round += 1) {
+      for (const [id, revision, producerId] of [
+        ["rail-fares", 3 + round, "personal-connections"],
+        ["rail-fares-duplicate", 1 + round, "news"],
+      ] as const) {
+        const finding = {
+          atMs: firstFindingAt + findings.length,
+          source: source(producerId),
+          text: `Verified fare ${round + 1} for ${id}.`,
+        };
+        await run(
+          {
+            action: "update",
+            updates: [{ id, expectedRevision: revision, changes: { observation: finding.text } }],
+          },
+          admit,
+          reader,
+          caller,
+          finding.source,
+          finding.atMs,
+        );
+        findings.push(finding);
+      }
+    }
+    const merge = {
+      action: "merge",
+      id: "rail-fares",
+      expectedRevision: 10,
+      sourceId: "rail-fares-duplicate",
+      sourceRevision: 8,
+      changes: { title: "Rail fare watch", brief: "Keep the latest verified fare." },
+    };
+    const lookup = (id: string) => connections.execute(`read-${id}`, { action: "lookup", id });
+    const before = await Promise.all([lookup(merge.id), lookup(merge.sourceId)]);
+    for (const topic of before) {
+      expect(topic.details).toHaveProperty("observations.length", 8);
+    }
+    await expect(
+      connections.execute("stale-merge", { ...merge, sourceRevision: 7 }),
+    ).rejects.toThrow(/revision changed/u);
+    expect(await Promise.all([lookup(merge.id), lookup(merge.sourceId)])).toEqual(before);
+    expect(Check(connections.parameters, merge)).toBe(true);
+    await expect(connections.execute("merge-duplicates", merge)).resolves.toMatchObject({
+      details: { id: merge.id, revision: 11, mergedId: merge.sourceId },
+    });
+    const kept = await lookup(merge.id);
+    expect(kept).toMatchObject({
+      details: {
+        findingsRef: "private-fare-comparison",
+        observations: findings.slice(-8).toReversed(),
+      },
+    });
+    await expect(lookup(merge.sourceId)).rejects.toThrow(/Unknown research topic/u);
   });
 
   it("accepts a slightly long observation and a null monitoring reason on the first call", async () => {

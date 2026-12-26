@@ -92,8 +92,8 @@ plugin only its own binding. Do not use the legacy unscoped `toolBindings`.
 Member chats and member automation runs get the same `research_topics`
 description and schema. The binding still controls which actions can run.
 Managed Research handles routine checks. Other automations and chats look up
-matching topics before adding them and can record new evidence on them. Merge
-and forget are not offered to members.
+matching topics before adding them and can record new evidence on them. They
+can merge duplicates. Forget is not offered to members.
 
 The host can set `conversation` to the originating native session key and ID.
 Without an origin, intake adds no conversation links and `link_session` is
@@ -199,12 +199,15 @@ The retirement callback receives full pre-delete topic snapshots.
 It may await the host's existing
 result/retention owner; it must settle retention or throw before this ledger can
 delete. It runs outside SQLite transactions. Missing retirement admission
-refuses member evidence completion, confirmed Close, or merge of a source topic. Retention
+refuses member evidence completion or confirmed Close. Retention
 can succeed while the final ledger commit fails or conflicts; the result owner
 must make evidence-completion retention retry-safe by the topic generation.
 The ledger creates neither a result store nor a retention receipt.
-The MEMBER model tool directs Research to update the best match. If it receives
-a merge request without retirement admission, it skips it and leaves both topics intact.
+The MEMBER tool can merge active duplicates in one ledger mutation using both
+revisions. It keeps the eight newest distinct observations and combines their
+links. The merged brief preserves any older facts that still matter. A supplied
+findings reference takes precedence, then the kept topic's, then the duplicate's.
+Staged posts retain their original topic IDs, and merge writes no finished outcome.
 The callback must not reenter the same ledger operation; use the supplied
 snapshots and the independent host/result owner.
 

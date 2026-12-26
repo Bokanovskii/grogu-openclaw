@@ -254,7 +254,6 @@ export const memberToolSchema = Type.Intersect(
             "confirm_completion",
             "finalize",
             "forget",
-            "merge",
           ].includes(schema.properties.action.const),
       ),
     ),
@@ -270,9 +269,11 @@ export function requireShortResearchTitle(request: Request): void {
   const titles =
     request.action === "add"
       ? [request.title]
-      : request.action === "update"
-        ? request.updates.map((update) => update.changes.title)
-        : [];
+      : request.action === "merge"
+        ? [request.changes.title]
+        : request.action === "update"
+          ? request.updates.map((update) => update.changes.title)
+          : [];
   for (const title of titles) {
     if (title !== undefined) {
       requireShortTitle(title);
@@ -395,6 +396,7 @@ export const producerActions: ReadonlySet<Request["action"]> = new Set([
   "list",
   "add",
   "update",
+  "merge",
   "record_check",
   "source_list",
   "source_attempt",
@@ -1174,7 +1176,7 @@ const memberResultDescription =
 export const memberToolDescription =
   "Find and maintain Research topics. You can update a matching topic with new facts. Do not guess or write if nothing changed. " +
   memberEditingDescription +
-  "Look for a matching goal before adding a topic. If several match, use the best one. " +
+  "Look up goals before adding. Merge only duplicates: read both; pass id and expectedRevision to keep, sourceId and sourceRevision to remove, and changes with title and a brief preserving important older facts. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +
   "If the member says they already booked, use lookup for the matching active topic before replying. Match the item and dates. A quoted post is not confirmation. " +
   "In that case, complete only if the booking meets the goal. Expire an obsolete watch and record why. Ask if the match is unclear. " +

@@ -299,9 +299,7 @@ export function createResearchTopicsTool(
       }
       if (
         member &&
-        ["prepare_text", "confirm_completion", "finalize", "forget", "merge"].includes(
-          request.action,
-        )
+        ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)
       ) {
         throw new Error("Member receipts and topic retirement are owned by the host.");
       }
@@ -518,6 +516,7 @@ export function createResearchTopicsTool(
       if (
         request.action === "add" ||
         request.action === "update" ||
+        request.action === "merge" ||
         request.action === "record_check" ||
         request.action === "complete"
       ) {

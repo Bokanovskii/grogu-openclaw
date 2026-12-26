@@ -6675,10 +6675,12 @@ skills, example prompts, and presentation hints can differ.
 The guest owns one stable Alcove system prompt in
 `grogu/member-runtime/copilot-turn.mjs`. It uses the SDK's `replace` system
 message mode, so every model family receives the same bytes and no SDK
-template text. It holds the shared tool, research, and artifact rules and never
-names an agent. Each turn then adds, after that stable prefix, the current
-agent's role and instructions, its skill directory, the context access granted
-for the turn, and per-turn guidance. The agent's instructions are the only
+template text. It holds only the Alcove identity and the few rules that fit
+every task. Tool guidance belongs in tool descriptions; see the
+[prompt rules](../agent-workflow.md#change-prompts-and-tool-text). Each turn
+then adds, after that stable prefix, the current agent's role and instructions,
+its skill directory, the context access granted for the turn, and per-turn
+guidance. The agent's instructions are the only
 identity statement. `copilot-native-prompt-parity.test.mjs` checks this with
 the real SDK for Sparky, GPT, and Claude model IDs.
 

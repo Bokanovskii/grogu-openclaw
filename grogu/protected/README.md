@@ -1628,9 +1628,10 @@ ownership again. File responses are downloads, not HTML pages.
 
 Open `/files/` to browse saved files. A chat folder uses its chat ID and shows its
 title in the list. The `saved/` folder holds files without a chat, including files
-kept after chat deletion. Use `/files/<folder>/~<artifact-id>` for a stable link.
-The list uses saved names when they are unique. Each request reads the existing
-library and requires current ownership or a current share.
+kept after chat deletion. Every listing links directly to `/files/<artifact-id>`.
+The link stays the same if you rename the file, attach it to another chat, or
+delete a chat and keep its files. To open the file, you must own it or have
+current access to a shared chat that contains it.
 
 Set `filesOrigin` to `https://files.bokanovski.com` to open the same paths on
 a second host. `/me` advertises it as `capabilities.filesOrigin`. This host

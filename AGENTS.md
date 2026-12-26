@@ -106,6 +106,11 @@ than accepting the implementing agent's conclusions; do not repeat the task's fu
 investigation or require an evidence matrix.
 Use the outer loop's completed checks as evidence; do not repeat tests, builds,
 lint, reproductions, screenshots, environment setup, CI watching, or publication work.
+Review the knowledge saved in the repository as part of every code review. Lasting
+decisions and lessons from the change must be in the document that owns them, and the
+documents for the changed behavior must be correct, useful, free of superseded guidance,
+and consistent with the [product direction](grogu/product-direction.md). Missing or wrong
+guidance is a finding. Do not ask for text that repeats the code.
 Read test code to assess coverage. If a concrete code concern needs missing or stale
 validation, report the specific gap and the smallest useful check for the outer loop.
 Do not perform that check or restart the outer loop from the reviewer.

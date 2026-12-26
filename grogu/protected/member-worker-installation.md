@@ -965,6 +965,41 @@ atomically replaces `payload/worker`, updates the installed installer helper and
 receipt, and runs the normal `start` admission. The disk, guest media, identities,
 daemon definition, and socket ownership stay unchanged.
 
+### Worker-only release
+
+Use the normal release window even when the backend code does not change.
+If you replace the worker while the backend is running, in-flight automations
+can fail as ordinary stream errors and do not receive a release retry.
+The release drain records the interruption so the restarted runtime can
+retry each affected automation once from the start. Chat turns are not resent.
+
+Hold exclusive protected release custody for the window. Confirm that no
+backend candidate is pending, and stage the reviewed worker and installer
+before entering maintenance.
+
+1. Close admission and drain the runtime as the protected service account:
+
+   ```sh
+   sudo -n -u groguProtected /usr/bin/env -i \
+     HOME=/Users/groguProtected PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+     /Users/groguProtected/runtime/node/bin/node \
+     /Users/groguProtected/entry/release.mjs begin
+   ```
+
+2. Stop the backend with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control stop runtime`.
+3. Stop the worker with the reviewed installer's `stop-for-release` operation,
+   then run its `replace-worker` operation. The replacement starts the worker.
+   Confirm native guest readiness before starting the backend. A loaded
+   launchd label does not establish readiness.
+4. Start the unchanged backend with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control start runtime`.
+5. Reopen admission with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready`.
+   Confirm that Alcove is ready and check the interrupted runs in run history.
+
+If a step fails, keep maintenance active and resolve the failure before
+continuing. This path does not prepare or activate a backend candidate.
+
+### Guest media and paired releases
+
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
 replacement. The earlier shutdown diagnostics transition replaced the native

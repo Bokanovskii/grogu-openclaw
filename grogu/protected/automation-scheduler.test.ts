@@ -42,6 +42,33 @@ void test("coalesces overdue schedules and resumes the normal cadence after rest
   await restarted.stop();
 });
 
+void test("a recurring source check leaves the hourly schedule intact and stops with it", async () => {
+  const minute = 60_000;
+  const time = createGatewaySchedulerClock(0);
+  const runs: number[] = [];
+  let polls = 0;
+  const scheduler = createProtectedAutomationScheduler(async (_, due) => {
+    runs.push(due);
+  }, time.clock);
+  scheduler.update({
+    id: "personal-connections",
+    version: "1",
+    schedule: { kind: "every", everyMs: 60 * minute },
+    updatedAt: 0,
+  });
+  scheduler.every("text-check", minute, async () => {
+    polls += 1;
+  });
+  await time.advanceBy(minute);
+  assert.equal(polls, 1);
+  assert.deepEqual(runs, []);
+  assert.deepEqual(scheduler.nextCheck("personal-connections", "1"), { atMs: 60 * minute });
+  await scheduler.stop();
+  await time.advanceBy(60 * minute);
+  assert.equal(polls, 1);
+  assert.deepEqual(runs, []);
+});
+
 void test("restores the accepted check without running a preflight and falls back after no work", async () => {
   const time = createGatewaySchedulerClock(600_000);
   const runs: number[] = [];

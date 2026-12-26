@@ -72,6 +72,7 @@ export function createForegroundPersonalReadSlot() {
   };
   return {
     canPrepare: () => !closed,
+    isBusy: () => busy && !closed,
     async acquire(signal: AbortSignal) {
       signal.throwIfAborted();
       if (closed) {
@@ -157,6 +158,7 @@ export function createForegroundPersonalReadAdmission(
   return {
     sessionId,
     canPrepare: slot.canPrepare,
+    isBusy: slot.isBusy,
     acquire: slot.acquire,
     async run<T>(
       lease: ForegroundPersonalReadLease,

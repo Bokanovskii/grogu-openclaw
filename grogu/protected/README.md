@@ -49,9 +49,10 @@ The owner can also send `{defaultModel: {provider: "github-copilot", id}}` to
 `PUT /model-fallback` to set the chat default for members with no saved choice.
 Send `{defaultModel: null}` to return those members to Sparky. This does not
 change the outage backup or automation defaults. `GET /account/model-defaults`
-includes the configured `sharedChatModel` and its attachment capabilities for
-signed-in people. Clients send
-that model with `account: "server"` and `accountGrantId: "owner-shared-chat"`.
+includes the configured `sharedChatModel` and its capabilities for signed-in
+people. The shared model defaults to medium reasoning or its catalog default
+if medium is unavailable. It uses the smallest context size the model offers.
+Clients send that model with `account: "server"` and `accountGrantId: "owner-shared-chat"`.
 This selection uses the restricted shared Copilot account with no Alcove quota
 or per-member grant. Only the current owner-selected model works with this
 account, and automation runs cannot use it.
@@ -7466,16 +7467,26 @@ returns `400 directory_visibility_required` without changing the description.
 These are separate saves. Neither endpoint accepts another person's ID.
 
 `/me` reports `capabilities.modelDefaults`, and clients can use `GET` and
-`PUT /api/protected/v1/account/model-defaults`. The response is `{ "chat": ..., "automation": ... }`, each a model reference or
-`null`. A `PUT` changes only the fields it names, and `null` clears one. The
+`PUT /api/protected/v1/account/model-defaults`. The response includes `chat`
+and `automation`, each a model reference or `null`. A `PUT` changes only the
+fields it names, and `null` clears one. The
 chat default names a provider, model ID, optional `accountGrantId`, reasoning
 level, and context size. Clients use it to start new chats on any device. The
 automation default names a model and reasoning level that this member's
 automation catalog offers now, including an exact grant. Otherwise the save
 returns `409 automation_model_unavailable`. Clients use it to start new
-automation drafts. The defaults never change an existing chat or automation,
-and each send or save still names its model. They are stored in the same
-profile preferences store as directory settings, without credentials.
+automation drafts.
+
+The optional `sharedChat` field holds the member's `thinking` and `contextSize`
+choices without pinning a model. A `PUT` to `sharedChat` replaces those choices
+without changing `chat` or `automation`. A turn uses its explicit choices
+first, then the member's saved choices, then the shared model's defaults.
+Reads and turns ignore saved choices that the current shared model does not
+offer. A read returns `null` when neither saved choice applies.
+
+The defaults never change an existing chat or automation's model. Each send or
+save still names its model. The profile store keeps these defaults with
+directory settings and does not store credentials in them.
 
 `GET /api/protected/v1/people` returns eligible people with their ID, display
 name, and description. It returns up to 100 people and a `nextCursor`. If the

@@ -21,6 +21,7 @@ import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
+import { setCanonicalUserPreferences } from "../../src/state/user-preferences.js";
 import { captureEnv } from "../../src/test-utils/env.js";
 import {
   nativeAutomationAuthoringTools,
@@ -38,6 +39,7 @@ import {
   type NativeSessionFrame,
 } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
+import { sharedChatModelDefaultPreference } from "./model-default-preferences.js";
 import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type {
   SyntheticForegroundCalendarList,
@@ -89,7 +91,7 @@ describe("native worker failure receipts", () => {
     exercise(false, "worker-exit"));
 });
 
-for (const [suite, name, warmOnly, workspaceFailureOnly] of [
+for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly] of [
   [
     "native warm worker fixture",
     "prepared native workers serve fresh, resumed, provider, model, reasoning, context, side and Main turns",
@@ -108,11 +110,18 @@ for (const [suite, name, warmOnly, workspaceFailureOnly] of [
     false,
     false,
   ],
+  [
+    "native shared chat fixture",
+    "shared chat uses saved member choices and the current model defaults",
+    false,
+    false,
+    true,
+  ],
 ] as const) {
   describe(suite, () => {
     const cleanup = new AsyncDisposableStack();
     cleanup.defer(() => mock.reset());
-    let exercise: (workspaceFailureOnly?: boolean) => Promise<void>;
+    let exercise: Awaited<ReturnType<typeof prepareNativeTurns>>;
     beforeSuite(async () => {
       exercise = await prepareNativeTurns(
         { mock, after: (callback) => cleanup.defer(callback) },
@@ -120,7 +129,7 @@ for (const [suite, name, warmOnly, workspaceFailureOnly] of [
       );
     });
     after(() => cleanup.disposeAsync());
-    test(name, () => exercise(workspaceFailureOnly));
+    test(name, () => exercise(workspaceFailureOnly, undefined, sharedOnly));
   });
 }
 
@@ -133,6 +142,12 @@ async function prepareNativeTurns(
   const delegationPat = "github_pat_syntheticDedicated";
   let expectSharedWarm = false;
   let catalogLookups = 0;
+  let rejectNextCatalog: (() => void) | undefined;
+  let contextSizes = {
+    options: [128_000, 256_000],
+    default: 256_000,
+    longContextSurcharge: false,
+  };
   let expectPreparedProposalModels = false;
   const timingRecords: Record<string, unknown>[] = [];
   const authoringRecords: Record<string, unknown>[] = [];
@@ -165,11 +180,18 @@ async function prepareNativeTurns(
       },
       async fetchCopilotModelCatalog() {
         catalogLookups++;
+        if (rejectNextCatalog) {
+          const rejected = rejectNextCatalog;
+          rejectNextCatalog = undefined;
+          rejected();
+          throw new Error("Synthetic catalog refresh failure");
+        }
         return [copilotModel, otherCopilotModel].map((id) => ({
           id,
           name: id,
           api: "openai-responses",
           reasoning: true,
+          compat: id === otherCopilotModel ? { supportedReasoningEfforts: ["medium"] } : undefined,
           input: ["text"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 128_000,
@@ -178,9 +200,7 @@ async function prepareNativeTurns(
       },
       isCopilotCatalogModelVisible: () => true,
       getCopilotCatalogContextSizes: (definition: { id: string }) =>
-        definition.id === copilotModel
-          ? { options: [128_000, 256_000], default: 128_000, longContextSurcharge: true }
-          : undefined,
+        definition.id === copilotModel ? contextSizes : undefined,
     },
   });
   const stateDir = path.resolve(".artifacts", `protected-native-chat-test-${randomUUID()}`);
@@ -598,6 +618,7 @@ async function prepareNativeTurns(
   let bootGeneration = randomUUID();
   type WorkerTurn = Extract<NativeSessionFrame, { type: "turn" }>;
   const sentWarmSettings = new Map<string, WorkerTurn>();
+  const sentSharedSettings = new Map<string, Pick<WorkerTurn, "reasoningEffort" | "contextTier">>();
   const claimedJobs = new Set<string>();
   let refuseNextWarmClaim = false;
   const turnsOnClaimedJobs = new Map<string, string>();
@@ -1506,6 +1527,12 @@ async function prepareNativeTurns(
                 if (onCopilotTurn) {
                   assert.ok(delegatedGithubToolJobs.has(request.jobId));
                   assert.equal(githubToolJobs.has(request.jobId), false);
+                }
+                if (frame.clientTurnId && delegatedGithubToolJobs.has(request.jobId)) {
+                  sentSharedSettings.set(frame.clientTurnId, {
+                    reasoningEffort: frame.reasoningEffort,
+                    contextTier: frame.contextTier,
+                  });
                 }
                 copilotTurns++;
                 if (frame.prompt.includes(sdkTimeoutPrompt)) {
@@ -2995,10 +3022,15 @@ async function prepareNativeTurns(
       },
     }),
   });
+  const groupedPath = "/model-accounts/grants?groupBy=recipient";
   return async function exercise(
     workspaceFailureOnly = false,
     failureCase?: NativeWorkerFailureCase,
+    sharedOnly = false,
   ) {
+    if (sharedOnly) {
+      return await checkSharedModel();
+    }
     if (failureCase) {
       const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
       const requestId = randomUUID();
@@ -4057,7 +4089,6 @@ async function prepareNativeTurns(
       }),
     );
     const limitPath = `/model-accounts/grants/${grant.id}/limits`;
-    const groupedPath = "/model-accounts/grants?groupBy=recipient";
     await fixture.stop();
     await closeOpenClawStateDatabaseByPathAsync(fixture.databasePath);
     {
@@ -5127,106 +5158,228 @@ async function prepareNativeTurns(
     );
     assert.equal(restartedGrant.grant.id, grant.id);
 
-    const patch = {
-      method: "PUT",
-      body: { defaultModel: { provider: "github-copilot", id: copilotModel } },
-    };
-    assert.equal((await call("second", "/model-fallback", patch)).status, 403);
-    const sharedStatus = await ok(await call("admin", "/model-fallback", patch));
-    assert.equal(sharedStatus.defaultModel.provider, patch.body.defaultModel.provider);
-    assert.equal(sharedStatus.defaultModel.id, copilotModel);
-    assert.equal(sharedStatus.defaultModel.label, copilotModel);
-    assert.ok(sharedStatus.defaultModel.attachments);
-    assert.ok(sharedStatus.defaultModel.thinking?.levels.length);
-    assert.equal(sharedStatus.enabled, false);
-    const defaults = await ok(await call("second", "/account/model-defaults"));
-    assert.deepEqual(defaults, {
-      chat: null,
-      automation: null,
-      sharedChatModel: sharedStatus.defaultModel,
-    });
-    const sharedModel = {
-      provider: defaults.sharedChatModel.provider,
-      model: defaults.sharedChatModel.id,
-      account: "server",
-      accountGrantId: PROTECTED_SHARED_CHAT_ACCOUNT_ID,
-    };
-    const sharedInput = () => ({
-      ...sharedModel,
-      text: "Synthetic quota question.",
-      requestId: randomUUID(),
-    });
-    expectSharedWarm = true;
-    await ok(await call("second", "/me", {}));
-    await sharedPreparedOpen.promise;
-    const firstShared = sharedInput();
-    const lookupsBeforeSharedSend = catalogLookups;
-    const sharedTurn = await call("second", "/first-turns", {
-      method: "POST",
-      body: firstShared,
-    });
-    assert.equal(sharedTurn.status, 200);
-    const sharedStream = await sharedTurn.text();
-    assert.match(sharedStream, /Synthetic Copilot reply/u);
-    assert.ifError(failure);
-    assert.ok(
-      claimedRequests.has(firstShared.requestId),
-      "Fresh Send must claim the shared spare.",
-    );
-    assert.equal(
-      catalogLookups,
-      lookupsBeforeSharedSend,
-      "Fresh Send must not resolve the catalog.",
-    );
-    const sharedChatId = sharedStream
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .find(({ type }) => type === "start")?.chatId;
-    assert.ok(sharedChatId);
-    await sharedPreparedRestore.promise;
-    const nextShared = sharedInput();
-    const lookupsBeforeReopenedSend = catalogLookups;
-    const reopenedShared = await call("second", `/chats/${sharedChatId}/turns`, {
-      method: "POST",
-      body: nextShared,
-    });
-    assert.match(await reopenedShared.text(), /Synthetic Copilot reply/u);
-    assert.ifError(failure);
-    assert.ok(
-      claimedRequests.has(nextShared.requestId),
-      "The next Send must claim the shared worker prepared after settlement.",
-    );
-    assert.equal(
-      catalogLookups,
-      lookupsBeforeReopenedSend,
-      "Reopened Send must not resolve the catalog.",
-    );
-    const grantsBeforeSharedTurn = await ok(await call("admin", groupedPath, {}));
-    const recipientSharedTurn = await call("recipient", "/first-turns", {
-      method: "POST",
-      body: sharedInput(),
-    });
-    assert.match(await recipientSharedTurn.text(), /Synthetic Copilot reply/u);
-    assert.ifError(failure);
-    assert.deepEqual(await ok(await call("admin", groupedPath, {})), grantsBeforeSharedTurn);
-    const automationCatalog = await ok(await call("second", "/automations/catalog"));
-    assert.ok(
-      automationCatalog.models.every(
-        ({ accountGrantId }: { accountGrantId?: string }) =>
-          accountGrantId !== PROTECTED_SHARED_CHAT_ACCOUNT_ID,
-      ),
-    );
-    await ok(
-      await call("admin", "/model-fallback", { method: "PUT", body: { defaultModel: null } }),
-    );
-    const clearedInput = sharedInput();
-    const cleared = await call("second", "/first-turns", {
-      method: "POST",
-      body: clearedInput,
-    });
-    assert.equal(cleared.status, 403);
-    assert.equal(await fixture.errorCode(cleared), "model_account_grant_unavailable");
+    async function checkSharedModel() {
+      const patch = {
+        method: "PUT",
+        body: { defaultModel: { provider: "github-copilot", id: copilotModel } },
+      };
+      assert.equal((await call("second", "/model-fallback", patch)).status, 403);
+      const sharedStatus = await ok(await call("admin", "/model-fallback", patch));
+      assert.equal(sharedStatus.defaultModel.provider, patch.body.defaultModel.provider);
+      assert.equal(sharedStatus.defaultModel.id, copilotModel);
+      assert.equal(sharedStatus.defaultModel.label, copilotModel);
+      assert.ok(sharedStatus.defaultModel.attachments);
+      assert.ok(sharedStatus.defaultModel.thinking?.levels.length);
+      assert.equal(sharedStatus.defaultModel.thinking?.default, "medium");
+      assert.equal(sharedStatus.defaultModel.contextSizes?.default, 128_000);
+      assert.equal(sharedStatus.enabled, false);
+      const defaults = await ok(await call("second", "/account/model-defaults"));
+      assert.deepEqual(defaults, {
+        chat: null,
+        automation: null,
+        sharedChat: null,
+        sharedChatModel: sharedStatus.defaultModel,
+      });
+      const sharedModel = {
+        provider: defaults.sharedChatModel.provider,
+        model: defaults.sharedChatModel.id,
+        account: "server",
+        accountGrantId: PROTECTED_SHARED_CHAT_ACCOUNT_ID,
+      };
+      const sharedInput = () => ({
+        ...sharedModel,
+        text: "Synthetic quota question.",
+        requestId: randomUUID(),
+      });
+      expectSharedWarm = true;
+      await ok(await call("second", "/me", {}));
+      await sharedPreparedOpen.promise;
+      const firstShared = sharedInput();
+      const lookupsBeforeSharedSend = catalogLookups;
+      const sharedTurn = await call("second", "/first-turns", {
+        method: "POST",
+        body: firstShared,
+      });
+      assert.equal(sharedTurn.status, 200);
+      const sharedStream = await sharedTurn.text();
+      assert.match(sharedStream, /Synthetic Copilot reply/u);
+      assert.ifError(failure);
+      assert.deepEqual(sentSharedSettings.get(firstShared.requestId), {
+        reasoningEffort: "medium",
+        contextTier: "default",
+      });
+      assert.ok(
+        claimedRequests.has(firstShared.requestId),
+        "Fresh Send must claim the shared spare.",
+      );
+      assert.equal(
+        catalogLookups,
+        lookupsBeforeSharedSend,
+        "Fresh Send must not resolve the catalog.",
+      );
+      const sharedChatId = sharedStream
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .find(({ type }) => type === "start")?.chatId;
+      assert.ok(sharedChatId);
+      await sharedPreparedRestore.promise;
+      const memberChoices = { thinking: "high", contextSize: 256_000 };
+      const updateSharedChoices = async (sharedChat: typeof memberChoices | null) =>
+        ok(
+          await call("second", "/account/model-defaults", { method: "PUT", body: { sharedChat } }),
+        );
+      assert.deepEqual(await updateSharedChoices(memberChoices), {
+        ...defaults,
+        sharedChat: memberChoices,
+      });
+      const nextShared = sharedInput();
+      const lookupsBeforeReopenedSend = catalogLookups;
+      const reopenedShared = await call("second", `/chats/${sharedChatId}/turns`, {
+        method: "POST",
+        body: nextShared,
+      });
+      assert.match(await reopenedShared.text(), /Synthetic Copilot reply/u);
+      assert.ifError(failure);
+      assert.deepEqual(sentSharedSettings.get(nextShared.requestId), {
+        reasoningEffort: "high",
+        contextTier: "long_context",
+      });
+      assert.ok(
+        claimedRequests.has(nextShared.requestId),
+        "The next Send must claim the shared worker prepared after settlement.",
+      );
+      assert.equal(
+        catalogLookups,
+        lookupsBeforeReopenedSend,
+        "Reopened Send must not resolve the catalog.",
+      );
+      const grantsBeforeSharedTurn = await ok(await call("admin", groupedPath, {}));
+      const recipientSharedTurn = await call("recipient", "/first-turns", {
+        method: "POST",
+        body: sharedInput(),
+      });
+      assert.match(await recipientSharedTurn.text(), /Synthetic Copilot reply/u);
+      assert.ifError(failure);
+      assert.deepEqual(await ok(await call("admin", groupedPath, {})), grantsBeforeSharedTurn);
+      const overridden = { ...sharedInput(), thinking: "low", contextSize: 128_000 };
+      assert.match(
+        await (
+          await call("second", `/chats/${sharedChatId}/turns`, {
+            method: "POST",
+            body: overridden,
+          })
+        ).text(),
+        /Synthetic Copilot reply/u,
+      );
+      assert.deepEqual(sentSharedSettings.get(overridden.requestId), {
+        reasoningEffort: "low",
+        contextTier: "default",
+      });
+      await ok(
+        await call("admin", "/model-fallback", {
+          method: "PUT",
+          body: { defaultModel: { provider: "github-copilot", id: otherCopilotModel } },
+        }),
+      );
+      const switched = await ok(await call("second", "/account/model-defaults"));
+      assert.equal(switched.sharedChatModel.id, otherCopilotModel);
+      assert.equal(switched.sharedChat, null);
+      const switchedTurn = { ...sharedInput(), model: otherCopilotModel };
+      assert.match(
+        await (
+          await call("second", `/chats/${sharedChatId}/turns`, {
+            method: "POST",
+            body: switchedTurn,
+          })
+        ).text(),
+        /Synthetic Copilot reply/u,
+      );
+      assert.deepEqual(sentSharedSettings.get(switchedTurn.requestId), {
+        reasoningEffort: "medium",
+        contextTier: undefined,
+      });
+      const automationCatalog = await ok(await call("second", "/automations/catalog"));
+      assert.ok(
+        automationCatalog.models.every(
+          ({ accountGrantId }: { accountGrantId?: string }) =>
+            accountGrantId !== PROTECTED_SHARED_CHAT_ACCOUNT_ID,
+        ),
+      );
+      await ok(
+        await call("admin", "/model-fallback", { method: "PUT", body: { defaultModel: null } }),
+      );
+      const clearedInput = sharedInput();
+      const cleared = await call("second", "/first-turns", {
+        method: "POST",
+        body: clearedInput,
+      });
+      assert.equal(cleared.status, 403);
+      assert.equal(await fixture.errorCode(cleared), "model_account_grant_unavailable");
+
+      await waitForTelemetry(stateDir, { requestId: clearedInput.requestId });
+      {
+        using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+          readOnly: true,
+        });
+        const grantRefusal = telemetry
+          .prepare(`
+          SELECT traces.outcome, events.phase, events.reason, events.http_status
+          FROM traces JOIN events USING (trace_id)
+          WHERE traces.request_id = ? AND events.type = 'send.failed'
+        `)
+          .get(clearedInput.requestId);
+        assert.deepEqual(grantRefusal && { ...grantRefusal }, {
+          outcome: "refused",
+          phase: "provider_request",
+          reason: "model_unavailable",
+          http_status: 403,
+        });
+      }
+
+      // An existing owner preference still supplies the smaller default when startup refresh fails.
+      assert.equal(
+        (
+          await setCanonicalUserPreferences(
+            fixture.id("admin"),
+            {
+              [sharedChatModelDefaultPreference]: {
+                ...sharedStatus.defaultModel,
+                contextSizes: { ...sharedStatus.defaultModel.contextSizes, default: 256_000 },
+              },
+            },
+            { env: fixture.chats.env, requireExactProfile: true },
+          )
+        )?.ok,
+        true,
+      );
+      const startupCatalogFailed = Promise.withResolvers<void>();
+      rejectNextCatalog = startupCatalogFailed.resolve;
+      await fixture.restart({ startAutomations: false });
+      await startupCatalogFailed.promise;
+      const recovered = await ok(await call("second", "/account/model-defaults"));
+      assert.equal(recovered.sharedChatModel.contextSizes.default, 128_000);
+      assert.deepEqual(recovered.sharedChat, memberChoices);
+      contextSizes = { ...contextSizes, options: [192_000, 384_000], default: 384_000 };
+      const recoveredTurn = sharedInput();
+      assert.match(
+        await (
+          await call("second", `/chats/${sharedChatId}/turns`, {
+            method: "POST",
+            body: recoveredTurn,
+          })
+        ).text(),
+        /Synthetic Copilot reply/u,
+      );
+      assert.deepEqual(sentSharedSettings.get(recoveredTurn.requestId), {
+        reasoningEffort: "high",
+        contextTier: "default",
+      });
+      const refreshed = await ok(await call("second", "/account/model-defaults"));
+      assert.equal(refreshed.sharedChatModel.contextSizes.default, 192_000);
+      assert.deepEqual(refreshed.sharedChat, { thinking: "high" });
+      assert.equal((await updateSharedChoices(null)).sharedChat, null);
+    }
 
     const { chatId: ownerMainId } = await ok(await call("admin", "/conversations/main", {}));
     const booked = await call("admin", `/chats/${ownerMainId}/turns`, {
@@ -5511,19 +5664,6 @@ async function prepareNativeTurns(
       ["primary", 1, "reported", "failed", "no_response"],
       ["continuation", null, "skipped", null, "fallback_not_started"],
     ]);
-    const grantRefusal = telemetry
-      .prepare(`
-        SELECT traces.outcome, events.phase, events.reason, events.http_status
-        FROM traces JOIN events USING (trace_id)
-        WHERE traces.request_id = ? AND events.type = 'send.failed'
-      `)
-      .get(clearedInput.requestId);
-    assert.deepEqual(grantRefusal && { ...grantRefusal }, {
-      outcome: "refused",
-      phase: "provider_request",
-      reason: "model_unavailable",
-      http_status: 403,
-    });
     const { runs: releasedRuns } = await ok(
       await call("admin", `/automations/${researchId}/run-history`, {}),
     );

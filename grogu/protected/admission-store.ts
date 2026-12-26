@@ -517,6 +517,16 @@ export function listProtectedAdmissions(stateDir: string) {
   });
 }
 
+export function readProtectedModelRecipient(
+  stateDir: string,
+  input: { issuer: string; profileId: string; preference?: { profileId: string; key: string } },
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedAccess.modelRecipient",
+    input,
+  });
+}
+
 export function isProtectedAdmissionCurrent(
   stateDir: string,
   input: { id: string; profileId: string; issuer: string; subject: string; revision: number },

@@ -186,6 +186,7 @@ import {
   listProtectedAdmissions,
   listProtectedAccessRequests,
   readProtectedAccessRequest,
+  readProtectedModelRecipient,
   removeProtectedAdmission,
   readProtectedStorageLimit,
   retryProtectedPolicy,
@@ -471,6 +472,9 @@ import { createProtectedModelAccounts } from "./model-accounts.js";
 import {
   automationModelDefaultPreference,
   chatModelDefaultPreference,
+  memberSharedChatChoices,
+  memberSharedChatDefaultPreference,
+  sharedChatCapabilities,
   sharedChatModelDefaultPreference,
 } from "./model-default-preferences.js";
 import {
@@ -1567,14 +1571,13 @@ export function createProtectedHttp(options: {
   // Members choose reasoning and context size for the shared model from the shared account's catalog.
   const sharedChatModelFrom = (
     ref: Pick<ProtectedSharedChatModel, "provider" | "id">,
-    { label, attachments, thinking, contextSizes }: ProtectedModel,
+    model: ProtectedModel,
   ): ProtectedSharedChatModel => ({
     provider: ref.provider,
     id: ref.id,
-    label,
-    ...(attachments && { attachments }),
-    ...(thinking && { thinking }),
-    ...(contextSizes && { contextSizes }),
+    label: model.label,
+    ...(model.attachments && { attachments: model.attachments }),
+    ...sharedChatCapabilities(model),
   });
   let sparkyHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   const fallbackStatus = (includeSharedDefault: boolean): ProtectedChatModelFallbackStatus => ({
@@ -3664,13 +3667,19 @@ export function createProtectedHttp(options: {
         }
       : undefined;
   };
+  const readModelRecipient = (profileId: string, preferencesProfileId?: string) =>
+    readProtectedModelRecipient(options.stateDir, {
+      issuer: options.accessIssuer,
+      profileId,
+      ...(preferencesProfileId && {
+        preference: {
+          profileId: preferencesProfileId,
+          key: memberSharedChatDefaultPreference,
+        },
+      }),
+    });
   const isDevelopmentModelRecipient = async (profileId: string) =>
-    (await listProtectedAdmissions(options.stateDir)).some(
-      (entry) =>
-        entry.issuer === options.accessIssuer &&
-        entry.profileId === profileId &&
-        entry.subject?.startsWith("service-token:"),
-    );
+    (await readModelRecipient(profileId)).developmentRecipient;
   const assertCopilotTestAdmission = (
     admission: NonNullable<Awaited<ReturnType<typeof readCopilotTestAdmission>>>,
   ) => {
@@ -4113,8 +4122,15 @@ export function createProtectedHttp(options: {
     const testCopilot =
       (context.ownerCopilot === "test-grant" || context.ownerCopilot === "scheduled-test-grant") &&
       data.accountGrantId !== undefined;
+    let savedSharedChatChoices: unknown;
     if (data.accountGrantId || context.fallbackModel?.accountGrantId) {
-      const developmentRecipient = await isDevelopmentModelRecipient(signInProfileId);
+      const { developmentRecipient, preference } = await readModelRecipient(
+        signInProfileId,
+        usesSharedChatDefault && (data.thinking === undefined || data.contextSize === undefined)
+          ? profile.id
+          : undefined,
+      );
+      savedSharedChatChoices = preference;
       if (
         (developmentRecipient || testCopilot) &&
         (!testCopilot ||
@@ -4238,11 +4254,14 @@ export function createProtectedHttp(options: {
           "Connect this provider first.",
         );
       }
+      const sharedSelection = usesSharedChatDefault ? sharedChatModel : null;
       const models = await timing.admissionStep("copilotCatalog", () =>
         serverAccount
           ? fetchServerCopilotModels(request.signal, serverAccount, {
               includeContextSizes:
-                context.automationId !== undefined || data.contextSize !== undefined,
+                usesSharedChatDefault ||
+                context.automationId !== undefined ||
+                data.contextSize !== undefined,
               note: timing.note,
               ...(context.automationId === undefined && { backgroundRefresh: turnCatalogRefresh }),
             })
@@ -4259,6 +4278,13 @@ export function createProtectedHttp(options: {
       );
       const requested = data.model ?? fixedModel?.id;
       copilotModel = models.find(({ model }) => model.id === requested);
+      if (serverAccount && sharedSelection && sharedChatModel === sharedSelection && copilotModel) {
+        serverAccount.assertCurrent();
+        const current = sharedChatModelFrom(sharedSelection, copilotModel.model);
+        if (!isDeepStrictEqual(current, sharedSelection)) {
+          sharedChatModel = current;
+        }
+      }
     }
     const model =
       copilotModel?.model ??
@@ -4266,6 +4292,10 @@ export function createProtectedHttp(options: {
     if (!model) {
       throw new ProtectedError(422, "model_unavailable", "This model is not available.");
     }
+    const defaults = usesSharedChatDefault ? sharedChatCapabilities(model) : model;
+    const sharedChatChoices = usesSharedChatDefault
+      ? memberSharedChatChoices(savedSharedChatChoices, model)
+      : null;
     if (data.thinking !== undefined && !model.thinking?.levels.includes(data.thinking)) {
       throw new ProtectedError(
         422,
@@ -4288,10 +4318,13 @@ export function createProtectedHttp(options: {
       text: data.text.trim() ? text(data.text, textLimit) : "",
       ...(data.timeZone ? { timeZone: data.timeZone } : {}),
       ...(data.requestId ? { requestId: data.requestId } : {}),
-      thinking: data.thinking ?? model.thinking?.default,
+      thinking: data.thinking ?? sharedChatChoices?.thinking ?? defaults.thinking?.default,
       contextSize:
         data.contextSize ??
-        (context.automationId === undefined ? undefined : model.contextSizes?.default),
+        sharedChatChoices?.contextSize ??
+        (usesSharedChatDefault || context.automationId !== undefined
+          ? defaults.contextSizes?.default
+          : undefined),
       ...(copilotModel ? { copilotModel } : {}),
       ...(isRecord(credential)
         ? {
@@ -13386,7 +13419,11 @@ export function createProtectedHttp(options: {
         return json({ directory: input });
       }
       if (pathname === "/account/model-defaults" && (method === "GET" || method === "PUT")) {
-        const keys = [chatModelDefaultPreference, automationModelDefaultPreference];
+        const keys = [
+          chatModelDefaultPreference,
+          automationModelDefaultPreference,
+          memberSharedChatDefaultPreference,
+        ];
         if (method === "PUT") {
           const input = await body(request);
           if (!isProtectedModelDefaultsPatch(input)) {
@@ -13425,6 +13462,9 @@ export function createProtectedHttp(options: {
           if (input.automation !== undefined) {
             entries[automationModelDefaultPreference] = input.automation;
           }
+          if (input.sharedChat !== undefined) {
+            entries[memberSharedChatDefaultPreference] = input.sharedChat;
+          }
           const saved = await setCanonicalUserPreferences(profile.id, entries, {
             env: chats.env,
             assertCurrent,
@@ -13452,7 +13492,14 @@ export function createProtectedHttp(options: {
         const defaults: ProtectedModelDefaults = {
           chat: isProtectedChatModelDefault(chat) ? chat : null,
           automation: isProtectedAutomationModelDefault(automation) ? automation : null,
-          ...(sharedChatModel && identity.kind === "human" && { sharedChatModel }),
+          ...(sharedChatModel &&
+            identity.kind === "human" && {
+              sharedChat: memberSharedChatChoices(
+                preferences.entries[memberSharedChatDefaultPreference],
+                sharedChatModel,
+              ),
+              sharedChatModel,
+            }),
         };
         return json(defaults);
       }
@@ -17639,7 +17686,7 @@ export function createProtectedHttp(options: {
           if (!isProtectedSharedChatModel(savedDefault)) {
             throw new Error("The stored shared chat default is invalid.");
           }
-          sharedChatModel = savedDefault;
+          sharedChatModel = { ...savedDefault, ...sharedChatCapabilities(savedDefault) };
         }
         const saved = preferences?.entries[chatModelFallbackPreference];
         if (saved !== undefined) {

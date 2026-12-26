@@ -59,18 +59,11 @@ PRODUCTION_PINS = {
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
     "seed.iso": "fdc90fcc2263b1d105ca7376ce752091c835cef6d710f1e06dd372d2c89f248f",
-    "worker": "b73907aa353e069ea910f44c72d7d4bb475d76af7b73f763e93a0fe011c2930c",
+    "worker": "a8703dcb853661256992abe8a2c9c832c5fe13a3706a26da600f4651a0966ce7",
 }
-# Replace guest media with the paired protected host.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "control.iso": "48ab041b3992edf4ac6190a24711edec0381c4e2a23552bfb51f761a19f45d64",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "6f59830c2140a873d2bf63caf2d281f503fd02181b756a1d229686cdc18aab42",
-    "worker": "9008c0c902ffe2b3b631acde3ae77e5ffd76cc02df9a3babeffce8ba85df9c63",
-}
+# This release replaces only the native worker through replace-worker.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = False
+MEDIA_REPLACEMENT_FROM_PINS = None
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
 MEDIA_ROLLBACK_INSTALLER_SHA256 = None
 MEDIA_STAGE = ".payload-media-next"

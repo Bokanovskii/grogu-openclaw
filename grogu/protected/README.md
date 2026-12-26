@@ -3898,6 +3898,21 @@ telemetry, and keeps the fallback interval. The precheck runs after member
 revalidation and inbox retry; a pending delivery or a missing, invalid, or
 unreadable cursor runs the model. Seen cursors live in memory, so a restart runs the model once.
 
+The enabled owner Personal Connections automation also checks the incoming
+Messages count once a minute through its existing owner reader. It skips the
+check when the reader is busy. It reads no message bodies or sender details.
+A text batch starts a Messages-only run after 10 quiet minutes or 30 minutes
+from the first detection, unless the automation is busy or in quiet hours.
+Any Personal Connections run that starts covers the waiting batch. Text runs
+do not change the hourly schedule for email.
+
+After a restart, the check looks back up to 30 minutes, but not before the
+latest recorded run start. The hourly run remains the fallback for older
+batches, runs interrupted after start, and syncs that fall outside the
+sampled window or leave its count unchanged. An interrupted text run does
+not schedule an extra email check. The poll logs only outcome and reason
+codes, counts, and times.
+
 Upgrade adds nullable integers to the existing definition and run-chat rows.
 Existing member automations remain fixed, without a backfill. Reconciliation
 paces managed Research. Retention does not change.

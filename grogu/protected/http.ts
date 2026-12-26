@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   isProtectedAgentSelection,
   isProtectedAutomationPatchRequest,
+  isWithinProtectedAutomationQuietHours,
   protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
   protectedAutomationResearchTopicLimit,
@@ -495,6 +496,10 @@ import type { NativeWarmOrigin } from "./native-warm-marks.js";
 import type { createOwnerGmail } from "./owner-gmail.js";
 import { createOwnerRouteCounts } from "./owner-route-counts.js";
 import { bindPersonalConnectionsSources } from "./personal-connections-source.js";
+import {
+  createPersonalConnectionsTextTrigger,
+  personalConnectionsTextPollMs,
+} from "./personal-connections-text-trigger.js";
 import {
   connectorReadFailure,
   connectorReadFailureStage,
@@ -1734,6 +1739,7 @@ export function createProtectedHttp(options: {
     assertCurrent: () => void;
     revalidate: () => Promise<void>;
     recordGmailProof?: (proof: GmailReadProof) => void;
+    messagesOnly?: true;
     personalConnectionsSources?: ReturnType<typeof bindPersonalConnectionsSources>;
   }): MainConnectorBindings | undefined => {
     const capabilities: MainConnectorBindings["capabilities"][number][] = [];
@@ -1752,12 +1758,12 @@ export function createProtectedHttp(options: {
         readers.set(tool, (args, signal) => messages.read({ tool, args }, signal));
       }
     }
-    const calendar = foregroundCalendar?.prepareOwnerRead(authority);
+    const calendar = !authority.messagesOnly && foregroundCalendar?.prepareOwnerRead(authority);
     if (calendar) {
       capabilities.push({ name: "Calendar", access: "read", tools: ["calendar_list_events"] });
       readers.set("calendar_list_events", (_args, signal) => calendar.read(undefined, signal));
     }
-    if (ownerGmail?.canSearch(authority.profileId)) {
+    if (!authority.messagesOnly && ownerGmail?.canSearch(authority.profileId)) {
       capabilities.push({
         name: "Gmail",
         access: "read",
@@ -4047,6 +4053,7 @@ export function createProtectedHttp(options: {
     automationRunId?: string;
     automationName?: string;
     automationContextAccess?: "isolated" | "member";
+    automationMessagesOnly?: true;
     automationTrigger?: ProtectedTurn["automationTrigger"];
     automationState?: AutomationStateBinding;
     changeResearchTopicFollow?: (id: string, follow: boolean) => boolean;
@@ -6060,6 +6067,7 @@ export function createProtectedHttp(options: {
                           assertCurrent: assertRun,
                           revalidate: checkRun,
                           recordGmailProof: context.interactiveOwner ? recordGmailProof : undefined,
+                          messagesOnly: context.automationMessagesOnly,
                           personalConnectionsSources,
                         }),
                       }),
@@ -7558,6 +7566,7 @@ export function createProtectedHttp(options: {
     onTurnAdmission: () => void,
     closeScheduledPersonalRead?: () => void,
     coverage: string[] = [],
+    textSince?: number,
   ) => {
     const definition = {
       ...automation.definition,
@@ -7701,6 +7710,11 @@ export function createProtectedHttp(options: {
     const textLimit = PROTECTED_TURN_TEXT_LIMIT;
     let prompt = [
       `Automation: ${definition.name}`,
+      ...(textSince === undefined
+        ? []
+        : [
+            `This is a Messages-only check. Review incoming messages from ${new Date(textSince).toISOString()} onward, using the saved Messages progress marker to avoid reprocessing. Skip all Gmail instructions below and leave the Gmail progress marker unchanged.`,
+          ]),
       definition.instructions,
       ...coverage,
       ...(memberResearch
@@ -7808,8 +7822,9 @@ export function createProtectedHttp(options: {
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
+    const automatic = trigger === "scheduled" || textSince !== undefined;
     const eligibleScheduledCopilot =
-      trigger === "scheduled" &&
+      automatic &&
       (admission.contextAccess === "isolated" || options.ownerCopilotScheduled) &&
       !closeScheduledPersonalRead &&
       definition.model.provider === "github-copilot" &&
@@ -7849,7 +7864,7 @@ export function createProtectedHttp(options: {
           ? true
           : undefined,
       countOwnerRoute:
-        trigger === "scheduled" &&
+        automatic &&
         options.ownerCopilotScheduled === true &&
         member.issuer === options.accessIssuer &&
         member.subject === options.ownerSubject
@@ -7880,7 +7895,8 @@ export function createProtectedHttp(options: {
         : {}),
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
-      automationTrigger: trigger,
+      ...(textSince !== undefined && { automationMessagesOnly: true as const }),
+      automationTrigger: automatic ? "scheduled" : "manual",
       fallbackModel: definition.fallbackModel,
       pendingAutomationReply: (scope) => {
         if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {
@@ -7975,6 +7991,7 @@ export function createProtectedHttp(options: {
       runId: string;
       version: number;
       revoked?: true;
+      messagesOnly?: true;
       completion?: Promise<ProtectedAutomationCheckDecision | undefined>;
     }
   >();
@@ -7985,6 +8002,9 @@ export function createProtectedHttp(options: {
     return {
       ...authority,
       onDefinitionCommitted(revision) {
+        if (automationId === managedPersonalConnectionsId(authority.profileId)) {
+          automationRefreshes.set(automationId, (automationRefreshes.get(automationId) ?? 0) + 1);
+        }
         const active = activeAutomations.get(automationId);
         if (active?.profileId === authority.profileId && active.version !== revision) {
           active.revoked = true;
@@ -8205,6 +8225,139 @@ export function createProtectedHttp(options: {
       readCursor: options.readAutomationSourceCursor,
       recordSkip: (input) => recordProtectedAutomationPrecheckSkip(options.stateDir, input),
     });
+  const personalTextTrigger = foregroundMessages && createPersonalConnectionsTextTrigger();
+  let personalTextSeeded = false;
+  const recordPersonalTextTrigger = (
+    outcome: "detected" | "waiting" | "started" | "skipped",
+    reason: string,
+    facts: { incoming?: number; waitMs?: number } = {},
+  ) => {
+    process.stderr.write(
+      `${JSON.stringify({ event: "protected-personal-connections-text", outcome, reason, atMs: Date.now(), ...facts })}\n`,
+    );
+  };
+  const pollPersonalConnectionsTexts = async () => {
+    const reader = foregroundMessages;
+    const member = automationOperator;
+    if (!reader || !personalTextTrigger || !member || !managedPersonalConnections) {
+      return;
+    }
+    const id = managedPersonalConnectionsId(member.profileId);
+    const scheduledMember = automationMembers.get(id);
+    if (!scheduledMember) {
+      return;
+    }
+    const refresh = automationRefreshes.get(id);
+    const signal = automationScheduler.signal;
+    const authority = automationAuthority(member);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      authority.assertCurrent();
+      if (
+        releaseMaintenance.active ||
+        automationOperator !== member ||
+        automationMembers.get(id) !== scheduledMember ||
+        automationRefreshes.get(id) !== refresh
+      ) {
+        throw new ProtectedError(409, "definition_changed", "Personal Connections changed.");
+      }
+    };
+    const storeAuthority = { profileId: member.profileId, assertCurrent };
+    const readAutomation = () =>
+      readOwnedProtectedAutomationStorageRecord(options.stateDir, id, storeAuthority);
+    let phase: "poll-authority" | "poll-read" | "queue" = "poll-authority";
+    try {
+      await authority.checkGrant(assertCurrent);
+      const automation = await readAutomation();
+      if (!automation?.enabled || automation.definition.contextAccess === "isolated") {
+        return;
+      }
+      const revalidate = async () => {
+        await authority.checkGrant(assertCurrent);
+        const current = await readAutomation();
+        if (!current?.enabled || current.definitionRevision !== automation.definitionRevision) {
+          throw new ProtectedError(409, "definition_changed", "Personal Connections changed.");
+        }
+        assertCurrent();
+      };
+      if (!personalTextSeeded) {
+        const history = await listProtectedAutomationLifecycleRuns(options.stateDir, id, {
+          ...storeAuthority,
+          revalidate,
+        });
+        const lastStart = Math.max(0, ...(history ?? []).map((run) => run.startedAtMs ?? 0));
+        personalTextTrigger.started(lastStart);
+        personalTextSeeded = true;
+      }
+      const now = Date.now();
+      let observed = false;
+      phase = "poll-read";
+      const incoming = await personalTextTrigger.observe(now, async (since, until) => {
+        await revalidate();
+        const bound = reader.prepareOwnerRead({ ...storeAuthority, revalidate, signal });
+        if (!bound) {
+          recordPersonalTextTrigger("skipped", "reader-unavailable");
+          return null;
+        }
+        const raw = await bound.readCountIfIdle(
+          { since: new Date(since).toISOString(), until: new Date(until).toISOString() },
+          signal,
+        );
+        if (raw === null) {
+          recordPersonalTextTrigger("skipped", "reader-busy");
+          return null;
+        }
+        const result: unknown = JSON.parse(raw);
+        if (
+          !isRecord(result) ||
+          typeof result.incoming !== "number" ||
+          !Number.isSafeInteger(result.incoming) ||
+          result.incoming < 0
+        ) {
+          throw new Error("Invalid incoming Messages count.");
+        }
+        observed = true;
+        return result.incoming;
+      });
+      assertCurrent();
+      if (incoming) {
+        recordPersonalTextTrigger("detected", "incoming-messages", { incoming });
+      }
+      const batch = personalTextTrigger.pending(Date.now());
+      if (!observed || !batch) {
+        return;
+      }
+      const facts = { incoming: batch.incoming, waitMs: batch.waitMs };
+      const quietHours = automation.definition.quietHours;
+      if (quietHours && isWithinProtectedAutomationQuietHours(quietHours, Date.now())) {
+        recordPersonalTextTrigger("waiting", "quiet-hours", facts);
+      } else if (activeAutomations.has(id)) {
+        recordPersonalTextTrigger("waiting", "automation-busy", facts);
+      } else if (!batch.due) {
+        recordPersonalTextTrigger("waiting", "batch-window", facts);
+      } else {
+        phase = "queue";
+        await queueProtectedAutomationRun(
+          member,
+          {
+            id,
+            version: String(automation.definitionRevision),
+            schedule: automation.definition.schedule,
+            updatedAt: automation.updatedAt,
+          },
+          "manual",
+          Date.now(),
+          undefined,
+          batch.since,
+        );
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        const stage = connectorReadFailureStage(error);
+        recordPersonalTextTrigger("skipped", stage === "unclassified" ? phase : stage);
+      }
+    }
+  };
   const automationScheduler = createProtectedAutomationScheduler(async (scheduled, due) => {
     if (releaseMaintenance.active) {
       return undefined;
@@ -8214,14 +8367,32 @@ export function createProtectedHttp(options: {
       return undefined;
     }
     try {
-      const queued = await queueProtectedAutomationRun(
-        member,
-        scheduled,
-        "scheduled",
-        due,
-        automationSourcePrecheck,
-      );
-      return await queued.completion;
+      for (;;) {
+        const messagesRun = activeAutomations.get(scheduled.id);
+        if (messagesRun?.messagesOnly) {
+          await messagesRun.completion;
+        }
+        if (releaseMaintenance.active) {
+          return undefined;
+        }
+        try {
+          const queued = await queueProtectedAutomationRun(
+            member,
+            scheduled,
+            "scheduled",
+            due,
+            automationSourcePrecheck,
+          );
+          return await queued.completion;
+        } catch (error) {
+          if (
+            publicError(error).code !== "automation_busy" ||
+            !activeAutomations.get(scheduled.id)?.messagesOnly
+          ) {
+            throw error;
+          }
+        }
+      }
     } catch (error) {
       if (publicError(error).code !== "member_inactive") {
         throw error;
@@ -9037,6 +9208,7 @@ export function createProtectedHttp(options: {
     trigger: "scheduled" | "manual",
     scheduledAtMs: number,
     sourcePrecheck?: ProtectedAutomationSourcePrecheck,
+    textSince?: number,
   ) {
     const assertAdmission = () => {
       if (releaseMaintenance.active) {
@@ -9092,10 +9264,25 @@ export function createProtectedHttp(options: {
             memberAuthority.authority,
           );
       coverage = owned ? managedResearchCoverage(scheduled.id, owned) : [];
-      if (!selected || (trigger === "scheduled" && !selected.enabled)) {
+      if (
+        !selected ||
+        ((trigger === "scheduled" || textSince !== undefined) && !selected.enabled)
+      ) {
         throw new ProtectedError(409, "automation_disabled", "This automation is paused.");
       }
       automation = selected;
+      const quietHours = automation.definition.quietHours;
+      if (
+        textSince !== undefined &&
+        quietHours &&
+        isWithinProtectedAutomationQuietHours(quietHours, Date.now())
+      ) {
+        throw new ProtectedError(
+          409,
+          "automation_disabled",
+          "Personal Connections is in quiet hours.",
+        );
+      }
       if (String(automation.definitionRevision) !== scheduled.version) {
         throw new ProtectedError(
           412,
@@ -9204,6 +9391,7 @@ export function createProtectedHttp(options: {
             definitionRevision: automation.definitionRevision,
             contextAccess: automation.definition.contextAccess ?? "member",
             trigger,
+            ...(textSince !== undefined && { requireEnabled: true }),
             scheduledAtMs,
             runId,
             now: queuedAtMs,
@@ -9277,6 +9465,7 @@ export function createProtectedHttp(options: {
       profileId: member.profileId,
       runId,
       version: admission.definitionRevision,
+      ...(textSince !== undefined && { messagesOnly: true }),
     });
     const completion = track(
       (async () => {
@@ -9348,6 +9537,17 @@ export function createProtectedHttp(options: {
           const assertCreation = () => {
             startSignal.throwIfAborted();
             runAuthority.assertCurrent();
+            if (
+              textSince !== undefined &&
+              automation.definition.quietHours &&
+              isWithinProtectedAutomationQuietHours(automation.definition.quietHours, Date.now())
+            ) {
+              throw new ProtectedError(
+                409,
+                "automation_disabled",
+                "Personal Connections is in quiet hours.",
+              );
+            }
           };
           chatCreation = await admitStorage(
             member.profileId,
@@ -9378,6 +9578,7 @@ export function createProtectedHttp(options: {
               automationId: automation.id,
               runId,
               chatId,
+              ...(textSince !== undefined && { requireEnabled: true }),
               now: startedAtMs,
             },
             lifecycle,
@@ -9436,6 +9637,16 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(409, "automation_unavailable", "This automation changed.");
           }
           started = true;
+          if (automation.id === managedPersonalConnectionsId(member.profileId)) {
+            const covered = personalTextTrigger?.started(startedAtMs);
+            if (covered || textSince !== undefined) {
+              recordPersonalTextTrigger(
+                "started",
+                textSince !== undefined ? "incoming-messages" : trigger,
+                covered,
+              );
+            }
+          }
           record("running", null, startedAtMs);
           finishCreation();
           finishCreation = undefined;
@@ -9469,6 +9680,7 @@ export function createProtectedHttp(options: {
             () => (invokedTurn = true),
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
             coverage,
+            textSince,
           );
           if (turn.outcome !== "complete" || !turn.responseId) {
             if (turn.errorCode === releaseInterruption.code) {
@@ -9740,7 +9952,7 @@ export function createProtectedHttp(options: {
                   ? (providerErrorCode ?? "turn_failed")
                   : "interrupted");
           const retry =
-            !skipped && !completedTurn && !scheduledReadFailure
+            textSince === undefined && !skipped && !completedTurn && !scheduledReadFailure
               ? stoppedForRelease
                 ? ("after-release" as const)
                 : trigger === "scheduled" &&
@@ -17976,6 +18188,13 @@ export function createProtectedHttp(options: {
         }
         assertHostCurrent();
         recordStep?.("managedResearchMs");
+        if (personalTextTrigger && managedPersonalConnections && automationOperator) {
+          automationScheduler.every(
+            "protected-automation:personal-connections-text",
+            personalConnectionsTextPollMs,
+            pollPersonalConnectionsTexts,
+          );
+        }
         return releaseMaintenance.active ? undefined : { members: members.size, memberWorkloads };
       } catch (error) {
         automationSchedulerStarted = false;

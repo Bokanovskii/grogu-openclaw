@@ -103,6 +103,10 @@ export function createProtectedAutomationScheduler(
   };
 
   return {
+    every(id: string, everyMs: number, check: () => Promise<void>) {
+      return scheduler.schedule({ id, delayMs: everyMs, everyMs, run: check });
+    },
+    signal: scheduler.signal,
     update(automation: ProtectedScheduledAutomation, accepted?: ProtectedAutomationCheckDecision) {
       const previous = jobs.get(automation.id);
       previous?.timer?.cancel();

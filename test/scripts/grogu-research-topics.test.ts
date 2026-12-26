@@ -280,6 +280,7 @@ describe("research_topics v2", () => {
         },
       );
       expect(one.description).toMatch(/sessions_send[^.]*exactly one topic ID/);
+      expect(one.description).toMatch(/update[^.]*expiresAtMs[^.]*inside changes/u);
       expect(one.description).not.toContain("deliveryContextId");
       expect(one.description).not.toContain("contextId");
       expect(one.description).toContain("A staged post is not a delivery receipt");

@@ -1169,12 +1169,14 @@ const memberEditingDescription =
   "lookup: id reads one full topic, queries batches searches, no scope browses (nextCursor goes in after). Read the brief before edits. " +
   "For add, supply a stable slug id, a 2–5 word title, and a deadline or completion rule. " +
   `Use ${updateShape}. Updates are atomic. Reread on conflict. ` +
+  "For a deadline edit, use update with expiresAtMs inside changes. Use the real deadline, or now if the topic is no longer useful. " +
   "Replace notes with a summary (max 2,000 characters). Put details in brief. " +
   `${observationGuidance} `;
 const memberCheckDescription =
   checkInputDescription(true) +
+  "Batch observations first; make any topic edits in a separate update. " +
   "Set newInformation only for a new finding. " +
-  'In record_check or update changes, send monitoringReason and nextDueAtMs to schedule a recheck. Use workState "monitoring" to keep the schedule in record_check. ' +
+  'To schedule a recheck, send both monitoringReason and nextDueAtMs. Use workState "monitoring" alone to keep an existing schedule. With workState "ready" or "waiting", omit both schedule fields. ' +
   "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
   sourceBudgetDescription;
 const memberResultDescription =

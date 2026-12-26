@@ -213,6 +213,10 @@ final class GuestDeathConsole: @unchecked Sendable {
         {
           serviceExitObserved = true
           reports.append(text)
+          if !reportedUnrecoverableGuest {
+            reportedUnrecoverableGuest = true
+            onUnrecoverableGuest("service-exit")
+          }
         } else if !overflow && text.hasPrefix("GROGU_WORKER_SHUTDOWN:"),
           text.range(of: Self.shutdownDiagnostic, options: .regularExpression) != nil
         {

@@ -144,6 +144,21 @@ for reason in ["engine-daemon-exited", "engine-browser-task-budget", "engine-job
 precondition(
   relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))
     == ["GROGU_WORKER_EXIT:clean-exit:0:ready", "GROGU_WORKER_EXIT:signal:9:reply"])
+do {
+  let serviceConsole = GuestDeathConsole()
+  var recoveries: [String] = []
+  let recover: (String) -> Void = { recoveries.append($0) }
+  _ = serviceConsole.consume(Data("GROGU_WORKER_EXIT:exit:1:reply\n".utf8),
+    onUnrecoverableGuest: recover)
+  precondition(recoveries == ["service-exit"], "The service exit must not wait for a readiness refusal.")
+  _ = serviceConsole.consume(Data("""
+    GROGU_WORKER_EXIT:exit:1:reply
+    GROGU_WORKER_CLOSE:ready:generation-mismatch:refused
+    GROGU_WORKER_CLOSE:ready:cold-start-deadline:refused
+
+    """.utf8), onUnrecoverableGuest: recover)
+  precondition(recoveries == ["service-exit"], "A boot must request recovery only once.")
+}
 if CommandLine.arguments.last == "guest-console" { exit(0) }
 
 do {

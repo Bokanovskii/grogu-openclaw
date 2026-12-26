@@ -61,15 +61,18 @@ export function handleCompletion(
         "This Research topic expired. Record the deadline without claiming completion.",
       );
     }
+    if (!topic.completionRule) {
+      throw new Error("Record the topic's completionRule before completing its research.");
+    }
+    if (r.member) {
+      return r.delete(topic.id, undefined, true);
+    }
     if (!evidence.mainSession) {
       throw new Error(
         "Configure Research Topics delivery and an existing Main session before completion.",
       );
     }
 
-    if (!topic.completionRule) {
-      throw new Error("Record the topic's completionRule before completing its research.");
-    }
     const destinations: CompletionDestination[] = [
       {
         topicId: topic.id,

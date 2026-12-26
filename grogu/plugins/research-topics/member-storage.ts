@@ -19,6 +19,7 @@ import type { MemberCommittedBytes, MemberMutationProjection } from "./schema.ts
 import { initializeLedgerDatabase } from "./storage.ts";
 
 const MAX_BYTES = 16 * 1024 * 1024;
+const MEMBER_SCHEMA = 101;
 const TABLES = [
   [
     "sources",
@@ -88,22 +89,23 @@ export class MemberStorage {
     this.records = new Records(working, true);
     try {
       // Refuse plaintext before changing its journal or schema; there is no in-place migration.
-      const version = Number(this.database.prepare("PRAGMA user_version").get()?.user_version);
+      const version = this.version();
+      const admitted = version === 100 || version === MEMBER_SCHEMA;
       const tables = this.database
         .prepare("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
         .all();
-      if (existingOnly && version !== 100) {
+      if (existingOnly && !admitted) {
         throw new Error(
           "Existing MEMBER ledger requires its admitted encrypted schema; plaintext and unsupported databases are refused.",
         );
       }
-      if (version !== 100 && (version !== 0 || tables.length !== 0)) {
+      if (!admitted && (version !== 0 || tables.length !== 0)) {
         throw new Error("MEMBER ledger refuses an existing plaintext or unsupported database.");
       }
-      if (version === 100 && (tables.length !== 1 || tables[0]?.name !== "member_ledger")) {
+      if (admitted && (tables.length !== 1 || tables[0]?.name !== "member_ledger")) {
         throw new Error("Unsupported MEMBER ledger schema.");
       }
-      if (version === 100) {
+      if (admitted) {
         const payload = this.payload();
         if (payload) {
           this.decrypt(payload);
@@ -121,7 +123,7 @@ export class MemberStorage {
             CREATE TABLE member_ledger (
               singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload BLOB NOT NULL
             ) STRICT;
-            PRAGMA user_version=100;
+            PRAGMA user_version=${MEMBER_SCHEMA};
           `);
         });
       }
@@ -137,7 +139,7 @@ export class MemberStorage {
           ) STRICT;
           CREATE TABLE research_publications (
             operationId TEXT PRIMARY KEY, automationId TEXT, runId TEXT NOT NULL,
-            topicId TEXT REFERENCES topics(id) ON DELETE CASCADE,
+            topicId TEXT,
             topicCreatedAtMs INTEGER, topicRevision INTEGER,
             completionId TEXT, kind TEXT NOT NULL CHECK(kind IN ('main', 'session')),
             sessionKey TEXT NOT NULL, sessionId TEXT NOT NULL, message TEXT NOT NULL,
@@ -161,12 +163,16 @@ export class MemberStorage {
             ON research_publications(runId, createdAtMs, operationId);
         `);
       });
-      this.restore(this.payload());
+      this.read(() => {});
     } catch (error) {
       working.close();
       this.database.close();
       throw error;
     }
+  }
+
+  private version() {
+    return Number(this.database.prepare("PRAGMA user_version").get()?.user_version);
   }
 
   private payload(): Buffer | undefined {
@@ -209,7 +215,7 @@ export class MemberStorage {
     );
   }
 
-  private restore(payload: Buffer | undefined) {
+  private restore(payload: Buffer | undefined, upgrade: boolean) {
     const state: unknown = payload ? this.decrypt(payload) : TABLES.map(() => []);
     if (
       !Array.isArray(state) ||
@@ -266,6 +272,18 @@ export class MemberStorage {
           statement.run(...cells);
         }
       });
+      if (upgrade) {
+        this.records.db
+          .prepare(`
+          UPDATE topics SET status='active', workState='ready', nextDueAtMs=NULL,
+            expiresAtMs=CASE WHEN expiresAtMs <= ? THEN NULL ELSE expiresAtMs END,
+            monitoringReason='', waitingSinceMs=updatedAtMs, revision=revision+1,
+            completionId=NULL, completionReason=NULL, completedAtMs=NULL, ownerText=NULL
+          WHERE status='completion_pending' AND completionId IS NOT NULL
+            AND id NOT IN (SELECT id FROM topic_tombstones);
+        `)
+          .run(Date.now());
+      }
       for (const topic of this.records.db.prepare("SELECT id FROM topics").all()) {
         if (typeof topic.id !== "string") {
           throw new Error("Invalid MEMBER topic identity.");
@@ -277,7 +295,7 @@ export class MemberStorage {
 
   read<T>(operation: () => T): T {
     return runSqliteDeferredTransactionSync(this.database, () => {
-      this.restore(this.payload());
+      this.restore(this.payload(), this.version() === 100);
       return operation();
     });
   }
@@ -293,7 +311,8 @@ export class MemberStorage {
     this.pending = undefined;
     return runSqliteDeferredTransactionSync(this.database, () => {
       const before = this.payload();
-      this.restore(before);
+      const upgrade = this.version() === 100;
+      this.restore(before, upgrade);
       const previous = this.snapshot();
       const ids =
         retiringIds === "all"
@@ -319,7 +338,7 @@ export class MemberStorage {
       let after: Buffer | undefined;
       if (erase) {
         after = undefined;
-      } else if (before && previous === next) {
+      } else if (before && previous === next && !upgrade) {
         after = before;
       } else {
         after = sealSqliteStorageBytes(this.database, Buffer.from(next, "utf8"), this.aad);
@@ -369,6 +388,9 @@ export class MemberStorage {
                 "INSERT INTO member_ledger VALUES (1, ?) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload",
               )
               .run(pending.after);
+          }
+          if (this.version() === 100) {
+            this.database.exec(`PRAGMA user_version=${MEMBER_SCHEMA}`);
           }
           const facts: MemberCommittedBytes = {
             kind: "research-member-storage-v1",

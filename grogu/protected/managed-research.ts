@@ -55,7 +55,7 @@ export const managedResearchInstructions = [
   "Use next_check to request a one-minute delay while useful ready work remains. Otherwise choose the earliest useful recheck within the supported one-to-twenty-minute range. Respect source retry timing; do not poll a topic that is waiting for the member.",
   "Post each useful topic separately, with its ID in topicIds and a stable operationId for each permitted destination.",
   "A staged post is pending source commit, not a delivery receipt. The host delivers after this turn commits.",
-  "Request completion only after evidence satisfies the goal. Required delivery receipts must settle before finalization.",
+  "When evidence satisfies the goal, stage any permitted posts first, then call complete to close the topic. Posts deliver independently.",
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",
 ].join("\n");
 

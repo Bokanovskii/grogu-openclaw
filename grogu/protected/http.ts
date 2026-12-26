@@ -2197,6 +2197,7 @@ export function createProtectedHttp(options: {
     chatId: string,
     lifecycleRevision: string,
     message: ProtectedMessage,
+    researchReplay?: true,
   ) => {
     const member = await findAutomationMember(authority.profileId);
     if (!member) {
@@ -2220,6 +2221,7 @@ export function createProtectedHttp(options: {
       lifecycleRevision,
       now: Date.now(),
       message,
+      researchReplay,
     });
     if (saved.status !== "published" || !saved.post) {
       throw new ProtectedError(409, "delivery_pending", "The delivery receipt is not ready.");
@@ -2285,6 +2287,7 @@ export function createProtectedHttp(options: {
                   ),
                   role: "assistant",
                 },
+                true,
               );
             },
           );
@@ -4868,7 +4871,6 @@ export function createProtectedHttp(options: {
               ? {
                   producer: true as const,
                   changeTopicFollow: context.changeResearchTopicFollow,
-                  producerMainSession: resolveResearchMainSession,
                 }
               : {}),
             // Test-profile chats live outside the owner's storage, so they never become
@@ -4900,6 +4902,33 @@ export function createProtectedHttp(options: {
               ? { conversation: { sessionKey: parentSessionKey, sessionId: parentSessionId } }
               : {}),
             assertCurrent: assertRun,
+            retainCompletion: async (topic, reason, assertCurrent) => {
+              const member = await findAutomationMember(researchAuthority.profileId);
+              assertCurrent();
+              if (!member) {
+                throw new ProtectedError(
+                  403,
+                  "member_inactive",
+                  "Research History requires an active member.",
+                );
+              }
+              const lifecycle = createAutomationPublicationAuthority(
+                automationAuthority(member),
+              ).lifecycle;
+              await researchOwner.retainCompletion(
+                {
+                  ...lifecycle,
+                  assertCurrent() {
+                    assertCurrent();
+                    lifecycle.assertCurrent();
+                  },
+                  retainUncertainCommit: automationStorageRecovery.retainUncertainRemovalCommit,
+                },
+                researchLane,
+                topic,
+                reason,
+              );
+            },
             withMutationAdmission: (operation) =>
               researchOwner.mutate(researchAuthority, researchLane, operation),
           }
@@ -7677,7 +7706,7 @@ export function createProtectedHttp(options: {
       ...(memberResearch
         ? [
             `First call research_topics lookup with automationId ${JSON.stringify(automation.id)} and status active. It returns the open topics this automation started or updated. Check those topics against the new evidence first, then update or close each one.`,
-            "Look up other useful signals. Complete a topic only when evidence meets the goal, notification is allowed, and all destinations are available. Otherwise record the finding and leave the goal active.",
+            "Look up other useful signals. Complete a topic when evidence meets the goal. Stage any permitted post before completing it.",
             "For scheduled and Run now checks, look up each followed topic by exact ID before using its saved fetch steps. Use record_check for all linked checks, even if no source worked or nothing changed. If you learn a better way to check, update only the Fetch and continue section of the brief. Include the useful sources, blocks and next step. Do not rewrite the automation instructions. Use follow or unfollow to change this automation's list, or add to create and follow a topic. Follow changes save after the run.",
           ]
         : []),

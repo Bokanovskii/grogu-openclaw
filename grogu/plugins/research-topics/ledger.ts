@@ -94,9 +94,6 @@ export type ResearchMemberBinding = {
   onTopicUpdated?: () => void;
   producer?: true;
   changeTopicFollow?: (id: string, follow: boolean) => boolean;
-  producerMainSession?: (
-    assertCurrent: () => void,
-  ) => Promise<NonNullable<LedgerOperations["request"]["input"]["mainSession"]>>;
   conversation?: NonNullable<LedgerOperations["request"]["input"]["caller"]>;
   observationSource?: LedgerOperations["request"]["input"]["observationSource"];
   resultScope?: {
@@ -121,6 +118,11 @@ export type ResearchMemberBinding = {
     ) => Promise<CompletionReceipt>;
   };
   assertCurrent: () => void;
+  retainCompletion?: (
+    topic: TopicRecord,
+    reason: string,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   withMutationAdmission: <T>(
     operation: (
       assertAdmission: () => void,
@@ -165,11 +167,9 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
       (!("producer" in value) ||
         value.producer !== true ||
         typeof value.changeTopicFollow !== "function")) ||
-    ("producerMainSession" in value &&
-      value.producerMainSession !== undefined &&
-      (!("producer" in value) ||
-        value.producer !== true ||
-        typeof value.producerMainSession !== "function"))
+    ("retainCompletion" in value &&
+      value.retainCompletion !== undefined &&
+      typeof value.retainCompletion !== "function")
   ) {
     return false;
   }

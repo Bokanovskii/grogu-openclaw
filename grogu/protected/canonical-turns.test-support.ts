@@ -205,9 +205,7 @@ export async function canonicalProtectedTurns(
         );
         if (stageCalls.length === 0) {
           topicTitles.push(topic.title);
-          const completeCall = researchCalls.find(
-            (item) => item.action === (completeTopics ? "complete" : "lookup"),
-          )?.call;
+          const completeCall = researchCalls.find((item) => item.action === "lookup")?.call;
           const completeMessage = isRecord(completeCall)
             ? body.messages.find(
                 (message) =>
@@ -223,16 +221,10 @@ export async function canonicalProtectedTurns(
           assert.ok(
             isRecord(completed) &&
               typeof completed.id === "string" &&
-              Array.isArray(completed.destinations),
+              Array.isArray(completed.sessionRefs),
           );
           assert.equal("deliveryContextId" in completed, false);
-          if (completeTopics) {
-            assert.equal(completed.status, "completion_pending");
-            assert.equal(typeof completed.completionId, "string");
-          }
-          const linked = completed.destinations.filter(
-            (destination) => isRecord(destination) && destination.kind === "session",
-          );
+          const linked = completed.sessionRefs;
           const destination = linked[0];
           if (completion === "linked") {
             assert.equal(linked.length, 1);
@@ -302,7 +294,42 @@ export async function canonicalProtectedTurns(
               assert.match(staged.message, /post to Main is queued/u);
             }
           }
-          stagedOperations.push(staged.operationId);
+          if (!researchCalls.some((item) => item.action === "complete")) {
+            stagedOperations.push(staged.operationId);
+          }
+        }
+        if (completeTopics) {
+          const completed = researchCalls.find((item) => item.action === "complete");
+          if (!completed) {
+            respond(
+              {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "synthetic-topic-completion",
+                    type: "function",
+                    function: {
+                      name: "research_topics",
+                      arguments: JSON.stringify({
+                        action: "complete",
+                        id: "scheduled-ready",
+                        expectedRevision: 1,
+                        reason: "Synthetic evidence answers the recorded question.",
+                      }),
+                    },
+                  },
+                ],
+              },
+              false,
+            );
+            return;
+          }
+          const result = body.messages.find(
+            (message) => isRecord(message) && message.tool_call_id === completed.call.id,
+          );
+          assert.ok(isRecord(result) && typeof result.content === "string");
+          assert.deepEqual(JSON.parse(result.content), { id: "scheduled-ready", deleted: true });
         }
       }
       const delta = hasToolResult
@@ -328,34 +355,15 @@ export async function canonicalProtectedTurns(
                   arguments: JSON.stringify({ notify }),
                 },
               },
-              ...(completeTopics
-                ? [
-                    {
-                      index: 2,
-                      id: "synthetic-topic-completion",
-                      type: "function",
-                      function: {
-                        name: "research_topics",
-                        arguments: JSON.stringify({
-                          action: "complete",
-                          id: "scheduled-ready",
-                          expectedRevision: 1,
-                          reason: "Synthetic evidence answers the recorded question.",
-                        }),
-                      },
-                    },
-                  ]
-                : [
-                    {
-                      index: 2,
-                      id: "synthetic-topic-read",
-                      type: "function",
-                      function: {
-                        name: "research_topics",
-                        arguments: JSON.stringify({ action: "lookup", id: "scheduled-ready" }),
-                      },
-                    },
-                  ]),
+              {
+                index: 2,
+                id: "synthetic-topic-read",
+                type: "function",
+                function: {
+                  name: "research_topics",
+                  arguments: JSON.stringify({ action: "lookup", id: "scheduled-ready" }),
+                },
+              },
             ],
           };
       respond(delta, hasToolResult);

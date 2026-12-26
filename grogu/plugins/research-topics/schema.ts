@@ -335,8 +335,6 @@ const researchCheckRefusals = {
   publicationTopicClosed: "Skip this topic because it is closing or closed.",
   publicationTopicExpired: "Skip this post because the topic expired.",
   publicationTopicRetired: "This topic was retired or completed, so do not post for it again.",
-  publicationAlreadyCompleted:
-    "Do not post again to this destination because it already received the completion.",
   publicationCompletionChanged: "Read the topic again before posting for its current completion.",
   publicationTargetInvalid: "Use main or a current linked-chat reference for this topic.",
   publicationLinkedTopicRequired: "Set topicIds to the topic linked to this chat.",
@@ -1184,7 +1182,7 @@ const memberCheckDescription =
   sourceBudgetDescription;
 const memberResultDescription =
   "When offered, use sessions_send for Main or a recorded linked chat, with exactly one topic ID. " +
-  "A staged post is not a delivery receipt. Completion requires native receipts for all required destinations. ";
+  "Stage any permitted post before calling complete. Complete saves the reason in History and closes the topic even without a post. ";
 
 export const memberToolDescription =
   "Find and maintain Research topics. You can update a matching topic with new facts. Do not guess or write if nothing changed. " +
@@ -1197,5 +1195,4 @@ export const memberToolDescription =
   "In automations, make one bounded intake pass. If given your automation ID, look up its active topics. Read existing observations and preserve conversation links. " +
   "Only automations can follow or unfollow topics; leave due-queue selection to managed Research. " +
   memberCheckDescription +
-  memberResultDescription +
-  "If delivery is unavailable, report the blocker and leave the topic active or pending.";
+  memberResultDescription;

@@ -13,6 +13,7 @@ import type {
   ProtectedChatResponse,
   ProtectedMessage,
   ProtectedReturnSideChatResponse,
+  ProtectedTopicOutcome,
   ProtectedTurnDiagnostics,
 } from "@openclaw/gateway-protocol/protected";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
@@ -2347,7 +2348,7 @@ async function prepareNativeTurns(
                 };
               }
               if (frame?.type === "toolResult" && frame.callId === "booking-complete") {
-                assert.equal(JSON.parse(frame.text).status, "completion_pending");
+                assert.deepEqual(JSON.parse(frame.text), { id: "native-research", deleted: true });
                 return {
                   ...base,
                   admitted: true,
@@ -5601,10 +5602,17 @@ async function prepareNativeTurns(
     assert.ifError(failure);
     assert.equal(booked.status, 200);
     assert.match(bookedStream, /the seat watch has stopped/u);
-    const { topic: bookedTopic } = await ok(
-      await call("admin", "/research/topics/native-research?lane=member", {}),
+    assert.equal(
+      (await call("admin", "/research/topics/native-research?lane=member", {})).status,
+      404,
     );
-    assert.equal(bookedTopic.status, "completion_pending");
+    const { outcomes }: { outcomes: ProtectedTopicOutcome[] } = await ok(
+      await call("admin", "/research/outcomes", {}),
+    );
+    const bookingOutcome = outcomes.find(({ topicId }) => topicId === "native-research");
+    assert.ok(bookingOutcome);
+    assert.equal(bookingOutcome.outcome, "evidence-completed");
+    assert.equal(bookingOutcome.summary, bookingConfirmation);
 
     const toolValidationRequestId = randomUUID();
     const toolValidationTurn = await call("admin", `/chats/${ownerMainId}/turns`, {

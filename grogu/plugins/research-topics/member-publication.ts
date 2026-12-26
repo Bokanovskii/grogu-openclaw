@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { recordConfirmation } from "./completion.ts";
 import { validateHostResultPost, type HostResultPost } from "./member-publication.schema.ts";
 import type { Records } from "./records.ts";
 import {
@@ -34,14 +33,13 @@ export function assertPublicationTopic(r: Records, publication: ResearchPublicat
   if (publication.topicId === null) {
     return undefined;
   }
+  const topic = r.findTopic(publication.topicId);
+  // Evidence completion is the only deletion that retains staged rows.
+  if (!topic) {
+    return undefined;
+  }
   r.assertOpen(publication.topicId);
-  const topic = r.topic(publication.topicId);
-  if (
-    topic.status === "expired" ||
-    topic.createdAtMs !== publication.topicCreatedAtMs ||
-    (publication.completionId !== null &&
-      (topic.status !== "completion_pending" || topic.completionId !== publication.completionId))
-  ) {
+  if (topic.status === "expired" || topic.createdAtMs !== publication.topicCreatedAtMs) {
     throw new ResearchCheckRefusal("publicationTopicRetired");
   }
   return topic;
@@ -88,15 +86,8 @@ export function stagePublication(
   }
   if (
     destination.kind === "session" &&
-    topic &&
-    r
-      .destinations(topic.id)
-      .some(
-        (item) =>
-          item.kind === "main" &&
-          item.sessionKey === destination.sessionKey &&
-          item.sessionId === destination.sessionId,
-      )
+    post.mainSession?.sessionKey === destination.sessionKey &&
+    post.mainSession.sessionId === destination.sessionId
   ) {
     throw new ResearchCheckRefusal("publicationMainReferenceRequired");
   }
@@ -154,35 +145,17 @@ export function stagePublication(
     if (topic.completionId !== post.topic.completionId) {
       throw new ResearchCheckRefusal("publicationCompletionChanged");
     }
-    if (
-      topic.completionId !== null &&
-      r
-        .destinations(topic.id)
-        .some(
-          (item) =>
-            item.kind === destination.kind &&
-            item.sessionKey === destination.sessionKey &&
-            item.sessionId === destination.sessionId &&
-            item.receiptJson !== null,
-        )
-    ) {
-      throw new ResearchCheckRefusal("publicationAlreadyCompleted");
-    }
-    if (topic.completionId !== null || source.kind === "automation") {
-      let staged = r.query
+    if (source.kind === "automation") {
+      const staged = r.query
         .selectFrom("research_publications")
         .select("operationId")
         .where("topicId", "=", topic.id)
         .where("topicCreatedAtMs", "=", topic.createdAtMs)
-        .where("completionId", topic.completionId === null ? "is" : "=", topic.completionId)
         .where("kind", "=", destination.kind)
         .where("sessionKey", "=", destination.sessionKey)
-        .where("sessionId", "=", destination.sessionId);
-      if (topic.completionId === null && source.kind === "automation") {
-        staged = staged
-          .where("runId", "=", source.runId)
-          .where("automationId", "=", source.automationId);
-      }
+        .where("sessionId", "=", destination.sessionId)
+        .where("runId", "=", source.runId)
+        .where("automationId", "=", source.automationId);
       if (executeSqliteQuerySync(r.db, staged.limit(1)).rows.length !== 0) {
         throw new ResearchCheckRefusal("publicationAlreadyStaged");
       }
@@ -327,31 +300,17 @@ export function listPublications(
   }
   if (input.recoveryOnly) {
     query = query
+      .where("receiptJson", "is", null)
       .where((eb) =>
         eb.not(
           eb.exists(
             eb
               .selectFrom("topic_tombstones")
               .select("id")
-              .whereRef("id", "=", "research_publications.topicId"),
+              .whereRef("id", "=", "research_publications.topicId")
+              .where("operationId", "is not", null),
           ),
         ),
-      )
-      .where((eb) =>
-        eb.or([
-          eb("receiptJson", "is", null),
-          eb.and([
-            eb("kind", "=", "main"),
-            eb.exists(
-              eb
-                .selectFrom("topics")
-                .select("id")
-                .whereRef("id", "=", "research_publications.topicId")
-                .whereRef("completionId", "=", "research_publications.completionId")
-                .where("status", "=", "completion_pending"),
-            ),
-          ]),
-        ]),
       );
   }
   const after = input.after;
@@ -436,22 +395,15 @@ export function confirmPublication(
     }
     return { confirmed: true as const, replayed: true };
   }
-  if (publication.completionId !== null) {
-    if (!topic) {
-      throw new Error("A completion receipt requires its recorded topic.");
-    }
-    const destination = r
-      .destinations(topic.id)
-      .find(
-        (item) =>
-          item.kind === publication.kind &&
-          item.sessionKey === publication.sessionKey &&
-          item.sessionId === publication.sessionId,
-      );
-    if (!destination) {
-      throw new Error("Research completion destination changed before confirmation.");
-    }
-    recordConfirmation(r, destination, receipt);
+  // Main's receipt also suppresses the generic alert fallback if its card is removed.
+  if (publication.topicId !== null && !topic && publication.kind === "session") {
+    executeSqliteQuerySync(
+      r.db,
+      r.query
+        .deleteFrom("research_publications")
+        .where("operationId", "=", publication.operationId),
+    );
+    return { confirmed: true as const, replayed: false };
   }
   executeSqliteQuerySync(
     r.db,

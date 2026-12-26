@@ -181,13 +181,13 @@ after quota admission, and at transaction/commit admission. Internal worker
 prepare/commit commands are not a host capability or quota bypass; protected
 callers must use `ResearchLedger`, not dispatch those commands themselves.
 
-The retirement callback receives full pre-delete topic snapshots, including
-completion identity and native receipt data. It may await the host's existing
+The retirement callback receives full pre-delete topic snapshots.
+It may await the host's existing
 result/retention owner; it must settle retention or throw before this ledger can
 delete. It runs outside SQLite transactions. Missing retirement admission
-refuses member finalize, confirmed Close, or merge of a source topic. Retention
+refuses member evidence completion, confirmed Close, or merge of a source topic. Retention
 can succeed while the final ledger commit fails or conflicts; the result owner
-must make retention retry-safe by the native goal/revision/completion identity.
+must make evidence-completion retention retry-safe by the topic generation.
 The ledger creates neither a result store nor a retention receipt.
 The MEMBER model tool directs Research to update the best match. If it receives
 a merge request without retirement admission, it skips it and leaves both topics intact.
@@ -267,11 +267,11 @@ revision, without refreshing its timestamp or granting another producer write.
 An identical retry returns `{ id, closed: true, replayed: true }`; a different
 operation/revision refuses. Late writes and same-ID producer adds refuse. Close
 does not mark a run successful or produce completion/delivery evidence. Ordinary
-member `forget` refuses; it cannot bypass confirmed Close. Member finalize still
-requires every native completion receipt and also retains a tombstone. Merge
+member `forget` refuses; it cannot bypass confirmed Close. Member evidence
+completion retains a tombstone and lets staged posts finish independently. Merge
 retains a tombstone for its retired source ID.
 
-Outcome retention **before** finalize or confirmed Close remains the host/result
+Outcome retention **before** evidence completion or confirmed Close remains the host/result
 owner's duty through the required pre-delete retirement callback. Byte admission
 alone cannot authorize deletion. Member removal/key destruction and quota
 settlement also remain host lifecycle responsibilities.
@@ -405,7 +405,8 @@ the ledger's `close()` before deleting that member's ledger. The default mode
 continues to use the personal ledger and configured Main delivery.
 Member tool instructions follow the host's delivery policy. For inbox-only
 hosts, they do not direct the agent to send texts or conversation updates.
-The host must provide delivery and native receipts before finalization.
+Member completion saves the reason in History and closes the topic without
+waiting for delivery. Stage any permitted posts before calling `complete`.
 
 Trusted development load paths can load `index.ts` directly. The managed package
 still ships and loads the compiled `dist/` entry. Write relative imports between
@@ -614,6 +615,8 @@ The tool cannot enforce budgets against unrelated clients or callers that bypass
 deletion and completion.
 
 ## Completion boundary
+
+This receipt workflow applies to the personal Gateway ledger.
 
 `complete` stores the model's completion reason (up to 2,000 characters),
 completion identity/time, and immutable destinations. It resolves configured

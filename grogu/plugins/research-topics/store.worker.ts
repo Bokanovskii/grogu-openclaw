@@ -289,6 +289,13 @@ class Ledger {
       if (request.action === "forget") {
         throw new Error("MEMBER deletion requires the host-only confirmed Close operation.");
       }
+      if (
+        request.action === "finalize" ||
+        request.action === "confirm_completion" ||
+        request.action === "prepare_text"
+      ) {
+        throw new Error("MEMBER evidence completion does not use delivery receipts.");
+      }
       const topicIds =
         request.action === "merge"
           ? [request.sourceId, request.id]
@@ -1152,7 +1159,7 @@ function openBackend(
             ? ("all" as const)
             : command.input.type === "hostClose"
               ? [command.input.input.id]
-              : action?.action === "finalize"
+              : action?.action === "complete"
                 ? [action.id]
                 : action?.action === "merge"
                   ? [action.sourceId]

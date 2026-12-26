@@ -3748,19 +3748,18 @@ no model turn.
 Every automation run starts a new Grogu chat and SDK journal. The journal
 retains that run's input and reply. Later runs do not replay it. Saved
 automation markers and the Research topic ledger carry progress between runs.
-`complete` records pending completion. The legacy `post_update` and `notify_main`
+`complete` saves the evidence and closes the topic. The legacy `post_update` and `notify_main`
 adapters remain internal automation compatibility paths, not duplicate advertised
 send choices. Model-supplied completion receipt and finalization actions are refused.
 
 Member-context automations can read, check, update, or request completion for
 any topic in their member's ledger. Links help runs coordinate. They do not
 grant access. A run searches active topics for the key terms of each email or
-message it reads. It records verified findings on matching topics. When evidence meets
-the goal and notification is allowed, the run can
-request completion and stage a post with the returned topic context. The host
-checks the delivery receipts before closing the topic. Isolated automations
-do not receive this intake. Producers cannot select the Research queue, change
-source budgets, or retire topics themselves.
+message it reads. It records verified findings on matching topics. When evidence
+meets the goal, the run can complete it. If notification is allowed, stage the
+post before completing the topic. Isolated automations do not receive this
+intake. Producers cannot select the Research queue, change source budgets,
+or bypass confirmed member Close.
 The host binds automation origin without inventing an originating conversation.
 Member chats and runs receive the same Research tool definition. The host
 enforces each run's action limits.
@@ -3800,14 +3799,13 @@ native conversation owner and records the actual receipt in the encrypted ledger
 Each destination settles independently. Known access, busy, and quota failures
 stay pending with a recorded reason when storage permits that write.
 Unknown writes require native reconciliation. A retry does not rerun Research.
-The host finalizes a pending goal only after every recorded destination has an
-actual receipt. It first retains a minimal evidence-completed outcome through
-the existing encrypted outcome owner and quota admission. The outcome records
-the actual Main anchor and the latest mandatory receipt time. Its summary uses
-the frozen Main card text, bounded to 2,000 characters. The existing retirement
-callback then deletes the exact completed topic snapshot. Failed retention leaves
-the goal pending. Recovery resumes that same operation without another model
-call. Main counts once when it is also the originating conversation.
+The host saves the reason in encrypted History before deleting the topic.
+If deletion is interrupted, another completion attempt keeps the first saved
+outcome and finishes closing the topic. Staged posts deliver independently
+through the native source and destination owners. Confirmed member Close
+cancels staged posts instead. Member ledgers turn old pending evidence
+completions back into ready work and clear past deadlines so Research can
+review them again.
 A staged Main operation also owns the corresponding generic inbox projection.
 Busy delivery cannot create a second card through generic inbox reconciliation.
 

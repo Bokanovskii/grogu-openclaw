@@ -285,7 +285,7 @@ export class Records {
     return this.get(topic.id);
   }
 
-  delete(id: string, operationId?: string) {
+  delete(id: string, operationId?: string, keepPublications = false) {
     if (this.member) {
       const topic = this.topic(id);
       const existing = executeSqliteQuerySync(
@@ -306,6 +306,13 @@ export class Records {
           }),
         );
       }
+      const publications = this.query.deleteFrom("research_publications").where("topicId", "=", id);
+      executeSqliteQuerySync(
+        this.db,
+        keepPublications
+          ? publications.where("kind", "=", "session").where("receiptJson", "is not", null)
+          : publications,
+      );
     }
     executeSqliteQuerySync(this.db, this.query.deleteFrom("topics").where("id", "=", id));
     return { id, deleted: true };

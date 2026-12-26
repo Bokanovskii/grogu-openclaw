@@ -1,3 +1,4 @@
+import { MEMBER_FTS_TOKENIZER } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import type { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 
 type Database = ReturnType<typeof openNodeSqliteDatabase>;
@@ -49,9 +50,10 @@ CREATE TABLE completion_destinations (
   PRIMARY KEY(topicId, destinationId)
 ) STRICT;
 `;
-const SEARCH = `
+const searchSchema = (member: boolean) => `
 CREATE VIRTUAL TABLE topic_search USING fts5(
-  topicId UNINDEXED, title, aliases, summary, tokenize='unicode61 remove_diacritics 2'
+  topicId UNINDEXED, title, aliases, summary,
+  tokenize='${member ? MEMBER_FTS_TOKENIZER : "unicode61 remove_diacritics 2"}'
 );
 CREATE TRIGGER topics_delete_search AFTER DELETE ON topics BEGIN
   DELETE FROM topic_search WHERE topicId = old.id;
@@ -67,13 +69,13 @@ CREATE TABLE sources (
 `;
 
 // Called once, inside the connection's admission transaction. DDL and migration roll back together.
-export function initializeLedgerDatabase(db: Database, now: number, search = true) {
+export function initializeLedgerDatabase(db: Database, now: number, member = false) {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
   if (version > 7) {
     throw new Error("Research ledger schema is newer than this plugin. Use the matching plugin.");
   }
   if (version === 0) {
-    db.exec(SOURCES + TOPICS + (search ? SEARCH : ""));
+    db.exec(SOURCES + TOPICS + searchSchema(member));
   } else if (version === 1) {
     if (db.prepare("SELECT 1 FROM topics WHERE leaseUntilMs > ? LIMIT 1").get(now)) {
       throw new Error(
@@ -87,7 +89,7 @@ export function initializeLedgerDatabase(db: Database, now: number, search = tru
       DROP INDEX topics_due;
       DROP INDEX topic_sources_source;
     `);
-    db.exec(SOURCES + TOPICS + SEARCH);
+    db.exec(SOURCES + TOPICS + searchSchema(false));
     db.exec(`
       INSERT INTO sources
         (id, minimumIntervalMinutes, lastAttemptedAtMs, lastFetchedAtMs,

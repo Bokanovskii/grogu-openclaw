@@ -8,6 +8,10 @@ export { hashText } from "../../packages/memory-host-sdk/src/host/hash.js";
 export { encodeMemoryEmbedding } from "../../packages/memory-host-sdk/src/host/embedding-vector.js";
 export { enforceEmbeddingMaxInputTokens } from "../../packages/memory-host-sdk/src/host/embedding-chunk-limits.js";
 export {
+  MEMBER_FTS_TOKENIZER,
+  prepareMemberFtsTerms,
+} from "../../packages/memory-host-sdk/src/host/query-expansion.js";
+export {
   extractCuratedEntryRecallMetadata,
   stripMemoryAnnotationCarriers,
 } from "../../packages/memory-host-sdk/src/host/curated-annotations.js";

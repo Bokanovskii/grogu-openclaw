@@ -2057,7 +2057,7 @@ async function exerciseMemberMemoryBoundary(
       {
         id: "synthetic-lighthouse-plan",
         title: "Lighthouse weekend",
-        notes: "Reserved the east deck.",
+        notes: "Lighthouse weekend",
         status: "active",
         revision: 1,
       },

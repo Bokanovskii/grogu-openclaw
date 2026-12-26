@@ -164,104 +164,138 @@ function createV1(databasePath: string, now: number, activeLease = false) {
   }
 }
 
+function memberToolFixture() {
+  const root = directory();
+  const registered = vi.fn<OpenClawPluginApi["registerTool"]>();
+  const services = vi.fn<OpenClawPluginApi["registerService"]>();
+  const runtimeSource = fileURLToPath(
+    new URL("../../grogu/plugins/research-topics/index.ts", import.meta.url),
+  );
+  const api = createTestPluginApi({
+    id: "research-topics",
+    runtimeSource,
+    pluginConfig: {
+      ledgerMode: "member",
+      delivery: { agentId: "grogu", channel: "telegram", target: "telegram:synthetic-owner" },
+    },
+    registerTool: registered,
+    registerService: services,
+  });
+  plugin.register?.(api);
+  const factory = registered.mock.calls[0]?.[0];
+  if (
+    !factory ||
+    typeof factory !== "object" ||
+    !("contextVersion" in factory) ||
+    factory.contextVersion !== 2
+  ) {
+    throw new Error("Expected an authority-bound tool factory");
+  }
+  const delivery = createDelivery(api);
+  const cleanup = services.mock.calls[0]?.[0].stop;
+  if (!delivery || !cleanup) {
+    throw new Error("Expected delivery and plugin cleanup");
+  }
+  let active = true;
+  let quotaAvailable = true;
+  const stateDir = path.join(root, "state");
+  mkdirSync(stateDir, { mode: 0o700 });
+  const keyPath = path.join(root, "storage-key");
+  writeFileSync(keyPath, Buffer.alloc(32, 61), { mode: 0o600 });
+  const memberLedger = (memberId: string) =>
+    new ResearchLedger(path.join(stateDir, memberId, "ledger.sqlite"), runtimeSource, {
+      mode: "member",
+      memberId,
+      laneId: "member",
+      workerContext: {
+        version: 1,
+        stateContext: {
+          environment: {
+            OPENCLAW_STATE_DIR: stateDir,
+            OPENCLAW_PROTECTED_STORAGE_KEY_FILE: keyPath,
+          },
+        },
+        assertCurrent: () => {},
+      },
+    });
+  const first = memberLedger("first");
+  const second = memberLedger("second");
+  const withMutationAdmission: ResearchMemberBinding["withMutationAdmission"] = async (run) => {
+    const assertAdmission = () => {
+      if (!quotaAvailable) {
+        throw new Error("Member storage full");
+      }
+    };
+    return await run(
+      assertAdmission,
+      { admit: assertAdmission, committed() {}, settled() {} },
+      async () => {},
+    );
+  };
+  const make = (
+    ledger: ResearchLedger,
+    options: {
+      delivery?: ResearchMemberBinding["delivery"];
+      conversation?: typeof firstSession;
+      execution?: typeof firstSession;
+      producer?: true;
+      observationSource?: TopicObservationSource;
+      retainCompletion?: ResearchMemberBinding["retainCompletion"];
+    } = { delivery, conversation: firstSession },
+  ) =>
+    factory.create({
+      ...(options.execution ?? firstSession),
+      assertInvocationCurrent: () => {},
+      toolRuntimeBindings: {
+        "research-topics": {
+          ledger,
+          ...(options.delivery ? { delivery: options.delivery } : {}),
+          ...(options.conversation ? { conversation: options.conversation } : {}),
+          ...(options.producer ? { producer: true, changeTopicFollow: () => false } : {}),
+          ...(options.observationSource ? { observationSource: options.observationSource } : {}),
+          ...(options.retainCompletion ? { retainCompletion: options.retainCompletion } : {}),
+          assertCurrent: () => {
+            if (!active) {
+              throw new Error("Member revoked");
+            }
+          },
+          withMutationAdmission,
+        },
+      },
+    });
+  return {
+    first,
+    second,
+    factory,
+    stateDir,
+    make,
+    delivery,
+    revoke: () => {
+      active = false;
+    },
+    renew: () => {
+      active = true;
+    },
+    exhaustQuota: () => {
+      quotaAvailable = false;
+    },
+    close: async () => {
+      await first.close();
+      await second.close();
+      await cleanup({
+        config: {},
+        stateDir: root,
+        logger: api.logger,
+        scheduler: createTestPluginServiceScheduler(),
+      });
+    },
+  };
+}
+
 describe("research_topics v2", () => {
   it("isolates bound member ledgers and refuses missing, revoked, or quota-denied access", async () => {
-    const root = directory();
-    const registered = vi.fn<OpenClawPluginApi["registerTool"]>();
-    const services = vi.fn<OpenClawPluginApi["registerService"]>();
-    const runtimeSource = fileURLToPath(
-      new URL("../../grogu/plugins/research-topics/index.ts", import.meta.url),
-    );
-    const api = createTestPluginApi({
-      id: "research-topics",
-      runtimeSource,
-      pluginConfig: {
-        ledgerMode: "member",
-        delivery: { agentId: "grogu", channel: "telegram", target: "telegram:synthetic-owner" },
-      },
-      registerTool: registered,
-      registerService: services,
-    });
-    plugin.register?.(api);
-    const factory = registered.mock.calls[0]?.[0];
-    if (
-      !factory ||
-      typeof factory !== "object" ||
-      !("contextVersion" in factory) ||
-      factory.contextVersion !== 2
-    ) {
-      throw new Error("Expected an authority-bound tool factory");
-    }
-    const delivery = createDelivery(api);
-    const cleanup = services.mock.calls[0]?.[0].stop;
-    if (!delivery || !cleanup) {
-      throw new Error("Expected delivery and plugin cleanup");
-    }
-    let active = true;
-    let quotaAvailable = true;
-    const stateDir = path.join(root, "state");
-    mkdirSync(stateDir, { mode: 0o700 });
-    const keyPath = path.join(root, "storage-key");
-    writeFileSync(keyPath, Buffer.alloc(32, 61), { mode: 0o600 });
-    const memberLedger = (memberId: string) =>
-      new ResearchLedger(path.join(stateDir, memberId, "ledger.sqlite"), runtimeSource, {
-        mode: "member",
-        memberId,
-        laneId: "member",
-        workerContext: {
-          version: 1,
-          stateContext: {
-            environment: {
-              OPENCLAW_STATE_DIR: stateDir,
-              OPENCLAW_PROTECTED_STORAGE_KEY_FILE: keyPath,
-            },
-          },
-          assertCurrent: () => {},
-        },
-      });
-    const first = memberLedger("first");
-    const second = memberLedger("second");
-    const withMutationAdmission: ResearchMemberBinding["withMutationAdmission"] = async (run) => {
-      const assertAdmission = () => {
-        if (!quotaAvailable) {
-          throw new Error("Member storage full");
-        }
-      };
-      return await run(
-        assertAdmission,
-        { admit: assertAdmission, committed() {}, settled() {} },
-        async () => {},
-      );
-    };
-    const make = (
-      ledger: ResearchLedger,
-      options: {
-        delivery?: ResearchMemberBinding["delivery"];
-        conversation?: typeof firstSession;
-        execution?: typeof firstSession;
-        producer?: true;
-        retainCompletion?: ResearchMemberBinding["retainCompletion"];
-      } = { delivery, conversation: firstSession },
-    ) =>
-      factory.create({
-        ...(options.execution ?? firstSession),
-        assertInvocationCurrent: () => {},
-        toolRuntimeBindings: {
-          "research-topics": {
-            ledger,
-            ...(options.delivery ? { delivery: options.delivery } : {}),
-            ...(options.conversation ? { conversation: options.conversation } : {}),
-            ...(options.producer ? { producer: true } : {}),
-            ...(options.retainCompletion ? { retainCompletion: options.retainCompletion } : {}),
-            assertCurrent: () => {
-              if (!active) {
-                throw new Error("Member revoked");
-              }
-            },
-            withMutationAdmission,
-          },
-        },
-      });
+    const { first, second, factory, stateDir, make, delivery, revoke, renew, exhaustQuota, close } =
+      memberToolFixture();
     const one = make(first, { conversation: firstSession, execution: secondSession });
     const two = make(second);
     if (!one || Array.isArray(one) || !two || Array.isArray(two)) {
@@ -333,7 +367,7 @@ describe("research_topics v2", () => {
       expect((await two.execute("list", { action: "list" })).details).toMatchObject({ topics: [] });
       expect(
         (await two.execute("lookup-empty", { action: "lookup", queries: ["Nothing"] })).details,
-      ).toEqual({ topics: [], results: [{ query: "Nothing", match: "terms", ids: [] }] });
+      ).toEqual({ topics: [], results: [{ matches: [] }] });
       expect((await two.execute("due-empty", { action: "due" })).details).toEqual({ topics: [] });
       expect((await two.execute("sources-empty", { action: "source_list" })).details).toEqual({
         sources: [],
@@ -402,24 +436,149 @@ describe("research_topics v2", () => {
           "Member receipts and topic retirement are owned by the host.",
         );
       }
-      quotaAvailable = false;
+      exhaustQuota();
       await expect(
         one.execute("denied", { action: "add", id: "extra", title: "Over quota" }),
       ).rejects.toThrow("Member storage full");
-      active = false;
+      revoke();
       await expect(one.execute("revoked", { action: "list" })).rejects.toThrow("Member revoked");
       await first.close();
-      active = true;
+      renew();
       await expect(one.execute("closed", { action: "list" })).rejects.toThrow("ledger stopped");
     } finally {
-      await first.close();
-      await second.close();
-      await cleanup({
-        config: {},
-        stateDir: root,
-        logger: api.logger,
-        scheduler: createTestPluginServiceScheduler(),
+      await close();
+    }
+  });
+
+  it("finds member topics from ordinary word forms and recent findings, in relevance order", async () => {
+    const { first, make, close } = memberToolFixture();
+    const tool = make(first);
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("Expected a member research tool");
+    }
+    try {
+      for (const topic of [
+        { id: "flight", title: "Flight options", completionRule: "Pick a route" },
+        { id: "museum", title: "Book a museum", completionRule: "Confirm the reservation" },
+        { id: "title-match", title: "Lantern inventory" },
+        { id: "alias-match", title: "Equipment check", aliases: ["lantern"] },
+        { id: "body-match", title: "Workshop plan", notes: "lantern ".repeat(12) },
+      ]) {
+        await tool.execute(topic.id, {
+          action: "add",
+          completionRule: "Finish the inventory",
+          ...topic,
+        });
+      }
+      await tool.execute("finding", {
+        action: "record_check",
+        id: "museum",
+        expectedRevision: 1,
+        operationId: "finding",
+        observation: "The planetarium reopened admissions.",
       });
+      const queries = ["flights", "booking", "lantern", "planetarium", "flight"];
+      const { details } = await tool.execute("paraphrases", { action: "lookup", queries });
+      expect(details).toMatchObject({
+        topics: [
+          { id: "flight", status: "active", revision: 1, goal: "Pick a route" },
+          { id: "museum", status: "active", revision: 1 },
+          { id: "title-match" },
+          { id: "body-match" },
+          { id: "alias-match" },
+        ],
+        results: [
+          { matches: [0] },
+          { matches: [1] },
+          { matches: [2, 3, 4] },
+          { matches: [1] },
+          { exact: true, matches: [0] },
+        ],
+      });
+      expect(
+        (await tool.execute("observation", { action: "lookup", queries: ["planetarium"] })).details,
+      ).toMatchObject({ topics: [{ excerpt: expect.stringContaining("planetarium") }] });
+      expect(
+        (await tool.execute("exact", { action: "lookup", id: "museum" })).details,
+      ).toMatchObject({
+        observations: expect.arrayContaining([
+          expect.objectContaining({ text: "The planetarium reopened admissions." }),
+        ]),
+      });
+      for (const topic of [
+        { id: "ski", title: "Learn to ski" },
+        { id: "itinerary", title: "Spring itinerary", brief: "Compare flights to Japan." },
+        { id: "bike", title: "Bike price" },
+        { id: "turntable", title: "Audio setup", brief: "Compare Vellum turntable price." },
+      ]) {
+        await tool.execute(topic.id, { action: "add", tags: ["comparison"], ...topic });
+      }
+      const { details: comparisons } = await tool.execute("comparisons", {
+        action: "lookup",
+        queries: ["flights to Japan", "Vellum turntable price"],
+        category: "comparison",
+      });
+      expect(comparisons).toMatchObject({
+        topics: [{ id: "itinerary" }, { id: "turntable" }, { id: "bike" }],
+        results: [{ matches: [0] }, { matches: [1, 2] }],
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  it("fits a full page of member searches without losing each query's best hit", async () => {
+    const { first, make, close } = memberToolFixture();
+    const automationId = "synthetic-intake";
+    const tool = make(first, {
+      producer: true,
+      observationSource: { kind: "automation", automationId, runId: "synthetic-run" },
+    });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("Expected a member research tool");
+    }
+    try {
+      const ids = Array.from({ length: 20 }, (_, i) => `entry-${i}-${"x".repeat(87)}`);
+      const queries = ids.map((_, i) => `object${i} common ${"🪴".repeat(200)}`);
+      const request = { action: "lookup", status: "active", queries, limit: 50 };
+      for (let i = 0; i < 40; i++) {
+        const id = ids[i] ?? `other-${i}`;
+        await tool.execute(id, {
+          action: "add",
+          id,
+          title: `Object${i} fixtures${'🪴"'.repeat(70)}`,
+          notes: `common ${"A shared synthetic detail. ".repeat(55)}`,
+          brief: "A synthetic project background. ".repeat(20),
+          completionRule: `Confirm the outcome ${'🪴"'.repeat(50)}`,
+        });
+      }
+      const { content } = await tool.execute("page", request);
+      const text = content[0]?.type === "text" ? content[0].text : "";
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6_000);
+      const page: {
+        topics: { id: string }[];
+        results: { matches: number[]; omitted?: number }[];
+      } = JSON.parse(text);
+      expect(page.results.map(({ matches }) => page.topics[matches[0]!]?.id)).toEqual(ids);
+      expect(page.results.some(({ omitted }) => (omitted ?? 0) > 0)).toBe(true);
+      expect(page.results.map(({ matches, omitted }) => matches.length + (omitted ?? 0))).toEqual(
+        ids.map(() => 40),
+      );
+      expect(page.results.flatMap(({ matches }) => matches).every((i) => page.topics[i])).toBe(
+        true,
+      );
+      expect(new Set(page.topics.map(({ id }) => id)).size).toBe(page.topics.length);
+      const { details } = await tool.execute("scope", {
+        action: "lookup",
+        automationId,
+        status: "active",
+        limit: 50,
+      });
+      expect(details).toMatchObject({
+        topics: expect.arrayContaining(ids.map((id) => expect.objectContaining({ id }))),
+      });
+    } finally {
+      await close();
     }
   });
 

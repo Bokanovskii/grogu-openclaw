@@ -2557,6 +2557,7 @@ export async function runNativeProtectedTurn(options: {
           (
             {
               "other-chat": "nativeHotMissBindingMismatchOtherChat",
+              "journal-generation": "nativeHotMissBindingMismatchJournalGeneration",
               binding: "nativeHotMissBindingMismatchBinding",
               github: "nativeHotMissBindingMismatchGithub",
               trace: "nativeHotMissBindingMismatchTrace",

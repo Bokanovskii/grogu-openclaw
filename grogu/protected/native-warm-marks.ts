@@ -34,6 +34,7 @@ export const nativeWarmMissMarks = [
   "nativeHotMissPending",
   "nativeHotMissBindingMismatch",
   "nativeHotMissBindingMismatchOtherChat",
+  "nativeHotMissBindingMismatchJournalGeneration",
   "nativeHotMissBindingMismatchBinding",
   "nativeHotMissBindingMismatchGithub",
   "nativeHotMissBindingMismatchTrace",

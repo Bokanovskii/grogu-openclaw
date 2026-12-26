@@ -1,6 +1,7 @@
 """Synthetic private framing/files tests. No engine, VM, service, or member state."""
 
 import base64
+import errno
 import hashlib
 import importlib.util
 import json
@@ -2177,6 +2178,27 @@ class IdleLifecycleTest(unittest.TestCase):
 
 
 class WorkspaceCustodyTest(unittest.TestCase):
+    def test_close_job_container_eio_retains_custody_and_fences_readiness(self):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        with patch.object(engine_module.Engine, "admit"):
+            engine = engine_module.Engine("synthetic", None, None, native_network=True)
+        engine.available = engine.native_network = True
+        receipts = []
+        relay = relay_module.Relay(engine, workspace_open_receipt=receipts.append)
+        diagnostic = f"job-container:errno-{errno.EIO}"
+        workspace = SimpleNamespace(
+            identity=WORKSPACE_ID, settled=False, closing=True,
+            job=SimpleNamespace(wait_for_settlement=lambda: False, cleanup_failure=diagnostic),
+        )
+        relay.workspaces[WORKSPACE_ID] = workspace
+        with self.assertLogs(level="ERROR"):
+            relay.close_workspace(workspace)
+        self.assertEqual(receipts, [f"GROGU_WORKSPACE_CLOSE:{diagnostic}:retained"])
+        self.assertIs(relay.workspaces[WORKSPACE_ID], workspace)
+        self.assertIn(WORKSPACE_ID, relay.retained_scratch)
+        self.assertEqual(relay.dispatch(request("readiness.native"))["error"], "not-ready")
+        self.assertEqual(engine.failure, "engine-workspace-io")
+
     def test_native_close_retains_failed_scratch_without_fencing_unrelated_work(self):
         engine_module = sys.modules["member_worker_relay_engine"]
         with tempfile.TemporaryDirectory() as directory:

@@ -345,7 +345,7 @@ class BootstrapTransportTest(unittest.TestCase):
                 nonlocal image_open_failed
                 if path == image and not image_open_failed:
                     image_open_failed = True
-                    raise OSError(errno.EIO, "private path")
+                    raise OSError(errno.EACCES, "private path")
                 return open_file(path, *args, **kwargs)
 
             def command(args, **_):
@@ -401,8 +401,8 @@ class BootstrapTransportTest(unittest.TestCase):
                     patch.object(engine_module, "FileWorker"):
                 for reason, diagnostic in (
                     ("workspace-open-failed", f"cgroup:errno-{errno.ENOENT}"),
-                    ("workspace-open-failed", f"image-open:errno-{errno.EIO}"),
-                    ("capacity", None),
+                    ("workspace-open-failed", f"image-open:errno-{errno.EACCES}"),
+                    ("capacity", f"fallocate:errno-{errno.ENOSPC}"),
                     ("workspace-open-failed", "mkfs:refused"),
                     ("workspace-open-failed", "mount:refused"),
                 ):
@@ -421,11 +421,42 @@ class BootstrapTransportTest(unittest.TestCase):
                 adapter.death.record_failure.assert_not_called()
                 self.assertEqual(written.call_args_list, [
                     call(f"GROGU_WORKSPACE_OPEN:cgroup:errno-{errno.ENOENT}:settled"),
-                    call(f"GROGU_WORKSPACE_OPEN:image-open:errno-{errno.EIO}:settled"),
+                    call(f"GROGU_WORKSPACE_OPEN:image-open:errno-{errno.EACCES}:settled"),
                     call(f"GROGU_WORKSPACE_OPEN:fallocate:errno-{errno.ENOSPC}:settled"),
                     call("GROGU_WORKSPACE_OPEN:mkfs:refused:settled"),
+                    call("GROGU_WORKSPACE_OPEN:loop:busy:settled"),
                     call("GROGU_WORKSPACE_OPEN:mount:refused:settled"),
                 ])
+
+    def test_scratch_image_eio_replies_then_refuses_readiness(self):
+        with patch.object(engine_module.Engine, "admit"):
+            engine = engine_module.Engine("synthetic", "/synthetic/seccomp", "synthetic")
+        engine.available = True
+        adapter = guest_module.GuestBoot({}, death=MagicMock())
+        adapter.boot_id, adapter.guest_id = BOOT_ID, GUEST_ID
+        adapter.phase, adapter.sample = "ready", SAMPLE
+        adapter.relay = service_module.Relay(engine, workspace_open_receipt=guest_module.report_workspace_open)
+        request = {**member_request(), "op": "workspace.open", "workspaceId": GUEST_ID,
+                   "memberKey": BOOT_ID}
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory) / "cgroup"
+            group.mkdir()
+            with patch.object(guest_module.os, "geteuid", return_value=0), \
+                    patch.object(guest_module, "write_console_line") as written, \
+                    patch.object(engine_module, "create_leaf", return_value=group), \
+                    patch.object(engine_module, "task_budget_custody"), \
+                    patch.object(engine_module.os, "open", side_effect=OSError(errno.EIO, "private path")):
+                client = self.exchange(adapter, boot_request("ready", guestBootId=GUEST_ID,
+                                                              control=True), request)
+                self.assertTrue(self.read(client)["ready"])
+                reply = self.read(client)
+                self.assertEqual(reply["error"], "workspace-open-failed")
+                self.assertEqual(reply["workspaceOpenDiagnostic"], f"image-open:errno-{errno.EIO}")
+                self.assertFalse(group.exists())
+                written.assert_called_once_with(f"GROGU_WORKSPACE_OPEN:image-open:errno-{errno.EIO}:settled")
+                probe = self.exchange(adapter, boot_request("ready", guestBootId=GUEST_ID, control=False))
+                self.assert_closed(probe)
+        adapter.death.record_failure.assert_called_once_with("ready:engine-workspace-io:refused")
 
     def test_bootstrap_shutdown_owns_custody_and_legacy_main_stays_disabled(self):
         for settled in (True, False):

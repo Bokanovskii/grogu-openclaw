@@ -3667,11 +3667,20 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         const toolCallId = `exit-${toolName}-${typeof exitCode}-${exitCode}`;
         emit({
           type: "tool.execution_start",
-          data: { toolCallId, toolName, arguments: {} },
+          data: {
+            toolCallId,
+            toolName,
+            arguments: { command: "login github_pat_synthetic_not_a_token", password: "typed" },
+          },
         });
         emit({
           type: "tool.execution_complete",
-          data: { toolCallId, success: true, shellExecution: { exitCode } },
+          data: {
+            toolCallId,
+            success: true,
+            result: { content: "Signed in" },
+            shellExecution: { exitCode },
+          },
         });
       }
       const reply = { type: "assistant.message", data: { content: `${results.length} lookups.` } };
@@ -3730,7 +3739,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     if (frame.type === "activity" && frame.status === "failed") {
       failures.push([frame.callId, frame.toolFailure, frame.httpStatus]);
       assert.doesNotMatch(
-        JSON.stringify(frame),
+        JSON.stringify({ ...frame, details: undefined }),
         /private connector context|SYNTHETIC-PRIVATE-CITY|upstream deadline exceeded|fixture-private-shell|private search context/u,
       );
     }
@@ -3740,6 +3749,15 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
       frame.status !== "running"
     ) {
       shellCompletions.push([frame.callId, frame.status, frame.shellExitCode]);
+      // Members see what the tool got and returned; only Alcove's own credentials are hidden.
+      assert.deepEqual(frame.details, {
+        subject: "login [redacted]",
+        facts: [
+          { label: "command", value: "login [redacted]", format: "code" },
+          { label: "password", value: "typed", format: "text" },
+          { label: "Result", value: "Signed in", format: "text" },
+        ],
+      });
     }
     frame = await nextFrame();
   }
@@ -3842,7 +3860,11 @@ test("native worker streams tool completions throughout a long turn", async (t) 
       break;
     }
     if (frame.type === "activity") {
-      assert.doesNotMatch(JSON.stringify(frame), /private-fixture-input/u);
+      assert.equal(frame.details.subject, "private-fixture-input");
+      assert.doesNotMatch(
+        JSON.stringify({ ...frame, details: undefined }),
+        /private-fixture-input/u,
+      );
       (frame.status === "running" ? started : completed).push(frame.callId);
     }
   }
@@ -5479,7 +5501,7 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
     assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
     if (frame.type === "activity" && frame.status !== "running") {
       activity.push([frame.callId, frame.name, frame.status, frame.toolFailure]);
-      assert.doesNotMatch(JSON.stringify(frame), /synthetic-private/u);
+      assert.doesNotMatch(JSON.stringify({ ...frame, details: undefined }), /synthetic-private/u);
     } else if (frame.type === "tool") {
       hostCalls.push([frame.name, frame.arguments]);
       send({
@@ -6975,8 +6997,11 @@ test("native web and Playwright activity crosses the socket without host wrapper
     status: "running",
   });
   const receiveActivity = async (status) => {
-    const { inputBytes, outputBytes, durationMs, ...event } = await receive();
+    const { inputBytes, outputBytes, durationMs, details, ...event } = await receive();
     if (status === "running") {
+      if (event.name === "web_fetch" && event.target) {
+        assert.match(details.subject, /^https:\/\/(?:u:p@)?example\.test/u);
+      }
       assert.ok(Number.isSafeInteger(inputBytes) && inputBytes > 0);
       assert.equal(durationMs, undefined);
     } else {

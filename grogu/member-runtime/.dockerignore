@@ -19,6 +19,7 @@
 !copilot-native-session.mjs
 !copilot-native-sparky.mjs
 !copilot-sdk-timing.mjs
+!copilot-tool-details.mjs
 !copilot-turn.mjs
 !copilot-assistant-text.mjs
 !copilot-base-tools.mjs

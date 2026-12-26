@@ -18,6 +18,21 @@ export function redactReportReaderResponse(data: Record<string, unknown>) {
   );
 }
 
+/** The report grant reads the chat, but not what its tools were sent or returned. */
+export function withoutToolDetails(chat: ProtectedChat): ProtectedChat {
+  return {
+    ...chat,
+    messages: chat.messages.map((message) =>
+      message.activity
+        ? {
+            ...message,
+            activity: message.activity.map(({ details: _details, ...activity }) => activity),
+          }
+        : message,
+    ),
+  };
+}
+
 export function projectReportReaderActivity(chat: ProtectedChat, responseIds: ReadonlySet<string>) {
   return chat.messages
     .filter(({ id }) => responseIds.has(id))

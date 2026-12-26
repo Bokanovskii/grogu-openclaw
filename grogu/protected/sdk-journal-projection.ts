@@ -12,10 +12,11 @@ import {
   isCopilotReplyToolStart,
   joinCopilotAssistantText,
 } from "../member-runtime/copilot-assistant-text.mjs";
+import { toolDetails, toolResultText } from "../member-runtime/copilot-tool-details.mjs";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { collectSdkReplyRepeats, type ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
 import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-storage.js";
-import { copyActivityFile, withActivityFile } from "./tool-events.js";
+import { copyActivityFile, projectToolCallId, withActivityFile } from "./tool-events.js";
 
 type SdkJournalImageReference = { assetId: string; metadata: ProtectedAttachment };
 type SdkJournalImageRecord = {
@@ -281,6 +282,7 @@ export async function projectSdkJournal(
   const replyTurns = new Map<string, string>();
   const notes = new Map<string, { offset: number; text: string }[]>();
   const toolNoteCounts = new Map<string, Map<string, number>>();
+  const toolCalls = new Map<string, Map<string, { input: unknown; result?: unknown }>>();
   const moveReplyText = (userId: string) => {
     const reply = replyByUserId.get(userId);
     if (reply?.text.trim()) {
@@ -344,6 +346,20 @@ export async function projectSdkJournal(
             range,
             derived: { sourceSha256, sha256, mimeType, size: byteLength },
           });
+        }
+      }
+    }
+    // Subagent tools have rows too, so this runs before the root-only filter.
+    if (isRecord(event) && event.checkpoint !== true && isRecord(event.data) && currentUserId) {
+      const callId = projectToolCallId(event.data.toolCallId);
+      const calls = toolCalls.get(currentUserId) ?? new Map();
+      if (callId && event.type === "tool.execution_start" && !calls.has(callId)) {
+        calls.set(callId, { input: event.data.arguments });
+        toolCalls.set(currentUserId, calls);
+      } else if (callId && event.type === "tool.execution_complete") {
+        const call = calls.get(callId);
+        if (call) {
+          call.result = toolResultText(event.data);
         }
       }
     }
@@ -731,6 +747,16 @@ export async function projectSdkJournal(
           delete message.attachments;
         }
       }
+    }
+  }
+  for (const [userId, calls] of toolCalls) {
+    const reply = replyByUserId.get(userId);
+    if (reply?.activity) {
+      reply.activity = reply.activity.map((activity) => {
+        const call = calls.get(activity.id);
+        const details = call && toolDetails(call.input, call.result);
+        return details ? copyActivityFile(activity, { ...activity, details }) : activity;
+      });
     }
   }
   const observedReply = observedUserId ? replyByUserId.get(observedUserId) : undefined;

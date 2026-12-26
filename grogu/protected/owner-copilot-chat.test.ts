@@ -1977,7 +1977,7 @@ async function prepareNativeTurns(
                       turnId: frame.turnId,
                       callId: "managed-research-check-target",
                       name: "research_topics",
-                      arguments: { action: "get", id: "native-research" },
+                      arguments: { action: "lookup", id: "native-research" },
                     },
                   };
                 }
@@ -2196,7 +2196,7 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "booking-get",
                     name: "research_topics",
-                    arguments: { action: "get", id: matches[0].id },
+                    arguments: { action: "lookup", id: matches[0].id },
                   },
                 };
               }
@@ -2318,7 +2318,7 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "managed-research-check-target",
                     name: "research_topics",
-                    arguments: { action: "get", id: "native-research" },
+                    arguments: { action: "lookup", id: "native-research" },
                   },
                 };
               }
@@ -2342,7 +2342,7 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "managed-research-check-without-operation-id",
                     name: "research_topics",
-                    arguments: { action: "record_check", ...managedResearchCheck },
+                    arguments: { action: "record_check", updates: [managedResearchCheck] },
                   },
                 };
               }
@@ -2353,6 +2353,7 @@ async function prepareNativeTurns(
                 assert.match(frame.text, /"id":"native-research"/u);
                 assert.doesNotMatch(frame.text, /"replayed":true/u);
                 assert.ok(managedResearchCheck);
+                const { observation, expectedRevision, id } = managedResearchCheck;
                 return {
                   ...base,
                   admitted: true,
@@ -2361,7 +2362,12 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "managed-research-check-retry",
                     name: "research_topics",
-                    arguments: { action: "record_check", ...managedResearchCheck },
+                    arguments: {
+                      action: "record_check",
+                      observation,
+                      expectedRevision,
+                      id,
+                    },
                   },
                 };
               }

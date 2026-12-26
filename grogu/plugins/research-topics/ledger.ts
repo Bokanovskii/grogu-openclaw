@@ -392,7 +392,7 @@ export class ResearchLedger {
               return undefined;
             }
             if (command.type === "publication") {
-              return researchReadResult({ action: "get", id: command.input.id }, []);
+              return researchReadResult({ action: "lookup", id: command.input.id }, []);
             }
             if (command.type === "request") {
               return researchReadResult(parseLedgerRequest(command.input).request, []);
@@ -711,16 +711,16 @@ export class ResearchLedger {
     );
   }
 
-  /** Reads the full native record through the read-only `get` action; null when it is absent. */
+  /** Reads the full native topic, or null when it is absent. */
   readTopicDetail(id: string, assertCurrent: () => void): Promise<TopicDetailRecord | null> {
     return this.readExisting(
       assertCurrent,
       async (scope) => {
         try {
-          // The worker's `get` action returns `Records.get`, a TopicRecord with its links.
+          // Exact lookup returns the full topic with its links.
           return (await scope.execute({
             type: "request",
-            input: { request: { action: "get", id }, now: Date.now() },
+            input: { request: { action: "lookup", id }, now: Date.now() },
           })) as TopicDetailRecord;
         } catch (error) {
           const current = await scope.execute({ type: "memberTopic", input: { id } });

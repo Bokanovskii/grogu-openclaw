@@ -26,6 +26,7 @@ import {
   readResearchCheckRefusal,
   toolSchema,
   type LedgerOperations,
+  type TopicObservationSource,
 } from "../../grogu/plugins/research-topics/schema.js";
 import { convertResponsesToolPayload } from "../../packages/ai/src/providers/openai-responses-tools.js";
 import { validateToolArguments } from "../../packages/llm-core/src/validation.js";
@@ -62,11 +63,15 @@ async function open(databasePath = path.join(directory(), "ledger.sqlite"), call
     at: (time: number) => {
       now = time;
     },
-    run: async (value: unknown) => {
+    run: async (value: unknown, observationSource?: TopicObservationSource) => {
       const request = parseRequest(value);
       return runSqliteWorkerStoreWrite(
         store,
-        (scope) => scope.execute({ type: "request", input: { request, now, caller, mainSession } }),
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request, now, caller, mainSession, observationSource },
+          }),
         () => {},
         [databasePath],
       );
@@ -306,7 +311,7 @@ describe("research_topics v2", () => {
         }),
       ).rejects.toThrow("Research delivery is not available");
       expect(
-        (await one.execute("unchanged", { action: "get", id: "private" })).details,
+        (await one.execute("unchanged", { action: "lookup", id: "private" })).details,
       ).toMatchObject({ status: "active", revision: 1 });
       const detached = make(first, { execution: secondSession });
       if (!detached || Array.isArray(detached)) {
@@ -334,7 +339,7 @@ describe("research_topics v2", () => {
         nextCursor: null,
       });
       await expect(
-        two.execute("get-empty", { action: "get", id: "private" }),
+        two.execute("get-empty", { action: "lookup", id: "private" }),
       ).rejects.toMatchObject({
         code: "research-check:missingTopic",
         message: "Unknown research topic. Use lookup to find its id.",
@@ -367,7 +372,7 @@ describe("research_topics v2", () => {
         sessionRefs: [],
       });
       expect(
-        (await two.execute("read-after-create", { action: "get", id: "inbox-topic" })).details,
+        (await two.execute("read-after-create", { action: "lookup", id: "inbox-topic" })).details,
       ).toMatchObject({ id: "inbox-topic", status: "active" });
       const completion = (
         await inboxTool.execute("complete", {
@@ -552,7 +557,7 @@ describe("research_topics v2", () => {
         }),
       ).rejects.toThrow("Caller revoked");
       active = true;
-      expect((await tool.execute("get", { action: "get", id: "topic" })).details).toMatchObject({
+      expect((await tool.execute("get", { action: "lookup", id: "topic" })).details).toMatchObject({
         revision: 1,
         serviceCount: 1,
       });
@@ -611,7 +616,7 @@ describe("research_topics v2", () => {
       await expect(
         store.execute({
           type: "request",
-          input: { request: parseRequest({ action: "get", id: "revoked" }), now: START },
+          input: { request: parseRequest({ action: "lookup", id: "revoked" }), now: START },
         }),
       ).rejects.toThrow("Unknown research topic");
     } finally {
@@ -705,7 +710,7 @@ describe("research_topics v2", () => {
       ),
     );
     expect(() => parseRequest({ id: "socks" })).toThrow(
-      /^Invalid research_topics arguments: action must be one of list, get, lookup, add,/,
+      /^Invalid research_topics arguments: action must be one of list, lookup, add,/,
     );
   });
 
@@ -810,7 +815,7 @@ describe("research_topics v2", () => {
       origin: "noticed",
     });
     const other = await open(ledger.databasePath);
-    const detail = await other.run({ action: "get", id: "rail" });
+    const detail = await other.run({ action: "lookup", id: "rail" });
     expect(detail).toMatchObject({
       brief: "Private working brief ".repeat(1_000),
       workState: "ready",
@@ -819,7 +824,9 @@ describe("research_topics v2", () => {
       completionRule: null,
       sessionRefs: [firstSession],
     });
-    expect(await other.run({ action: "lookup", id: "rail" })).toEqual(detail);
+    await expect(other.run({ action: "get", id: "rail" })).rejects.toThrow(
+      /action must be one of list, lookup, add,/,
+    );
     await other.run({ action: "add", id: "zebra", title: "Zebra watch" });
     const browse = { action: "lookup", status: "active", limit: 1 } as const;
     const first = await other.run(browse);
@@ -915,18 +922,86 @@ describe("research_topics v2", () => {
         operationId: "one-unit",
       }),
     ).rejects.toThrow("different check facts");
-    expect(await ledger.run({ action: "get", id: "topic" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "topic" })).toMatchObject({
       brief: "Owner correction",
       serviceCount: 1,
       revision: 2,
     });
     await ledger.run({ action: "forget", id: "topic", expectedRevision: 2 });
-    await expect(ledger.run({ action: "get", id: "topic" })).rejects.toThrow(
+    await expect(ledger.run({ action: "lookup", id: "topic" })).rejects.toThrow(
       "Unknown research topic",
     );
     expect(await ledger.run({ action: "lookup", queries: ["Topic"] })).toMatchObject({
       topics: [],
     });
+  });
+
+  it("records multiple checks atomically, preserving each finding and replaying without extra service", async () => {
+    const ledger = await open();
+    await ledger.run({ action: "add", id: "first", title: "First Topic" });
+    await ledger.run({ action: "add", id: "second", title: "Second Topic" });
+    await ledger.run({ action: "add", id: "ended", title: "Ended Topic", expiresAtMs: START });
+    const first = { id: "first", expectedRevision: 1, observation: "A new first finding." };
+    const second = { id: "second", expectedRevision: 1, observation: "A new second finding." };
+    const source = { kind: "chat", sessionId: firstSession.sessionId } as const;
+    const batch = { action: "record_check", operationId: "batch-check" };
+    await expect(
+      ledger.run({ ...batch, updates: [first, { ...second, expectedRevision: 2 }] }, source),
+    ).rejects.toThrow(/updates\.1.*revision changed/iu);
+    const nextDueAtMs = START + 2 * MINUTE;
+    await expect(
+      ledger.run({ ...batch, updates: [first, { ...second, nextDueAtMs }] }, source),
+    ).rejects.toThrow(/updates\.1.*requires monitoringReason\./u);
+    expect(await ledger.run({ action: "lookup", id: first.id })).toMatchObject({ serviceCount: 0 });
+    await expect(
+      ledger.run({ ...batch, updates: [first, { ...second, changes: { observation: "Nested" } }] }),
+    ).rejects.toThrow(/updates\.1\.changes/);
+    await expect(
+      ledger.run({ ...batch, updates: [{ ...first, outcome: "ok" }, second] }),
+    ).rejects.toThrow(/updates\.0\.outcome/);
+    await expect(ledger.run({ ...batch, updates: [first, first] })).rejects.toThrow(
+      /each topic id may appear once/iu,
+    );
+    const monitoringReason = "Wait for the next published update.";
+    const request = {
+      ...batch,
+      updates: [
+        first,
+        { ...second, monitoringReason, nextDueAtMs },
+        { id: "ended", expectedRevision: 1 },
+      ],
+    };
+    expect(await ledger.run(request, source)).toMatchObject({
+      topics: [
+        { id: first.id, revision: 1 },
+        { id: second.id, revision: 1 },
+        { id: "ended", status: "expired" },
+      ],
+    });
+    expect(await ledger.run({ action: "lookup", id: second.id })).toMatchObject({
+      workState: "monitoring",
+      monitoringReason,
+      nextDueAtMs,
+    });
+    ledger.at(START + MINUTE);
+    expect(await ledger.run(request, source)).toMatchObject({
+      topics: [
+        { id: first.id, replayed: true },
+        { id: second.id, replayed: true },
+        { id: "ended", replayed: true },
+      ],
+    });
+    for (const { id, observation, serviceCount } of [
+      { ...first, serviceCount: 1 },
+      { ...second, serviceCount: 2 },
+    ]) {
+      const detail = await ledger.run({ action: "lookup", id });
+      expect(detail).toMatchObject({
+        serviceCount,
+        lastCheckedAtMs: START,
+        observations: [{ text: observation }],
+      });
+    }
   });
 
   it("atomically merges reconciled content and all links, detects both revisions, and retains no source alias record", async () => {
@@ -964,7 +1039,7 @@ describe("research_topics v2", () => {
       changes: { title: "Trip plan", brief: "Reconciled evidence", tags: ["planning"] },
     };
     await expect(ledger.run(merge)).rejects.toThrow("revision changed");
-    expect(await ledger.run({ action: "get", id: "trip" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "trip" })).toMatchObject({
       title: "Trip",
       revision: 1,
     });
@@ -979,7 +1054,7 @@ describe("research_topics v2", () => {
       mergedId: "transport",
       affectedSessionRefs: [{ ...firstSession, messageId: "question" }, secondSession],
     });
-    await expect(peer.run({ action: "get", id: "transport" })).rejects.toThrow(
+    await expect(peer.run({ action: "lookup", id: "transport" })).rejects.toThrow(
       "Unknown research topic",
     );
     await expect(
@@ -998,7 +1073,7 @@ describe("research_topics v2", () => {
       action: "update",
       updates: [{ id: "trip", expectedRevision: 2, changes: { sessionRefs: [] } }],
     });
-    expect(await ledger.run({ action: "get", id: "trip" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "trip" })).toMatchObject({
       sessionRefs: [{ ...firstSession, messageId: "question" }, secondSession],
     });
   });
@@ -1082,7 +1157,7 @@ describe("research_topics v2", () => {
       });
     }
     expect(served).toContain("low");
-    expect(await ledger.run({ action: "get", id: "low" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "low" })).toMatchObject({
       serviceCount: 2,
       lastCheckedAtMs: START + 4,
     });
@@ -1118,7 +1193,7 @@ describe("research_topics v2", () => {
       expectedRevision: 1,
       operationId: "publication",
     });
-    expect(await ledger.run({ action: "get", id: "watch" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "watch" })).toMatchObject({
       workState: "ready",
       nextDueAtMs: null,
       monitoringReason: "",
@@ -1134,24 +1209,54 @@ describe("research_topics v2", () => {
     );
   });
 
-  it("tells the caller to set workState monitoring when a due time arrives without it", async () => {
+  it("infers monitoring from check and update schedules without inventing missing fields", async () => {
     const ledger = await open();
     await ledger.run({ action: "add", id: "topic", title: "Topic" });
     const recheck = {
       action: "record_check",
       id: "topic",
       expectedRevision: 1,
-      monitoringReason: "Recheck the listing",
-      nextDueAtMs: START + MINUTE,
     } as const;
-    await expect(ledger.run({ ...recheck, operationId: "without-state" })).rejects.toThrow(
-      /workState "monitoring"/,
-    );
-    await ledger.run({ ...recheck, operationId: "with-state", workState: "monitoring" });
-    expect(await ledger.run({ action: "get", id: "topic" })).toMatchObject({
+    await expect(
+      ledger.run({ ...recheck, operationId: "missing-both", workState: "monitoring" }),
+    ).rejects.toThrow(/monitoringReason and nextDueAtMs/);
+    await expect(
+      ledger.run({ ...recheck, operationId: "missing-reason", nextDueAtMs: START + MINUTE }),
+    ).rejects.toThrow(/requires monitoringReason\./);
+    await expect(
+      ledger.run({
+        ...recheck,
+        operationId: "missing-due",
+        monitoringReason: "Recheck the listing",
+      }),
+    ).rejects.toThrow(/requires nextDueAtMs\./);
+    const schedule = { monitoringReason: "Recheck the listing", nextDueAtMs: START + MINUTE };
+    await expect(
+      ledger.run({ ...recheck, ...schedule, operationId: "conflict", workState: "waiting" }),
+    ).rejects.toThrow(/conflict/);
+    expect(
+      await ledger.run({ ...recheck, ...schedule, operationId: "without-state" }),
+    ).toMatchObject({ workState: "monitoring", ...schedule, serviceCount: 1 });
+    await ledger.run({
+      action: "update",
+      updates: [{ id: "topic", expectedRevision: 1, changes: { workState: "ready" } }],
+    });
+    await ledger.run({
+      action: "update",
+      updates: [{ id: "topic", expectedRevision: 2, changes: schedule }],
+    });
+    expect(
+      await ledger.run({
+        ...recheck,
+        expectedRevision: 3,
+        operationId: "reuse-reason",
+        nextDueAtMs: START + 2 * MINUTE,
+      }),
+    ).toMatchObject({
       workState: "monitoring",
-      nextDueAtMs: START + MINUTE,
-      serviceCount: 1,
+      monitoringReason: schedule.monitoringReason,
+      nextDueAtMs: START + 2 * MINUTE,
+      serviceCount: 2,
     });
   });
 
@@ -1216,9 +1321,9 @@ describe("research_topics v2", () => {
         completionId,
       }),
     ).rejects.toThrow("unconfirmed");
-    expect(await ledger.run({ action: "get", id: "topic" })).toEqual(pending);
+    expect(await ledger.run({ action: "lookup", id: "topic" })).toEqual(pending);
     await ledger.run({ action: "forget", id: "topic", expectedRevision: 2 });
-    await expect(ledger.run({ action: "get", id: "topic" })).rejects.toThrow(
+    await expect(ledger.run({ action: "lookup", id: "topic" })).rejects.toThrow(
       "Unknown research topic",
     );
   });
@@ -1253,7 +1358,7 @@ describe("research_topics v2", () => {
     await expect(
       ledger.run({ action: "reopen", id: "topic", expectedRevision: 1 }),
     ).rejects.toThrow("revision changed");
-    expect(await ledger.run({ action: "get", id: "topic" })).toEqual(pending);
+    expect(await ledger.run({ action: "lookup", id: "topic" })).toEqual(pending);
     ledger.at(START + 1);
     expect(await ledger.run({ action: "reopen", id: "topic", expectedRevision: 2 })).toMatchObject({
       status: "active",
@@ -1294,7 +1399,7 @@ describe("research_topics v2", () => {
         completionId,
       }),
     ).rejects.toThrow("completion identity changed");
-    expect(await ledger.run({ action: "get", id: "topic" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "topic" })).toMatchObject({
       brief: "Corrected evidence",
       revision: 4,
       serviceCount: 1,
@@ -1372,7 +1477,7 @@ describe("research_topics v2", () => {
     await expect(
       ledger.run({ action: "source_set", id: "provider", minimumIntervalMinutes: 1 }),
     ).rejects.toThrow("revision changed");
-    expect(await ledger.run({ action: "get", id: "first" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "first" })).toMatchObject({
       revision: 1,
       serviceCount: 1,
     });
@@ -1385,7 +1490,7 @@ describe("research_topics v2", () => {
     createV1(databasePath, now);
     const ledger = await open(databasePath);
     ledger.at(now);
-    expect(await ledger.run({ action: "get", id: "active" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "active" })).toMatchObject({
       priority: "low",
       purpose: "decision",
       workState: "ready",
@@ -1408,11 +1513,11 @@ describe("research_topics v2", () => {
         },
       ],
     });
-    expect(await ledger.run({ action: "get", id: "paused" })).toMatchObject({
+    expect(await ledger.run({ action: "lookup", id: "paused" })).toMatchObject({
       workState: "waiting",
     });
     for (const id of ["done", "archive"]) {
-      await expect(ledger.run({ action: "get", id })).rejects.toThrow("Unknown research topic");
+      await expect(ledger.run({ action: "lookup", id })).rejects.toThrow("Unknown research topic");
     }
     expect(await ledger.run({ action: "source_attempt", id: "provider" })).toMatchObject({
       allowed: false,

@@ -246,19 +246,44 @@ export function createResearchTopicsTool(
           !("action" in value) ||
           value.action !== "record_check" ||
           Object.hasOwn(value, "operationId") ||
-          !("id" in value) ||
-          typeof value.id !== "string"
+          !(
+            ("id" in value && typeof value.id === "string") ||
+            ("updates" in value && Array.isArray(value.updates))
+          )
         ) {
           return value;
         }
         // Key the host id on every check fact: a retry replays, while a different
         // check of the same topic in this run is a new operation, not a reuse refusal.
-        const facts = Object.entries(value).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+        const ordered = (fields: object) =>
+          Object.entries(fields).toSorted(([a], [b]) => compare(a, b));
+        const topicId = (item: unknown) =>
+          item && typeof item === "object" && "id" in item && typeof item.id === "string"
+            ? item.id
+            : "";
+        let checkFacts = ordered(value);
+        if ("updates" in value && Array.isArray(value.updates)) {
+          const items: unknown[] = value.updates;
+          const [only] = items;
+          checkFacts =
+            items.length === 1 && only && typeof only === "object"
+              ? ordered({ ...only, action: value.action })
+              : ordered({
+                  ...value,
+                  updates: items.toSorted((a, b) => compare(topicId(a), topicId(b))),
+                });
+        }
+        const facts = JSON.stringify(
+          [context.sessionId, memberCheckRunId, checkFacts],
+          (_key, field: unknown) =>
+            field && typeof field === "object" && !Array.isArray(field)
+              ? Object.fromEntries(ordered(field))
+              : field,
+        );
         return {
           ...value,
-          operationId: `host-check:${createHash("sha256")
-            .update(JSON.stringify([context.sessionId, memberCheckRunId, facts]))
-            .digest("hex")}`,
+          operationId: `host-check:${createHash("sha256").update(facts).digest("hex")}`,
         };
       },
     }),

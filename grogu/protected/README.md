@@ -2101,7 +2101,7 @@ An oversized native Research list returns a shorter page that fits the worker
 reply limit. Continue with `nextCursor` even when the page has fewer rows than
 requested.
 An oversized Research lookup returns the same ranked topic IDs and
-titles with `compact: true`. Titles can be shortened. Use `get` for full details.
+titles with `compact: true`. Titles can be shortened. Use `lookup` with a topic `id` for full details.
 
 Use `--run-id RUN_ID` for one chat, automation, or Research turn, or
 `--chat-id CHAT_ID` for a chat's telemetry. Use `--from START_MS
@@ -3323,7 +3323,7 @@ reason, notify bar, aliases, tags, origin, timestamps, service count and a
 linked-conversation count. It never returns session keys, delivery receipts or
 sources. The `lane` query is required and is the only accepted parameter. A
 missing topic, a closed topic, or another member's topic returns
-`404 topic_unavailable`. The read uses the plugin's read-only `get` action and
+`404 topic_unavailable`. The read uses the plugin's read-only exact `lookup` action and
 does not create a ledger.
 
 When the protected scheduler and storage admission are available, the separate

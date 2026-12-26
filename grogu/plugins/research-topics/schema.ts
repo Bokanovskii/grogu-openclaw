@@ -43,6 +43,7 @@ const observationGuidance = `Use one nonblank observation string, ideally at mos
 const checkObservationGuidance =
   "Summarize only the outcome, the strongest supporting evidence or blocker, and the next step. Do not paste source excerpts or repeat the topic brief.";
 const updateShape = "{updates: [{id, expectedRevision, changes: {...}}]}";
+const checkShape = "{updates: [{id, expectedRevision, observation, ...check fields}]}";
 const observation = Type.Optional(
   Type.String({
     ...nonblank(observationLimit),
@@ -93,6 +94,36 @@ const outcome = Type.Union([
   Type.Literal("error"),
   Type.Literal("skipped"),
 ]);
+const checkFields = {
+  id,
+  expectedRevision: revision,
+  observation,
+  newInformation: newInformationField,
+  ...scheduling,
+};
+const checkItem = object(checkFields);
+const updateItem = object({
+  id,
+  expectedRevision: revision,
+  changes: object({ ...topicFields, newInformation: newInformationField }),
+});
+const updatesBounds = { minItems: 1, maxItems: researchBatchLimit };
+// The SDK flattens action branches. Keep one shallow item schema for the wire budget;
+// the host still rejects mixed check and edit fields.
+export const researchUpdatesParameter = Type.Array(
+  object({ ...checkFields, changes: Type.Optional(updateItem.properties.changes) }),
+  updatesBounds,
+);
+const checkBatch = object({
+  action: Type.Literal("record_check"),
+  operationId: nonblank(128),
+  updates: Type.Array(checkItem, updatesBounds),
+});
+const flatCheck = object({
+  action: Type.Literal("record_check"),
+  operationId: nonblank(128),
+  ...checkFields,
+});
 const exactLookup = object({ action: Type.Literal("lookup"), id });
 const lookupBrowsePage = object({
   action: Type.Literal("lookup"),
@@ -102,7 +133,6 @@ const lookupBrowsePage = object({
 });
 export const requestSchema = Type.Union([
   object({ action: Type.Literal("list"), status: Type.Optional(status), ...page }),
-  object({ action: Type.Literal("get"), id }),
   object({
     action: Type.Literal("lookup"),
     queries: Type.Optional(
@@ -119,14 +149,7 @@ export const requestSchema = Type.Union([
   object({ action: Type.Literal("add"), id, ...topicFields, title: nonblank(240) }),
   object({
     action: Type.Literal("update"),
-    updates: Type.Array(
-      object({
-        id,
-        expectedRevision: revision,
-        changes: object({ ...topicFields, newInformation: newInformationField }),
-      }),
-      { minItems: 1, maxItems: researchBatchLimit },
-    ),
+    updates: Type.Array(updateItem, updatesBounds),
   }),
   object({
     action: Type.Literal("merge"),
@@ -147,15 +170,8 @@ export const requestSchema = Type.Union([
     category: Type.Optional(nonblank(80)),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
   }),
-  object({
-    action: Type.Literal("record_check"),
-    id,
-    expectedRevision: revision,
-    operationId: nonblank(128),
-    observation,
-    newInformation: newInformationField,
-    ...scheduling,
-  }),
+  flatCheck,
+  checkBatch,
   object({
     action: Type.Literal("complete"),
     id,
@@ -251,10 +267,7 @@ export const memberToolSchema = Type.Intersect(
   { type: "object" },
 );
 
-export type Request = Exclude<
-  Static<typeof requestSchema>,
-  Static<typeof exactLookup | typeof lookupBrowsePage>
->;
+export type Request = Exclude<Static<typeof requestSchema>, Static<typeof lookupBrowsePage>>;
 const shortTitleGuidance =
   "Use a plain Research title of 2–5 words, such as Fed December decision. Put longer descriptions in brief.";
 
@@ -291,7 +304,7 @@ const researchCheckRefusals = {
   shortTitle: shortTitleGuidance,
   missingTopic: "Unknown research topic. Use lookup to find its id.",
   missingSource: "Unknown research source. Use source_list to find its id.",
-  duplicateTopic: "Research topic already exists. Use get/update; add never overwrites.",
+  duplicateTopic: "Research topic already exists. Use lookup or update; add never overwrites.",
   closedTopic: "Research goal is closed. Its stable id cannot be added again.",
   inactivityDeadline: "The inactivity policy must keep its deadline in expiresAtMs.",
   topicEndRequired: topicEndRequiredText,
@@ -299,6 +312,8 @@ const researchCheckRefusals = {
   lookupScope: "Lookup with sessionKey or category also needs queries or automationId.",
   duplicateUpdate:
     "Invalid research_topics update arguments. Each topic id may appear once in updates.",
+  duplicateCheck:
+    "Invalid research_topics record_check arguments. Each topic id may appear once in updates.",
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
   managedDue:
     'Only managed Research runs can use "due". Use "lookup" to find topics or "list" to browse them.',
@@ -308,8 +323,10 @@ const researchCheckRefusals = {
   operation:
     "Research operationId was already used with different check facts. Reread the topic before recording another check.",
   monitoringState:
-    'A due time or monitoringReason needs workState "monitoring" in the same call. Add workState monitoring to schedule a recheck, or remove nextDueAtMs and monitoringReason.',
+    'Monitoring fields conflict with workState "ready" or "waiting". Omit workState to schedule a recheck, or remove nextDueAtMs and monitoringReason.',
   monitoringFields: "Monitoring/retry requires an actual monitoringReason and nextDueAtMs.",
+  monitoringReason: "Monitoring/retry requires monitoringReason.",
+  monitoringDue: "Monitoring/retry requires nextDueAtMs.",
   observation: "Describe the new information in observation before extending inactivity.",
   publicationTopicSelection: "Use research_topics lookup for a current ID to pass in topicIds.",
   publicationTopicClosed: "Skip this topic because it is closing or closed.",
@@ -353,9 +370,13 @@ export function readResearchCheckRefusal(error: unknown) {
   for (const [reason, message] of Object.entries(researchCheckRefusals)) {
     const expected = `research-check:${reason}`;
     if (code === expected) {
+      const detail: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
+      const batchItem = typeof detail === "string" && /^Check updates\.(\d{1,2}): /u.exec(detail);
+      if (batchItem) {
+        return { code: expected, message: `Check updates.${batchItem[1]}: ${message}` };
+      }
       if (reason === "notesTooLong") {
         // Plugin loading can cross module instances. Recover only the fixed field path and count.
-        const detail: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
         const match =
           typeof detail === "string" &&
           detail.length <= 512 &&
@@ -377,7 +398,6 @@ export function researchCheckRefusalMessage(error: unknown) {
   return readResearchCheckRefusal(error)?.message;
 }
 export const producerActions: ReadonlySet<Request["action"]> = new Set([
-  "get",
   "lookup",
   "list",
   "add",
@@ -391,7 +411,6 @@ export function parseTopicFollowRequest(value: unknown) {
   return Check(topicFollowRequest, value) ? value : undefined;
 }
 export const researchReadActions: ReadonlySet<Request["action"]> = new Set([
-  "get",
   "lookup",
   "list",
   "due",
@@ -402,7 +421,11 @@ export function parseLedgerRequest(input: LedgerOperations["request"]["input"]) 
   if (!Number.isSafeInteger(input.now) || input.now < 0) {
     throw new Error("Research ledger requires a valid server time.");
   }
-  return { request, now: input.now };
+  if (request.action === "record_check" && !("updates" in request)) {
+    const { action, operationId, ...check } = request;
+    return { request: { action, operationId, updates: [check] }, now: input.now, flatCheck: true };
+  }
+  return { request, now: input.now, flatCheck: false };
 }
 
 export function requireResearchTopic<T>(topic: T | undefined): T {
@@ -439,9 +462,10 @@ export function researchUpdateReceipt(
 
 export function researchReadResult(request: Request, rows: readonly { id: string }[]): unknown {
   switch (request.action) {
-    case "get":
-      return requireResearchTopic(rows[0]);
     case "lookup":
+      if ("id" in request) {
+        return requireResearchTopic(rows[0]);
+      }
       // Only reached for a ledger with no rows yet; matches the worker's empty batch shape.
       return {
         topics: [],
@@ -807,12 +831,14 @@ export function describeInvalidRequest(
   const action = input && "action" in input ? input.action : undefined;
   const schemas =
     audience === "request" ? actionSchemas : [...actionSchemas, ...topicFollowRequest.anyOf];
-  const schema =
-    action === "lookup" && input && (Object.hasOwn(input, "id") || Object.hasOwn(input, "after"))
-      ? Object.hasOwn(input, "id")
-        ? exactLookup
-        : lookupBrowsePage
-      : schemas.find((candidate) => candidate.properties.action.const === action);
+  const batchCheck = action === "record_check" && input && Object.hasOwn(input, "updates");
+  const schema = batchCheck
+    ? checkBatch
+    : action === "lookup" && input && Object.hasOwn(input, "id")
+      ? exactLookup
+      : action === "lookup" && input && Object.hasOwn(input, "after")
+        ? lookupBrowsePage
+        : schemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -943,6 +969,9 @@ export function describeInvalidRequest(
   if (action === "update" && (missing.includes("updates") || invalid.has("updates"))) {
     parts.push(`Send ${updateShape}. Put each topic's changed fields inside changes.`);
   }
+  if (batchCheck) {
+    parts.push(`Send ${checkShape}. Put check fields directly in each item, not inside changes.`);
+  }
   return parts.join(" ");
 }
 
@@ -952,7 +981,7 @@ export function parseRequest(value: unknown): Request {
   }
   if (value.action === "lookup") {
     if ("id" in value) {
-      return { action: "get", id: value.id };
+      return value;
     }
     if ("after" in value) {
       return { action: "list", status: value.status, limit: value.limit, after: value.after };
@@ -964,10 +993,12 @@ export function parseRequest(value: unknown): Request {
       return { action: "list", status: value.status, limit: value.limit };
     }
   }
-  if (value.action === "update") {
+  if (value.action === "update" || (value.action === "record_check" && "updates" in value)) {
     const ids = new Set(value.updates.map((update) => update.id));
     if (ids.size !== value.updates.length) {
-      throw new ResearchCheckRefusal("duplicateUpdate");
+      throw new ResearchCheckRefusal(
+        value.action === "update" ? "duplicateUpdate" : "duplicateCheck",
+      );
     }
   }
   const fields: [string, { brief?: string; notes?: string }][] =
@@ -1092,17 +1123,17 @@ const personalSessionsDescription =
   "Intake runs bounded new-evidence passes; only the research worker advances old topics. ";
 
 const checkInputDescription = (member: boolean) =>
-  "record_check takes action, id, and current expectedRevision. " +
+  `record_check uses ${checkShape}; checks apply together or not at all. ` +
   (member
     ? "The host supplies operationId when omitted. "
-    : "Supply a unique operationId per check. ") +
+    : "Supply one unique operationId for the call. ") +
   "Put the result and next step in observation, not in separate fields. Use update for topic edits; do not send edit or completion fields with record_check. ";
 
 const sharedSchedulingDescription = (observationActions: string, member = false) =>
   "due orders least-served first, then priority and oldest waiting. " +
   checkInputDescription(member) +
   "A check preserves content and keeps unfinished work ready. " +
-  "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
+  "To start monitoring, send an actual monitoringReason and nextDueAtMs. To keep an existing schedule in record_check, set workState monitoring. Ready and waiting take neither field. There is no default timer. " +
   "Use the goal's actual natural deadline or a concrete completionRule. Topics Grogu starts close at the earlier of their natural deadline and 14 days after their last new information; give news and one-off events a short expiresAtMs tied to the event, and set expiresAtMs to now when a topic is no longer relevant. An owner topic without either closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
   `On ${observationActions}: ${observationGuidance} Record what the source checked or found and the next useful step; put update observations inside each item's changes. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
   "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
@@ -1141,9 +1172,9 @@ const memberEditingDescription =
   "Replace notes with a summary (max 2,000 characters). Put details in brief. " +
   `${observationGuidance} `;
 const memberCheckDescription =
-  "record_check requires id and current expectedRevision. The host supplies operationId if omitted. " +
-  "Put the result and next step in observation. Use update for edits. Set newInformation only for a new finding. " +
-  'In record_check or update changes, set workState: "monitoring" with monitoringReason and nextDueAtMs to schedule a recheck. Omit the schedule fields to keep an existing schedule. ' +
+  checkInputDescription(true) +
+  "Set newInformation only for a new finding. " +
+  'In record_check or update changes, send monitoringReason and nextDueAtMs to schedule a recheck. Use workState "monitoring" to keep the schedule in record_check. ' +
   "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
   sourceBudgetDescription;
 const memberResultDescription =

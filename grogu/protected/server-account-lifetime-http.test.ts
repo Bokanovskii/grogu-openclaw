@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Check } from "typebox/value";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
 import {
@@ -15,6 +16,7 @@ import {
   describeHostToolValidation,
   nativeHostToolFailureReason,
   nativeSendErrorDiagnostic,
+  projectNativeToolDefinitions,
   recoveredPostRefusalFailure,
 } from "./native-protected-turn.js";
 import { journalPublishFailure, JournalProjectionMismatch } from "./turn-diagnostics.js";
@@ -191,7 +193,7 @@ test("native Research diagnostics explain invalid titles and missing topics with
       reason: /Use a plain Research title of 2–5 words/u,
     },
     {
-      call: () => researchReadResult({ action: "get", id: privateInput }, []),
+      call: () => researchReadResult({ action: "lookup", id: privateInput }, []),
       reason: /Unknown research topic\. Use lookup to find its id\./u,
     },
   ];
@@ -236,6 +238,24 @@ test("native send diagnostics name a terminal journal mismatch without copying i
   );
   assert.match(diagnostic, /The SDK final reply did not match the sealed journal\.$/u);
   assert.doesNotMatch(diagnostic, /Synthetic private reply text|Exception message withheld/u);
+});
+
+test("the native SDK projection accepts both edit and check items under updates", () => {
+  const [tool] = projectNativeToolDefinitions([
+    {
+      name: "research_topics",
+      description: "Maintain Research topics",
+      parameters: memberToolSchema,
+    },
+  ]);
+  assert.ok(tool);
+  const topic = { id: "museum-hours", expectedRevision: 1 };
+  for (const input of [
+    { action: "update", updates: [{ ...topic, changes: { notes: "Revised hours." } }] },
+    { action: "record_check", updates: [{ ...topic, observation: "No new hours." }] },
+  ]) {
+    assert.equal(Check(tool.parameters, input), true, input.action);
+  }
 });
 
 test("invalid research arguments name the failing field of the requested action", () => {

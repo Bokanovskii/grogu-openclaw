@@ -369,7 +369,7 @@ async function closeProtectedResearchTopic(input: {
       "Confirm Close with the current topic revision.",
     );
   }
-  parseRequest({ action: "get", id: topicId });
+  parseRequest({ action: "lookup", id: topicId });
   const operationId = protectedConversationId(
     authority.profileId,
     JSON.stringify([
@@ -577,7 +577,7 @@ export function createProtectedResearchStorage(input: {
               }
               const current = await scope.execute({
                 type: "request",
-                input: { request: { action: "get", id }, now: Date.now() },
+                input: { request: { action: "lookup", id }, now: Date.now() },
               });
               if (
                 !isRecord(current) ||
@@ -679,9 +679,8 @@ export function createProtectedResearchStorage(input: {
                 input: {
                   request: {
                     action: "record_check",
-                    id,
-                    expectedRevision: revision,
                     operationId: `natural-expiry:${expiresAtMs}:${revision}`,
+                    updates: [{ id, expectedRevision: revision }],
                   },
                   now,
                 },

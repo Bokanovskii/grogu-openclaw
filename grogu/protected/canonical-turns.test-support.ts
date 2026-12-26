@@ -206,7 +206,7 @@ export async function canonicalProtectedTurns(
         if (stageCalls.length === 0) {
           topicTitles.push(topic.title);
           const completeCall = researchCalls.find(
-            (item) => item.action === (completeTopics ? "complete" : "get"),
+            (item) => item.action === (completeTopics ? "complete" : "lookup"),
           )?.call;
           const completeMessage = isRecord(completeCall)
             ? body.messages.find(
@@ -352,7 +352,7 @@ export async function canonicalProtectedTurns(
                       type: "function",
                       function: {
                         name: "research_topics",
-                        arguments: JSON.stringify({ action: "get", id: "scheduled-ready" }),
+                        arguments: JSON.stringify({ action: "lookup", id: "scheduled-ready" }),
                       },
                     },
                   ]),

@@ -87,7 +87,7 @@ const run = (
   observationSource?: TopicObservationSource,
 ) => {
   const request = parseRequest(value);
-  const mutation = !["get", "lookup", "list", "due", "source_list"].includes(request.action);
+  const mutation = !["lookup", "list", "due", "source_list"].includes(request.action);
   return owner.run(
     (scope) =>
       scope.execute({
@@ -198,7 +198,7 @@ describe("encrypted MEMBER research owner", () => {
     expect(Check(tool.parameters, merge)).toBe(false);
     await expect(tool.execute("unadmitted-merge", merge)).rejects.toThrow(/owned by the host/u);
     for (const { id, title } of [target, duplicate]) {
-      await expect(tool.execute(`get-${id}`, { action: "get", id })).resolves.toMatchObject({
+      await expect(tool.execute(`get-${id}`, { action: "lookup", id })).resolves.toMatchObject({
         details: { id, title, revision: 1 },
       });
     }
@@ -244,7 +244,7 @@ describe("encrypted MEMBER research owner", () => {
       producer.execute("follow", { action: "follow", id: "different-member" }),
     ).rejects.toThrow(/from this member's topic list/u);
     await expect(
-      producer.execute("read-unlinked", { action: "get", id: target.id }),
+      producer.execute("read-unlinked", { action: "lookup", id: target.id }),
     ).resolves.toMatchObject({ details: { id: target.id, revision: 1 } });
     await expect(
       producer.execute("clear-end", {
@@ -558,7 +558,9 @@ describe("encrypted MEMBER research owner", () => {
         results: [{ query, match: "terms", ids: ["shared-watch"] }],
       });
     }
-    await expect(run({ action: "get", id: "shared-watch" }, admit, reader)).resolves.toMatchObject({
+    await expect(
+      run({ action: "lookup", id: "shared-watch" }, admit, reader),
+    ).resolves.toMatchObject({
       observations: [
         {
           atMs: now,
@@ -687,9 +689,11 @@ describe("encrypted MEMBER research owner", () => {
       message: expect.stringMatching(/^updates\.1 \(rail-fares\): /u),
       code: "research-check:revision",
     });
-    await expect(run({ action: "get", id: "ski-course" }, admit, reader)).resolves.toMatchObject({
-      revision: 1,
-    });
+    await expect(run({ action: "lookup", id: "ski-course" }, admit, reader)).resolves.toMatchObject(
+      {
+        revision: 1,
+      },
+    );
     await expect(
       run(
         {
@@ -751,7 +755,7 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       topics: [{ id, workState: "ready", nextDueAtMs: null }],
     });
-    await expect(run({ action: "get", id }, admit, owner)).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id }, admit, owner)).resolves.toMatchObject({
       observations: [{ text: "o".repeat(1_074) }],
     });
     await owner.close();
@@ -1061,18 +1065,20 @@ describe("encrypted MEMBER research owner", () => {
         },
       },
     });
-    await expect(run({ action: "get", id: "encrypted" }, admit, wrong)).rejects.toThrow("key");
+    await expect(run({ action: "lookup", id: "encrypted" }, admit, wrong)).rejects.toThrow("key");
     const wrongLane = open(databasePath, workerContext, "synthetic-member", "other-lane");
-    await expect(run({ action: "get", id: "encrypted" }, admit, wrongLane)).rejects.toThrow("key");
+    await expect(run({ action: "lookup", id: "encrypted" }, admit, wrongLane)).rejects.toThrow(
+      "key",
+    );
     const wrongMember = open(databasePath, workerContext, "other-member");
-    await expect(run({ action: "get", id: "encrypted" }, admit, wrongMember)).rejects.toThrow(
+    await expect(run({ action: "lookup", id: "encrypted" }, admit, wrongMember)).rejects.toThrow(
       "key",
     );
     ledger = open(databasePath);
     await expect(run({ action: "lookup", queries: ["private-title"] })).resolves.toMatchObject({
       topics: expect.arrayContaining([expect.objectContaining({ id: "encrypted" })]),
     });
-    await expect(run({ action: "get", id: "encrypted" })).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id: "encrypted" })).resolves.toMatchObject({
       title: "private-title",
       brief: "private-brief",
       destinations: expect.arrayContaining([
@@ -1668,7 +1674,7 @@ describe("encrypted MEMBER research owner", () => {
     ).rejects.toThrow("Member revoked");
     active = true;
     expect(commits).toHaveLength(commitCount);
-    await expect(run({ action: "get", id: "quota" })).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id: "quota" })).resolves.toMatchObject({
       title: "Original",
       revision: 1,
     });
@@ -1888,14 +1894,16 @@ describe("encrypted MEMBER research owner", () => {
     await expect(protectedOwner.storedBytes(assertCurrent, true)).rejects.toThrow(
       "Existing MEMBER ledger requires its admitted encrypted schema",
     );
-    await expect(run({ action: "get", id: "personal" }, admit, protectedOwner)).rejects.toThrow(
+    await expect(run({ action: "lookup", id: "personal" }, admit, protectedOwner)).rejects.toThrow(
       "plaintext",
     );
     const reopened = new ResearchLedger(filename, runtimeSource);
     ledgers.push(reopened);
-    await expect(run({ action: "get", id: "personal" }, admit, reopened)).resolves.toMatchObject({
-      title: "Personal unchanged",
-      revision: 1,
-    });
+    await expect(run({ action: "lookup", id: "personal" }, admit, reopened)).resolves.toMatchObject(
+      {
+        title: "Personal unchanged",
+        revision: 1,
+      },
+    );
   });
 });

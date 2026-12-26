@@ -294,7 +294,7 @@ export function createDelivery(api: OpenClawPluginApi) {
             ? `Completion ${topic.completionId} needs an owner acknowledgment.\n`
             : "") +
           `${request.message}\nDecide using your recent owner conversation and text policy. ` +
-          "Use research_topics get for the current brief before acting.",
+          "Use research_topics lookup with the topic id for the current brief before acting.",
         deliver: false,
         idempotencyKey: `research:${createHash("sha256")
           .update(

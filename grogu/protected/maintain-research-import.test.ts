@@ -285,7 +285,7 @@ void test("personal Research import copies only the owner's topics into their me
         (scope) =>
           scope.execute({
             type: "request",
-            input: { request: { action: "get", id }, now: Date.now() },
+            input: { request: { action: "lookup", id }, now: Date.now() },
           }),
         readOwner.assertCurrent,
         false,

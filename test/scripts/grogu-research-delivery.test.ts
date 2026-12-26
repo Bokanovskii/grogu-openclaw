@@ -403,7 +403,7 @@ it("stores real thread updates and deletes completed topics only after a matchin
       id: "question",
       deleted: true,
     });
-    await expect(source.execute("get", { action: "get", id: "question" })).rejects.toThrow(
+    await expect(source.execute("get", { action: "lookup", id: "question" })).rejects.toThrow(
       "Unknown research topic",
     );
     expect(
@@ -441,7 +441,7 @@ it("stores real thread updates and deletes completed topics only after a matchin
       expect(
         (
           await source.execute("read-during-publication", {
-            action: "get",
+            action: "lookup",
             id: "race-topic",
           })
         ).details,
@@ -454,7 +454,7 @@ it("stores real thread updates and deletes completed topics only after a matchin
     expect(
       (
         await source.execute("read-after-publication", {
-          action: "get",
+          action: "lookup",
           id: "race-topic",
         })
       ).details,
@@ -610,7 +610,7 @@ it("recovers a missed Main receipt from recent history without a tool-call id", 
     ).rejects.toThrow("No successful native text");
     await coordinator.execute("recover", confirm);
     expect(
-      (await coordinator.execute("get", { action: "get", id: "question" })).details,
+      (await coordinator.execute("get", { action: "lookup", id: "question" })).details,
     ).toMatchObject({
       destinations: expect.arrayContaining([
         expect.objectContaining({

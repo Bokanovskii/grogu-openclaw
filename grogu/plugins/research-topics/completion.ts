@@ -171,7 +171,8 @@ export function expireResearchTopic(
   r: Records,
   topic: Topic,
   now: number,
-  end: Pick<Topic, "completionRule" | "expiresAtMs"> = topic,
+  end: Pick<Topic, "completionRule" | "expiresAtMs">,
+  check: Pick<Topic, "lastCheckOperationId" | "lastCheckFingerprint">,
 ) {
   const completionReason = usesResearchInactivity(end.completionRule)
     ? "Closed after 14 days without new information."
@@ -179,6 +180,7 @@ export function expireResearchTopic(
       ? "Closed because the linked automation completed or was deleted."
       : undefined;
   return r.bump(topic, now, {
+    ...check,
     completionRule: end.completionRule,
     expiresAtMs: end.expiresAtMs,
     status: "expired",

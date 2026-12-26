@@ -6523,8 +6523,13 @@ void test("a deferred staged Main notice owns its inbox projection and replays o
     );
   const deliveredLinked = await linkedMessages();
   assert.equal(deliveredLinked.length, 1, "A busy Main cannot block the accessible linked chat.");
+  const requestsBeforeRestart = [...canonical.requests];
   await restart();
-  assert.equal(canonical.requests.length, 3, "Delivery replay cannot rerun Research.");
+  assert.deepEqual(
+    canonical.requests,
+    requestsBeforeRestart,
+    "Delivery replay cannot rerun Research.",
+  );
   const delivered = await cards();
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].automationAlert.topicId, "scheduled-ready");

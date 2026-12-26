@@ -283,10 +283,8 @@ describe("research_topics v2", () => {
       expect(one.description).toMatch(/update[^.]*expiresAtMs[^.]*inside changes/u);
       expect(one.description).not.toContain("deliveryContextId");
       expect(one.description).not.toContain("contextId");
-      expect(one.description).toContain("A staged post is not a delivery receipt");
-      expect(one.description).toContain(
-        "Completion requires native receipts for all required destinations",
-      );
+      expect(one.description).toMatch(/Stage any permitted post before calling complete/u);
+      expect(one.description).toMatch(/closes the topic even without a post/u);
       expect(one.description).not.toContain("message tool");
       expect(one.description).not.toContain("then the normal message tool");
       expect(one.description).not.toContain("notify_main sends a text candidate");

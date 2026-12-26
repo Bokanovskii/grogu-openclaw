@@ -3907,7 +3907,10 @@ void test("member automation checks its followed Research topic on Run now", asy
             /Other automations covering those topic IDs .*"name":"Synthetic sibling watcher"/u,
           );
           assert.match(turn.input.text, /"lastRunAtMs":null,"nextRunAtMs":\d+/u);
-          assert.match(turn.input.text, /Record each linked check with record_check/u);
+          assert.match(
+            turn.input.text,
+            /look up each followed topic by exact ID.*Use record_check for all linked checks/u,
+          );
           assert.match(turn.input.text, /even if no source worked or nothing changed/u);
           const selected = (
             await tool.execute("get-linked", { action: "lookup", id: "producer-goal" })

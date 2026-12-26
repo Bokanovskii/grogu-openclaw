@@ -7563,7 +7563,7 @@ export function createProtectedHttp(options: {
         ? [
             `First call research_topics lookup with automationId ${JSON.stringify(automation.id)} and status active. It returns the open topics this automation started or updated. Check those topics against the new evidence first, then update or close each one.`,
             "Look up other useful signals. Complete a topic only when evidence meets the goal, notification is allowed, and all destinations are available. Otherwise record the finding and leave the goal active.",
-            "For scheduled and Run now checks, get each followed topic by exact ID before using its saved fetch steps. Use record_check for all linked checks, even if no source worked or nothing changed. If you learn a better way to check, update only the Fetch and continue section of the brief. Include the useful sources, blocks and next step. Do not rewrite the automation instructions. Use follow or unfollow to change this automation's list, or add to create and follow a topic. Follow changes save after the run.",
+            "For scheduled and Run now checks, look up each followed topic by exact ID before using its saved fetch steps. Use record_check for all linked checks, even if no source worked or nothing changed. If you learn a better way to check, update only the Fetch and continue section of the brief. Include the useful sources, blocks and next step. Do not rewrite the automation instructions. Use follow or unfollow to change this automation's list, or add to create and follow a topic. Follow changes save after the run.",
           ]
         : []),
       `Notification intent: ${definition.whenToNotify}`,

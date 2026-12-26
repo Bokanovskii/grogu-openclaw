@@ -50,6 +50,53 @@ def matching_service_engine_pin():
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_service_shutdown_reason_reaches_console_and_exit_receipt(self):
+        from member_worker_relay import Service
+
+        for reason in ("signal:SIGTERM", "exception:maintenance:RuntimeError"):
+            with (self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory,
+                  patch.object(control, "require_root_path"),
+                  patch.object(control, "write_console_line") as console,
+                  patch.object(socket, "AF_VSOCK", 40, create=True),
+                  patch.object(socket, "VMADDR_CID_ANY", -1, create=True),
+                  patch.object(socket, "socket")):
+                path = Path(directory)
+                receipt = control.DeathReceipt(path)
+                boot = control.GuestBoot({}, receipt)
+                service = Service(None, bootstrap=boot)
+                diagnostic = "ready:generation-mismatch:refused"
+                boot.record_connection_failure(diagnostic)
+
+                def shutdown():
+                    self.assertIsNone(receipt.read()[-1], "Receipt I/O must follow custody cleanup.")
+                    console.assert_any_call(f"GROGU_WORKER_SHUTDOWN:reason:{reason}")
+                    return True
+
+                with patch.object(boot, "shutdown", side_effect=shutdown):
+                    if reason.startswith("signal:"):
+                        with patch.object(boot, "maintenance_tick",
+                                          side_effect=lambda: service.request_stop("SIGTERM")):
+                            service.run()
+                    else:
+                        with (patch.object(boot, "maintenance_tick",
+                                           side_effect=RuntimeError("private detail")),
+                              self.assertRaisesRegex(RuntimeError, "private detail")):
+                            service.run()
+                console.assert_any_call(f"GROGU_WORKER_SHUTDOWN:reason:{reason}")
+                with redirect_stdout(io.StringIO()) as output:
+                    control.DeathReceipt.terminate(
+                        path, {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1"})
+                self.assertEqual(output.getvalue(), f"GROGU_WORKER_EXIT:exit:1:boot:{diagnostic}\n")
+                for name in ("last", "last-exit"):
+                    self.assertEqual((path / name).read_text(),
+                                     f"exit:1:boot:-:{diagnostic}:shutdown:{reason}")
+                previous_console = mock_open()
+                with patch.object(control, "open", previous_console, create=True):
+                    control.DeathReceipt(path).report_previous()
+                self.assertEqual("".join(call.args[0] for call in previous_console().write.call_args_list),
+                                 f"GROGU_WORKER_DEATH:exit:1:boot:-:{diagnostic}\n"
+                                 f"GROGU_WORKER_SHUTDOWN:reason:{reason}\n")
+
     def test_guest_readiness_refusal_reaches_console_and_both_death_receipts(self):
         from member_worker_relay import Relay, Service
         from member_worker_relay_engine import Engine

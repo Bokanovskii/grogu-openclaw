@@ -55,9 +55,14 @@ BOOT = None
 DEATH_DIR = Path("/var/lib/grogu-worker-death")
 DEATH_STAGES = "boot|ready|workspace-open|dispatch|reply"
 DEATH_SAMPLE = r"[0-9]{1,12}(?:,[0-9]{1,12}){3}"
+DEATH_SHUTDOWN = (
+    r"signal:SIG(?:INT|TERM)|exception:(?:listen|expire|maintenance|accept|handoff|shutdown):"
+    r"(?:Refused|TimeoutError|PermissionError|OSError|RuntimeError|ValueError|OverflowError|MemoryError|Exception)"
+)
 DEATH_RECORD = re.compile(
     rf"(running|clean-exit|clean-signal|exit|signal|oom-kill|unclean):([0-9]{{1,3}}):({DEATH_STAGES}):"
     rf"(-|{DEATH_SAMPLE}(?:;{DEATH_SAMPLE}){{0,3}})(?::([a-z0-9-]{{1,24}}:[a-z0-9-]{{1,32}}:[a-z0-9-]{{1,16}}))?"
+    rf"(?::shutdown:({DEATH_SHUTDOWN}))?"
 )
 
 
@@ -106,6 +111,7 @@ class DeathReceipt:
         self.stage = "boot"
         self.samples = []
         self.failure = None
+        self.shutdown_reason = None
         self.lock = threading.Lock()
 
     def read(self):
@@ -117,13 +123,15 @@ class DeathReceipt:
         match = DEATH_RECORD.fullmatch(raw.decode("ascii", errors="replace"))
         return match.groups() if match else None
 
-    def write(self, reason, code, stage, samples, *, path=None, failure=None):
+    def write(self, reason, code, stage, samples, *, path=None, failure=None, shutdown_reason=None):
         path = self.path if path is None else path
         temporary = path.with_suffix(".next")
         with temporary.open("w", encoding="ascii") as stream:
             stream.write(f"{reason}:{code}:{stage}:{samples}")
             if failure is not None:
                 stream.write(f":{failure}")
+            if shutdown_reason is not None:
+                stream.write(f":shutdown:{shutdown_reason}")
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
@@ -137,13 +145,15 @@ class DeathReceipt:
         previous = self.read()
         if previous is None or previous[0].startswith("clean-") or previous[:2] == ("exit", "0"):
             return
-        reason, code, stage, samples, failure = previous
+        reason, code, stage, samples, failure, shutdown_reason = previous
         if reason == "running":
             reason = "unclean"
         try:
             with open("/dev/console", "w", encoding="ascii") as output:
                 suffix = f":{failure}" if failure is not None else ""
                 print(f"GROGU_WORKER_DEATH:{reason}:{code}:{stage}:{samples}{suffix}", file=output)
+                if shutdown_reason is not None:
+                    print(f"GROGU_WORKER_SHUTDOWN:reason:{shutdown_reason}", file=output)
         except OSError:
             print("Guest death receipt could not reach the native console.", file=sys.stderr)
 
@@ -168,9 +178,15 @@ class DeathReceipt:
                 self.failure = failure
                 self.write_running()
 
+    def record_shutdown(self, reason):
+        with self.lock:
+            self.shutdown_reason = reason
+            self.write_running()
+
     def write_running(self):
         try:
-            self.write("running", 0, self.stage, ";".join(self.samples) or "-", failure=self.failure)
+            self.write("running", 0, self.stage, ";".join(self.samples) or "-",
+                       failure=self.failure, shutdown_reason=self.shutdown_reason)
         except OSError:
             print("Guest death receipt could not be saved.", file=sys.stderr)
 
@@ -196,8 +212,8 @@ class DeathReceipt:
             previous = receipt.read()
         except (OSError, ValueError):
             pass  # A failed start can leave no state directory or sample.
-        stage, samples, failure = (
-            previous[2:] if previous and previous[0] == "running" else ("boot", "-", None)
+        stage, samples, failure, shutdown_reason = (
+            previous[2:] if previous and previous[0] == "running" else ("boot", "-", None, None)
         )
         result = environment.get("SERVICE_RESULT")
         status = environment.get("EXIT_STATUS", "")
@@ -227,8 +243,9 @@ class DeathReceipt:
         if receipt is not None:
             try:
                 receipt.write(reason, code, stage, samples,
-                              path=receipt.path.with_name("last-exit"), failure=failure)
-                receipt.write(reason, code, stage, samples, failure=failure)
+                              path=receipt.path.with_name("last-exit"), failure=failure,
+                              shutdown_reason=shutdown_reason)
+                receipt.write(reason, code, stage, samples, failure=failure, shutdown_reason=shutdown_reason)
             except OSError:
                 receipt = None
         if receipt is None:
@@ -1312,6 +1329,14 @@ class GuestBoot:
         if self.death is not None:
             self.death.record_failure(diagnostic)
 
+    @staticmethod
+    def report_service_shutdown(reason):
+        report_shutdown(f"reason:{reason}")
+
+    def record_service_shutdown(self, reason):
+        if self.death is not None:
+            self.death.record_shutdown(reason)
+
     def reply(self, request):
         with self.lock:
             self.require_boot(os.geteuid() == 0, "guest-not-root", "Guest boot custody is unavailable.")
@@ -1635,8 +1660,10 @@ def service():
     listener = Service(None, bootstrap=BOOT)
     if death is not None:
         threading.Thread(target=death.record, args=(listener.stop,), daemon=True).start()
+    def request_stop(number, _frame):
+        listener.request_stop(signal.Signals(number).name)
     for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: listener.stop.set())
+        signal.signal(sig, request_stop)
     def request_maintenance(*_):
         BOOT.cleanup_due = True
     signal.signal(signal.SIGUSR1, request_maintenance)

@@ -1478,7 +1478,11 @@ async function exerciseMemberMemoryBoundary(
             : {
                 name: "memory_search",
                 arguments: JSON.stringify({
-                  query: command.includes("forbidden") ? "forbidden workspace" : "lighthouse",
+                  query: command.includes("forbidden")
+                    ? "forbidden workspace"
+                    : scenario === "cross-chat"
+                      ? "the lighthouses unlisted"
+                      : "lighthouse",
                 }),
               };
       const isolatedProbe = command.includes("Synthetic isolation probe");

@@ -31,6 +31,19 @@ test("memory results survive a failed Research lookup and report the failure", a
   });
 });
 
+test("a memory query with only common words does not recall Research topics", async () => {
+  const tool = { name: "fixture", label: "Fixture", description: "", parameters: Type.Object({}) };
+  const result = await searchMemoryAndResearch(
+    { ...tool, execute: async () => jsonResult({ results: [] }) },
+    { ...tool, execute: async () => assert.fail("Unexpected Research lookup") },
+    "recall",
+    { query: "and" },
+    new AbortController().signal,
+    assert.ifError,
+  );
+  assert.deepEqual(result.details, { results: [], researchTopics: [], researchNote: undefined });
+});
+
 test("an oversized browse result keeps full summaries and a cursor to resume paging", () => {
   const topics = Array.from({ length: 20 }, (_, index) => ({
     id: `topic-${index}`,

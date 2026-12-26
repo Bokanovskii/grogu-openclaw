@@ -50,12 +50,11 @@ function ftsTableMatchesSchema(params: {
   // The configured tokenizer is the sole supported FTS option. Accept the
   // shipped explicit unicode61 spelling, but rebuild contentless/external tables.
   const options = declarations.slice(expectedDeclarations.length);
-  const tokenizerOption = options[0] ?? "";
-  const tokenizerMatches = params.tokenizeClause.includes("trigram")
-    ? options.length === 1 &&
-      /^tokenize\s*=\s*(['"])trigram case_sensitive 0\1$/u.test(tokenizerOption)
-    : options.length === 0 ||
-      (options.length === 1 && /^tokenize\s*=\s*(['"])unicode61\1$/u.test(tokenizerOption));
+  const expectedTokenizer = /'([^']+)'/u.exec(params.tokenizeClause)?.[1];
+  const actualTokenizer = /^tokenize\s*=\s*(['"])(.+)\1$/u.exec(options[0] ?? "")?.[2];
+  const tokenizerMatches =
+    (!expectedTokenizer && options.length === 0) ||
+    (options.length === 1 && actualTokenizer === (expectedTokenizer ?? "unicode61"));
   if (!tokenizerMatches) {
     return "mismatched";
   }

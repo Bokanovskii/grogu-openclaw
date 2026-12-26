@@ -693,7 +693,7 @@ class EntryUpgradeTest(unittest.TestCase):
 
 
 class BackendPreflightTest(unittest.TestCase):
-    def test_activation_requires_exact_candidate_and_both_test_selections(self):
+    def test_activation_requires_exact_candidate_and_nonempty_test_selections(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             repo = root / "checkout"
@@ -739,6 +739,20 @@ class BackendPreflightTest(unittest.TestCase):
                 'done\n'
             )
             node.chmod(0o700)
+            isolated = repo / "grogu/protected/test-http-isolated.sh"
+            isolated.parent.mkdir(parents=True)
+            isolated.write_text(
+                '[[ $# == 4 && $1 == --file && $2 == sharing-http.test.ts '
+                '&& $3 == --test-reporter=tap ]] || exit 99\n'
+                'if [[ $GUARD_OUTCOME == empty-http ]]; then\n'
+                '  echo "ok 1 - sharing-http.test.ts"\n'
+                'else\n'
+                '  echo "ok 1 - ${4#--test-name-pattern=}"\n'
+                'fi\n'
+            )
+            uname = bin_dir / "uname"
+            uname.write_text('#!/bin/sh\nprintf "Linux\\n"\n')
+            uname.chmod(0o700)
             env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
             for args in (
                 ["init", "-q"],
@@ -751,7 +765,15 @@ class BackendPreflightTest(unittest.TestCase):
                                                 env=env, text=True).strip()
             activation = root / "activated"
             entry_event = root / "entry-synced"
-            for outcome in ("failure", "empty", "wrong-sha", "missing-entry", "entry-failure", "pass"):
+            portable = subprocess.run(
+                ["/bin/bash", str(guard), candidate], cwd=repo,
+                env={**env, "GUARD_OUTCOME": "empty-http"}, input="",
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(portable.returncode, 0, portable.stderr)
+            for outcome in (
+                "failure", "empty", "empty-http", "wrong-sha", "missing-entry", "entry-failure", "pass",
+            ):
                 with self.subTest(outcome=outcome):
                     entry_args = [] if outcome == "missing-entry" else [
                         "--sync-entry", "operator", "/private/stage/entry.tar", *["b" * 64] * 5,

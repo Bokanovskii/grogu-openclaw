@@ -159,6 +159,16 @@ class Relay:
             if workspace is None:
                 raise Refused(absent)
             warm = self.warm.get(identity)
+            if warm is not None and op == "workspace.keepalive":
+                job = workspace.job
+                if not warm.sdk_ready or warm.preempted or job is None or not job.native_session:
+                    raise Refused("not-ready")
+                with job.lock:
+                    if (job.current_refusal(workspace, job.identity) is not None
+                            or job.native_channel is None or not job.native_channel.admitted):
+                        raise Refused("not-ready")
+                    workspace.last_used = time.monotonic()
+                return {"retained": True}
             if warm is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
                 starting = op == "native.start" and request.get("sdkCache") in (None, "seed")
                 restoring = op == "native.journal.restore" and not warm.opening_sdk

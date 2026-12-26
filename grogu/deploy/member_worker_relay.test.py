@@ -507,6 +507,7 @@ class FramingTest(unittest.TestCase):
         )
         start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
         claim = {**start, "op": "native.claim"}
+        keepalive = request("workspace.keepalive", workspaceId=WORKSPACE_ID)
 
         def exchange(frame):
             return relay.dispatch({**start, "op": "native.exchange", "frame": frame})
@@ -547,6 +548,7 @@ class FramingTest(unittest.TestCase):
                    "github": None, "sparky": None, "prepareSdk": True}
         self.assertIsNone(exchange(opening)["frame"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
+        self.assertEqual(relay.dispatch(keepalive)["error"], "not-ready")
 
         clock = [workspace.last_used]
 
@@ -567,8 +569,12 @@ class FramingTest(unittest.TestCase):
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertFalse(workspace.closing)
         foreground.job.settled = True
-        with patch.object(time, "monotonic", return_value=ready_at + protocol.IDLE_SECONDS - 1):
+        with patch.object(time, "monotonic", return_value=ready_at + protocol.IDLE_SECONDS - 60):
+            self.assertTrue(relay.dispatch(keepalive)["retained"])
+            self.assertEqual(workspace.last_used, ready_at + protocol.IDLE_SECONDS - 60)
+        with patch.object(time, "monotonic", return_value=ready_at + protocol.IDLE_SECONDS + 1):
             self.assertTrue(relay.dispatch(claim)["claimed"])
+        self.assertEqual(relay.dispatch(keepalive)["error"], "invalid-request")
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])
 

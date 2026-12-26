@@ -2462,6 +2462,8 @@ export async function runNativeProtectedTurn(options: {
     turn.markStep("nativePromptReady");
     const mountedWorkspace = turn.nativeChatWorkspace;
     const holdMount = turn.holdNativeChatWorkspace;
+    const { prepare: prepareJournal, generation, onFirstMessage } = turn.prepareMainJournal;
+    const firstChatId = resumeFirstGeneration === undefined ? turn.nativeFirstChatId : undefined;
     const invocation = {
       ...attemptAuthority,
       memberId: turn.profileId,
@@ -2474,8 +2476,7 @@ export async function runNativeProtectedTurn(options: {
             release: holdMount().release,
           }),
         }),
-      ...(turn.sessionEntry?.protectedFirstTurnRequestId === turn.input.requestId &&
-        turn.sessionEntry?.protectedFirstTurnRequestId !== undefined && { firstChatId: turn.id }),
+      ...(firstChatId ? { firstChatId } : { exactChat: true as const }),
       ...(turn.automationTrigger && { backgroundRun: true as const }),
     };
     const sparkyRoute =
@@ -2486,7 +2487,6 @@ export async function runNativeProtectedTurn(options: {
             resolveCredential: options.resolveSparkyKey,
           }
         : undefined;
-    const { prepare: prepareJournal, generation, onFirstMessage } = turn.prepareMainJournal;
     let journal: Awaited<ReturnType<typeof prepareJournal>> | undefined;
     const openSession = (githubSearchStartup: "bounded" | "disabled" = "bounded") => {
       const markSetup = firstOpenMark;
@@ -2523,7 +2523,7 @@ export async function runNativeProtectedTurn(options: {
           model,
           github,
           undefined,
-          generation ?? undefined,
+          resumeFirstGeneration ?? generation ?? undefined,
           turn.noteTiming,
           turn.markStep,
         )

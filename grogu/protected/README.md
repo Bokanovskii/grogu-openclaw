@@ -205,8 +205,10 @@ If GitHub admission fails, Alcove reports the error and does not send the prompt
 Service-token test profiles cannot use the default owner delegation. Use a test
 profile with an approved connection for a live Sparky proof.
 The server applies the same account and grant checks as Send. The worker can
-keep one speculative workspace and SDK session per recently active member,
-as memory and disk permit. Compatible Copilot models share a spare for the
+keep one draft workspace and SDK session per recently active member, plus
+an exact worker for each open chat, as memory and disk permit. Under pressure,
+the relay reclaims the least recently used open-chat worker first, followed by
+parked sessions and then draft spares. Compatible Copilot models share a spare for the
 same account and grant. For a member using their own server GitHub account,
 the spare also prepares the configured Sparky relay before reporting ready.
 Changing providers on that account uses the existing worker, without granting
@@ -238,8 +240,8 @@ the new reply notice before releasing the host and guest changes.
 After member admission, `/me` or opening an eligible chat can fully prepare
 an empty SDK session for the member's own Copilot account, even without a
 saved chat model. A saved Sparky default uses the same account-bound warm path.
-Opening a saved journal starts a separate worker for that exact
-history; it does not take the empty session. These reads neither use a
+Opening a saved chat starts a separate worker for it, with its exact journal
+when one exists. It does not take the draft spare. These reads neither use a
 delegated account nor wait for preparation. Member warm-up also prepares the
 shared chat database's reader and writer without creating a chat or transcript.
 An interactive turn can start warming its newly committed journal as soon
@@ -273,9 +275,9 @@ disabled. The worker does not stop the SDK or wait for a trace flush. A
 `boundaries` report means that no SDK phase spans were available for that turn.
 The report does not infer raw first-byte time or hidden retries from first output.
 
-Only interactive Send may claim a warm worker. A compatible new chat,
-including Main or a side chat with no committed journal, takes the empty slot.
-A returning chat takes its exact-history slot. The first real turn sets the
+Only interactive Send may claim a warm worker. A first Send that creates a
+chat takes the draft spare. An existing chat takes its own worker even if it
+has no committed journal. The first real turn sets the
 selected provider, model, and supported reasoning and context settings in the
 existing session, and binds the tools authorized for that turn.
 Send uses the restored lease only for the same journal generation and worker.
@@ -290,10 +292,18 @@ For a warm POST that does not return 204, the private runtime log records
 time. It includes a validated saved chat ID when available, but no request body.
 Other warm hints cannot replace a spare while Send waits for it.
 Focus and typing hints reuse compatible preparation in the corresponding slot.
-Opening a saved chat requests its exact-history worker. If it replaces an old
+Opening a saved chat requests its own worker. If it replaces an old
 warm worker, the guest can acknowledge cleanup on the first close request as
 soon as it releases that workspace. The broker still waits for that receipt
 before it opens the replacement.
+A refused draft refill retries after a workspace closes or the next successful
+guest health probe. A slow retry also covers recovery without either signal.
+An evicted saved chat waits for its next open or warm hint instead of reclaiming
+another chat's worker in the background.
+A compatible warm hint renews a saved chat's ready worker in place and updates
+its last-used time. A draft spare with recent member activity renews before
+its idle deadline; inactive spares still expire. If the guest refuses renewal,
+the broker waits for old custody to settle and then prepares a replacement.
 The broker refills the empty slot as soon as the guest confirms custody or
 settles a refused claim. It does not reopen an exact journal that Send consumed.
 Unused warm workers follow the worker's ten-minute native idle lifecycle.

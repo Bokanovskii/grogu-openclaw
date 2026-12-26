@@ -254,6 +254,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   const scope = invocation().scope;
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
   const operations: string[] = [];
+  const workspacePriorities: Array<"warm" | "chat-warm" | undefined> = [];
   const emptyJobs = new Set<string>();
   const emptyOpenStarted = Promise.withResolvers<void>();
   const finishEmptyOpen = Promise.withResolvers<void>();
@@ -273,6 +274,9 @@ test("fresh and reopened Sends claim separate workers and join only their own in
       case "readiness.nativeJournal":
         assert.ok(warmLease && "background" in warmLease && warmLease.background);
         return { ready: true, bootGeneration, journalRouting: true };
+      case "workspace.open":
+        workspacePriorities.push(request.priority);
+        return { opened: true };
       case "native.start":
         assert.equal(request.expectedBootGeneration, bootGeneration);
         if (!request.journal || !("restore" in request.journal) || !request.journal.restore) {
@@ -486,16 +490,6 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal, true);
   await setImmediate();
   assert.ok(operations.includes("prepared"), "Opening history must not wait for the fresh worker.");
-  broker.requestHot(
-    { ...scope, sessionId: randomUUID() },
-    "binding",
-    "fixture",
-    github,
-    undefined,
-    undefined,
-    { ...journal, generation: randomUUID() },
-    "idle",
-  );
   const earlierClaim = broker.takeReadyHot(scope, "binding", "another-model", github);
   const otherMember = randomUUID();
   const otherChatId = broker.takeFirstChatId(otherMember);
@@ -620,6 +614,30 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   } finally {
     await next.session.close();
   }
+
+  const otherChat = { ...scope, sessionId: randomUUID() };
+  const otherGeneration = randomUUID();
+  await broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal);
+  await broker.requestHot(otherChat, "binding", "fixture", github, undefined, undefined, {
+    ...journal,
+    generation: otherGeneration,
+  });
+  for (const [chat, chatGeneration] of [
+    [scope, generation],
+    [otherChat, otherGeneration],
+  ] as const) {
+    const reopened = await broker.takeReadyHot(
+      chat,
+      "binding",
+      "fixture",
+      github,
+      undefined,
+      chatGeneration,
+    );
+    assert.equal(reopened.outcome, "ready", "Warming B must not evict A.");
+    await reopened.session.close();
+  }
+  assert.deepEqual(workspacePriorities, ["warm", "chat-warm", "warm", "chat-warm", "chat-warm"]);
 });
 
 test("first Send joins a spare registered after it reserves the chat ID", async (t) => {
@@ -703,7 +721,7 @@ test("first Send joins a spare registered after it reserves the chat ID", async 
   assert.deepEqual(released, [firstChatId]);
 });
 
-test("reopened Send joins a replacement queued behind a cancelled history open", async (t) => {
+test("reopened Send joins an idle refresh queued behind a stale history open", async (t) => {
   const bootGeneration = randomUUID();
   const { scope } = invocation();
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
@@ -753,7 +771,7 @@ test("reopened Send joins a replacement queued behind a cancelled history open",
       withRestore: (open) =>
         open(async () => assert.fail("The worker refused replacement capacity.")),
     },
-    true,
+    "idle",
   );
   const timingNotes: string[] = [];
   const lookup = broker.takeReadyHot(
@@ -784,6 +802,189 @@ test("reopened Send joins a replacement queued behind a cancelled history open",
   );
   assert.notEqual(openedIds[1], staleId);
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+});
+
+test("warm renewal preserves ready workspace custody past the original idle deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const scenario of ["saved-chat", "active-draft", "refused", "inactive-draft"] as const) {
+    const { scope } = invocation();
+    const saved = scenario === "saved-chat" || scenario === "refused";
+    const owner = { ...scope, ...(saved && { exactChat: true as const }) };
+    const { broker, calls } = fixture(async (request) => {
+      switch (request.op) {
+        case "readiness.native":
+          return { ready: true, warmAdmission: true };
+        case "native.start":
+          return { accepted: true };
+        case "native.exchange":
+          return {
+            admitted: true,
+            frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+          };
+        case "workspace.keepalive":
+          return scenario === "refused" ? { error: "workspace-missing" } : { retained: true };
+      }
+      return undefined;
+    });
+    try {
+      await broker.requestHot(owner, "binding", "fixture", null);
+      if (scenario === "active-draft") {
+        broker.observeHotActivity(scope.memberId);
+      }
+      t.mock.timers.tick(480_000);
+      if (saved) {
+        await broker.requestHot(owner, "binding", "fixture", null);
+      }
+      await setImmediate();
+      t.mock.timers.tick(121_000);
+      const result = await broker.takeReadyHot(owner, "binding", "fixture", null);
+      assert.equal(result.outcome, scenario === "inactive-draft" ? "no-lease" : "ready", scenario);
+      assert.equal(
+        calls.filter(({ op }) => op === "native.start").length,
+        scenario === "refused" ? 2 : 1,
+        scenario,
+      );
+      assert.equal(
+        calls.filter(({ op }) => op === "workspace.keepalive").length,
+        scenario === "inactive-draft" ? 0 : 1,
+        scenario,
+      );
+      if (result.outcome === "ready") {
+        await result.session.close();
+      }
+    } finally {
+      await broker.shutdown();
+    }
+  }
+});
+
+test("an evicted saved chat only rewarms on a new hint, and an archived chat retires", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scope } = invocation();
+  let archived = false;
+  const evicted = new Set<string>();
+  const exact = {
+    ...scope,
+    exactChat: true as const,
+    chatStillOpen: async () => !archived,
+  };
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, warmAdmission: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        return {
+          admitted: true,
+          frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+        };
+      case "workspace.close":
+      case "workspace.status":
+        if (evicted.has(request.workspaceId)) {
+          return { error: "not-found" };
+        }
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const warm = () => broker.requestHot(exact, "binding", "fixture", null);
+  await warm();
+  const first = calls.find((call) => call.op === "workspace.open");
+  assert.ok(first);
+  evicted.add(first.workspaceId);
+  t.mock.timers.tick(5_000);
+  await setImmediate();
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
+  await warm();
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
+  archived = true;
+  t.mock.timers.tick(5_000);
+  await setImmediate();
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 2);
+  assert.equal((await broker.takeReadyHot(exact, "binding", "fixture", null)).outcome, "no-lease");
+});
+
+test("an existing empty chat joins its worker without taking the fresh chat spare", async (t) => {
+  const bootGeneration = randomUUID();
+  const { scope } = invocation();
+  const exactOpen = Promise.withResolvers<void>();
+  const finishExactOpen = Promise.withResolvers<void>();
+  const workspace = { profileDirectory: "a".repeat(64), chatId: scope.sessionId };
+  const exactJobs = new Set<string>();
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, bootGeneration, warmAdmission: true };
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration, journalRouting: true };
+      case "native.start":
+        if (request.chatWorkspace?.chatId === workspace.chatId) {
+          exactJobs.add(request.jobId);
+        }
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          if (exactJobs.has(request.jobId)) {
+            exactOpen.resolve();
+            await finishExactOpen.promise;
+          }
+          return {
+            admitted: true,
+            frame: { type: "ready", prepareSdk: true, retainedState: true },
+          };
+        }
+        return { admitted: true, frame: null };
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    finishExactOpen.resolve();
+    await broker.shutdown();
+  });
+  await broker.requestHot(scope, "binding", "fixture", null, undefined, undefined, {
+    generation: null,
+  });
+  const freshChatId = broker.takeFirstChatId(scope.memberId);
+  assert.ok(freshChatId && freshChatId !== workspace.chatId);
+  const warm = broker.requestHot(
+    {
+      ...scope,
+      exactChat: true,
+      async prepareChatWorkspace(chatId, reserved) {
+        assert.equal(chatId, workspace.chatId);
+        assert.equal(reserved, false);
+        return { workspace };
+      },
+    },
+    "binding",
+    "fixture",
+    null,
+    undefined,
+    undefined,
+    { generation: null },
+  );
+  assert.ok(warm, "The existing chat must get an open separate from the reserved spare.");
+  await exactOpen.promise;
+  const lookup = broker.takeReadyHot(
+    { ...scope, exactChat: true, chatWorkspace: workspace },
+    "binding",
+    "fixture",
+    null,
+  );
+  finishExactOpen.resolve();
+  const exact = await lookup;
+  assert.equal(exact.outcome, "ready");
+  await exact.session.close();
+  const fresh = await broker.takeReadyHot(
+    { ...scope, sessionId: freshChatId, firstChatId: freshChatId },
+    "binding",
+    "fixture",
+    null,
+  );
+  assert.equal(fresh.outcome, "ready");
+  await fresh.session.close();
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
 });
 
 for (const claimDuringProbe of [false, true]) {
@@ -1384,6 +1585,54 @@ test("guest readiness restarts a refused startup spare without member activity",
   const result = await broker.takeReadyHot(scope, "binding", "fixture", github);
   assert.equal(result.outcome, "ready");
   await result.session.close();
+});
+
+test("a draft refused for memory retries without a workspace closing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const wake of ["health", "backoff"] as const) {
+    const { scope } = invocation();
+    const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+    let capacity = false;
+    const { broker, calls } = fixture(async (request) => {
+      if (request.op === "workspace.open" && !capacity) {
+        return { error: "capacity", workspaceOpenDiagnostic: "admission:startup-memory" };
+      }
+      if (request.op === "readiness.native") {
+        return { ready: true, warmAdmission: true };
+      }
+      if (request.op === "native.start") {
+        return { accepted: true };
+      }
+      if (request.op === "native.exchange") {
+        return {
+          admitted: true,
+          frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+        };
+      }
+      return undefined;
+    });
+    try {
+      await broker.requestHot(scope, "binding", "fixture", github);
+      assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+      assert.equal(
+        calls.some(({ op }) => op === "workspace.close"),
+        false,
+      );
+      capacity = true;
+      if (wake === "health") {
+        await broker.probeGuestReadiness(scope.signal);
+      } else {
+        t.mock.timers.tick(60_000);
+      }
+      await setImmediate();
+      assert.equal(calls.filter(({ op }) => op === "native.start").length, 1, wake);
+      const result = await broker.takeReadyHot(scope, "binding", "fixture", github);
+      assert.equal(result.outcome, "ready");
+      await result.session.close();
+    } finally {
+      await broker.shutdown();
+    }
+  }
 });
 
 test("the first Send joins the startup spare after a transient capacity refusal", async (t) => {

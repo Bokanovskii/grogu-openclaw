@@ -98,6 +98,7 @@ type Scope = {
   retiredBoot?: true;
   memoryAdmission?: true;
   warm?: string;
+  exactWarm?: true;
   backgroundRun?: true;
   /** Set while openNativeWorkspace waits; it reports the wait instead of each refusal. */
   quietWorkspaceRefusals?: true;
@@ -141,6 +142,7 @@ type NativeInvocation = Pick<
     typeof openMemberWorkerNativeSession
   >[0]["authority"]["streamAuthority"];
   firstChatId?: string;
+  exactChat?: true;
   warmAlternate?: Parameters<typeof openMemberWorkerNativeSession>[0]["warmAlternate"];
   chatWorkspace?: NativeChatWorkspace;
   prepareChatWorkspace?: (signal: AbortSignal) => Promise<{
@@ -196,7 +198,9 @@ type WarmSetupNote = Parameters<ProtectedTurnTimer["note"]>;
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
 const HOT_LEASE_MS = 600_000;
+const DRAFT_RENEW_MS = 480_000;
 const HOT_STATUS_MS = 5_000;
+const DRAFT_RETRY_BACKOFF_MS = 60_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
@@ -207,12 +211,13 @@ type HotLease = {
   startedAt: number;
   sdkOpenStartedAt?: number;
   sdkOpenEndedAt?: number;
-  renewAtExpiry?: true;
   prime?: true | "idle" | "startup";
   journalGeneration?: string;
   firstChat?: { id: string; taken?: true };
   chatWorkspaceId?: string;
   accountCurrent(): boolean;
+  observeActivity(): void;
+  renew(): Promise<void> | undefined;
   refill(): void;
   retire(cancelPreparation?: boolean): void;
   disarm(): void;
@@ -254,10 +259,10 @@ function hotMismatch(lease: HotKeyParts, send: HotKeyParts): HotMismatch {
   return JSON.stringify(lease.github) === JSON.stringify(send.github) ? "model" : "github";
 }
 
-// Separate fresh and exact-history slots per member; see "fresh and reopened Sends claim separate workers".
-const hotSlot = (memberId: string, journalGeneration?: string) =>
+// The draft spare has no chat yet. An existing chat owns its slot across journal commits.
+const hotSlot = (memberId: string, chatId?: string) =>
   createHash("sha256")
-    .update(JSON.stringify([memberId, journalGeneration === undefined ? "fresh" : "history"]))
+    .update(JSON.stringify([memberId, chatId]))
     .digest("hex");
 function invalid(): never {
   throw new ProtectedError(422, "script_invalid", "Invalid temporary script request.");
@@ -306,17 +311,22 @@ export function createProtectedScriptBroker(options: {
       key: string;
       start(): void;
       expires?: number;
-      waiting?: { reason: "capacity" | "not-ready" | "boot-not-ready"; epoch: number };
+      waiting?: {
+        reason: "capacity" | "not-ready";
+        epoch: number;
+        draftRetryEpoch?: number;
+      };
     }
   >();
   const warming = new Map<string, Promise<void>>();
   let capacityRelease: { epoch: number; failedWarmSlot?: string } = { epoch: 0 };
   let previousDistinctReleaseEpoch = 0;
   let lastUsableReleaseEpoch = 0;
-  let guestHealthEpoch = 0;
-  const capacityEpochFor = (slot: string, reason: "capacity" | "not-ready" | "boot-not-ready") =>
+  let draftRetryEpoch = 0;
+  let draftRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  const capacityEpochFor = (slot: string, reason: "capacity" | "not-ready") =>
     reason !== "capacity"
-      ? lastUsableReleaseEpoch + (reason === "boot-not-ready" ? guestHealthEpoch : 0)
+      ? lastUsableReleaseEpoch
       : capacityRelease.failedWarmSlot === slot
         ? previousDistinctReleaseEpoch
         : capacityRelease.epoch;
@@ -354,8 +364,23 @@ export function createProtectedScriptBroker(options: {
   function hasWarmScope(slot: string) {
     return [...scopes].some((scope) => scope.warm === slot);
   }
+  function scheduleDraftRetry() {
+    if (
+      draftRetryTimer ||
+      closed ||
+      ![...deferredHot.values()].some((hint) => hint.waiting?.draftRetryEpoch !== undefined)
+    ) {
+      return;
+    }
+    draftRetryTimer = setTimeout(() => {
+      draftRetryTimer = undefined;
+      draftRetryEpoch++;
+      drainDeferredHot();
+      scheduleDraftRetry();
+    }, DRAFT_RETRY_BACKOFF_MS).unref();
+  }
   function drainDeferredHot() {
-    if (foregroundNativeOpens || testAdmission) {
+    if (closed || failure || foregroundNativeOpens || testAdmission) {
       return;
     }
     const now = performance.now();
@@ -364,7 +389,10 @@ export function createProtectedScriptBroker(options: {
       if (!hint || (hint.expires !== undefined && now >= hint.expires)) {
         deferredHot.delete(slot);
       } else if (
-        (!hint.waiting || hint.waiting.epoch < capacityEpochFor(slot, hint.waiting.reason)) &&
+        (!hint.waiting ||
+          hint.waiting.epoch < capacityEpochFor(slot, hint.waiting.reason) ||
+          (hint.waiting.draftRetryEpoch !== undefined &&
+            hint.waiting.draftRetryEpoch < draftRetryEpoch)) &&
         !warming.has(slot) &&
         !hasWarmScope(slot)
       ) {
@@ -728,7 +756,9 @@ export function createProtectedScriptBroker(options: {
               {
                 op: "workspace.open",
                 memberKey: scope.memberKey,
-                ...(scope.warm && { priority: "warm" as const }),
+                ...(scope.warm && {
+                  priority: scope.exactWarm ? ("chat-warm" as const) : ("warm" as const),
+                }),
               },
               {
                 opened: Type.Literal(true),
@@ -1634,9 +1664,9 @@ export function createProtectedScriptBroker(options: {
         ready = true;
         await broker.start();
       }
-      // A boot refusal may have no workspace to release. Wake readiness retries
-      // on the existing health probe (see "guest readiness restarts a refused startup spare").
-      guestHealthEpoch++;
+      // Growth, shrink completion, and maintenance can restore admission without a close.
+      // Recheck queued drafts on the existing guest health sample; it carries no memory event.
+      draftRetryEpoch++;
       drainDeferredHot();
     },
     availability(networkless = false) {
@@ -1812,8 +1842,8 @@ export function createProtectedScriptBroker(options: {
       }
       return openSession(invocation);
     },
-    canPrimeHot(memberId: string, journalGeneration?: string, prime: HotLease["prime"] = true) {
-      const target = hotSlot(memberId, journalGeneration);
+    canPrimeHot(memberId: string, chatId?: string, journalGeneration?: string) {
+      const target = hotSlot(memberId, chatId);
       const queued = deferredHot.get(target);
       const lease = hotLeases.get(target);
       return (
@@ -1822,18 +1852,25 @@ export function createProtectedScriptBroker(options: {
         !testAdmission &&
         Boolean(options.control) &&
         (lease
-          ? prime !== "idle" &&
-            journalGeneration !== undefined &&
-            lease.waitingClaims === 0 &&
-            lease.journalGeneration !== journalGeneration
+          ? lease.waitingClaims === 0 && lease.journalGeneration !== journalGeneration
           : !warming.has(target)) &&
         (!queued || (queued.expires !== undefined && queued.expires <= performance.now()))
       );
     },
     observeHotActivity(memberId: string) {
-      const lease = hotLeases.get(hotSlot(memberId));
-      if (lease) {
-        lease.renewAtExpiry = true;
+      hotLeases.get(hotSlot(memberId))?.observeActivity();
+    },
+    retireChatHot(memberId: string, chatId: string) {
+      const target = hotSlot(memberId, chatId);
+      deferredHot.delete(target);
+      hotMisses.delete(target);
+      hotLeases.get(target)?.retire(true);
+    },
+    retireRevokedHot() {
+      for (const lease of hotLeases.values()) {
+        if (!lease.accountCurrent()) {
+          lease.retire(true);
+        }
       }
     },
     takeFirstChatId(memberId: string): string | undefined {
@@ -1868,6 +1905,7 @@ export function createProtectedScriptBroker(options: {
     requestHot(
       invocation: Omit<NativeInvocation, "signal" | "prepareChatWorkspace"> & {
         shutdownSignal?: AbortSignal;
+        chatStillOpen?: (signal: AbortSignal) => Promise<boolean>;
         prepareChatWorkspace?: (
           chatId: string,
           reserved: boolean,
@@ -1884,11 +1922,13 @@ export function createProtectedScriptBroker(options: {
       refillMissing = false,
     ): Promise<void> | undefined {
       const journalGeneration = journal?.generation ?? undefined;
-      const target = hotSlot(invocation.memberId, journalGeneration);
+      const chatId =
+        journalGeneration !== undefined || invocation.exactChat ? invocation.sessionId : undefined;
+      const target = hotSlot(invocation.memberId, chatId);
       if (!prime) {
         broker.observeHotActivity(invocation.memberId);
       }
-      if (prime && !broker.canPrimeHot(invocation.memberId, journalGeneration, prime)) {
+      if (prime && !broker.canPrimeHot(invocation.memberId, chatId, journalGeneration)) {
         return warming.get(target);
       }
       const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
@@ -1921,7 +1961,7 @@ export function createProtectedScriptBroker(options: {
             compatible.prime = undefined;
           }
           deferredHot.delete(target);
-          return;
+          return chatId && !prime ? compatible.renew() : undefined;
         }
         compatible.retire();
       }
@@ -1960,20 +2000,15 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       if (foregroundNativeOpens) {
-        if (journalGeneration !== undefined || existing?.prime) {
-          existing?.retire(journalGeneration !== undefined);
+        if (chatId || existing?.prime) {
+          existing?.retire(Boolean(chatId));
         }
         defer();
         return;
       }
       if (warming.has(target)) {
-        if (
-          compatible ||
-          journalGeneration !== undefined ||
-          existing?.journalGeneration !== undefined ||
-          existing?.prime
-        ) {
-          existing?.retire(journalGeneration !== undefined);
+        if (compatible || chatId || existing?.prime) {
+          existing?.retire(Boolean(chatId));
           defer();
         } else {
           noteMiss("host-busy");
@@ -1990,6 +2025,10 @@ export function createProtectedScriptBroker(options: {
       const statusLifetime = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       let statusTimer: ReturnType<typeof setTimeout> | undefined;
+      let draftRenewTimer: ReturnType<typeof setTimeout> | undefined;
+      let draftActive = false;
+      let draftRenewDue = false;
+      let renewing: Promise<void> | undefined;
       const pendingFirstChatId = pendingFirstChatIds.get(invocation.memberId);
       const lease: HotLease = {
         key,
@@ -2000,11 +2039,12 @@ export function createProtectedScriptBroker(options: {
         startedAt: performance.now(),
         prime,
         ...(journalGeneration !== undefined && { journalGeneration }),
-        ...(journal?.generation === null && {
-          firstChat: pendingFirstChatId
-            ? { id: pendingFirstChatId, taken: true }
-            : { id: randomUUID() },
-        }),
+        ...(journal?.generation === null &&
+          !chatId && {
+            firstChat: pendingFirstChatId
+              ? { id: pendingFirstChatId, taken: true }
+              : { id: randomUUID() },
+          }),
         accountCurrent() {
           if (invocation.shutdownSignal?.aborted) {
             return false;
@@ -2019,10 +2059,48 @@ export function createProtectedScriptBroker(options: {
             throw error;
           }
         },
+        observeActivity() {
+          draftActive = true;
+          if (draftRenewDue) {
+            void lease.renew();
+          }
+        },
+        renew() {
+          const renew = lease.session?.renewWarmWorkspace;
+          if (!renew || !lease.accountCurrent()) {
+            return;
+          }
+          const signal = statusLifetime.signal;
+          renewing ??= renew(signal)
+            .then(() => {
+              if (hotLeases.get(target) === lease) {
+                draftActive = false;
+                armExpiry();
+              }
+            })
+            .catch((error: unknown) => {
+              if (signal.aborted || hotLeases.get(target) !== lease) {
+                return;
+              }
+              if (ownerEnded(error)) {
+                endLease();
+                return;
+              }
+              if (!(error instanceof MemberWorkerFailure)) {
+                options.onCleanupError(error);
+              }
+              expire(true, true);
+            })
+            .finally(() => {
+              renewing = undefined;
+            });
+          return renewing;
+        },
         refill: () => refill(lease.prime === "startup" ? true : lease.prime, false),
         disarm() {
           clearTimeout(timer);
           clearTimeout(statusTimer);
+          clearTimeout(draftRenewTimer);
           statusLifetime.abort();
         },
         retire(cancelPreparation) {
@@ -2036,8 +2114,7 @@ export function createProtectedScriptBroker(options: {
           }
         },
       };
-      const workspaceId =
-        journalGeneration === undefined ? lease.firstChat?.id : invocation.sessionId;
+      const workspaceId = chatId ?? lease.firstChat?.id;
       if (workspaceId && invocation.prepareChatWorkspace) {
         lease.chatWorkspaceId = workspaceId;
       }
@@ -2056,13 +2133,14 @@ export function createProtectedScriptBroker(options: {
         }
         lease.retire();
       };
-      const expire = (workspaceMissing = false) => {
+      const expire = (workspaceMissing = false, replaceAfterRenewal = false) => {
         if (hotLeases.get(target) !== lease) {
           return;
         }
         noteMiss(workspaceMissing ? "replaced" : "expired");
         if (
-          (workspaceMissing ? lease.accountCurrent() : lease.renewAtExpiry) &&
+          (replaceAfterRenewal ||
+            (workspaceMissing ? !chatId && lease.accountCurrent() : draftActive)) &&
           !deferredHot.has(target)
         ) {
           deferredHot.set(target, {
@@ -2079,10 +2157,33 @@ export function createProtectedScriptBroker(options: {
         }
         drainDeferredHot();
       };
+      const armExpiry = () => {
+        clearTimeout(timer);
+        clearTimeout(draftRenewTimer);
+        timer = setTimeout(expire, HOT_LEASE_MS).unref();
+        draftRenewDue = false;
+        if (!chatId) {
+          draftRenewTimer = setTimeout(() => {
+            draftRenewDue = true;
+            if (draftActive) {
+              void lease.renew();
+            }
+          }, DRAFT_RENEW_MS).unref();
+        }
+      };
       const monitor = (probe: NonNullable<NativeSession["probeWarmWorkspace"]>) => {
         statusTimer = setTimeout(() => {
           const signal = statusLifetime.signal;
-          void probe(signal)
+          void (async () => {
+            if (
+              !lease.accountCurrent() ||
+              (invocation.chatStillOpen && !(await invocation.chatStillOpen(signal)))
+            ) {
+              endLease();
+              return false;
+            }
+            return probe(signal);
+          })()
             .catch((error: unknown) => {
               if (error instanceof MemberWorkerFailure && error.reason === "not-found") {
                 return true;
@@ -2126,10 +2227,11 @@ export function createProtectedScriptBroker(options: {
             ...warmInvocation,
             sessionId: lease.firstChat?.id ?? invocation.sessionId,
             signal: lifetime.signal,
+            ...(chatId && { exactChat: true as const }),
             ...(workspaceId &&
               prepareWarmChatWorkspace && {
                 prepareChatWorkspace: (signal: AbortSignal) =>
-                  prepareWarmChatWorkspace(workspaceId, journalGeneration === undefined, signal),
+                  prepareWarmChatWorkspace(workspaceId, chatId === undefined, signal),
               }),
           },
           {
@@ -2210,9 +2312,9 @@ export function createProtectedScriptBroker(options: {
       };
       const capacityBeforeAttempt = capacityEpochFor(target, "capacity");
       const usableBeforeAttempt = capacityEpochFor(target, "not-ready");
-      const bootBeforeAttempt = capacityEpochFor(target, "boot-not-ready");
+      const draftRetryBeforeAttempt = draftRetryEpoch;
       const preparation = (
-        journalGeneration === undefined || refillMissing ? prepareWithRetry() : prepareSpare()
+        chatId === undefined || refillMissing ? prepareWithRetry() : prepareSpare()
       )
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
@@ -2221,8 +2323,7 @@ export function createProtectedScriptBroker(options: {
             setupNotes.push(["nativeWarmPreparationMs", readyMs]);
             lease.setupNotes = setupNotes;
             lease.session = session;
-            timer = setTimeout(expire, HOT_LEASE_MS);
-            timer.unref();
+            armExpiry();
             if (session.probeWarmWorkspace) {
               monitor(session.probeWarmWorkspace);
             }
@@ -2244,23 +2345,18 @@ export function createProtectedScriptBroker(options: {
                 warmReadinessFailure = error;
               }
               noteMiss(error.reason, nativeWorkerStartFailure(error) ?? lease.workerFailure);
-              const bootRefusal =
-                (lease.prime === true || lease.prime === "startup") &&
-                journalGeneration === undefined &&
-                error.reason === "not-ready" &&
-                error.operation === "readiness.native";
               deferredHot.set(target, {
                 key,
                 start: lease.refill,
                 waiting: {
-                  reason: bootRefusal ? "boot-not-ready" : error.reason,
-                  epoch: bootRefusal
-                    ? bootBeforeAttempt
-                    : error.reason === "capacity"
-                      ? capacityBeforeAttempt
-                      : usableBeforeAttempt,
+                  reason: error.reason,
+                  ...(chatId === undefined && { draftRetryEpoch: draftRetryBeforeAttempt }),
+                  epoch: error.reason === "capacity" ? capacityBeforeAttempt : usableBeforeAttempt,
                 },
               });
+              if (chatId === undefined) {
+                scheduleDraftRetry();
+              }
             } else {
               noteMiss("start-failed", nativeWorkerStartFailure(error) ?? lease.workerFailure);
               options.onCleanupError(error);
@@ -2293,7 +2389,9 @@ export function createProtectedScriptBroker(options: {
       | { outcome: "binding-mismatch"; mismatch: HotMismatch }
       | { outcome: "ready"; session: NativeSession; workerFailure?: ProtectedWorkerStartFailure }
     > {
-      const target = hotSlot(invocation.memberId, journalGeneration);
+      const chatId =
+        journalGeneration !== undefined || invocation.exactChat ? invocation.sessionId : undefined;
+      const target = hotSlot(invocation.memberId, chatId);
       const keyParts = hotKeyParts(binding, github, traceSdk, journalGeneration);
       const key = hotLeaseKey(keyParts);
       const noLease = (reason?: HotMissReason) => {
@@ -2314,7 +2412,7 @@ export function createProtectedScriptBroker(options: {
       const queued = deferredHot.get(target);
       if (
         !lease &&
-        journalGeneration !== undefined &&
+        chatId &&
         queued?.key === key &&
         queued.expires !== undefined &&
         queued.expires > performance.now()
@@ -2393,7 +2491,7 @@ export function createProtectedScriptBroker(options: {
           const sdkStart = lease.sdkOpenStartedAt ?? waitEnded;
           const sdkEnd = lease.sdkOpenEndedAt ?? waitEnded;
           noteSetup?.(
-            journalGeneration === undefined ? "new_worker_starting" : "exact_worker_starting",
+            chatId === undefined ? "new_worker_starting" : "exact_worker_starting",
             waitEnded - waitStarted,
           );
           noteSetup?.(
@@ -2449,11 +2547,7 @@ export function createProtectedScriptBroker(options: {
               drainDeferredHot();
             }
             // Refill at handoff; see "fresh and reopened Sends claim separate workers".
-            if (
-              journalGeneration === undefined &&
-              !hotLeases.has(target) &&
-              !deferredHot.has(target)
-            ) {
+            if (chatId === undefined && !hotLeases.has(target) && !deferredHot.has(target)) {
               lease.refill();
             }
             return claimed;
@@ -2577,6 +2671,7 @@ export function createProtectedScriptBroker(options: {
             bootGeneration: native.bootGeneration,
             memoryAdmission: native.memoryAdmission,
             warm,
+            exactWarm: invocation.exactChat,
             backgroundRun: warm ? undefined : invocation.backgroundRun,
           },
         );
@@ -2805,8 +2900,12 @@ export function createProtectedScriptBroker(options: {
       bootGeneration,
       memoryAdmission,
       warm,
+      exactWarm,
       backgroundRun,
-    }: Pick<Scope, "native" | "bootGeneration" | "memoryAdmission" | "warm" | "backgroundRun"> = {},
+    }: Pick<
+      Scope,
+      "native" | "bootGeneration" | "memoryAdmission" | "warm" | "exactWarm" | "backgroundRun"
+    > = {},
   ) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
@@ -2833,6 +2932,7 @@ export function createProtectedScriptBroker(options: {
       bootGeneration,
       memoryAdmission,
       warm,
+      exactWarm,
       backgroundRun,
       opened: false,
       closed: false,
@@ -2992,6 +3092,7 @@ export function createProtectedScriptBroker(options: {
     scriptsReady = false;
     hotMisses.clear();
     deferredHot.clear();
+    clearTimeout(draftRetryTimer);
     pendingFirstChatIds.clear();
     for (const lease of hotLeases.values()) {
       lease.retire();

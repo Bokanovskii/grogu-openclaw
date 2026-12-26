@@ -77,6 +77,8 @@ export function createNativeProtectedTurns(options: {
     takeNativeFirstChatId: warmBroker.takeFirstChatId,
     discardUnclaimedNativeFirstChatId: warmBroker.discardUnclaimedFirstChatId,
     observeNativeChatWarmActivity: warmBroker.observeHotActivity,
+    retireNativeChatWarm: warmBroker.retireChatHot,
+    retireRevokedNativeChatWarm: warmBroker.retireRevokedHot,
     requestNativeChatWarm(
       invocation: Parameters<typeof warmBroker.requestHot>[0],
       binding: string,

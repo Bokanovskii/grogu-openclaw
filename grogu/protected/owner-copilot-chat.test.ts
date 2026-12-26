@@ -756,7 +756,7 @@ async function prepareNativeTurns(
             if (workspaceOpenError) {
               throw workspaceOpenError;
             }
-            if (workspaceOpenDeadline && request.priority !== "warm") {
+            if (workspaceOpenDeadline && !request.priority) {
               workspaceOpenDeadline.abort(new DOMException("Workspace deadline", "TimeoutError"));
               return {
                 ...base,
@@ -3502,6 +3502,33 @@ async function prepareNativeTurns(
       const recipientWorker = assertFirstSendWorkspace(recipientStream, recipientId);
       assert.equal(recipientWorker.opening.alternateGithub, undefined);
       assert.equal(recipientWorker.refill.alternateGithub, undefined);
+      const { chat: empty } = await ok(
+        await call("admin", "/chats", {
+          method: "POST",
+          body: { title: "Saved empty chat" },
+        }),
+        200,
+      );
+      await ok(
+        await call("admin", "/chat-warm", {
+          method: "POST",
+          body: { provider: "github-copilot", model: copilotModel, chatId: empty.id },
+        }),
+        204,
+      );
+      const emptyRequestId = randomUUID();
+      const emptyTurn = await call("admin", `/chats/${empty.id}/turns`, {
+        method: "POST",
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          requestId: emptyRequestId,
+          text: "Send from a saved empty chat.",
+        },
+      });
+      assert.match(await emptyTurn.text(), /"type":"done"/u);
+      assert.ok(turnsOnClaimedJobs.has(emptyRequestId));
       await ok(
         await call("admin", "/model-fallback", {
           method: "PUT",

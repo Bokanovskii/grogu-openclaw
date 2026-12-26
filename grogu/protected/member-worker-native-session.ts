@@ -265,6 +265,7 @@ export type NativeSession = {
   ): Promise<boolean>;
   close(): Promise<void>;
   probeWarmWorkspace?(signal: AbortSignal): Promise<boolean>;
+  renewWarmWorkspace?(signal: AbortSignal): Promise<void>;
   park?(): Promise<string | undefined>;
   holdResident?(): Promise<boolean>;
   sealJournal?(): Promise<SealedSdkJournal>;
@@ -1043,6 +1044,23 @@ export async function openMemberWorkerNativeSession(options: {
     ...(warm && {
       async probeWarmWorkspace(signal: AbortSignal) {
         return (await readStatus(options.authority, signal)).settled;
+      },
+      async renewWarmWorkspace(signal: AbortSignal) {
+        await options.authority.revalidate();
+        signal.throwIfAborted();
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          options.authority.assertCurrent();
+        };
+        const request = {
+          version: MEMBER_WORKER_VERSION,
+          requestId: randomUUID(),
+          workspaceId,
+          op: "workspace.keepalive" as const,
+        };
+        const result = await control.exchange(request, assertCurrent, signal);
+        assertCurrent();
+        parseMemberWorkerResponse(request, { retained: Type.Literal(true) }, result);
       },
     }),
     ...(sealJournal && { sealJournal }),

@@ -114,7 +114,9 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var reportedUnrecoverableGuest = false
   private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
   private static let shutdownDiagnostic =
-    #"^GROGU_WORKER_SHUTDOWN:(admission|commands|initializer|maintenance|relay|engine|daemons|settled)$"#
+    #"^GROGU_WORKER_SHUTDOWN:(admission|commands|initializer|maintenance|relay|engine|daemons|settled"# +
+    #"|reason:signal:SIG(INT|TERM)|reason:exception:(listen|expire|maintenance|accept|handoff|shutdown)"# +
+    #":(Refused|TimeoutError|PermissionError|OSError|RuntimeError|ValueError|OverflowError|MemoryError|Exception))$"#
   private static let relayFailure =
     "\(relayPhase):\(relayReason):\(relayError)"
   private static let relayPhase =
@@ -220,7 +222,9 @@ final class GuestDeathConsole: @unchecked Sendable {
         } else if !overflow && text.hasPrefix("GROGU_WORKER_SHUTDOWN:"),
           text.range(of: Self.shutdownDiagnostic, options: .regularExpression) != nil
         {
-          lastCleanupPhase = String(text.dropFirst("GROGU_WORKER_SHUTDOWN:".count))
+          if !text.hasPrefix("GROGU_WORKER_SHUTDOWN:reason:") {
+            lastCleanupPhase = String(text.dropFirst("GROGU_WORKER_SHUTDOWN:".count))
+          }
           if shutdownDiagnostics.insert(text).inserted { reports.append(text) }
         } else if !overflow && text.hasPrefix("GROGU_SEND_TRANSIT_GUEST:"),
           text.range(of: Self.sendTransitDiagnostic, options: .regularExpression) != nil

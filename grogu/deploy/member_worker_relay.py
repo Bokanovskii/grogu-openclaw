@@ -821,6 +821,12 @@ class Service:
         self.connection_limit = 5 if bootstrap is not None else 4
         self.slots = threading.BoundedSemaphore(self.connection_limit)
         self.stop = threading.Event()
+        self.stop_signal = None
+
+    def request_stop(self, signal_name):
+        if self.stop_signal is None:
+            self.stop_signal = signal_name
+        self.stop.set()
 
     def connection(self, connection, peer):
         phase = "peer"
@@ -906,6 +912,8 @@ class Service:
             LOG.warning("Private control close report did not reach the host console")
 
     def run(self):
+        phase = "listen"
+        stop_reason = None
         try:
             with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
                 listener.bind((socket.VMADDR_CID_ANY, PORT))
@@ -913,11 +921,14 @@ class Service:
                 listener.settimeout(1)
                 while not self.stop.is_set():
                     relay = self.relay if self.bootstrap is None else self.bootstrap.relay
+                    phase = "expire"
                     if relay is not None:
                         relay.expire(time.monotonic())
+                    phase = "maintenance"
                     if self.bootstrap is not None:
                         self.bootstrap.maintenance_tick()
                     # A host can open its next request before the previous guest handler returns its slot.
+                    phase = "accept"
                     if not self.slots.acquire(timeout=1):
                         continue
                     handed_off = False
@@ -928,6 +939,7 @@ class Service:
                             connection, peer = listener.accept()
                         except socket.timeout:
                             continue
+                        phase = "handoff"
                         try:
                             threading.Thread(target=self.connection, args=(connection, peer), daemon=True).start()
                         except RuntimeError:
@@ -937,13 +949,37 @@ class Service:
                     finally:
                         if not handed_off:
                             self.slots.release()
+        except Exception as error:
+            stop_reason = self.exception_reason(phase, error)
+            raise
         finally:
-            if self.bootstrap is not None and self.bootstrap.shutdown() is not True:
-                raise Refused("not-ready")
+            if self.bootstrap is not None:
+                if stop_reason is None and self.stop_signal is not None:
+                    stop_reason = f"signal:{self.stop_signal}"
+                if stop_reason is not None:
+                    self.bootstrap.report_service_shutdown(stop_reason)
+                try:
+                    if self.bootstrap.shutdown() is not True:
+                        raise Refused("not-ready")
+                except Exception as error:
+                    if stop_reason is None:
+                        stop_reason = self.exception_reason("shutdown", error)
+                        self.bootstrap.report_service_shutdown(stop_reason)
+                    raise
+                finally:
+                    if stop_reason is not None:
+                        self.bootstrap.record_service_shutdown(stop_reason)
         if self.bootstrap is None:
             if not self.relay.shutdown():
                 raise Refused("not-ready")
             self.relay.engine.release()
+
+    @staticmethod
+    def exception_reason(phase, error):
+        classes = (Refused, TimeoutError, PermissionError, OSError, RuntimeError,
+                   ValueError, OverflowError, MemoryError)
+        name = next((kind.__name__ for kind in classes if isinstance(error, kind)), "Exception")
+        return f"exception:{phase}:{name}"
 
 
 def main():

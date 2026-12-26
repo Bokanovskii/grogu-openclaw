@@ -75,6 +75,21 @@ precondition(
 
     """.utf8))
     == ["GROGU_WORKER_SHUTDOWN:maintenance", "GROGU_WORKER_SHUTDOWN:relay"])
+do {
+  let shutdownConsole = GuestDeathConsole()
+  let signalReason = "GROGU_WORKER_SHUTDOWN:reason:signal:SIGTERM"
+  let exceptionReason = "GROGU_WORKER_SHUTDOWN:reason:exception:maintenance:RuntimeError"
+  precondition(shutdownConsole.consume(Data("""
+    GROGU_WORKER_SHUTDOWN:admission
+    \(signalReason)
+    \(signalReason)
+    \(exceptionReason)
+    \(exceptionReason):private detail
+    GROGU_WORKER_SHUTDOWN:reason:exception:maintenance:PrivateClass
+
+    """.utf8)) == ["GROGU_WORKER_SHUTDOWN:admission", signalReason, exceptionReason])
+  precondition(shutdownConsole.shutdownObservation().hasPrefix("cleanup=admission "))
+}
 let stopConsole = GuestDeathConsole()
 _ = stopConsole.consume(Data("GROGU_WORKER_EXIT:exit:1:reply\n".utf8))
 stopConsole.beginShutdownObservation()

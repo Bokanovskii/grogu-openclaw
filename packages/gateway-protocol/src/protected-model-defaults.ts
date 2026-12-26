@@ -36,14 +36,21 @@ export const isProtectedSharedChatModelPatch = (
 ): value is ProtectedSharedChatModelPatch =>
   Value.Check(ProtectedSharedChatModelPatchSchema, value);
 
-// Member-owned starting choices for new chats and new automation drafts on every device.
-// They never rewrite an existing chat or automation; each send or save still names its model.
+const sharedChatChoices = {
+  thinking: Type.Optional(ProtectedThinkLevelSchema),
+  contextSize: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+};
+export const ProtectedSharedChatDefaultSchema = node(sharedChatChoices);
+export type ProtectedSharedChatDefault = Static<typeof ProtectedSharedChatDefaultSchema>;
+export const isProtectedSharedChatDefault = (value: unknown): value is ProtectedSharedChatDefault =>
+  Value.Check(ProtectedSharedChatDefaultSchema, value);
+
+// Member-owned defaults never rewrite a chat or automation's model.
 export const ProtectedChatModelDefaultSchema = node({
   provider: ProtectedProviderSchema,
   id,
   accountGrantId: Type.Optional(id),
-  thinking: Type.Optional(ProtectedThinkLevelSchema),
-  contextSize: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  ...sharedChatChoices,
 });
 export const ProtectedAutomationModelDefaultSchema = node({
   ...ProtectedAutomationModelSchema.properties,
@@ -52,6 +59,7 @@ export const ProtectedAutomationModelDefaultSchema = node({
 export const ProtectedModelDefaultsSchema = node({
   chat: Type.Union([ProtectedChatModelDefaultSchema, Type.Null()]),
   automation: Type.Union([ProtectedAutomationModelDefaultSchema, Type.Null()]),
+  sharedChat: Type.Optional(Type.Union([ProtectedSharedChatDefaultSchema, Type.Null()])),
   sharedChatModel: Type.Optional(ProtectedSharedChatModelSchema),
 });
 // Omitted fields stay unchanged; null clears that default.
@@ -59,6 +67,7 @@ export const ProtectedModelDefaultsPatchSchema = Type.Object(
   {
     chat: Type.Optional(ProtectedModelDefaultsSchema.properties.chat),
     automation: Type.Optional(ProtectedModelDefaultsSchema.properties.automation),
+    sharedChat: ProtectedModelDefaultsSchema.properties.sharedChat,
   },
   { additionalProperties: false, minProperties: 1 },
 );

@@ -94,7 +94,7 @@ import {
   listUserModelAccounts,
   readSelectedUserModelAccount,
 } from "./user-model-accounts.js";
-import { ensureUserPreferencesSchema } from "./user-preferences.store.js";
+import { ensureUserPreferencesSchema, readUserPreferences } from "./user-preferences.store.js";
 import {
   ensureUserProfileAccessDenialsSchema,
   updateUserProfileAccess,
@@ -117,6 +117,7 @@ import {
 import {
   inspectProfileAvatarInDatabase,
   selectResolvedUserProfileById,
+  selectResolvedUserProfileMetadataById,
   toUserProfile,
   userProfilesDb,
 } from "./user-profiles-internal.js";
@@ -391,6 +392,35 @@ export const userProfileOperations = {
     runProtectedInviteOperation(open(), input),
   "protectedAccess.listAdmissions": (_input: undefined, { open }) =>
     listProtectedAdmissions(open()),
+  "protectedAccess.modelRecipient": (
+    input: { issuer: string; profileId: string; preference?: { profileId: string; key: string } },
+    { open },
+  ) => {
+    const database = open();
+    const admissions = executeSqliteQuerySync(
+      database.db,
+      getNodeSqliteKysely<DB>(database.db)
+        .selectFrom("protected_admissions")
+        .select("subject")
+        .where("issuer", "=", input.issuer)
+        .where("profile_id", "=", input.profileId),
+    ).rows;
+    const developmentRecipient = admissions.some(({ subject }) =>
+      subject?.startsWith("service-token:"),
+    );
+    const preference = input.preference;
+    const profile =
+      !developmentRecipient && preference
+        ? selectResolvedUserProfileMetadataById(database.db, preference.profileId)
+        : undefined;
+    return {
+      developmentRecipient,
+      preference:
+        preference && profile?.id === preference.profileId
+          ? readUserPreferences(database.db, preference.profileId, [preference.key])[preference.key]
+          : undefined,
+    };
+  },
   "protectedAccess.isAdmissionCurrent": (
     input: Parameters<typeof isProtectedAdmissionCurrent>[1],
     { open },

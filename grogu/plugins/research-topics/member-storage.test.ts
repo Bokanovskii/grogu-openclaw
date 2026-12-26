@@ -609,6 +609,27 @@ describe("encrypted MEMBER research owner", () => {
     await writer.close();
 
     const reader = open(filename);
+    const checkerId = "synthetic-check";
+    await reader.setCheckTopics(
+      {
+        checkerId,
+        topics: (await reader.checkTopics({}, assertCurrent)).filter(
+          ({ id }) => id !== "chat-topic",
+        ),
+      },
+      assertCurrent,
+      admit,
+    );
+    const overflowTool = tool(reader, { overflowCheckerId: checkerId });
+    await expect(
+      overflowTool.execute("first-assigned", { action: "list", limit: 1 }),
+    ).resolves.toMatchObject({ details: { topics: [{ id: "rail-fares" }] } });
+    await expect(
+      overflowTool.execute("next-assigned", { action: "list", after: "rail-fares" }),
+    ).resolves.toMatchObject({ details: { topics: [{ id: "ski-course" }] } });
+    await expect(
+      tool(reader, {}).execute("normal-list", { action: "list", limit: 1 }),
+    ).resolves.toMatchObject({ details: { topics: [{ id: "chat-topic" }] } });
     await expect(
       run({ action: "lookup", queries: ["avalanche", "ski-course", "zzz"] }, admit, reader),
     ).resolves.toMatchObject({
@@ -1101,6 +1122,7 @@ describe("encrypted MEMBER research owner", () => {
       row[25] = "Legacy evidence.";
       row[27] = deadline - 1;
       row[28] = deadline;
+      row.pop(); // v100 topics had no checker column.
       database.exec("PRAGMA user_version=100");
       database
         .prepare("UPDATE member_ledger SET payload=? WHERE singleton=1")
@@ -1116,6 +1138,7 @@ describe("encrypted MEMBER research owner", () => {
       completionId: null,
       completionReason: null,
       expiresAtMs: null,
+      checkerId: null,
     });
     await expect(
       run(

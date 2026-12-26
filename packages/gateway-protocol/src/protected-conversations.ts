@@ -4,6 +4,8 @@ import {
   ProtectedAutomationDraftSchema,
   ProtectedAutomationIdSchema,
   ProtectedAutomationPatchRequestSchema,
+  ProtectedTopicCheckerSchema,
+  ProtectedTopicCheckConflictSchema,
 } from "./protected-automation.js";
 import { id, node, researchTopicShortTitle } from "./protected-fields.js";
 
@@ -61,6 +63,7 @@ export const ProtectedResearchStateSchema = node({
 });
 export const ProtectedResearchTopicSchema = node({
   id: topicId,
+  checkedBy: Type.Union([ProtectedTopicCheckerSchema, Type.Null()]),
   title: Type.String({ minLength: 1, maxLength: 240 }),
   shortTitle: Type.Optional(researchTopicShortTitle),
   revision,
@@ -95,6 +98,7 @@ const topicHistorySource = Type.Union([
 ]);
 export const ProtectedResearchTopicDetailSchema = node({
   id: topicId,
+  checkedBy: Type.Union([ProtectedTopicCheckerSchema, Type.Null()]),
   title: Type.String({ minLength: 1, maxLength: 240 }),
   shortTitle: Type.Optional(researchTopicShortTitle),
   revision,
@@ -194,11 +198,16 @@ export const ProtectedAutomationCreationReceiptSchema = node({
   nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
   error: Type.Optional(node({ code: Type.String(), message: Type.String() })),
 });
+const topicSelection = {
+  topicIds: Type.Optional(Type.Array(topicId, { uniqueItems: true })),
+  topicConflicts: Type.Optional(Type.Array(ProtectedTopicCheckConflictSchema)),
+};
 export const ProtectedAutomationProposalSchema = Type.Union([
   node({
     id,
     kind: Type.Literal("create"),
     draft: ProtectedAutomationDraftSchema,
+    ...topicSelection,
   }),
   node({
     id,
@@ -207,6 +216,7 @@ export const ProtectedAutomationProposalSchema = Type.Union([
     expectedVersion: revision,
     draft: ProtectedAutomationDraftSchema,
     patch: ProtectedAutomationPatchRequestSchema,
+    ...topicSelection,
   }),
 ]);
 export type ProtectedAutomationProposal = Static<typeof ProtectedAutomationProposalSchema>;

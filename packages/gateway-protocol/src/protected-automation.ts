@@ -187,6 +187,24 @@ export const ProtectedAutomationHowToCheckRestoreRequestSchema = node({
 export type ProtectedAutomationHowToCheckHistoryResponse = Static<
   typeof ProtectedAutomationHowToCheckHistoryResponseSchema
 >;
+const topicIds = Type.Optional(Type.Array(ProtectedResearchTopicIdSchema, { uniqueItems: true }));
+const topicMoves = Type.Optional(
+  Type.Array(
+    node({ topicId: ProtectedResearchTopicIdSchema, fromId: ProtectedAutomationIdSchema }),
+  ),
+);
+export const ProtectedTopicCheckerSchema = node({
+  id: ProtectedAutomationIdSchema,
+  name: Type.String({ minLength: 1, maxLength: 80 }),
+  enabled: Type.Boolean(),
+  nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+});
+export const ProtectedTopicCheckConflictSchema = node({
+  topicId: ProtectedResearchTopicIdSchema,
+  checkedBy: ProtectedTopicCheckerSchema,
+});
+export type ProtectedTopicChecker = Static<typeof ProtectedTopicCheckerSchema>;
+export type ProtectedTopicCheckConflict = Static<typeof ProtectedTopicCheckConflictSchema>;
 const protectedAutomationDraftFields = {
   name: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
   instructions: Type.String({ minLength: 1, maxLength: 16_384, pattern: "\\S" }),
@@ -208,6 +226,8 @@ export const ProtectedAutomationDraftSchema = node(protectedAutomationDraftField
 export const ProtectedAutomationCreateRequestSchema = node({
   ...protectedAutomationDraftFields,
   agentId: Type.Optional(protectedAgentId),
+  topicIds,
+  topicMoves,
 });
 export const ProtectedAutomationPatchRequestSchema = node({
   name: Type.Optional(protectedAutomationDraftFields.name),
@@ -227,6 +247,8 @@ export const ProtectedAutomationPatchRequestSchema = node({
   pacing: Type.Optional(Type.Union([protectedAutomationPacing, Type.Null()])),
   quietHours: Type.Optional(Type.Union([ProtectedAutomationQuietHoursSchema, Type.Null()])),
   enabled: Type.Optional(Type.Boolean()),
+  topicIds,
+  topicMoves,
 });
 export const ProtectedAutomationRecordSchema = node({
   ...protectedAutomationDraftFields,
@@ -238,6 +260,9 @@ export const ProtectedAutomationRecordSchema = node({
   state: Type.Union([Type.Literal("active"), Type.Literal("paused")]),
   /** Alcove owns this automation's definition; members may pause it or change its model. */
   managed: Type.Optional(Type.Literal(true)),
+  topics: Type.Optional(
+    Type.Array(node({ id: ProtectedResearchTopicIdSchema, title: Type.String() })),
+  ),
   nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
   nextCheckReason: Type.Optional(
     Type.Union([Type.Literal("model"), Type.Literal("fallback"), Type.Literal("backoff")]),
@@ -257,6 +282,7 @@ export const ProtectedAutomationListResponseSchema = node({
 });
 export const ProtectedAutomationResponseSchema = node({
   automation: ProtectedAutomationRecordSchema,
+  topicLinkError: Type.Optional(node({ code: Type.String(), message: Type.String() })),
 });
 export const ProtectedAutomationDeletePreviewSchema = node({
   version: Type.String({ minLength: 1, maxLength: 128 }),

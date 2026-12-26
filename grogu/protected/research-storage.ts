@@ -3,6 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type {
+  ProtectedAutomationCreateRequest,
+  ProtectedTopicCheckConflict,
+  ProtectedTopicChecker,
+} from "../../packages/gateway-protocol/src/protected-automation.js";
 import {
   isProtectedCloseTopicRequest,
   isProtectedResearchTopicDetail,
@@ -13,6 +18,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
+import { sanitizeModelSpecialTokens } from "../../src/security/external-content.js";
 import type { KeyedFifoLease } from "../../src/shared/keyed-fifo-lease.js";
 import { truncateUtf16WithEllipsis } from "../../src/shared/text-truncate.js";
 import type { ProtectedAutomationRetirementUncertainCommit } from "../../src/state/protected-automation-lifecycle.types.js";
@@ -82,6 +88,57 @@ export function protectedResearchDatabasePath(
   );
 }
 
+export function checkedTopicPrompt(
+  topics: readonly { id: string; title: string; brief: string; revision: number }[],
+  wrap: (text: string) => string,
+) {
+  if (!topics.length) {
+    return { text: "", overflow: false };
+  }
+  // Leave room in the native turn for instructions, notes and tools, even after JSON escaping.
+  const sectionChars = 20_000;
+  const rows: string[] = [];
+  let chars = 0;
+  for (const { id, title, revision } of topics) {
+    const row = sanitizeModelSpecialTokens(
+      JSON.stringify({ id, title, expectedRevision: revision }),
+    );
+    chars += row.length + 1;
+    if (chars > sectionChars) {
+      chars -= row.length + 1;
+      break;
+    }
+    rows.push(row);
+  }
+  const overflow = rows.length !== topics.length;
+  let remainingBriefChars = Math.min(12_000, sectionChars - chars);
+  let needsLookup = false;
+  for (const [index, row] of rows.entries()) {
+    const { id, title, brief, revision } = topics[index]!;
+    if (!brief) {
+      continue;
+    }
+    const preview = truncateUtf16WithEllipsis(brief, 600);
+    const expanded = sanitizeModelSpecialTokens(
+      JSON.stringify({ id, title, expectedRevision: revision, brief: preview }),
+    );
+    const addedChars = expanded.length - row.length;
+    if (addedChars > remainingBriefChars) {
+      needsLookup = true;
+      continue;
+    }
+    rows[index] = expanded;
+    remainingBriefChars -= addedChars;
+    needsLookup ||= preview !== brief;
+  }
+  const lookup = overflow
+    ? ` Showing ${rows.length} of ${topics.length}. Use research_topics list for all assigned topics and lookup for full briefs.`
+    : needsLookup
+      ? " Use research_topics lookup to read a full brief."
+      : "";
+  return { text: `\n\nAssigned Research topics:${lookup}\n${wrap(rows.join("\n"))}`, overflow };
+}
+
 const entry = (
   profileId: string,
   lane: ProtectedTopicOutcomeLane,
@@ -116,6 +173,7 @@ export async function readProtectedResearchTopics(
   input: { limit?: number; cursor?: string },
   authority: Authority,
   encryption: Pick<StorageValueEncryption, "encryptText" | "decryptText">,
+  checkers: ReadonlyMap<string, ProtectedTopicChecker>,
 ) {
   const { limit = 50, cursor } = input;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
@@ -194,7 +252,7 @@ export async function readProtectedResearchTopics(
   authority.assertCurrent();
   const candidates = pages
     .flatMap((page, index) =>
-      page.topics.flatMap(({ status, shortTitle, ...topic }) =>
+      page.topics.flatMap(({ status, shortTitle, checkerId, ...topic }) =>
         status === "expired"
           ? []
           : [
@@ -202,6 +260,7 @@ export async function readProtectedResearchTopics(
                 ...topic,
                 ...(shortTitle && { shortTitle }),
                 status,
+                checkedBy: checkerId ? (checkers.get(checkerId) ?? null) : null,
                 lane: lanes[index]!,
                 revision: String(topic.revision),
               },
@@ -242,6 +301,7 @@ export async function readProtectedResearchTopic(
     id: string;
     lane: ProtectedTopicOutcomeLane;
     expiry?: boolean;
+    checkers: ReadonlyMap<string, ProtectedTopicChecker>;
     history?: { readChatName(id: string): Promise<string | undefined> };
   },
   authority: Authority,
@@ -307,6 +367,7 @@ export async function readProtectedResearchTopic(
   }
   const topic: ProtectedResearchTopicDetail = {
     id: record.id,
+    checkedBy: record.checkerId ? (input.checkers.get(record.checkerId) ?? null) : null,
     title: record.title,
     ...(record.shortTitle && { shortTitle: record.shortTitle }),
     lane: input.lane,
@@ -550,6 +611,54 @@ export function createProtectedResearchStorage(input: {
     return selected;
   };
   const owner = {
+    checkTopics(authority: Authority, query: LedgerOperations["memberCheckTopics"]["input"]) {
+      return slot(authority.profileId, "member").ledger.checkTopics(query, authority.assertCurrent);
+    },
+    async planCheckTopics(
+      authority: Authority,
+      selection: {
+        checkerId?: string;
+        topicIds: readonly string[];
+        topicMoves?: ProtectedAutomationCreateRequest["topicMoves"];
+        readCheckers: () => Promise<ReadonlyMap<string, ProtectedTopicChecker>>;
+      },
+    ) {
+      const rows = new Map(
+        (await owner.checkTopics(authority, {})).map((topic) => [topic.id, topic]),
+      );
+      const checkers = await selection.readCheckers();
+      await authority.revalidate();
+      authority.assertCurrent();
+      const confirmed = new Map(
+        selection.topicMoves?.map(({ topicId, fromId }) => [topicId, fromId]),
+      );
+      const conflicts: ProtectedTopicCheckConflict[] = [];
+      const topics = selection.topicIds.map((id) => {
+        const current = rows.get(id);
+        if (!current) {
+          throw new ProtectedError(422, "topic_unavailable", "Select an active member topic.");
+        }
+        const { checkerId, createdAtMs } = current;
+        const checkedBy = checkerId ? checkers.get(checkerId) : undefined;
+        if (checkedBy && checkerId !== selection.checkerId && confirmed.get(id) !== checkerId) {
+          conflicts.push({ topicId: id, checkedBy });
+        }
+        return { id, checkerId, createdAtMs };
+      });
+      return { topics, conflicts };
+    },
+    setCheckTopics(
+      authority: Authority,
+      replacement: LedgerOperations["hostSetCheckTopics"]["input"],
+    ) {
+      return owner.mutate(authority, "member", (assertAdmission, admission) =>
+        slot(authority.profileId, "member").ledger.setCheckTopics(
+          replacement,
+          assertAdmission,
+          admission,
+        ),
+      );
+    },
     async retainCompletion(
       authority: ProtectedTopicOutcomeAuthority,
       lane: ProtectedTopicOutcomeLane,
@@ -643,7 +752,10 @@ export function createProtectedResearchStorage(input: {
       authority.assertCurrent();
       return slot(authority.profileId, lane).ledger;
     },
-    async hasDueMemberTopics(authority: Authority): Promise<boolean> {
+    async hasDueMemberTopics(
+      authority: Authority,
+      enabledCheckerIds?: () => Promise<string[]>,
+    ): Promise<boolean> {
       const ledger = owner.ledger(authority, "member");
       const linked = new Map<string, string[]>();
       let after: string | undefined;
@@ -673,13 +785,14 @@ export function createProtectedResearchStorage(input: {
         }
       }
       const now = Date.now();
+      const checkers = await enabledCheckerIds?.();
       await authority.revalidate();
       authority.assertCurrent();
       const due = await ledger.run(
         (scope) =>
           scope.execute({
             type: "request",
-            input: { request: { action: "due", limit: 10 }, now },
+            input: { request: { action: "due", limit: 10 }, now, enabledCheckerIds: checkers },
           }),
         authority.assertCurrent,
         false,

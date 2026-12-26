@@ -1,5 +1,8 @@
 import { isMainThread } from "node:worker_threads";
-import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
+import {
+  hashText,
+  prepareMemberFtsTerms,
+} from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
   ensureMemoryIndexSchema,
   MEMORY_INDEX_FTS_TABLE,
@@ -9,13 +12,14 @@ import {
   runSqliteImmediateTransactionSync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { serveWorkerTasks } from "openclaw/plugin-sdk/worker-task-server";
+import { bm25RankToScore } from "./keyword-query.js";
 import type {
   EphemeralMemoryIdentity,
   EphemeralMemoryResult,
   EphemeralMemoryTask,
 } from "./manager-ephemeral-task.js";
 import { prepareMemoryIndexChunks } from "./manager-index-preparation.js";
-import { searchKeyword } from "./manager-search.js";
+import { projectMemorySearchRow, type MemorySearchRow } from "./manager-search-shared.js";
 import { MemorySourceIndexKernel } from "./manager-source-index-kernel.js";
 import { isCuratedMemoryRoot } from "./memory-path-classification.js";
 
@@ -49,7 +53,12 @@ serveWorkerTasks<EphemeralMemoryResult>(async (input, channel) => {
       if (db.location() !== null) {
         throw new Error("Member memory index requires memory-only SQLite storage.");
       }
-      const schema = ensureMemoryIndexSchema({ db, cacheEnabled: false, ftsEnabled: true });
+      const schema = ensureMemoryIndexSchema({
+        db,
+        cacheEnabled: false,
+        ftsEnabled: true,
+        ftsTokenizer: "member-porter",
+      });
       if (!schema.ftsAvailable) {
         throw new Error(`Member memory keyword search is unavailable: ${schema.ftsError}`);
       }
@@ -116,16 +125,39 @@ serveWorkerTasks<EphemeralMemoryResult>(async (input, channel) => {
     if (!ready) {
       throw new Error("Member memory index requires a successful rebuild.");
     }
-    const rows = await searchKeyword({
-      db,
-      ftsTable: MEMORY_INDEX_FTS_TABLE,
-      query: task.query,
-      limit: task.limit,
-      snippetMaxChars: 700,
-      sourceFilter: { sql: "", params: [] },
-      boostFallbackRanking: true,
-    });
-    return { kind: "search", rows };
+    const terms = prepareMemberFtsTerms(task.query);
+    if (task.limit <= 0 || !terms.length) {
+      return { kind: "search", rows: [] };
+    }
+    const fts = MEMORY_INDEX_FTS_TABLE;
+    // Each MATCH emits one row per chunk, regardless of how often the term occurs.
+    const rows = db
+      .prepare(
+        `WITH hits AS MATERIALIZED (
+           SELECT ${fts}.rowid, ${fts}.rank AS rank
+           FROM json_each(?) CROSS JOIN ${fts}
+           WHERE ${fts} MATCH json_each.value AND ${fts}.rank MATCH 'bm25()'
+         ), ranked AS (
+           SELECT rowid, count(*) AS matches, sum(rank) AS relevance
+           FROM hits GROUP BY rowid ORDER BY matches DESC, relevance, rowid LIMIT ?
+         )
+         SELECT id, path, source, start_line, end_line, text, matches, relevance
+         FROM ranked JOIN ${fts} ON ${fts}.rowid = ranked.rowid
+         ORDER BY matches DESC, relevance, ranked.rowid`,
+      )
+      // SAFETY: the SELECT list above returns exactly these columns.
+      .all(JSON.stringify(terms), task.limit) as Array<
+      MemorySearchRow & { matches: number; relevance: number }
+    >;
+    return {
+      kind: "search",
+      rows: rows.map((row) =>
+        Object.assign(projectMemorySearchRow(row, 700, row.matches / terms.length), {
+          textScore: bm25RankToScore(row.relevance),
+          hasBodyMatch: true as const,
+        }),
+      ),
+    };
   }
   throw new Error("Invalid member memory index operation.");
 });

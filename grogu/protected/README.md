@@ -2956,10 +2956,10 @@ records, certify a predecessor, or move saved state.
 Grogu and Travel chats can save and search the signed-in member's memory. Notes
 are shared across that member's chats, not with other members or personal Grogu.
 The service encrypts notes as member-owned files; the running service and its
-administrator can read them. Search uses a temporary in-memory keyword index,
-not a paid embedding service. The service builds that index when a memory tool
-runs, so chats that never use memory do not wait for it. Existing chats are not
-backfilled.
+administrator can read them. Search builds an in-memory FTS5 index on first use.
+It ignores common words and matches different word forms. It ranks chunks by
+how many query terms they match, then by BM25. `minScore` sets the minimum share
+of terms that a chunk must match. Existing chats are not backfilled.
 
 Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. When a member states a durable fact that can help future

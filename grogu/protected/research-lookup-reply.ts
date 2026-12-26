@@ -3,9 +3,9 @@ import {
   ProtectedResearchTopicIdSchema,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { prepareMemberFtsTerms } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { extractKeywords } from "../../packages/memory-host-sdk/src/query.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { textResult } from "../../src/agents/tools/tool-results.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
@@ -35,13 +35,10 @@ export async function searchMemoryAndResearch(
       ? truncateUtf8Prefix(input.query.trim(), 500)
       : "";
   const lookup = async () => {
-    const keywords = extractKeywords(query).slice(0, 16);
-    if (!keywords.length) {
+    if (!prepareMemberFtsTerms(query).length) {
       return [];
     }
-    // Keep exact slugs intact. For prose, drop common words before the ledger's ranked OR lookup.
-    const text = !/\s/u.test(query) ? query : truncateUtf8Prefix(keywords.join(" "), 500).trimEnd();
-    const request = { action: "lookup", queries: [text], limit: recallLimit };
+    const request = { action: "lookup", queries: [query], limit: recallLimit };
     const { details } = await research.execute(callId, request, signal);
     if (!isRecord(details) || !Value.Check(recallTopics, details.topics)) {
       throw new Error("Invalid Research lookup result.");

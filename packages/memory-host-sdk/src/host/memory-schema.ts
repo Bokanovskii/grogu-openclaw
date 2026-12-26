@@ -25,6 +25,7 @@ import {
   migrateSqliteSchemaToStrict,
   migrateSqliteSchemaToStrictInTransaction,
 } from "./openclaw-runtime-sqlite.js";
+import { MEMBER_FTS_TOKENIZER } from "./query-expansion.js";
 export {
   markInvalidImportedMemoryEmbeddings,
   migrateMemoryIndexStorage,
@@ -319,7 +320,7 @@ export function ensureMemoryIndexSchema(params: {
   /** @deprecated Omit to use the canonical memory FTS table. */
   ftsTable?: string;
   ftsEnabled: boolean;
-  ftsTokenizer?: "unicode61" | "trigram";
+  ftsTokenizer?: "unicode61" | "trigram" | "member-porter";
 }): { ftsAvailable: boolean; ftsError?: string } {
   if (
     tableHasExactColumns(params.db, "meta", ["key", "value"]) &&
@@ -406,7 +407,12 @@ export function ensureMemoryIndexSchema(params: {
   if (params.ftsEnabled) {
     try {
       const tokenizer = params.ftsTokenizer ?? "unicode61";
-      const tokenizeClause = tokenizer === "trigram" ? `, tokenize='trigram case_sensitive 0'` : "";
+      const tokenizeClause =
+        tokenizer === "trigram"
+          ? ", tokenize='trigram case_sensitive 0'"
+          : tokenizer === "member-porter"
+            ? `, tokenize='${MEMBER_FTS_TOKENIZER}'`
+            : "";
       ensureMemoryChunkFtsSchema({ db: params.db, ftsTable, tokenizeClause });
       // Deprecated custom FTS tables preserve their body-only contract. The
       // canonical index owns the separate path table and its source triggers.

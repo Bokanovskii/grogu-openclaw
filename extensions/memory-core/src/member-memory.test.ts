@@ -91,11 +91,17 @@ describe("member memory owner", () => {
       agentId: "protected",
       workspaceKey: "a-generation",
     };
+    const ownedFiles = files();
+    await ownedFiles.append(
+      "memory/2026-01-01.md",
+      `Flights and bookings near the café. 東京。 Opal harbor.\n${"A page of filler.\n".repeat(300)}Violet.\n`,
+    );
+    await ownedFiles.append("memory/2026-01-02.md", "Flights flights flights.");
     const binding: MemberMemoryBinding = {
       audience,
       memberKey: "tool-member-a",
       workspaceGeneration: "generation",
-      files: files(),
+      files: ownedFiles,
     };
     const context = {
       memoryAudience: audience,
@@ -136,6 +142,31 @@ describe("member memory owner", () => {
       status: "ok",
       text: expect.stringContaining("blue boats"),
     });
+    const stronger = expect.objectContaining({ path: "memory/2026-01-01.md" });
+    const weaker = expect.objectContaining({ path: "memory/2026-01-02.md" });
+    const searchTool = tool("memory_search");
+    for (const [query, minScore, expected] of [
+      ["book", undefined, [stronger]],
+      ["book", 0.8, [stronger]],
+      ["the flight book unrecorded", undefined, [stronger, weaker]],
+      ["the flight book unrecorded", 0.5, [stronger]],
+      [
+        "opal harbor violet",
+        undefined,
+        [
+          expect.objectContaining({ path: "memory/2026-01-01.md", score: 2 / 3 }),
+          expect.objectContaining({ path: "memory/2026-01-01.md", score: 1 / 3 }),
+        ],
+      ],
+      ["opal harbor violet", 0.8, []],
+      ["cafe", undefined, [stronger]],
+      ["東京", undefined, [stronger]],
+      ["and", undefined, []],
+      ["observatory", undefined, []],
+    ] as const) {
+      const { details } = await searchTool.execute("ranked-search", { query, minScore });
+      expect.soft(details, query).toMatchObject({ results: expected });
+    }
     const wrongContext = { ...context, memoryAudience: { ...audience } };
     const wrong = createMemberMemoryTool({
       name: "memory_search",

@@ -3939,6 +3939,7 @@ export function createProtectedHttp(options: {
     degradedIssue,
     diagnosticFacts,
     modelEvents = [],
+    workspaceOpenDiagnostic,
   }: {
     traceId: string;
     automationRun?: boolean;
@@ -3952,6 +3953,7 @@ export function createProtectedHttp(options: {
     degradedIssue?: ProtectedTurnIssue;
     diagnosticFacts?: TurnDiagnosticFacts;
     modelEvents?: TelemetryWrite["events"];
+    workspaceOpenDiagnostic?: string;
   }) =>
     writeTraceTelemetry(() => {
       const { startedAtMs, endedAtMs, spans, toolEvents } = readTiming();
@@ -4000,9 +4002,12 @@ export function createProtectedHttp(options: {
             : { type: "send.failed" as const }),
           schema_version: 1,
           phase: issue.phase,
-          reason: issue.reason,
+          reason: workspaceOpenDiagnostic ? "workspace_open_failed" : issue.reason,
           http_status: issue.httpStatus ?? null,
-          facts: { duration_ms: endedAtMs - startedAtMs },
+          facts: {
+            duration_ms: endedAtMs - startedAtMs,
+            ...(workspaceOpenDiagnostic && { workspace_open_diagnostic: workspaceOpenDiagnostic }),
+          },
         });
       }
       if (automationRun) {
@@ -6624,11 +6629,17 @@ export function createProtectedHttp(options: {
               workerStartFailure?.refusalReason === "filesystem-unavailable";
             const filesystemMessage =
               "Chat is temporarily unavailable because its worker disk needs maintenance. Your saved chats and files are still available.";
+            const workspaceDiskIO =
+              workerStartFailure?.operation === "workspace.open" &&
+              workerStartFailure.refusalReason === "workspace-open-failed" &&
+              workerStartFailure.workspaceOpenDiagnostic.endsWith(":errno-5");
             const workspaceStartMessage = filesystemOutage
               ? filesystemMessage
-              : workerStartFailure?.operation === "native.exchange"
-                ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
-                : "Grogu could not start its workspace for your reply. Try again.";
+              : workspaceDiskIO
+                ? "Grogu could not open the workspace because of a disk error. The worker is restarting. Try again in a minute."
+                : workerStartFailure?.operation === "native.exchange"
+                  ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
+                  : "Grogu could not start its workspace for your reply. Try again.";
             const workerIssue = filesystemOutage
               ? new ProtectedError(503, "script_unavailable", filesystemMessage)
               : primary instanceof MemberWorkerConnectionLost
@@ -6805,8 +6816,15 @@ export function createProtectedHttp(options: {
                 );
               }
             }
+            const workspaceOpenDiagnostic =
+              workerStartFailure?.operation === "workspace.open" &&
+              workerStartFailure.refusalReason === "workspace-open-failed"
+                ? workerStartFailure.workspaceOpenDiagnostic
+                : undefined;
             if (outcome === "failed" && diagnostics?.issue?.phase === "worker") {
-              workerHealth?.recordTurn("worker-failed");
+              workerHealth?.recordTurn(
+                workspaceOpenDiagnostic?.endsWith(":errno-5") ? "worker-disk-io" : "worker-failed",
+              );
             } else if (outcome === "complete" && nativeModelSelected) {
               workerHealth?.recordTurn("complete");
             }
@@ -6895,6 +6913,7 @@ export function createProtectedHttp(options: {
                     input.provider === "sparky" ? input.model : undefined,
                   ),
                 ...(outcome === "failed" && diagnostics?.issue && { issue: diagnostics.issue }),
+                workspaceOpenDiagnostic,
               });
               if (context.traceNativeSdk) {
                 await recorded;

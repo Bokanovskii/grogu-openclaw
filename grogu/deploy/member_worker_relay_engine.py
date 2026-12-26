@@ -343,9 +343,10 @@ class WorkspaceOpenRefused(Refused):
 
 
 class WorkspaceOpenUnsettled(Refused):
-    def __init__(self, diagnostic):
+    def __init__(self, diagnostic, *, disk_io=False):
         super().__init__("not-ready")
         self.diagnostic = diagnostic
+        self.disk_io = disk_io
 
 
 class ScratchRetirementRefused(Refused):
@@ -368,6 +369,10 @@ def workspace_diagnostic(stage, failure):
     else:
         reason = "refused"
     return f"{stage}:{reason}"
+
+
+def workspace_disk_io(diagnostic):
+    return diagnostic is not None and diagnostic.endswith(f":errno-{errno.EIO}")
 
 
 def workspace_loops(image, *, deadline=None):
@@ -491,8 +496,11 @@ class Workspace:
                     self.staging_group.rmdir()
                 if group:
                     self.group.rmdir()
-            except (OSError, ValueError, Refused, subprocess.SubprocessError):
-                raise WorkspaceOpenUnsettled(diagnostic or f"{stage}:refused") from failure
+            except (OSError, ValueError, Refused, subprocess.SubprocessError) as cleanup:
+                raise WorkspaceOpenUnsettled(
+                    diagnostic or f"{stage}:refused",
+                    disk_io=workspace_disk_io(workspace_diagnostic(stage, cleanup)),
+                ) from failure
             reason = "workspace-open-failed"
             if isinstance(failure, WorkspaceOpenRefused):
                 reason = failure.code

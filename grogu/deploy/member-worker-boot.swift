@@ -112,6 +112,7 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var relayDiagnostics = 0
   private var sawGenerationMismatch = false
   private var reportedUnrecoverableGuest = false
+  private var workspaceIOFailure = false
   private static let filesystemDiagnostic = #"^GROGU_FSCK_(EXIT:[0-9]{1,3}|INODE:[1-9][0-9]{0,9}|DETAIL:(journal-replay|manual-check-required|inode-list-truncated))$"#
   private static let shutdownDiagnostic =
     #"^GROGU_WORKER_SHUTDOWN:(admission|commands|initializer|maintenance|relay|engine|daemons|settled"# +
@@ -131,6 +132,7 @@ final class GuestDeathConsole: @unchecked Sendable {
     "clock-consumed", "clock-stale", "clock-readback", "clock-not-acknowledged", "clock-ack-changed",
     "initializer-start", "relay-unavailable", "relay-stopping", "engine-unavailable", "engine-daemon-exited",
     "engine-browser-task-budget", "engine-job-cleanup", "engine-workspace-open", "engine-workspace-cleanup",
+    "engine-workspace-io",
   ].joined(separator: "|") + ")"
   private static let relayError = "(refused|timeout|io|errno-[1-9][0-9]{0,2}|value-error|overflow)"
   private static let relayDiagnostic = "^GROGU_WORKER_CLOSE:\(relayFailure)$"
@@ -152,6 +154,12 @@ final class GuestDeathConsole: @unchecked Sendable {
   private static let deathDiagnostic =
     #"^GROGU_WORKER_DEATH:(exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply):(-|[0-9]{1,12}(,[0-9]{1,12}){3}(;[0-9]{1,12}(,[0-9]{1,12}){3}){0,3})"# +
     "(:\(relayFailure))?$"
+
+  func sawWorkspaceIOFailure() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return workspaceIOFailure
+  }
 
   func beginShutdownObservation() {
     lock.lock()
@@ -250,6 +258,12 @@ final class GuestDeathConsole: @unchecked Sendable {
             || (text.hasPrefix("GROGU_WORKSPACE_CLOSE:")
               && text.range(of: Self.workspaceCloseDiagnostic, options: .regularExpression) != nil))
         {
+          if text == "GROGU_WORKER_CLOSE:ready:engine-workspace-io:refused"
+            || text == "GROGU_WORKER_CLOSE:member-write:engine-workspace-io:refused"
+            || (text.hasPrefix("GROGU_WORKSPACE_") && text.contains(":errno-5:"))
+          {
+            workspaceIOFailure = true
+          }
           switch text {
           case "GROGU_WORKER_CLOSE:ready:generation-mismatch:refused",
                "GROGU_WORKER_CLOSE:clock:generation-mismatch:refused":

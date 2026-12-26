@@ -266,6 +266,17 @@ the worker keeps custody until Virtualization confirms that the VM stopped.
 An unacknowledged or failed stop does not count as a clean release shutdown.
 A confirmed kernel panic can still trigger the separate panic recovery path.
 
+A workspace disk I/O error (guest `EIO`) during open or close fences the engine
+and makes the next guest readiness probe refuse work with
+`ready:engine-workspace-io:refused`. The existing clean stop and on-demand boot
+run the pre-mount root check. A second workspace `EIO` on the same disk within
+one hour fences it for operator recovery, even if the root check passed. An
+error after that window starts a new window. Other settled opens and retained
+closes keep their existing behavior. The open refusal carries only its bounded stage and reason; the
+protected service drops cached readiness when it receives one and records
+the safe diagnostic in failed-turn telemetry. These errors do not establish why
+the guest filesystem failed.
+
 A terminal pre-mount filesystem check stops the VM and fences that disk inode
 before the worker exits. Launchd can still start the authenticated control
 listener, but it does not boot a VM from the fenced disk. Members get a clear

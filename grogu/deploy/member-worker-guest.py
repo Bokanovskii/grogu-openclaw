@@ -1290,22 +1290,23 @@ class GuestBoot:
         with self.lock:
             return self.live_failure(boot_id, guest_id) is None
 
-    def require_live_relay(self, boot_id, guest_id, relay):
+    def require_live_relay(self, boot_id, guest_id, relay, *, workspace_io_refusal=False):
         with self.lock:
             if self.relay is not relay:
                 raise BootRefused("relay-replaced", "Guest relay custody was replaced.")
-            reason = self.live_failure(boot_id, guest_id)
+            reason = self.live_failure(boot_id, guest_id, workspace_io_refusal=workspace_io_refusal)
             if reason is not None:
                 raise BootRefused(reason, "Guest relay custody is unavailable.")
 
-    def live_failure(self, boot_id, guest_id):
+    def live_failure(self, boot_id, guest_id, *, workspace_io_refusal=False):
         if self.boot_id != boot_id or self.guest_id != guest_id:
             return "generation-mismatch"
         if self.phase != "ready" or self.relay is None:
             return "relay-unavailable"
         if self.relay.stopping:
             return "relay-stopping"
-        if not self.relay.engine.available:
+        if not self.relay.engine.available and not (
+                workspace_io_refusal and self.relay.engine.failure == "engine-workspace-io"):
             return self.relay.engine.failure or "engine-unavailable"
         if any(process.poll() is not None for process in DAEMONS):
             return "engine-daemon-exited"

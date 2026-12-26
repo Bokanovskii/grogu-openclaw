@@ -21,7 +21,7 @@ if __name__ == "__main__":
 
 from member_worker_relay_engine import (
     MAX_WORKSPACE_CUSTODY, Job, ScratchRetirementRefused, Workspace, WorkspaceOpenRefused,
-    WorkspaceOpenUnsettled,
+    WorkspaceOpenUnsettled, workspace_diagnostic, workspace_disk_io,
 )
 from member_worker_relay_files import NativeJournalTransfer
 from member_worker_relay_protocol import (
@@ -589,12 +589,16 @@ class Relay:
             try:
                 workspace = Workspace(identity, request["memberKey"])
             except WorkspaceOpenRefused as refusal:
+                if workspace_disk_io(refusal.diagnostic):
+                    self.engine.fence("engine-workspace-io")
                 self.report_workspace_open_failure(refusal, "settled")
                 raise
             except (OSError, ValueError, Refused, subprocess.SubprocessError) as failure:
-                self.engine.fence("engine-workspace-open")
+                disk_io = workspace_disk_io(workspace_diagnostic("open", failure))
                 if isinstance(failure, WorkspaceOpenUnsettled):
+                    disk_io = failure.disk_io or workspace_disk_io(failure.diagnostic)
                     self.report_workspace_open_failure(failure, "unsettled")
+                self.engine.fence("engine-workspace-io" if disk_io else "engine-workspace-open")
                 raise Refused("not-ready") from None
             with self.lock:
                 self.workspaces[identity] = workspace
@@ -737,15 +741,18 @@ class Relay:
             if self.workspace_receipt is not None:
                 self.workspace_receipt(receipt)
             with self.capacity_changed:
+                if workspace_disk_io(refusal.diagnostic):
+                    self.engine.fence("engine-workspace-io")
                 # The workspace still consumes a custody slot. Do not select it for eviction again.
                 if self.workspaces.get(workspace.identity) is workspace and not workspace.settled:
                     self.warm.pop(workspace.identity, None)
                     self.retained_scratch.add(workspace.identity)
                 self.capacity_changed.notify_all()
-        except (OSError, ValueError, Refused, subprocess.SubprocessError):
+        except (OSError, ValueError, Refused, subprocess.SubprocessError) as failure:
             LOG.error("Workspace cleanup did not settle")
             with self.capacity_changed:
-                self.engine.fence("engine-workspace-cleanup")
+                disk_io = workspace_disk_io(workspace_diagnostic("close", failure))
+                self.engine.fence("engine-workspace-io" if disk_io else "engine-workspace-cleanup")
                 self.capacity_changed.notify_all()
 
     def prepare_memory_budget(self, budget, total, available):
@@ -878,7 +885,14 @@ class Service:
                     deadline = time.monotonic() + 11
                 member_result = relay.dispatch(member_request)
                 phase = "member-write"
-                self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
+                # A settled open refusal creates no workspace; report it even though EIO fences admission.
+                if (member_request["op"] == "workspace.open"
+                        and member_result.get("error") == "workspace-open-failed"
+                        and workspace_disk_io(member_result.get("workspaceOpenDiagnostic"))):
+                    self.bootstrap.require_live_relay(
+                        request["bootId"], request["guestBootId"], relay, workspace_io_refusal=True)
+                else:
+                    self.bootstrap.require_live_relay(request["bootId"], request["guestBootId"], relay)
                 send(connection, member_result, deadline=deadline)
                 frame = member_request.get("frame") if member_request["op"] == "native.exchange" else None
                 if (frame and frame["type"] == "turn" and frame.get("traceWarmSdk") is True

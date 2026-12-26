@@ -129,7 +129,7 @@ _ = stopConsole.consume(Data("GROGU_WORKER_EXIT:unclean:0:boot\n".utf8))
 precondition(stopConsole.shutdownObservation() ==
   "cleanup=unobserved process-exit=unobserved stop-post=started service-exit=observed unmount=unobserved")
 for reason in ["engine-daemon-exited", "engine-browser-task-budget", "engine-job-cleanup",
-               "engine-workspace-open", "engine-workspace-cleanup"] {
+               "engine-workspace-open", "engine-workspace-cleanup", "engine-workspace-io"] {
   let reasonConsole = GuestDeathConsole()
   let failureDiagnostic = "ready:\(reason):refused"
   let privateDiagnostic = "ready:private-detail:refused"
@@ -155,6 +155,29 @@ for reason in ["engine-daemon-exited", "engine-browser-task-budget", "engine-job
   _ = fenceConsole.consume(Data(String(repeating: "GROGU_WORKER_CLOSE:\(failureDiagnostic)\n", count: 20).utf8),
     onUnrecoverableGuest: { unrecoverable.append($0) })
   precondition(unrecoverable == [reason], "A fenced ready guest must recycle exactly once.")
+}
+do {
+  let console = GuestDeathConsole()
+  _ = console.consume(Data("GROGU_WORKSPACE_OPEN:image-open:errno-28:unsettled\n".utf8))
+  precondition(!console.sawWorkspaceIOFailure())
+  _ = console.consume(Data("GROGU_WORKER_CLOSE:member-write:engine-workspace-io:refused\n".utf8),
+    onUnrecoverableGuest: { _ in preconditionFailure("Only readiness requests engine recovery.") })
+  precondition(console.sawWorkspaceIOFailure(), "An independently stopped VM must still charge its retry.")
+}
+for attempts: [(seconds: Int64, fenced: Bool)] in [
+  [(0, false), (3_599, true)],
+  [(0, false), (3_600, false), (3_601, true)],
+  [(0, false), (-60, false), (-59, true)],
+] {
+  let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let disk = open(temporary.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+  precondition(disk >= 0)
+  defer { close(disk); unlink(temporary.path) }
+  for (seconds, fenced) in attempts {
+    try WorkerDiskBoot.recordWorkspaceIOFailure(disk, unixSeconds: 1_800_000_000 + seconds)
+    let blocked = try WorkerDiskBoot.filesystemBlocked(disk)
+    precondition(blocked == fenced, "Unexpected workspace I/O fence at offset \(seconds).")
+  }
 }
 precondition(
   relayConsole.consume(Data("GROGU_WORKER_EXIT:clean-exit:0:ready\nGROGU_WORKER_EXIT:signal:9:reply\nGROGU_WORKER_EXIT:exit:1:private\n".utf8))

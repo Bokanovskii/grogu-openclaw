@@ -427,6 +427,34 @@ do {
 
 let stage = URL(fileURLWithPath: CommandLine.arguments[1])
 let console = Pipe()
+if CommandLine.arguments.last == "release-stop" {
+  let configuration = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console)
+  let worker = WorkerService(
+    configuration: configuration, listener: -1, disk: -1,
+    peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+  var state = VZVirtualMachine.State.running
+  var requests = 0
+  var forced: ((Error?) -> Void)?
+  var deadlines: [() -> Void] = []
+  worker.vmStartPending = false
+  worker.proofVMStop = (
+    state: { state },
+    request: { requests += 1 },
+    force: { forced = $0 },
+    schedule: { deadlines.append($0) }
+  )
+  worker.proofStopped = { clean in
+    precondition(state == .stopped && !clean, "A forced release stop must not earn a clean receipt.")
+  }
+  worker.stopForRelease()
+  precondition(requests == 1 && deadlines.count == 1 && forced == nil)
+  deadlines.removeFirst()()
+  guard let forced else { fatalError("An expired release stop did not request forced shutdown.") }
+  state = .stopped
+  forced(nil)
+  fatalError("A terminal forced stop did not release the worker.")
+}
 if CommandLine.arguments.last == "workspace-open-eof" {
   let identity = "11111111-1111-4111-8111-111111111111"
   let request = try ControlRequest(JSONSerialization.data(withJSONObject: [
@@ -473,7 +501,7 @@ if CommandLine.arguments.last == "workspace-open-eof" {
   }
   worker.finishUnsettledExchange(request, client: -1, error: error)
   precondition(guestStopRequests == 1 && deadlines.count == 1 && finishForcedStop == nil)
-  worker.finish(code: 69, message: "Guest kernel panic.", kernelPanicSupersedesStop: true)
+  worker.finish(code: 69, message: "Guest kernel panic.")
   deadlines.removeFirst()()
   precondition(deadlines.count == 1 && finishForcedStop != nil, "A stalled graceful stop must escalate once.")
   deadlines.removeFirst()()
@@ -2194,7 +2222,7 @@ final class TerminalStopProbe: VMOwner {
 
 for failed in [false, true] {
   let owner = TerminalStopProbe(configuration: production)
-  owner.finish(code: 69, message: "Fixture recovery", graceful: true, stopFailurePolicy: .retainVM)
+  owner.finish(code: 69, message: "Fixture recovery", graceful: true, stopFailurePolicy: .recoverGuest)
   precondition(!owner.settled, "The owner must keep custody before a terminal VM event.")
   if failed {
     owner.virtualMachine(owner.vm, didStopWithError: POSIXError(.EIO))

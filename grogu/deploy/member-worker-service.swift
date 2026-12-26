@@ -1864,7 +1864,7 @@ final class WorkerService: VMOwner {
       guard let self else { return }
       self.finish(
         code: 69, message: "Guest kernel panic. Worker will restart on demand.",
-        kernelPanicSupersedesStop: self.recoveringGuestFault)
+        supersedesGracefulStop: self.recoveringGuestFault)
     }
     let recoverUnrecoverableGuest: @MainActor @Sendable (String) -> Void = { [weak self] reason in
       guard let self, self.startup.hasAdmitted, !self.finishing else { return }
@@ -1876,8 +1876,8 @@ final class WorkerService: VMOwner {
       default: cause = "Guest engine stopped admitting work (\(reason))"
       }
       self.finish(
-        code: 69, message: "\(cause). Worker will restart on demand after a clean stop.",
-        graceful: true, stopFailurePolicy: .retainVM)
+        code: 69, message: "\(cause). Worker will restart on demand after VM shutdown.",
+        graceful: true, stopFailurePolicy: .recoverGuest)
     }
     let stopForFilesystem: @MainActor @Sendable (RootCheckConsole.Result) -> Void = { [weak self] result in
       self?.finish(code: 69, message: "Guest root check failed (\(result.rawValue)). Disk recovery is required.")
@@ -2389,7 +2389,7 @@ final class WorkerService: VMOwner {
     finish(
       code: exitCode,
       message: "Guest exchange or job settlement is unconfirmed (\(request.op)): \(error.localizedDescription)",
-      graceful: true, stopFailurePolicy: .recoverExchange)
+      graceful: true, stopFailurePolicy: .recoverGuest)
   }
 
   private func reconnect(_ request: ControlRequest, client: Int32, stage: String) {
@@ -2435,6 +2435,11 @@ final class WorkerService: VMOwner {
     if let maintenanceConnection { shutdown(maintenanceConnection.fileDescriptor, SHUT_RDWR) }
     controls.stop()
     for connection in guests.values { shutdown(connection.fileDescriptor, SHUT_RDWR) }
+  }
+
+  func stopForRelease() {
+    finish(code: 0, message: "Worker release shutdown requested.", graceful: true,
+           stopFailurePolicy: .recoverGuest)
   }
 
   override func settle() {
@@ -2536,8 +2541,7 @@ final class WorkerService: VMOwner {
           let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
           source.setEventHandler {
             if number == SIGUSR2 {
-              service.finish(code: 0, message: "Worker release shutdown requested.", graceful: true,
-                             stopFailurePolicy: .retainVM)
+              service.stopForRelease()
             } else {
               service.finish(code: 128 + number, message: "Worker interrupted.", graceful: true)
             }

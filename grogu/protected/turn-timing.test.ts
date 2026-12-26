@@ -42,6 +42,7 @@ test("turn facts use one entry clock and identify the attempt that emitted the f
   timing.at("nativeHotLookupStarted");
   timing.at("nativeHotMissNoLease");
   timing.at("nativeHotMissNoLeaseCapacity");
+  timing.warmOrigin("after-claim");
   timing.nativeSessionOpened("reopened");
   timing.mark("providerRequestStartMs");
   timing.mark("firstProviderOutputMs", 2);
@@ -54,6 +55,7 @@ test("turn facts use one entry clock and identify the attempt that emitted the f
     session_mode: "reopened",
     warm_outcome: "miss",
     warm_miss_reason: "nativeHotMissNoLeaseCapacity",
+    warm_origin: "after-claim",
   });
   const marks = [
     facts.admission_ms,

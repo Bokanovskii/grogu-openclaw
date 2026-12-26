@@ -2526,6 +2526,7 @@ export async function runNativeProtectedTurn(options: {
           resumeFirstGeneration ?? generation ?? undefined,
           turn.noteTiming,
           turn.markStep,
+          turn.noteWarmOrigin,
         )
       : undefined;
     if (hot && "workerFailure" in hot && hot.workerFailure) {

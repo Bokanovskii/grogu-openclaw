@@ -190,35 +190,53 @@ test("a claimed warm worker refills at once, and a capacity-refused refill retri
   let refuse = false;
   const { broker, turns, ops } = warmWorker(t, { refuseWarmOpen: () => refuse });
   const scope = member();
-  turns.requestNativeChatWarm(scope, bindingFor(null), SPARKY, delegated, undefined, "sparky");
+  turns.requestNativeChatWarm(
+    { ...scope, warmOrigin: "startup" },
+    bindingFor(null),
+    SPARKY,
+    delegated,
+    undefined,
+    "sparky",
+  );
   await settle();
   const starts = () => ops.filter((op) => op === "native.start").length;
+  const origins: string[] = [];
+  const take = (model: string) =>
+    broker.takeReadyHot(
+      scope,
+      bindingFor(null),
+      model,
+      delegated,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (origin) => origins.push(origin),
+    );
   assert.equal(starts(), 1);
 
-  const first = await broker.takeReadyHot(scope, bindingFor(null), `sparky/${SPARKY}`, delegated);
+  const first = await take(`sparky/${SPARKY}`);
   assert.equal(first.outcome, "ready");
   assert.equal(await first.session.claim(scope), true);
   await settle();
   assert.equal(starts(), 2, "the refill starts as soon as the worker is claimed");
 
-  const second = await broker.takeReadyHot(scope, bindingFor(null), LUNA, delegated);
+  const second = await take(LUNA);
   assert.equal(second.outcome, "ready");
   refuse = true;
   assert.equal(await second.session.claim(scope), true);
   await settle();
-  assert.partialDeepStrictEqual(
-    await broker.takeReadyHot(scope, bindingFor(null), LUNA, delegated),
-    {
-      outcome: "no-lease",
-      reason: "capacity",
-    },
-  );
+  assert.partialDeepStrictEqual(await take(LUNA), {
+    outcome: "no-lease",
+    reason: "capacity",
+  });
   // Closing a claimed worker frees capacity, and the deferred refill retries without a hint.
   refuse = false;
   await second.session.close();
   await settle();
-  const retried = await broker.takeReadyHot(scope, bindingFor(null), HAIKU, delegated);
+  const retried = await take(HAIKU);
   assert.equal(retried.outcome, "ready", JSON.stringify(retried));
+  assert.deepEqual(origins, ["startup", "after-claim", "after-claim", "after-claim"]);
   await first.session.close();
 });
 

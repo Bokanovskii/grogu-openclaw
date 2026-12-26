@@ -6,6 +6,7 @@ import {
   runSqliteReadOperationSync,
 } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
+import { readProtectedAutomationMethodVersion } from "./protected-automation-method-versions.js";
 import { readProtectedAutomationPublication } from "./protected-automation-sharing.js";
 import { parseProtectedAutomationDefinition } from "./protected-automation-storage-codec.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
@@ -70,6 +71,7 @@ export function listProtectedPublicAutomations(
           return [];
         }
         const following = row.member_role === "follower";
+        const howToCheck = readProtectedAutomationMethodVersion(db, row.id)?.howToCheck;
         return [
           {
             id: row.id,
@@ -77,6 +79,7 @@ export function listProtectedPublicAutomations(
             instructions: definition.instructions,
             whenToNotify: definition.whenToNotify,
             ...(definition.doneWhen === undefined ? {} : { doneWhen: definition.doneWhen }),
+            ...(typeof howToCheck === "string" && { howToCheck }),
             schedule: definition.schedule,
             state: row.enabled === 1 ? ("active" as const) : ("paused" as const),
             nextCheckAt: null,

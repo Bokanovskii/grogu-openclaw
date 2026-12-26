@@ -5405,6 +5405,78 @@ for (const provider of ["github-copilot", "sparky"]) {
     checkNativeToolCatalog(t, provider));
 }
 
+test("native automation writes preserve fitting JSON and refuse oversized frames without ending the turn", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const name = "automation_state";
+  const model = "claude-haiku-5.5";
+  const turnId = "automation-method-turn";
+  const howToCheck = "a".repeat(16_384);
+  const tooLarge = "\u0800".repeat(16_384);
+  let method;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    rpc: { mcp: browserDiscoveryRpc },
+    setTools: async (definitions) => {
+      method = definitions.find((tool) => tool.name === name).handler;
+    },
+    on: () => () => {},
+    sendAndWait: async () => {
+      const invoke = (args, toolCallId) =>
+        method(args, { toolCallId, signal: new AbortController().signal });
+      assert.equal(
+        (await invoke({ howToCheck, notes: "Synthetic reading saved." }, "method"))
+          .textResultForLlm,
+        "host result",
+      );
+      for (const [field, args] of [
+        ["howToCheck", { howToCheck: tooLarge }],
+        ["notes", { notes: tooLarge }],
+      ]) {
+        const rejected = JSON.parse((await invoke(args, field)).textResultForLlm);
+        assert.equal(rejected.status, "invalid");
+        assert.equal(rejected.field, field);
+        assert.ok(rejected.bytes > rejected.limit);
+        assert.match(rejected.message, /Nothing was changed/u);
+      }
+      return { data: { content: "The turn continued." } };
+    },
+  }));
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(t);
+  try {
+    send({
+      type: "open",
+      sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+      model,
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+      sparky: null,
+    });
+    assert.equal((await receive()).type, "ready");
+    send({
+      type: "turn",
+      model,
+      turnId,
+      prompt: "Update the automation method.",
+      tools: [{ name, description: "Update the method.", parameters: { type: "object" } }],
+    });
+    const event = await receive();
+    assert.equal(event.type, "tool");
+    assert.equal(event.name, name);
+    assert.equal(event.callId, "method");
+    assert.deepEqual(event.arguments, { howToCheck, notes: "Synthetic reading saved." });
+    send({ type: "toolResult", turnId, callId: event.callId, text: "host result" });
+    assert.deepEqual(withoutSdkTurnOrder(await receive()), {
+      type: "complete",
+      turnId,
+      text: "The turn continued.",
+    });
+    send({ type: "close" });
+    await worker;
+  } finally {
+    disconnect();
+    await worker.catch(() => {});
+  }
+});
+
 test("a scheduled run searches, fetches, updates a topic and saves its result", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});

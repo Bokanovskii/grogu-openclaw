@@ -33,6 +33,7 @@ import {
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
+  PROTECTED_RESEARCH_FOLLOWS_RETIREMENT_SCHEMA_VERSION,
   PROTECTED_RUN_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
@@ -48,6 +49,7 @@ import {
   detachProtectedModelGrantCredentialsInTransaction,
   installProtectedScheduledDisclosureInTransaction,
   installProtectedTelemetryAccessInTransaction,
+  PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA,
   PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
   PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
   PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
@@ -147,7 +149,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_RUN_CHAT_SCHEMA_VERSION
     | typeof PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION
     | typeof PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION
-    | typeof PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION,
+    | typeof PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION
+    | typeof PROTECTED_RESEARCH_FOLLOWS_RETIREMENT_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -265,6 +268,14 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
   }
   if (previousVersion <= PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION) {
     retireProtectedAutomationResearchFollowsInTransaction(db);
+  }
+  if (tableExists(db, "protected_automations")) {
+    db.exec(PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA);
+    assertSqliteSchemaContains(
+      db,
+      "Protected automation method versions",
+      PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA,
+    );
   }
   const updated = db
     .prepare(

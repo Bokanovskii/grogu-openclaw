@@ -26,6 +26,7 @@ BOOT_RESPONSE_FIELDS = {
 }
 PORT = 4051
 FRAME_BYTES = 96 * 1024
+NATIVE_TURN_FRAME_BYTES = 512 * 1024
 CHUNK_BYTES = 48 * 1024
 FRAME_SECONDS = 5
 COPILOT_EVENT_LIMIT = 32
@@ -573,12 +574,12 @@ def receive_exact(connection, count, deadline):
 
 
 def receive(connection, *, deadline=None, limit=FRAME_BYTES, validator=validate_request,
-            observed_payload=None):
+            observed_payload=None, member_request=False):
     integer(limit, 1, FRAME_BYTES)
     if deadline is None:
         deadline = time.monotonic() + FRAME_SECONDS
     size = struct.unpack("!I", receive_exact(connection, 4, deadline))[0]
-    if not 0 < size <= limit:
+    if not 0 < size <= (NATIVE_TURN_FRAME_BYTES if member_request else limit):
         raise Refused("invalid_frame")
     payload = receive_exact(connection, size, deadline)
     if observed_payload is not None:
@@ -588,11 +589,16 @@ def receive(connection, *, deadline=None, limit=FRAME_BYTES, validator=validate_
                            parse_constant=invalid_constant)
     except (UnicodeError, ValueError, RecursionError):
         raise Refused("invalid_json") from None
-    return validator(value)
+    validated = validator(value)
+    if member_request and size > limit and (
+            validated["op"] != "native.exchange" or not validated["frame"]
+            or validated["frame"]["type"] != "turn"):
+        raise Refused("invalid_frame")
+    return validated
 
 
 def send(connection, value, deadline=None, *, limit=FRAME_BYTES):
-    integer(limit, 1, FRAME_BYTES)
+    integer(limit, 1, NATIVE_TURN_FRAME_BYTES)
     payload = json.dumps(value, separators=(",", ":"), ensure_ascii=True,
                          allow_nan=False).encode("ascii")
     if len(payload) > limit:

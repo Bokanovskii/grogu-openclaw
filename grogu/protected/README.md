@@ -3313,7 +3313,8 @@ weekdays, and Saturday cron forms advertised in the catalog. Names are limited
 to 80 JavaScript
 string code units; instructions to 16,384 UTF-8 bytes; notification rules to
 4,096 UTF-8 bytes; completion rules to 2,000 code units; and the normalized
-definition to 32,768 UTF-8 bytes. The request body is capped at 48,000 bytes.
+definition to 32,768 UTF-8 bytes. The request body limit adds room for the
+separate How to check field, including JSON escaping.
 Sparky model ID and thinking levels must match the live catalogs. `agentId`
 may be omitted and resolves to `grogu`; any other new value returns
 `unsupported_agent` ("Automations always run as Grogu."). An edit of an older
@@ -3853,15 +3854,32 @@ milliseconds. The minimum is one minute and the maximum is 30 days. The fallback
 must fit between the limits. Omit `pacing` on PATCH to keep the bounds, or send
 `pacing: null` to return to a fixed schedule. A calendar schedule cannot use pacing.
 
-Member and isolated runs can use `automation_state` for short working notes for
-the same automation's next run. Examples include read positions, last values to
-compare, and ways to read a source that work or are blocked. Do not save
-credentials or source contents. Put new findings in matching Research topics
-when the run has access to them.
+The member owns What to check, When to notify, and Done when. How to check
+holds methods and known blockers. It cannot override the member's rules.
+Both member and isolated runs can improve it. Managed automations do not use it.
 
-The saved notes appear in the next run's prompt if they fit. The tool can also
-read them. `set` replaces the entire record after a successful run. Failed and
-interrupted runs leave the previous notes intact.
+The member can edit or clear `howToCheck` without changing the definition
+version. A run can pass `howToCheck` to `automation_state` to replace it after
+success. A newer member edit takes priority over a run's edit.
+Text can hold up to 16,384 UTF-16 code units. The tool refuses larger values
+without cutting them. Native writes also need to fit the tool frame. Followers
+see the current text for published automations.
+
+Owners read earlier versions with `GET /automations/{id}/how-to-check/history`.
+Storage keeps the current version and up to 100 earlier versions encrypted.
+Restore a saved value with `POST /automations/{id}/how-to-check/restore`.
+Send the version's `revision` in the body and the automation version in
+`If-Match`. Restore records a member edit.
+
+Use `automation_state` to keep notes private to the same automation. Notes
+include where the run stopped, values to compare, and what earlier runs
+reported. The next prompt includes the full saved notes. Pass `notes` as
+plain text to replace them after success. A call can save both notes and a
+method. Omit unchanged fields.
+If a write exceeds the native tool frame budget, shorten the text in the
+named fields and retry. The tool does not save a partial record.
+Do not save credentials or source contents in either field. Record new findings
+in matching Research topics when the run has access to them.
 
 For a Research check, pass the topic ID and its current revision. Protected
 member tools supply an operation ID when omitted, so retrying the same check

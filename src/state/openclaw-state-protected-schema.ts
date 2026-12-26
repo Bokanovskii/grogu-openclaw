@@ -22,6 +22,7 @@ import {
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
+  PROTECTED_RESEARCH_FOLLOWS_RETIREMENT_SCHEMA_VERSION,
   PROTECTED_RUN_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
@@ -32,6 +33,12 @@ import {
 } from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { PROTECTED_CONVERSATION_POSTS_SCHEMA } from "./protected-conversation-posts.js";
+
+export const PROTECTED_AUTOMATION_METHOD_VERSIONS_TABLE = "protected_automation_method_versions";
+export const PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA = extractSqliteTableSchema(
+  OPENCLAW_STATE_SCHEMA_SQL,
+  PROTECTED_AUTOMATION_METHOD_VERSIONS_TABLE,
+);
 
 const scratchSchema = extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "cron_job_scratch", {
   errorMessage: "Canonical Cron scratch schema is missing.",
@@ -46,7 +53,11 @@ const protectedScratchSchema = scratchSchema.replace(
 );
 
 const runChatColumn = "  run_chat_id TEXT,\n";
-const predecessorSchema = `${OPENCLAW_STATE_SCHEMA_SQL.replace(
+const schemaWithoutMethodVersions = OPENCLAW_STATE_SCHEMA_SQL.replace(
+  PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA,
+  "",
+);
+const predecessorSchema = `${schemaWithoutMethodVersions.replace(
   scratchSchema,
   protectedScratchSchema,
 )}
@@ -178,10 +189,11 @@ const admissionWithTelemetryAccess = admissionBeforeTelemetryAccess.replace(
   "  UNIQUE (issuer, subject)",
   `  ${telemetryAccessColumn},\n  UNIQUE (issuer, subject)`,
 );
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = conversationPostsSchema.replace(
+export const PROTECTED_V38_SHARED_STATE_SCHEMA_SQL = conversationPostsSchema.replace(
   admissionBeforeTelemetryAccess,
   admissionWithTelemetryAccess,
 );
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${PROTECTED_V38_SHARED_STATE_SCHEMA_SQL}\n${PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA}\n`;
 const modelGrantsSchema = toolReceiptsSchema.replace(",\n  tool_calls_json TEXT", "");
 
 export function installProtectedTelemetryAccessInTransaction(db: DatabaseSync): void {
@@ -272,14 +284,17 @@ export function installProtectedScheduledDisclosureInTransaction(db: DatabaseSyn
 
 export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (!isSqliteStorageValueEncryptionStrict(db)) {
-    return OPENCLAW_STATE_SCHEMA_SQL;
+    return schemaWithoutMethodVersions;
   }
   const version = getAdmittedStateSchemaVersion(db);
+  if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+    return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+  }
   if (
-    version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
+    version === PROTECTED_RESEARCH_FOLLOWS_RETIREMENT_SCHEMA_VERSION ||
     version === PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION
   ) {
-    return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+    return PROTECTED_V38_SHARED_STATE_SCHEMA_SQL;
   }
   if (version === PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION) {
     return conversationPostsSchema;
@@ -320,6 +335,7 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
 export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
   const version = getAdmittedStateSchemaVersion(db);
   return (
+    version === PROTECTED_RESEARCH_FOLLOWS_RETIREMENT_SCHEMA_VERSION ||
     version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION ||
     version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ||
     version === PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ||

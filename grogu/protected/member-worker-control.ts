@@ -8,7 +8,9 @@ import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { hasErrnoCode } from "../../src/infra/errno.js";
 import {
+  MEMBER_WORKER_FRAME_BYTES,
   MEMBER_WORKER_VERSION,
+  NATIVE_TURN_FRAME_BYTES,
   MemberWorkerConnectionLost,
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
@@ -26,7 +28,6 @@ import {
 const endpointDirectory = "/private/var/db/ai.grogu.member-worker-socket";
 const launchdEndpoint = `${endpointDirectory}/control.sock`;
 const workerGroup = 498;
-const frameLimit = 96 * 1024;
 // WorkerControls admits four sockets; keep one available for the serialized health sampler.
 const workControlSlots = 3;
 // Warm-ups and runs (which long-poll native frames for up to 5 s) share the other slots, so a
@@ -458,7 +459,11 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint, refuse);
         admitted();
         const body = Buffer.from(JSON.stringify(request), "utf8");
-        if (!body.length || body.length > frameLimit) {
+        const requestLimit =
+          request.op === "native.exchange" && request.frame?.type === "turn"
+            ? NATIVE_TURN_FRAME_BYTES
+            : MEMBER_WORKER_FRAME_BYTES;
+        if (!body.length || body.length > requestLimit) {
           throw refuse("request-size", "The script request is too large.");
         }
         const frame = Buffer.allocUnsafe(4 + body.length);
@@ -579,7 +584,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
                 offset += length;
                 if (headerBytes === 4) {
                   const size = header.readUInt32BE();
-                  if (!size || size > frameLimit) {
+                  if (!size || size > MEMBER_WORKER_FRAME_BYTES) {
                     throw new Error("The script worker returned an invalid frame size.");
                   }
                   response = Buffer.alloc(size);

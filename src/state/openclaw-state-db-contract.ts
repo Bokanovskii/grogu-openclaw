@@ -50,6 +50,7 @@ export const FIRST_USE_STATE_TABLES = [
   "protected_automation_personal_read_grants",
   "protected_automation_members",
   "protected_automation_job_bindings",
+  "protected_automation_method_versions",
   "protected_automation_runs",
   "protected_topic_outcomes",
   "protected_automation_run_chats",

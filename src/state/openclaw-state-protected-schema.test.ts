@@ -15,12 +15,15 @@ import { ensureFirstUseStateColumns } from "./openclaw-state-db-schema-helpers.j
 import { assertSupportedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
   createProtectedSharedStateKeyCheck,
+  PROTECTED_RESEARCH_FOLLOWS_RETIREMENT_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
 import { migrateExistingProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
 import {
   detachProtectedModelGrantCredentialsInTransaction,
+  PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
+  PROTECTED_V38_SHARED_STATE_SCHEMA_SQL,
   widenProtectedCronScratchInDatabase,
 } from "./openclaw-state-protected-schema.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -28,6 +31,57 @@ import {
   parseProtectedAutomationDefinition,
   protectedAutomationDefinitionContext,
 } from "./protected-automation-storage-codec.js";
+
+it("upgrades encrypted v38 automations without rewriting their definition or revision", () => {
+  using db = new DatabaseSync(":memory:");
+  const v38 = PROTECTED_RESEARCH_FOLLOWS_RETIREMENT_SCHEMA_VERSION;
+  registerSqliteStorageValueEncryption(db, createStorageValueEncryption(Buffer.alloc(32, 7)));
+  try {
+    db.exec(`
+      PRAGMA user_version = ${v38};
+      ${PROTECTED_V38_SHARED_STATE_SCHEMA_SQL}
+      CREATE TABLE user_profiles (id TEXT PRIMARY KEY) STRICT;
+      INSERT INTO user_profiles VALUES ('member');
+      INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', ${v38}, 1, 1);
+      INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+        VALUES ('state.schema.contentVersion', '${v38}', 1);
+    `);
+    db.prepare("INSERT INTO grogu_protected_shared_state VALUES (1, ?, 0)").run(
+      createProtectedSharedStateKeyCheck(db),
+    );
+    const id = "00000000-0000-4000-8000-000000000001";
+    const ciphertext = JSON.stringify(
+      sealSqliteStoragePlaintext(
+        db,
+        "synthetic definition",
+        protectedAutomationDefinitionContext(id),
+      ),
+    );
+    db.prepare(`
+      INSERT INTO protected_automations
+        (id, creator_profile_id, central_owner_profile_id, provider, definition_json,
+         definition_revision, visibility, created_at, updated_at)
+      VALUES (?, 'member', 'member', 'sparky', ?, 7, 'private', 11, 13)
+    `).run(id, ciphertext);
+    expect(assertSupportedStateSchemaVersion(db, ":memory:")).toBe(v38);
+    db.exec("BEGIN IMMEDIATE");
+    migrateExistingProtectedSharedStateInTransaction(db, v38);
+    db.exec("COMMIT");
+    expect(assertSupportedStateSchemaVersion(db, ":memory:")).toBe(
+      PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+    );
+    expect(collectSqliteSchemaIssues(db, PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA)).toEqual([]);
+    expect(
+      db.prepare("SELECT definition_json, definition_revision FROM protected_automations").get(),
+    ).toEqual({ definition_json: ciphertext, definition_revision: 7 });
+    expect(db.prepare("SELECT revision FROM protected_automation_method_versions").all()).toEqual(
+      [],
+    );
+  } finally {
+    disposeSqliteStorageValueEncryption(db);
+  }
+});
 
 it("removes Research follows from a v37 encrypted definition without resetting the run cursor", () => {
   using db = new DatabaseSync(":memory:");
@@ -37,7 +91,7 @@ it("removes Research follows from a v37 encrypted definition without resetting t
       PRAGMA user_version = 37;
       CREATE TABLE user_profiles (id TEXT PRIMARY KEY, merged_into TEXT) STRICT;
       INSERT INTO user_profiles (id) VALUES ('member');
-      ${PROTECTED_SHARED_STATE_SCHEMA_SQL}
+      ${PROTECTED_V38_SHARED_STATE_SCHEMA_SQL}
       INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
         VALUES ('primary', 'global', 37, 1, 1);
       INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)

@@ -10,7 +10,8 @@ import threading
 import time
 
 from member_worker_relay_protocol import (
-    FRAME_BYTES, Refused, handle, integer, receive, receive_exact, send, unique_object,
+    FRAME_BYTES, NATIVE_TURN_FRAME_BYTES, Refused, handle, integer, receive, receive_exact, send,
+    unique_object,
 )
 from member_worker_relay_network import validate_guest_packets
 from member_worker_resources import GUEST_ROOT
@@ -90,7 +91,8 @@ class NativeJobChannel:
                 raise Refused("execution-failed")
             if outbound is not None:
                 try:
-                    send(self.connection, outbound, deadline)
+                    send(self.connection, outbound, deadline,
+                         limit=NATIVE_TURN_FRAME_BYTES if outbound["type"] == "turn" else FRAME_BYTES)
                 except (BrokenPipeError, ConnectionResetError) as error:
                     raise Refused("execution-failed") from error
                 if outbound["type"] == "close":

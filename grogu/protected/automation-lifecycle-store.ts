@@ -24,6 +24,7 @@ import {
   protectedAutomationStorageLeases,
 } from "./automation-storage-leases.js";
 import { storageEntryOverheadBytes } from "./capacity.js";
+import { ProtectedError } from "./errors.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 export type {
@@ -103,7 +104,33 @@ export async function writeProtectedAutomationLifecycle(
   authority: ProtectedAutomationLifecycleAuthority,
   options?: LifecycleOptions,
 ) {
-  return writeLifecycle(stateDir, original, authority, { kind: "member" }, undefined, options);
+  const result = await writeLifecycle(
+    stateDir,
+    original,
+    authority,
+    { kind: "member" },
+    undefined,
+    options,
+  );
+  if (
+    (result.status === "how-to-check-reprepare" || result.status === "how-to-check-storage-full") &&
+    original.kind === "finish" &&
+    original.outcome.status === "succeeded"
+  ) {
+    const { howToCheck: _howToCheck, ...outcome } = original.outcome;
+    const settled = await writeLifecycle(
+      stateDir,
+      { ...original, outcome },
+      authority,
+      { kind: "member" },
+      undefined,
+      options,
+    );
+    return settled.status === "committed"
+      ? { ...settled, howToCheckSkipped: result.reason }
+      : settled;
+  }
+  return result;
 }
 
 export async function writeProtectedAutomationLifecycleForOwner(
@@ -156,6 +183,7 @@ async function writeLifecycle(
   }
   let enrollment: ReturnType<typeof authority.enrollPublication> | undefined;
   let reservation: Awaited<ReturnType<typeof authority.reserveStorage>> | undefined;
+  let methodReservation: { settle(): void; release(): void } | undefined;
   let batch:
     | {
         change: NonNullable<ProtectedAutomationLifecycleWrite["replacement"]>;
@@ -207,6 +235,7 @@ async function writeLifecycle(
           recipient.reservation.settle();
         }
       }
+      methodReservation?.settle();
       reservationSettled = true;
     }
     if (!storageSettled) {
@@ -230,6 +259,7 @@ async function writeLifecycle(
       } else {
         reservation?.release();
       }
+      methodReservation?.release();
     }
     for (const recipient of recipients) {
       if (!recipient.done) {
@@ -345,6 +375,28 @@ async function writeLifecycle(
     } else if (bytes > 0) {
       reservation = await authority.reserveStorage(bytes);
     }
+    if (write.howToCheckStorage) {
+      if (!authority.reserveHowToCheck) {
+        throw new Error("How to check requires storage admission.");
+      }
+      try {
+        methodReservation = await authority.reserveHowToCheck(write.howToCheckStorage);
+      } catch (error) {
+        if (
+          error instanceof ProtectedError &&
+          (error.code === "quota_exceeded" || error.code === "storage_full")
+        ) {
+          return {
+            status: "how-to-check-storage-full" as const,
+            reason:
+              error.code === "quota_exceeded"
+                ? ("how_to_check_quota_exceeded" as const)
+                : ("how_to_check_storage_full" as const),
+          };
+        }
+        throw error;
+      }
+    }
     await racePromiseWithAbortSignal(() => authority.revalidate(), startSignal);
     assertCurrent();
     if (command.kind === "remove" && options?.beforeRemove) {
@@ -413,7 +465,17 @@ async function writeLifecycle(
       }
       assertCurrent();
       // The exact native receipt matched this plan. This is commit evidence, not live authority.
-      if (outcome.value.status === "committed" && receipt.write.scheduledStart) {
+      if (outcome.value.status !== "committed") {
+        return outcome.value;
+      }
+      const methodOutcome: { howToCheckSkipped?: "how_to_check_revision_changed" } =
+        command.kind === "finish" &&
+        command.outcome.status === "succeeded" &&
+        command.outcome.howToCheck &&
+        !receipt.write.howToCheckStorage
+          ? { howToCheckSkipped: "how_to_check_revision_changed" }
+          : {};
+      if (receipt.write.scheduledStart) {
         const scheduledRead = options?.scheduledRead;
         const freshStart = Object.freeze<FreshScheduledStart>({
           [freshScheduledStart]: true,
@@ -433,11 +495,12 @@ async function writeLifecycle(
             : undefined;
         return {
           ...outcome.value,
+          ...methodOutcome,
           scheduledStart: receipt.write.scheduledStart,
           ...(runScheduledRead ? { runScheduledRead } : {}),
         };
       }
-      return outcome.value;
+      return { ...outcome.value, ...methodOutcome };
     }
     if (
       native.kind === "not-entered" ||
@@ -447,6 +510,7 @@ async function writeLifecycle(
     ) {
       releaseStorage();
       reservation = undefined;
+      methodReservation = undefined;
       replacement = undefined;
       batch = undefined;
       commitStarted = false;
@@ -455,7 +519,8 @@ async function writeLifecycle(
       }
       if (
         (command.kind === "remove" && outcome.value.status !== "committed") ||
-        (command.kind === "queue" && outcome.value.status === "definition-changed")
+        (command.kind === "queue" && outcome.value.status === "definition-changed") ||
+        outcome.value.status === "how-to-check-reprepare"
       ) {
         return outcome.value;
       }

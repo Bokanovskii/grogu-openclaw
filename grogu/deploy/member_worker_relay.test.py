@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, mock_open, patch
 
@@ -1450,6 +1451,50 @@ class FramingTest(unittest.TestCase):
                 left.shutdown(socket.SHUT_WR)
                 with self.assertRaises(protocol.Refused):
                     protocol.receive(right)
+
+    def test_large_native_turn_keeps_prompt_and_tools_through_guest_framing(self):
+        # U+0001 costs six JSON bytes per input byte, U+0800 six per UTF-16 unit.
+        turn = {
+            "type": "turn", "turnId": TRANSFER_ID, "model": "sparky/fixture",
+            "prompt": "\x01" * (16384 + 4096) + "\u0800" * (2000 + 16384 + 16000),
+            "tools": [{"name": "synthetic_lookup", "description": "Look up a fixture.",
+                       "parameters": {"type": "object"}}],
+        }
+        host_request = request("native.exchange", workspaceId=WORKSPACE_ID,
+                               jobId=REQUEST_ID, frame=turn)
+        host_bytes = json.dumps(host_request, ensure_ascii=False).encode()
+        self.assertGreater(len(host_bytes), 96 * 1024)
+        ipc = sys.modules["member_worker_relay_ipc"]
+        for candidate, reason in (
+            (host_bytes, None),
+            (json.dumps(request("readiness")).encode().ljust(len(host_bytes)), "invalid_frame"),
+        ):
+            host, relay = socket.socketpair()
+            with host, relay:
+                sender = threading.Thread(
+                    target=host.sendall, args=(struct.pack("!I", len(candidate)) + candidate,))
+                sender.start()
+                if reason:
+                    with self.assertRaisesRegex(protocol.Refused, f"^{reason}$"):
+                        protocol.receive(relay, member_request=True)
+                else:
+                    admitted = protocol.receive(relay, member_request=True)
+                sender.join()
+
+        relay, child = socket.socketpair()
+        process, marker = socket.socketpair()
+        with relay, child, process, marker:
+            channel = object.__new__(ipc.NativeJobChannel)
+            channel.lock = threading.Lock()
+            channel.closed, channel.connection, channel.pidfd = False, relay, process.fileno()
+            with ThreadPoolExecutor(max_workers=1) as runner:
+                delivered = runner.submit(channel.exchange, admitted["frame"], time.monotonic() + 5)
+                header = protocol.receive_exact(child, 4, time.monotonic() + 5)
+                size = struct.unpack("!I", header)[0]
+                self.assertGreater(size, len(host_bytes))
+                actual = protocol.receive_exact(child, size, time.monotonic() + 5)
+                self.assertEqual(json.loads(actual), turn)
+                self.assertIsNone(delivered.result())
 
     def test_shared_absolute_phase_and_smaller_frame_limit(self):
         left, right = socket.socketpair()

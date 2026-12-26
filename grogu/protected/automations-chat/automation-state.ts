@@ -1,3 +1,4 @@
+import { PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT } from "@openclaw/gateway-protocol/protected";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type, type Static } from "typebox";
@@ -5,38 +6,38 @@ import { Value } from "typebox/value";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./contract.ts";
 
 const markers = Type.Record(Type.String(), Type.Union([Type.String(), Type.Integer()]));
-const parameters = Type.Union([
-  Type.Object(
-    {
-      action: Type.Literal("get"),
-      offset: Type.Optional(Type.Integer({ minimum: 0 })),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object({ action: Type.Literal("set"), markers }, { additionalProperties: false }),
-]);
+const notes = Type.Optional(Type.String());
+const method = Type.Optional(Type.String());
+const schemaOptions = { additionalProperties: false, minProperties: 1 };
+const notesDescription =
+  "Save what the next run needs. notes replaces the full notes: where you stopped, values to compare, and what you already reported.";
+const saveDescription = " Never save credentials or source contents. Saves only after success.";
+const notesOnlyDefinition = {
+  description: notesDescription + saveDescription,
+  parameters: Type.Object({ notes }, schemaOptions),
+};
 
 export const automationStateDefinition = {
   name: "automation_state",
-  description:
-    "Keep short notes for this automation's next run: progress, last values to compare, and ways to read a source that work or are blocked. Record new findings in matching Research topics if available. Never save credentials or source contents. Get reads the notes. If it returns a JSON chunk, follow nextOffset and join the chunks. Set replaces all notes. Changes save only after a successful run.",
-  parameters,
+  description: `${notesDescription} howToCheck replaces the full method, so keep the steps that still work. Never put this run's values in it.${saveDescription}`,
+  parameters: Type.Object({ notes, howToCheck: method }, schemaOptions),
 };
 
 export type AutomationState = Static<typeof markers>;
+type SaveAutomationState = Static<typeof automationStateDefinition.parameters>;
 export type AutomationStateBinding = {
-  get(): AutomationState;
-  set(markers: AutomationState): void;
+  canEditHowToCheck: boolean;
+  save(update: SaveAutomationState): boolean;
 };
 
 function isAutomationStateBinding(value: unknown): value is AutomationStateBinding {
   return (
     typeof value === "object" &&
     value !== null &&
-    "get" in value &&
-    typeof value.get === "function" &&
-    "set" in value &&
-    typeof value.set === "function"
+    "canEditHowToCheck" in value &&
+    typeof value.canEditHowToCheck === "boolean" &&
+    "save" in value &&
+    typeof value.save === "function"
   );
 }
 
@@ -46,6 +47,10 @@ export function parseAutomationState(text: string): AutomationState {
     throw new Error("Saved automation markers are invalid.");
   }
   return value;
+}
+
+function invalidField(field: string, reason: string) {
+  return jsonResult({ status: "invalid", field, message: `${field}: ${reason}` });
 }
 
 export function createAutomationStateTool(
@@ -61,38 +66,50 @@ export function createAutomationStateTool(
   }
   return {
     ...automationStateDefinition,
-    label: "Automation progress",
+    ...(!state.canEditHowToCheck && notesOnlyDefinition),
+    label: "Automation notes",
     async execute(_toolCallId: string, input: unknown) {
-      if (!Value.Check(parameters, input)) {
-        return jsonResult({ status: "invalid", reason: "expected_get_or_set_markers" });
+      if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        return invalidField("input", "provide an object.");
+      }
+      const update: SaveAutomationState = {};
+      for (const field of Object.keys(input)) {
+        if (field !== "notes" && field !== "howToCheck") {
+          return invalidField(field, "unknown field.");
+        }
+        if (field === "howToCheck" && !state.canEditHowToCheck) {
+          return invalidField(field, "not editable in this automation.");
+        }
+        const value: unknown = Reflect.get(input, field);
+        if (typeof value !== "string" || !value.isWellFormed()) {
+          return invalidField(field, "provide well-formed text.");
+        }
+        if (field === "howToCheck" && value.length > PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT) {
+          return jsonResult({
+            status: "invalid",
+            field,
+            reason: "how_to_check_too_long",
+            length: value.length,
+            limit: PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT,
+            message: `howToCheck: ${value.length} code units exceeds ${PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT}; condense and retry.`,
+          });
+        }
+        if (field === "howToCheck" && !value.trim()) {
+          return invalidField(field, "provide nonempty text.");
+        }
+        update[field] = value;
+      }
+      if (update.notes === undefined && update.howToCheck === undefined) {
+        return invalidField(
+          "input",
+          state.canEditHowToCheck ? "provide notes or howToCheck." : "provide notes.",
+        );
       }
       context.assertInvocationCurrent();
-      if (input.action === "get") {
-        const current = state.get();
-        const encoded = JSON.stringify(current);
-        if (input.offset === undefined && Buffer.byteLength(encoded) <= 3_000) {
-          return jsonResult({ status: "ok", markers: current });
-        }
-        const offset = input.offset ?? 0;
-        if (
-          offset > encoded.length ||
-          (/[\uDC00-\uDFFF]/u.test(encoded[offset] ?? "") &&
-            /[\uD800-\uDBFF]/u.test(encoded[offset - 1] ?? ""))
-        ) {
-          return jsonResult({ status: "invalid", reason: "invalid_marker_offset" });
-        }
-        let next = Math.min(offset + 3_000, encoded.length);
-        if (
-          /[\uD800-\uDBFF]/u.test(encoded[next - 1] ?? "") &&
-          /[\uDC00-\uDFFF]/u.test(encoded[next] ?? "")
-        ) {
-          next--;
-        }
-        const chunk = encoded.slice(offset, next);
-        return jsonResult({ status: "ok", chunk, nextOffset: next < encoded.length ? next : null });
-      }
-      state.set(input.markers);
-      return jsonResult({ status: "staged", writeApplied: false });
+      return jsonResult({
+        status: state.save(update) ? "staged" : "unchanged",
+        writeApplied: false,
+      });
     },
   };
 }

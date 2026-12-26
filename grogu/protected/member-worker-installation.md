@@ -499,7 +499,9 @@ Prototype port `4050` remains a separate finite diagnostic contract.
 Each protected host connection carries one request and one response.
 The guest connection first carries the internal live-boot proof described above.
 A frame is a four-byte big-endian length followed by UTF-8 JSON.
-The length must be positive and at most 96 KiB before body allocation.
+The length must be positive and at most 512 KiB before host request body
+allocation. Only a native turn request can exceed 96 KiB; all other operations
+and all replies retain the 96 KiB limit.
 At most four host requests remain active.
 The guest waits for a free handler before accepting the next socket, so a
 brief overlap while the previous handler exits does not close an admitted request.

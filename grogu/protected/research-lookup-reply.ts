@@ -1,8 +1,84 @@
-import { ProtectedResearchTopicIdSchema } from "@openclaw/gateway-protocol/protected";
+import {
+  ProtectedResearchTopicDetailSchema,
+  ProtectedResearchTopicIdSchema,
+} from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { extractKeywords } from "../../packages/memory-host-sdk/src/query.js";
+import type { AnyAgentTool } from "../../src/agents/tools/common.js";
+import { textResult } from "../../src/agents/tools/tool-results.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
+import { revision as topicRevision } from "../plugins/research-topics/schema-fields.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+
+const recallLimit = 5;
+const recallTopics = Type.Array(
+  Type.Object({
+    ...Type.Pick(ProtectedResearchTopicDetailSchema, ["id", "title", "notes", "status"]).properties,
+    revision: topicRevision,
+  }),
+  { maxItems: recallLimit },
+);
+
+export async function searchMemoryAndResearch(
+  memory: AnyAgentTool,
+  research: AnyAgentTool,
+  callId: string,
+  input: unknown,
+  signal: AbortSignal,
+  onLookupFailure: (error: unknown) => void,
+) {
+  const query =
+    isRecord(input) && typeof input.query === "string"
+      ? truncateUtf8Prefix(input.query.trim(), 500)
+      : "";
+  const lookup = async () => {
+    const keywords = extractKeywords(query).slice(0, 16);
+    if (!keywords.length) {
+      return [];
+    }
+    // Keep exact slugs intact. For prose, drop common words before the ledger's ranked OR lookup.
+    const text = !/\s/u.test(query) ? query : truncateUtf8Prefix(keywords.join(" "), 500).trimEnd();
+    const request = { action: "lookup", queries: [text], limit: recallLimit };
+    const { details } = await research.execute(callId, request, signal);
+    if (!isRecord(details) || !Value.Check(recallTopics, details.topics)) {
+      throw new Error("Invalid Research lookup result.");
+    }
+    return details.topics.map(({ id, title, notes, status, revision }) => ({
+      id,
+      title,
+      notes,
+      status,
+      revision,
+    }));
+  };
+  const [result, topics] = await Promise.all([
+    memory.execute(callId, input, signal),
+    lookup().catch((error: unknown) => {
+      signal.throwIfAborted();
+      onLookupFailure(error);
+      return undefined;
+    }),
+  ]);
+  if (!isRecord(result.details) || !Array.isArray(result.details.results)) {
+    return result;
+  }
+  const summary = {
+    ...result.details,
+    researchTopics: topics ?? [],
+    researchNote: topics ? undefined : "Research lookup failed.",
+  };
+  let text = JSON.stringify(summary);
+  while (Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+    if (!summary.researchTopics.pop()) {
+      return result;
+    }
+    summary.researchNote = "Some Research matches did not fit. Use Research lookup.";
+    text = JSON.stringify(summary);
+  }
+  return textResult(text, summary);
+}
 
 export function compactResearchReadReply(result: unknown) {
   if (!isRecord(result) || !Array.isArray(result.topics)) {

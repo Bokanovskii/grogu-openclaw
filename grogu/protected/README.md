@@ -3604,6 +3604,10 @@ storage and quota admission. Ordinary conversation bindings cannot deliver or
 complete goals without native delivery operations. Managed passes use the
 result-scoped staging contract below. The ordinary binding does not provision
 or schedule managed Research.
+When a run has both tools, `memory_search` returns saved memory and up to five
+Research topic summaries. If the Research lookup fails, the chat still gets
+the memory matches.
+
 When a member confirms in chat that they already booked, including in a reply
 to an alert, Grogu looks up the specific watch before answering. It requests
 completion when the booking meets that topic's rule, or ends the watch when it

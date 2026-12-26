@@ -1185,7 +1185,7 @@ const memberResultDescription =
   "Stage any permitted post before calling complete. Complete saves the reason in History and closes the topic even without a post. ";
 
 export const memberToolDescription =
-  "Find and maintain shared Research topics. " +
+  "Find and maintain Research topics. You can update a matching topic with new facts. Do not guess or write if nothing changed. " +
   memberEditingDescription +
   "If duplicate goals exist, update the best match and leave the others. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +

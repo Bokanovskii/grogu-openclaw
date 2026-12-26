@@ -240,6 +240,7 @@ describe("research_topics v2", () => {
         conversation?: typeof firstSession;
         execution?: typeof firstSession;
         producer?: true;
+        retainCompletion?: ResearchMemberBinding["retainCompletion"];
       } = { delivery, conversation: firstSession },
     ) =>
       factory.create({
@@ -251,6 +252,7 @@ describe("research_topics v2", () => {
             ...(options.delivery ? { delivery: options.delivery } : {}),
             ...(options.conversation ? { conversation: options.conversation } : {}),
             ...(options.producer ? { producer: true, changeTopicFollow: () => false } : {}),
+            ...(options.retainCompletion ? { retainCompletion: options.retainCompletion } : {}),
             assertCurrent: () => {
               if (!active) {
                 throw new Error("Member revoked");
@@ -344,8 +346,10 @@ describe("research_topics v2", () => {
         message: "Unknown research topic. Use lookup to find its id.",
       });
       expect(existsSync(path.join(stateDir, "second", "ledger.sqlite"))).toBe(false);
+      const retainCompletion = vi.fn(async () => {});
       const inboxTool = make(second, {
         conversation: firstSession,
+        retainCompletion,
         delivery: {
           ...delivery,
           authorize: () => {},
@@ -386,16 +390,22 @@ describe("research_topics v2", () => {
           refusal.message === "Unfollow a topic before adding another to this automation."
         );
       });
-      const completion = (
-        await inboxTool.execute("complete", {
-          action: "complete",
-          id: "inbox-topic",
-          expectedRevision: 1,
-          reason: "Answered",
-        })
-      ).details;
-      const completionId = stringField(completion, "completionId");
-      const hostOwned = { id: "inbox-topic", expectedRevision: 2, completionId };
+      expect(
+        (
+          await inboxTool.execute("complete", {
+            action: "complete",
+            id: "inbox-topic",
+            expectedRevision: 1,
+            reason: "Answered",
+          })
+        ).details,
+      ).toEqual({ id: "inbox-topic", deleted: true });
+      expect(retainCompletion).toHaveBeenCalledOnce();
+      const hostOwned = {
+        id: "inbox-topic",
+        expectedRevision: 2,
+        completionId: "synthetic-completion",
+      };
       for (const request of [
         { action: "prepare_text", ...hostOwned, ownerText: "Answered" },
         { action: "confirm_completion", ...hostOwned },

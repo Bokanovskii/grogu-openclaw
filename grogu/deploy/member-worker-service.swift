@@ -1869,9 +1869,12 @@ final class WorkerService: VMOwner {
     let recoverUnrecoverableGuest: @MainActor @Sendable (String) -> Void = { [weak self] reason in
       guard let self, self.startup.hasAdmitted, !self.finishing else { return }
       self.recoveringGuestFault = true
-      let cause = reason == "cold-start-deadline"
-        ? "Guest service generation missed its cold-start deadline"
-        : "Guest engine stopped admitting work (\(reason))"
+      let cause: String
+      switch reason {
+      case "service-exit": cause = "Guest service exited unexpectedly"
+      case "cold-start-deadline": cause = "Guest service generation missed its cold-start deadline"
+      default: cause = "Guest engine stopped admitting work (\(reason))"
+      }
       self.finish(
         code: 69, message: "\(cause). Worker will restart on demand after a clean stop.",
         graceful: true, stopFailurePolicy: .retainVM)

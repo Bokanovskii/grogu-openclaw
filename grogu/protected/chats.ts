@@ -44,7 +44,6 @@ import { recoverTransientSessionEntries } from "../../src/config/sessions/sessio
 import { createSessionTranscriptHeader } from "../../src/config/sessions/transcript-header.js";
 import type { InternalSessionEntry, SessionEntry } from "../../src/config/sessions/types.js";
 import {
-  authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
@@ -104,20 +103,6 @@ export type ProtectedChatAuthority = {
 type SdkJournalWorkerFence = Pick<SdkJournalLease, "bootGeneration" | "workspaceId" | "jobId">;
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
-}
-
-// Remove after the first reserved-ID release with the old POST, receipt and upload recovery paths.
-export function legacyFirstTurnChatId(profileDirectory: string, requestId: string) {
-  if (!validId(requestId)) {
-    return missing();
-  }
-  const hash = createHash("sha256")
-    .update(`protected:first-turn:${profileDirectory}:${requestId}`)
-    .digest();
-  hash[6] = (hash[6]! & 0x0f) | 0x40;
-  hash[8] = (hash[8]! & 0x3f) | 0x80;
-  const hex = hash.toString("hex", 0, 16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function memberFacingAlertText(text: string, allowRoutine = false): string {
@@ -1310,17 +1295,6 @@ export function createProtectedChats(options: {
           "This message was already admitted. Read its first turn.",
         );
       }
-      const legacyId = legacyFirstTurnChatId(
-        authorizedUserFilesDirectory(authority.profileId),
-        requestId,
-      );
-      if (owned.some((entry) => entry.sessionId === legacyId)) {
-        throw new ProtectedError(
-          409,
-          "turn_admitted_before_upgrade",
-          "This message was already sent before the upgrade. Open the chat from your chat list.",
-        );
-      }
       authority.assertCurrent();
       const entry = await prepareNewEntry(authority, takeChatId, title, selectedAgentId, {}, owned);
       return { ...entry, protectedFirstTurnRequestId: requestId };
@@ -1331,19 +1305,7 @@ export function createProtectedChats(options: {
       }
       const owned = await ownedEntries(authority);
       const entry = owned.find((candidate) => candidate.protectedFirstTurnRequestId === requestId);
-      if (entry) {
-        return entry.sessionId;
-      }
-      const legacyId = legacyFirstTurnChatId(
-        authorizedUserFilesDirectory(authority.profileId),
-        requestId,
-      );
-      return owned.some(
-        (candidate) =>
-          candidate.sessionId === legacyId && candidate.protectedFirstTurnRequestId === undefined,
-      )
-        ? legacyId
-        : missing();
+      return entry?.sessionId ?? missing();
     },
     readEntry,
     withFeedbackWrite<T>(

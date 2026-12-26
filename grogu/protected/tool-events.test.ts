@@ -13,7 +13,7 @@ import {
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import {
   activityFailureReason,
-  activityForOwner,
+  presentActivity,
   activityToolName,
   applyActivityDurations,
   createToolTimer,
@@ -37,7 +37,7 @@ void test("native browser targets are redacted before retention and clipped for 
   );
   assert.ok(item?.detail?.target);
   assert.ok(!item.detail.target.includes(secret));
-  const row = activityForOwner(item);
+  const row = presentActivity(item);
   assert.equal(row.tool, row.label);
   assert.match(row.label, /^browser_click · .+…$/u);
   assert.ok(row.label.length <= 64);
@@ -103,7 +103,7 @@ void test("native browser failures read as plain sentences that keep their reaso
     "Navigation timed out after 5 seconds · Last page: https://a.test",
   );
   assert.equal(
-    activityForOwner(limited).tool,
+    presentActivity(limited).tool,
     "browser_click · Navigation timed out after 5 seconds",
   );
   assert.equal(activityFailureReason(limited.tool, limited.detail), "navigation-timeout");

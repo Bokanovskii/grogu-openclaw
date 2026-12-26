@@ -3629,8 +3629,7 @@ async function prepareNativeTurns(
     const shared = await ok(
       await call("recipient", `/shared/chats/${fixture.id("admin")}/${chat.id}`, {}),
     );
-    assert.doesNotMatch(JSON.stringify(shared), /Log in button|example\.com|Navigation timed out/u);
-    assert.match(JSON.stringify(shared), /"label":"browser_click"/u);
+    assert.match(JSON.stringify(shared), /Navigation timed out after 5 seconds/u);
     failure = undefined;
     const member = await ok(await call("recipient", "/chats", { method: "POST", body: {} }));
     const memberTurn = await call("recipient", `/chats/${member.chat.id}/turns`, {

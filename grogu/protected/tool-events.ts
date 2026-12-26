@@ -311,7 +311,7 @@ export function projectNativeBrowserActivity(
   };
 }
 
-export function activityForOwner(activity: ProtectedActivity): ProtectedActivity {
+export function presentActivity(activity: ProtectedActivity): ProtectedActivity {
   const { tool, detail } = activity;
   if (!tool || activity.label !== tool || !isNativeBrowserTool(tool) || !detail?.target) {
     return activity;
@@ -490,15 +490,6 @@ export function mergeActivityDetail(
   ...details: (ProtectedActivityDetail | undefined)[]
 ): ProtectedActivityDetail | undefined {
   return compactDetail(Object.assign({}, ...details.filter(Boolean)));
-}
-
-/** Shared recipients see which tools ran, not the owner's inputs, results or times. */
-export function withoutOwnerActivityDetails(activity: ProtectedActivity) {
-  if (activity.label === "Using a tool") {
-    delete activity.tool;
-  }
-  delete activity.finishedAt;
-  delete activity.detail;
 }
 
 /**

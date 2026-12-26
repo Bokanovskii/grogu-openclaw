@@ -138,6 +138,9 @@ test("native chat opens use one shared session builder", async () => {
       if (!node || typeof node !== "object") {
         return;
       }
+      if (node.type === "FunctionDeclaration") {
+        owner = node.id.name;
+      }
       if (node.type === "CallExpression") {
         const callee = node.callee;
         const name =
@@ -172,6 +175,8 @@ test("native chat opens use one shared session builder", async () => {
   assert.deepEqual(await sessionCalls("./copilot-turn.mjs"), [
     ["withDisposableCopilotSession", "createSession"],
     ["runCopilotTurn", "withDisposableCopilotSession"],
+    // Primes a second account's caches in a tool-free session. It never serves a chat.
+    ["prepareAlternateAccount", "createSession"],
     ["createNativeCopilotSession", "resumeSession"],
     ["createNativeCopilotSession", "createSession"],
   ]);

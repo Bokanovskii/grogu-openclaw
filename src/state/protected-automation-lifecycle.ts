@@ -38,6 +38,10 @@ import type {
   ProtectedAutomationLifecycleWrite,
 } from "./protected-automation-lifecycle.types.js";
 import {
+  commitProtectedAutomationMethodVersion,
+  planProtectedAutomationRunMethod,
+} from "./protected-automation-method-versions.js";
+import {
   readProtectedAutomationCheck,
   resolveFinishedAutomationCheck,
   resolveProtectedAutomationCheck,
@@ -48,7 +52,11 @@ import {
   readProtectedAutomationFollowerGrant,
   readProtectedAutomationSharingStorageUsage,
 } from "./protected-automation-sharing.js";
-import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
+import {
+  assertStoredAutomationBytes,
+  readStoredAutomationBytes,
+  storedAutomationCharge,
+} from "./protected-automation-storage-codec.js";
 import { conversationPostStorageId } from "./protected-conversation-posts.js";
 
 type RunRow = Selectable<
@@ -378,7 +386,7 @@ export function prepareProtectedAutomationLifecycle(
           .select([
             "id",
             "central_owner_profile_id as profileId",
-            storedDefinitionCharge.as("definitionBytes"),
+            storedAutomationCharge(database.db).as("definitionBytes"),
           ])
           .where("id", "=", command.automationId)
           .where("central_owner_profile_id", "=", command.profileId),
@@ -532,6 +540,24 @@ export function prepareProtectedAutomationLifecycle(
         return { status: "conflict" };
       }
       if (
+        outcome.status === "succeeded" &&
+        outcome.howToCheck &&
+        row.definition_revision === automation.definitionRevision
+      ) {
+        const method = planProtectedAutomationRunMethod(database.db, command, outcome.howToCheck);
+        if (method) {
+          const currentStoredBytes = readStoredAutomationBytes(
+            database.db,
+            command.automationId,
+          ).totalBytes;
+          write.howToCheckStorage = {
+            automationId: command.automationId,
+            currentStoredBytes,
+            nextStoredBytes: currentStoredBytes + method.deltaBytes,
+          };
+        }
+      }
+      if (
         outcome.status !== "succeeded" &&
         isProtectedScheduledPersonalReadFailure(outcome.errorCode) &&
         (outcome.status !== "failed" ||
@@ -624,6 +650,21 @@ export function commitProtectedAutomationLifecycle(
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: write });
       const current = prepareProtectedAutomationLifecycle(database, write);
       if (current.status !== "prepared" || !isDeepStrictEqual(current.write, write)) {
+        if (write.howToCheckStorage && current.status === "prepared") {
+          const { howToCheckStorage: previous, ...admittedLifecycle } = write;
+          const { howToCheckStorage: next, ...currentLifecycle } = current.write;
+          if (
+            !isDeepStrictEqual(previous, next) &&
+            isDeepStrictEqual(admittedLifecycle, currentLifecycle)
+          ) {
+            return {
+              status: "how-to-check-reprepare" as const,
+              reason: next
+                ? ("how_to_check_storage_changed" as const)
+                : ("how_to_check_revision_changed" as const),
+            };
+          }
+        }
         if (write.command.kind === "queue" && current.status === "definition-changed") {
           return { status: "definition-changed" as const };
         }
@@ -635,6 +676,20 @@ export function commitProtectedAutomationLifecycle(
         throw new Error(
           "Protected automation lifecycle plan changed; prepare again after settlement.",
         );
+      }
+      const { command, howToCheckStorage } = write;
+      if (
+        howToCheckStorage &&
+        command.kind === "finish" &&
+        command.outcome.status === "succeeded" &&
+        command.outcome.howToCheck
+      ) {
+        const method = planProtectedAutomationRunMethod(db, command, command.outcome.howToCheck);
+        if (!method) {
+          throw new Error("Protected automation method update lost its admitted revision.");
+        }
+        commitProtectedAutomationMethodVersion(db, method);
+        assertStoredAutomationBytes(db, command.automationId, howToCheckStorage.nextStoredBytes);
       }
       applyProtectedAutomationLifecycleWrite(database, write);
       requestSqliteWorkerOperationAdmission({ stage: "commit", facts: write });

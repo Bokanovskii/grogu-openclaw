@@ -5,8 +5,8 @@ struct PrivateJSONDepthError: LocalizedError {
   var errorDescription: String? { "Request too deeply nested at \(path)." }
 }
 
-func privateJSONObject(_ data: Data) throws -> [String: Any] {
-  guard data.count <= frameLimit,
+func privateJSONObject(_ data: Data, maximum: Int = frameLimit) throws -> [String: Any] {
+  guard data.count <= maximum,
     String(data: data, encoding: .utf8) != nil, !data.contains(0),
     let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
   else { throw WorkerError.refused("Invalid bounded private JSON object.") }

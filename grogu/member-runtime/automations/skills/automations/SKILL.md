@@ -25,7 +25,7 @@ check the member already described.
   the draft. Use the notification condition for when to alert, including
   every run if requested.
   Only add a completion rule for a goal that should stop on its own.
-- Keep working notes out of the draft. Runs can save them in `automation_state`.
+- Put known sources and steps in **How to check**. Omit run notes.
 - If a run needs a specific topic, name it in the instructions.
 
 ## Set the schedule, model, and access

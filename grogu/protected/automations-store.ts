@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   protectedAutomationPacingLimits,
+  PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT,
   type ProtectedAutomationDraft,
   type ProtectedAutomationDraftValidation,
   type ProtectedAutomationPatchRequest,
@@ -78,6 +79,8 @@ export function projectProtectedAutomationRecord(
   }
   return {
     ...automation.definition,
+    ...(automation.howToCheck !== undefined && { howToCheck: automation.howToCheck }),
+    ...(automation.howToCheckUpdated && { howToCheckUpdated: automation.howToCheckUpdated }),
     thinking,
     id: automation.id,
     version: String(automation.definitionRevision),
@@ -171,6 +174,23 @@ export async function readProtectedAutomationRecord(
     : undefined;
 }
 
+export function readProtectedAutomationHowToCheckHistory(
+  stateDir: string,
+  automationId: string,
+  authority: ProtectedAutomationMutationAuthority,
+) {
+  const workerContext = context(stateDir);
+  return runOpenClawStateWorkerOperation(
+    workerContext,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomations.howToCheckHistory",
+        input: { profileId: authority.profileId, automationId },
+      }),
+    { assertCurrent: () => assertCurrent(workerContext, authority) },
+  );
+}
+
 export async function readProtectedAutomationStorageUsage(
   stateDir: string,
   profileId: string | null,
@@ -205,8 +225,10 @@ export async function createProtectedAutomationRecord(
   safety?: ProtectedAutomationCreationSafety,
 ): Promise<StoredAutomationRecord | undefined> {
   const workerContext = context(stateDir);
+  const { howToCheck, ...definition } = input.definition;
+  const creation = { ...input, definition, howToCheck };
   if (input.definition.contextAccess !== "isolated") {
-    const result = await createProtectedAutomationWithAdmission(workerContext, input, {
+    const result = await createProtectedAutomationWithAdmission(workerContext, creation, {
       ...authority,
       admitStorage: ({ nextStoredBytes }) => storage.chargeAutomationCreate(nextStoredBytes),
       onStorageCommitted: ({ committedStoredBytes, automationId }) =>
@@ -302,7 +324,7 @@ export async function createProtectedAutomationRecord(
     assertCurrent(workerContext, authority);
     const outcome = await createProtectedAutomationWithAdmission(
       workerContext,
-      { ...input, automationId },
+      { ...creation, automationId },
       {
         ...authority,
         admitStorage: ({ automationId: admittedId, nextStoredBytes }) => {
@@ -364,6 +386,8 @@ async function patchProtectedAutomationRecord(
     automationId: string;
     expectedRevision: number;
     definition?: ProtectedAutomationDraft;
+    howToCheck?: string | null;
+    restoreHowToCheckRevision?: number;
     enabled?: boolean;
     now: number;
   },
@@ -374,7 +398,11 @@ async function patchProtectedAutomationRecord(
   >,
   scheduledRead?: ScheduledReadPatchOwner,
 ) {
-  const patch = scheduledRead?.beginPatch(input.profileId, input.automationId);
+  const workerContext = context(stateDir);
+  const patch =
+    input.definition !== undefined || input.enabled !== undefined
+      ? scheduledRead?.beginPatch(input.profileId, input.automationId)
+      : undefined;
   let native:
     | {
         admission: SqliteWorkerOperationAdmission;
@@ -394,7 +422,6 @@ async function patchProtectedAutomationRecord(
     if (current.definitionRevision !== input.expectedRevision) {
       return { status: "version_mismatch" as const };
     }
-    const workerContext = context(stateDir);
     const review =
       input.enabled === true && !input.definition
         ? patch?.prepareEnable?.(current, input.now)
@@ -465,6 +492,7 @@ export type SaveProtectedAutomationPatchResult =
   | { status: "not_found" }
   | { status: "version_mismatch"; currentVersion?: string }
   | { status: "automation_busy" }
+  | { status: "how_to_check_version_not_found" }
   | { status: "context_change_unavailable" }
   | { status: "scheduler_required" }
   | { status: "invalid"; validation: Extract<ProtectedAutomationDraftValidation, { valid: false }> }
@@ -478,6 +506,7 @@ export async function saveProtectedAutomationPatch(
     automationId: string;
     expectedVersion: string;
     patch: ProtectedAutomationPatchRequest;
+    restoreHowToCheckRevision?: number;
     catalog: AutomationValidationCatalog;
     retainedAgent: (agentId: string) => { id: string } | undefined;
   },
@@ -553,10 +582,33 @@ export async function saveProtectedAutomationPatch(
           schedule: { ...input.catalog.schedule, pacing: protectedAutomationPacingLimits },
         }
       : input.catalog;
-  const pauseOnly = input.patch.enabled === false && Object.keys(input.patch).length === 1;
+  const { howToCheck, ...definitionPatch } = input.patch;
+  if (
+    typeof howToCheck === "string" &&
+    (howToCheck.length > PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT || !howToCheck.isWellFormed())
+  ) {
+    const tooLong = howToCheck.length > PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT;
+    return {
+      status: "invalid",
+      validation: {
+        valid: false,
+        errors: [
+          {
+            field: "howToCheck",
+            code: tooLong ? "too_long" : "invalid_value",
+            message: tooLong
+              ? "How to check exceeds the character limit."
+              : "Enter well-formed text for How to check.",
+          },
+        ],
+      },
+    };
+  }
+  const changesDefinition = Object.keys(definitionPatch).some((key) => key !== "enabled");
+  const validatesDefinition = changesDefinition || input.patch.enabled === true;
   let definition: ProtectedAutomationDraft | undefined;
   // Pausing preserves the stored definition, even if its model or schedule is no longer selectable.
-  if (!pauseOnly) {
+  if (validatesDefinition) {
     const retainedAgent = input.retainedAgent(current.agentId);
     const candidate = applyProtectedAutomationPatch(
       retainedAgent ? current : { ...current, agentId: protectedAutomationAgentId },
@@ -575,9 +627,10 @@ export async function saveProtectedAutomationPatch(
     if (!validation.valid) {
       return { status: "invalid", validation };
     }
-    if (Object.keys(input.patch).some((key) => key !== "enabled")) {
+    if (changesDefinition) {
+      const { howToCheck: _howToCheck, ...resolvedDefinition } = validation.draft;
       definition = {
-        ...validation.draft,
+        ...resolvedDefinition,
         schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
       };
     }
@@ -597,7 +650,11 @@ export async function saveProtectedAutomationPatch(
         automationId: input.automationId,
         expectedRevision: Number(input.expectedVersion),
         ...(definition ? { definition } : {}),
-        enabled: input.patch.enabled ?? current.enabled,
+        ...(howToCheck !== undefined && { howToCheck }),
+        ...(input.restoreHowToCheckRevision !== undefined && {
+          restoreHowToCheckRevision: input.restoreHowToCheckRevision,
+        }),
+        ...(input.patch.enabled !== undefined && { enabled: input.patch.enabled }),
         now: Date.now(),
       },
       {
@@ -621,6 +678,7 @@ export async function saveProtectedAutomationPatch(
       case "member_inactive":
       case "version_mismatch":
       case "automation_busy":
+      case "how_to_check_version_not_found":
       case "context_change_unavailable":
       case "scheduler_required":
         return { status: updated.status };

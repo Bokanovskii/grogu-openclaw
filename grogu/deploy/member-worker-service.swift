@@ -21,6 +21,7 @@ let memberFilesGroup = "groguMemberFiles"
 let protectedMemberFilesPath = "/Users/groguProtected/state/member-files"
 let guestPort: UInt32 = 4051
 let frameLimit = 96 * 1024
+let nativeTurnFrameLimit = 512 * 1024
 let chunkLimit = 48 * 1024
 let workspaceLimit = 256 * 1024 * 1024
 
@@ -415,6 +416,7 @@ struct ControlRequest {
   let op: String
   let requestId: String
   let bytes: Data
+  let requestFrameLimit: Int
   let includeBootGeneration: Bool
   let expectedBootGeneration: String?
   var isOptionalReadiness: Bool {
@@ -432,10 +434,14 @@ struct ControlRequest {
   }
 
   init(_ bytes: Data) throws {
-    var object = try privateJSONObject(bytes)
+    var object = try privateJSONObject(bytes, maximum: nativeTurnFrameLimit)
     guard object["version"] as? String == workerVersion,
       let op = object["op"] as? String
     else { throw WorkerError.refused("Invalid private worker request.") }
+    requestFrameLimit = op == "native.exchange"
+      && ((object["frame"] as? [String: Any])?["type"] as? String) == "turn"
+      ? nativeTurnFrameLimit : frameLimit
+    try require(bytes.count <= requestFrameLimit, "Private request frame exceeds its limit.")
     var keys: Set<String> = ["version", "requestId", "op"]
     guard let requestId = object["requestId"] as? String, canonicalUUID(requestId) else {
       throw WorkerError.refused("A canonical request UUID is required.")
@@ -868,7 +874,7 @@ struct ControlRequest {
     if includeBootGeneration || expectedBootGeneration != nil {
       let guestBytes = try JSONSerialization.data(
         withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
-      try require(guestBytes.count <= frameLimit, "Private guest request frame exceeds its limit.")
+      try require(guestBytes.count <= requestFrameLimit, "Private guest request frame exceeds its limit.")
       self.bytes = guestBytes
     } else {
       self.bytes = bytes
@@ -1494,7 +1500,7 @@ final class FramedSocket {
     var header = [UInt8](repeating: 0, count: 4)
     try transfer(&header, writing: false, readingHeader: true)
     let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-    guard size > 0 && size <= min(maximum, frameLimit) else { throw InvalidFrame.size }
+    guard size > 0 && size <= min(maximum, nativeTurnFrameLimit) else { throw InvalidFrame.size }
     var bytes = [UInt8](repeating: 0, count: Int(size))
     try transfer(&bytes, writing: false)
     return Data(bytes)
@@ -1505,8 +1511,8 @@ final class FramedSocket {
   }
 
   // The VM owner can commit the first bytes without blocking on guest I/O.
-  func startFrame(byteCount: Int) throws -> Int {
-    guard byteCount > 0 && byteCount <= frameLimit else { throw InvalidFrame.size }
+  func startFrame(byteCount: Int, maximum: Int = frameLimit) throws -> Int {
+    guard byteCount > 0 && byteCount <= maximum else { throw InvalidFrame.size }
     guard DispatchTime.now().uptimeNanoseconds < end else { throw Interruption.deadline }
     let count = withUnsafeBytes(of: UInt32(byteCount).bigEndian) {
       write(fd, $0.baseAddress!, $0.count)
@@ -1515,8 +1521,8 @@ final class FramedSocket {
     return count
   }
 
-  func finishFrame(_ data: Data, prefixWritten: Int) throws {
-    guard !data.isEmpty && data.count <= frameLimit else { throw InvalidFrame.size }
+  func finishFrame(_ data: Data, prefixWritten: Int, maximum: Int = frameLimit) throws {
+    guard !data.isEmpty && data.count <= maximum else { throw InvalidFrame.size }
     var bytes = [UInt8](withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data)
     try transfer(&bytes, writing: true, offset: prefixWritten)
   }
@@ -1714,7 +1720,8 @@ final class WorkerControls {
           self.clients.insert(fd)
           DispatchQueue.global().async {
             do {
-              let request = try ControlRequest(FramedSocket(fd, seconds: 5).readFrame())
+              let request = try ControlRequest(
+                FramedSocket(fd, seconds: 5).readFrame(maximum: nativeTurnFrameLimit))
               DispatchQueue.main.async {
                 if self.stopped { self.complete(fd) } else { dispatch(request, fd) }
               }
@@ -2309,7 +2316,8 @@ final class WorkerService: VMOwner {
               }
               stage = .dispatchPrefix
               let frameStarted = sendTransitRequestId.map { _ in DispatchTime.now().uptimeNanoseconds }
-              return (try guest.startFrame(byteCount: request.bytes.count), frameStarted)
+              return (try guest.startFrame(
+                byteCount: request.bytes.count, maximum: request.requestFrameLimit), frameStarted)
             }
             return (guest, proof, prefixWritten, frameStarted.map { $0 - sent.monotonicNs },
                     received.monotonicNs - sent.monotonicNs)
@@ -2320,7 +2328,10 @@ final class WorkerService: VMOwner {
             }
           }) else { return }
           let exchange = request.exchangeWithGuest(
-            write: { try guest.finishFrame($0, prefixWritten: prefixWritten) },
+            write: {
+              try guest.finishFrame(
+                $0, prefixWritten: prefixWritten, maximum: request.requestFrameLimit)
+            },
             read: {
               if request.op == "workspace.open" {
                 return try FramedSocket(connection.fileDescriptor, seconds: 12).readFrame()

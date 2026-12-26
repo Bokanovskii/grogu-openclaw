@@ -4,6 +4,7 @@ import {
   isValidProtectedAutomationPacing,
   isValidProtectedAutomationQuietHours,
   protectedAutomationIntradayLimits,
+  PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT,
   ProtectedAutomationDraftSchema,
   type ProtectedAgentCatalogDto,
   type ProtectedAutomationCatalog,
@@ -52,9 +53,11 @@ const cronCatalog: NonNullable<ProtectedAutomationCatalog["schedule"]["cron"]> =
   },
 };
 
+const howToCheckTooLong = "How to check exceeds the character limit.";
 const tooLongMessages: Record<string, string> = {
   name: "The name exceeds the character limit.",
   instructions: "Instructions exceed the byte limit.",
+  howToCheck: howToCheckTooLong,
   whenToNotify: "The notification rule exceeds the byte limit.",
   doneWhen: "The completion rule exceeds the character limit.",
 };
@@ -230,6 +233,20 @@ export function validateProtectedAutomationDraft(
   ) {
     errors.push(error("doneWhen", "too_long", "The completion rule exceeds the character limit."));
   }
+  if (
+    typeof candidate.howToCheck === "string" &&
+    candidate.howToCheck.length > PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT &&
+    !errors.some((entry) => entry.field === "howToCheck")
+  ) {
+    errors.push(error("howToCheck", "too_long", howToCheckTooLong));
+  }
+  if (
+    typeof candidate.howToCheck === "string" &&
+    !candidate.howToCheck.isWellFormed() &&
+    !errors.some((entry) => entry.field === "howToCheck")
+  ) {
+    errors.push(error("howToCheck", "invalid_value", "Enter well-formed text for How to check."));
+  }
   if (errors.length > 0) {
     return { valid: false, errors };
   }
@@ -395,11 +412,11 @@ export function validateProtectedAutomationDraft(
       );
     }
   }
-  if (
-    resolvedDraft &&
-    Buffer.byteLength(JSON.stringify(resolvedDraft), "utf8") > limits.definitionBytes
-  ) {
-    errors.push(error("draft", "too_large", "The draft exceeds the size limit."));
+  if (resolvedDraft) {
+    const { howToCheck: _howToCheck, ...definition } = resolvedDraft;
+    if (Buffer.byteLength(JSON.stringify(definition), "utf8") > limits.definitionBytes) {
+      errors.push(error("draft", "too_large", "The draft exceeds the size limit."));
+    }
   }
 
   if (errors.length > 0) {
@@ -429,6 +446,7 @@ export function applyProtectedAutomationPatch(
   delete definition.state;
   delete definition.nextCheckAt;
   delete definition.nextCheckReason;
+  delete definition.howToCheckUpdated;
   for (const [key, value] of Object.entries(patch)) {
     if (key === "enabled") {
       continue;

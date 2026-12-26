@@ -2671,12 +2671,14 @@ void test("Main defaults new automation intents to member access without broaden
   const { appendJournalPost, call, ok } = await createSharingFixture(t);
   const { chatId } = await ok(await call("owner", "/conversations/main", {}));
   const catalog = await ok(await call("owner", "/automations/catalog", {}));
+  const howToCheck = "路".repeat(16_384);
   const request = {
     requestId: "synthetic-new-intent",
     start: false,
     draft: {
       name: "Synthetic weather watch",
       instructions: "Observe synthetic weather.",
+      howToCheck,
       whenToNotify: "Only when useful.",
       agentId: catalog.defaultAgentId,
       model: { provider: "sparky", id: "synthetic" },
@@ -2696,6 +2698,7 @@ void test("Main defaults new automation intents to member access without broaden
   const saved = await ok(await save(request), 201);
   assert.equal(saved.status, "draft");
   assert.equal(saved.definition.contextAccess, "member");
+  assert.equal(saved.definition.howToCheck, howToCheck);
 });
 
 void test("Main proposes an edit to an enabled automation while its writes drain", async (t) => {
@@ -4223,6 +4226,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
   const factory = memberResearchFactory();
   const observed = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
   let isolatedJobId: string | undefined;
+  let staleMethodRunId: string | undefined;
   let runIsolatedAgain: Parameters<GatewayScheduler["schedule"]>[0]["run"] | undefined;
   const schedule = GatewayScheduler.prototype.schedule;
   t.mock.method(
@@ -4255,7 +4259,14 @@ void test("member automation adds a topic and records fresh evidence by name on 
   t.mock.method(Date, "now", () => wallNow() + offset);
   const found = new Map<string, unknown>();
   const manualCheck = createDeferredCore<void>();
-  const isolatedNotes = { sourceMethod: "Use the public catalog feed", lastTotal: 12 };
+  const isolatedNotes = `synthetic-cursor\nLast total: 12\n${"a".repeat(17_000)}\nEnd of saved notes.`;
+  const instructions = "What to check ".padEnd(16_383, "a") + ".";
+  const whenToNotify = "When to notify ".padEnd(4_095, "b") + ".";
+  const doneWhen = "When to stop ".padEnd(1_999, "c") + ".";
+  const firstMethod = "Initial synthetic method ".padEnd(16_383, "d") + ".";
+  const learnedMethod = "Learned synthetic method ".padEnd(16_383, "e") + ".";
+  const memberMethod = "Member corrected the synthetic method.";
+  let editIsolatedMethod: (() => Promise<void>) | undefined;
   const isolatedModelRequestId = randomUUID();
   let isolatedRunId: string | undefined;
   const fixture = await createSharingFixture(
@@ -4273,26 +4284,53 @@ void test("member automation adds a topic and records fresh evidence by name on 
       if (turn.automationContextAccess === "isolated") {
         assert.equal(turn.researchTopics, undefined);
         assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
+        for (const value of [instructions, whenToNotify, doneWhen]) {
+          assert.ok(turn.input.text.includes(value), `${value.slice(0, 12)} must fit in full.`);
+        }
         if (isolatedRunId) {
-          assert.ok(turn.input.text.includes(JSON.stringify(isolatedNotes)));
-          assert.deepEqual((await state.execute("read-notes", { action: "get" })).details, {
-            status: "ok",
-            markers: isolatedNotes,
-          });
+          assert.ok(turn.input.text.includes(learnedMethod));
+          assert.ok(turn.input.text.includes(isolatedNotes));
           assert.ok(turn.decideNotification);
           turn.decideNotification(false);
+          assert.deepEqual(
+            (
+              await state.execute("unchanged-method", {
+                howToCheck: learnedMethod,
+              })
+            ).details,
+            { status: "unchanged", writeApplied: false },
+          );
+          await state.execute("racing-method", {
+            howToCheck: "This staged change loses to the newer member edit.",
+          });
+          assert.ok(editIsolatedMethod);
+          await editIsolatedMethod();
           return;
         }
-        turn.toolCalls?.start("isolated-get", "automation_state");
-        assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
-          status: "ok",
-          markers: {},
-        });
-        turn.toolCalls?.finish("isolated-get", {
+        assert.ok(turn.input.text.includes(firstMethod));
+        const oversize: unknown = (
+          await state.execute("oversize-method", {
+            howToCheck: `${learnedMethod}!`,
+          })
+        ).details;
+        assert.ok(isRecord(oversize));
+        assert.equal(oversize.reason, "how_to_check_too_long");
+        assert.equal(oversize.length, 16_385);
+        assert.equal(oversize.limit, 16_384);
+        turn.toolCalls?.start("isolated-save", "automation_state");
+        assert.deepEqual(
+          (
+            await state.execute("isolated-save", {
+              howToCheck: learnedMethod,
+              notes: isolatedNotes,
+            })
+          ).details,
+          { status: "staged", writeApplied: false },
+        );
+        turn.toolCalls?.finish("isolated-save", {
           status: "done",
           operation: "synthetic private operation",
         });
-        await state.execute("save-notes", { action: "set", markers: isolatedNotes });
         turn.modelRequest({
           requestId: isolatedModelRequestId,
           provider: "sparky",
@@ -4327,11 +4365,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
       assert.ok(tool && !Array.isArray(tool));
       if (found.has("member")) {
         try {
-          assert.match(turn.input.text, /"lastProcessedAt":1000/u);
-          assert.deepEqual((await state.execute("member-get", { action: "get" })).details, {
-            status: "ok",
-            markers: { lastProcessedAt: 1000 },
-          });
+          assert.match(turn.input.text, /Last processed at 1000/u);
           assert.match(turn.input.text, /member source evidence/u);
           assert.doesNotMatch(turn.input.text, /Synthetic prior finding|Followed Research topics/u);
           const matches = (
@@ -4385,30 +4419,8 @@ void test("member automation adds a topic and records fresh evidence by name on 
         turn.input.text,
         /If a post has a Research topic, pass only its ID in topicIds\./u,
       );
-      const largeMarkers = { connectorPosition: '🔖"'.repeat(4_000) };
-      await state.execute("stage-large-markers", { action: "set", markers: largeMarkers });
-      let markerOffset: number | null = 0;
-      let encoded = "";
-      while (markerOffset !== null) {
-        const page: unknown = (
-          await state.execute("get-marker-page", { action: "get", offset: markerOffset })
-        ).details;
-        assert.ok(isRecord(page) && typeof page.chunk === "string");
-        assert.ok(
-          page.nextOffset === null ||
-            (typeof page.nextOffset === "number" && page.nextOffset > markerOffset),
-        );
-        encoded += page.chunk;
-        markerOffset = page.nextOffset;
-      }
-      assert.deepEqual(JSON.parse(encoded), largeMarkers);
       assert.deepEqual(
-        (
-          await state.execute("stage-marker", {
-            action: "set",
-            markers: { lastProcessedAt: 1000 },
-          })
-        ).details,
+        (await state.execute("stage-notes", { notes: "Last processed at 1000" })).details,
         { status: "staged", writeApplied: false },
       );
       const existing = (
@@ -4507,6 +4519,12 @@ void test("member automation adds a topic and records fresh evidence by name on 
           name: `${lane} source producer`,
           instructions: "Collect one new source update about member source evidence.",
           whenToNotify: "Only for useful new evidence.",
+          ...(lane === "isolated" && {
+            instructions,
+            whenToNotify,
+            doneWhen,
+            howToCheck: firstMethod,
+          }),
           agentId: catalog.defaultAgentId,
           model: { provider: "sparky", id: "synthetic" },
           contextAccess: lane,
@@ -4521,7 +4539,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
     if (lane === "isolated") {
       isolatedJobId = jobId;
     }
-    await ok(
+    const enabled = await ok(
       await invoke("owner", `/automations/${automation.id}`, {
         method: "PATCH",
         headers: { "if-match": automation.version },
@@ -4536,12 +4554,54 @@ void test("member automation adds a topic and records fresh evidence by name on 
     assert.equal(history.runs[0].status, "succeeded");
     if (lane === "isolated") {
       isolatedRunId = history.runs[0].id;
+      const item = `/automations/${automation.id}`;
+      const { automation: learned } = await ok(await invoke("owner", item));
+      assert.equal(learned.version, enabled.automation.version);
+      assert.equal(learned.howToCheck, learnedMethod);
+      assert.equal(learned.howToCheckUpdated.by, "run");
+      assert.equal(learned.howToCheckUpdated.runId, isolatedRunId);
+      editIsolatedMethod = async () => {
+        const { automation: edited } = await ok(
+          await invoke("owner", item, {
+            method: "PATCH",
+            headers: { "if-match": enabled.automation.version },
+            body: { howToCheck: memberMethod },
+          }),
+        );
+        assert.equal(edited.version, enabled.automation.version);
+        assert.equal(edited.howToCheck, memberMethod);
+      };
       assert.ok(runIsolatedAgain);
       offset += 61_000;
       await runIsolatedAgain();
       const next = await ok(await invoke("owner", `/automations/${automation.id}/run-history`));
       assert.equal(next.runs.length, 2);
       assert.equal(next.runs[0].status, "succeeded");
+      staleMethodRunId = next.runs[0].id;
+      const { automation: current } = await ok(await invoke("owner", item));
+      assert.equal(current.howToCheck, memberMethod);
+      const { versions } = await ok(await invoke("owner", `${item}/how-to-check/history`));
+      assert.deepEqual(
+        versions.map(({ howToCheck, by }: { howToCheck: string | null; by: string }) => [
+          howToCheck,
+          by,
+        ]),
+        [
+          [memberMethod, "member"],
+          [learnedMethod, "run"],
+          [firstMethod, "member"],
+        ],
+      );
+      const { automation: restored } = await ok(
+        await invoke("owner", `${item}/how-to-check/restore`, {
+          method: "POST",
+          headers: { "if-match": current.version },
+          body: { revision: versions[1].revision },
+        }),
+      );
+      assert.equal(restored.howToCheck, learnedMethod);
+      assert.equal(restored.howToCheckUpdated.by, "member");
+      assert.equal(restored.version, current.version);
     }
     const saved = await ok(await invoke("owner", `/automations/${automation.id}`));
     await ok(
@@ -4570,10 +4630,19 @@ void test("member automation adds a topic and records fresh evidence by name on 
   assert.deepEqual(await ok(await invoke("recipient", "/research/topics")), { topics: [] });
   assert.notEqual(id("owner"), id("recipient"));
   assert.ok(isolatedRunId);
+  assert.ok(staleMethodRunId);
   const telemetry = new DatabaseSync(path.join(fixture.stateDir, "telemetry", "telemetry.sqlite"), {
     readOnly: true,
   });
   try {
+    const methodSkip = telemetry
+      .prepare(
+        `SELECT reason FROM events
+         WHERE trace_id = ? AND type = 'automation.lifecycle'
+           AND json_extract(facts_json, '$.outcome') = 'complete'`,
+      )
+      .get(staleMethodRunId);
+    assert.equal(methodSkip?.reason, "how_to_check_revision_changed");
     const records = telemetry
       .prepare(
         `SELECT *, COALESCE(json_extract(facts_json, '$.request_id'),
@@ -7875,6 +7944,7 @@ void test("isolated automation publishing and follower notifications use current
   const draft = {
     name: "Synthetic public automation",
     instructions: "Summarize synthetic material.",
+    howToCheck: "Read the public synthetic feed.",
     whenToNotify: "After each run.",
     agentId: catalog.defaultAgentId,
     model: { provider: "sparky", id: "synthetic" },
@@ -7922,10 +7992,21 @@ void test("isolated automation publishing and follower notifications use current
   const followed = await ok(await call("recipient", `${item}/follow`, { method: "PUT" }));
   assert.ok(Value.Check(ProtectedPublicAutomationResponseSchema, followed));
   assert.equal(followed.automation.following, true);
+  assert.equal(followed.automation.howToCheck, draft.howToCheck);
+  const currentHowToCheck = "Read the updated public synthetic feed.";
+  await ok(
+    await call("owner", item, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { howToCheck: currentHowToCheck },
+    }),
+  );
   const subscribed = await ok(
     await call("recipient", `${item}/notifications`, { method: "PUT", body: { subscribed: true } }),
   );
   assert.equal(subscribed.automation.subscribed, true);
+  assert.equal(subscribed.automation.howToCheck, currentHowToCheck);
+  assert.equal((await call("recipient", `${item}/how-to-check/history`, {})).status, 404);
   await ok(await call("recipient", `${item}/follow`, { method: "DELETE" }), 204);
   assert.equal(
     (

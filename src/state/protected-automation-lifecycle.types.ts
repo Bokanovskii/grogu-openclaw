@@ -13,7 +13,10 @@ import type {
 } from "./protected-automation-pacing.js";
 import type { ProtectedAutomationResultDatabase } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
-import type { ProtectedAutomationDatabase } from "./protected-automations.js";
+import type {
+  ProtectedAutomationDatabase,
+  ProtectedAutomationStoredBytes,
+} from "./protected-automations.js";
 
 export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultDatabase &
   ProtectedAutomationDatabase & {
@@ -161,6 +164,7 @@ export type ProtectedAutomationLifecycleCommand = {
             proposedDelayMs?: number;
             automationCompleted?: true;
             stateCiphertext?: string;
+            howToCheck?: { text: string; expectedRevision: number };
           }
         | {
             status: "failed" | "skipped";
@@ -215,6 +219,7 @@ export type ProtectedAutomationLifecycleWrite = {
   check?: ProtectedAutomationCheckDecision;
   releaseRetry?: true;
   retiredDefinition?: { id: string; profileId: string; definitionBytes: number };
+  howToCheckStorage?: ProtectedAutomationStoredBytes;
   replacement?: {
     previous: ProtectedAutomationResultStorageEntry[];
     current: ProtectedAutomationResultStorageEntry[];
@@ -241,6 +246,10 @@ export type ProtectedAutomationLifecycleAuthority = {
   revalidate(): Promise<void>;
   assertCurrent(): void;
   enrollPublication(): { finish(outcome: "settled" | "recovery-required"): void };
+  reserveHowToCheck?(change: ProtectedAutomationStoredBytes): Promise<{
+    settle(): void;
+    release(): void;
+  }>;
   reserveStorage(bytes: number): Promise<{
     settle(result: { created: boolean; entries: ProtectedAutomationResultStorageEntry[] }): void;
     release(): void;

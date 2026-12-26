@@ -18,6 +18,7 @@ import {
   sealSqliteStorageText,
 } from "../storage/sqlite-encryption.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { protectedAutomationMethodCharge } from "./protected-automation-method-versions.js";
 import type { ProtectedAutomationDatabase } from "./protected-automations.js";
 
 export function protectedAutomationDefinitionContext(id: string): string {
@@ -27,8 +28,12 @@ export function protectedAutomationDefinitionContext(id: string): string {
 // Reserve one full SQLite INTEGER per populated bound, independent of its on-page encoding.
 const boundBytes = 8;
 /* kysely-allow-raw: use the stored UTF-8 payload and the same logical INTEGER charge on all receipts. */
-export const storedDefinitionCharge = sql<number>`length(CAST(definition_json AS BLOB)) +
+const storedDefinitionCharge = sql<number>`length(CAST(definition_json AS BLOB)) +
   ${boundBytes} * ((pacing_min_ms IS NOT NULL) + (pacing_max_ms IS NOT NULL))`;
+
+export function storedAutomationCharge(db: DatabaseSync) {
+  return sql<number>`${storedDefinitionCharge} + ${protectedAutomationMethodCharge(db)}`;
+}
 
 export function storedDefinition(db: DatabaseSync, id: string, draft: ProtectedAutomationDraft) {
   // The old strict reader must still see only its fixed fallback schedule, even after decryption.
@@ -80,26 +85,29 @@ export function planProtectedAutomationDefinitionEdit(
   };
 }
 
-export function storedDefinitionBytes(db: DatabaseSync, id: string): number {
+export function readStoredAutomationBytes(db: DatabaseSync, id: string) {
   const row = executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<ProtectedAutomationDatabase>(db)
       .selectFrom("protected_automations")
-      .select(storedDefinitionCharge.as("bytes"))
+      .select([
+        storedDefinitionCharge.as("definitionBytes"),
+        protectedAutomationMethodCharge(db).as("methodBytes"),
+      ])
       .where("id", "=", id),
   ).rows[0];
   if (!row) {
     throw new Error("Protected automation disappeared while measuring its stored size.");
   }
-  return row.bytes;
+  return { ...row, totalBytes: row.definitionBytes + row.methodBytes };
 }
 
-export function assertStoredDefinitionBytes(
+export function assertStoredAutomationBytes(
   db: DatabaseSync,
   id: string,
   expected: number,
 ): number {
-  const bytes = storedDefinitionBytes(db, id);
+  const bytes = readStoredAutomationBytes(db, id).totalBytes;
   if (bytes !== expected) {
     throw new Error("Protected automation stored size did not match its write.");
   }
@@ -162,6 +170,9 @@ export function retireProtectedAutomationResearchFollowsInTransaction(db: Databa
 }
 
 export function assertValidDraft(draft: ProtectedAutomationDraft): void {
+  if (draft.howToCheck !== undefined) {
+    throw new TypeError("How to check must use the protected automation method store.");
+  }
   if (!Value.Check(ProtectedAutomationDraftSchema, draft)) {
     throw new TypeError("Protected automation definition does not match its schema.");
   }
@@ -184,7 +195,11 @@ export function parseProtectedAutomationDefinition(
   } catch {
     throw new Error("Stored protected automation definition is invalid JSON.");
   }
-  if (!Value.Check(ProtectedAutomationDraftSchema, definition) || definition.pacing !== undefined) {
+  if (
+    !Value.Check(ProtectedAutomationDraftSchema, definition) ||
+    definition.pacing !== undefined ||
+    definition.howToCheck !== undefined
+  ) {
     throw new Error("Stored protected automation definition does not match its schema.");
   }
   if (row.pacing_min_ms === null && row.pacing_max_ms === null) {

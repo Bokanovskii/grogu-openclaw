@@ -798,33 +798,31 @@ async function verifyNativeToolCatalog(t, model) {
       }),
     ),
   ];
-  const saved = new Map();
-  const expectedMarkers = { lastProcessed: 17 };
+  const expectedNotes = "Last processed item 17.";
   let commonOffer;
   let personalOffer;
   const answer = (delta, finish_reason) =>
     `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
-  for (const [kind, id, automationContextAccess, nextRun = false] of [
+  for (const [kind, id, automationContextAccess] of [
     ["chat", "chat", undefined],
     ["Main", "main", undefined],
     ["side chat", "side", undefined],
     ["member automation", "member-automation", "member"],
     ["Research", "research", "member"],
     ["isolated automation", "isolated-automation", "isolated"],
-    ["next member automation run", "member-automation", "member", true],
-    ["next isolated automation run", "isolated-automation", "isolated", true],
   ]) {
     await t.test(kind, async (subtest) => {
       const isolated = automationContextAccess === "isolated";
-      let markers = nextRun ? saved.get(id) : {};
+      let notes;
       const controls =
         automationContextAccess &&
         automationRunTools(
           {
             automationState: {
-              get: () => markers,
-              set: (value) => {
-                markers = value;
+              canEditHowToCheck: false,
+              save: (value) => {
+                notes = value.notes;
+                return true;
               },
             },
             proposeNextCheck: unexpected,
@@ -935,11 +933,7 @@ async function verifyNativeToolCatalog(t, model) {
         prompt: "Answer briefly.",
         tools: definitions,
       });
-      const calls = controls
-        ? nextRun
-          ? [{ action: "get" }]
-          : [{ action: "get" }, { action: "set", markers: expectedMarkers }]
-        : [];
+      const calls = controls ? [{ notes: expectedNotes }] : [];
       const results = [];
       let request = 0;
       const chunks = [];
@@ -1049,14 +1043,8 @@ async function verifyNativeToolCatalog(t, model) {
       }
       assert.equal(request, calls.length + 1);
       if (controls) {
-        assert.deepEqual(results, [
-          { status: "ok", markers: nextRun ? expectedMarkers : {} },
-          ...(!nextRun ? [{ status: "staged", writeApplied: false }] : []),
-        ]);
-        if (!nextRun) {
-          assert.deepEqual(markers, expectedMarkers);
-          saved.set(id, markers);
-        }
+        assert.deepEqual(results, [{ status: "staged", writeApplied: false }]);
+        assert.equal(notes, expectedNotes);
       }
       send({ type: "close" });
       await worker;

@@ -837,7 +837,7 @@ class Service:
                     return
                 if self.bootstrap is None:
                     phase = "member"
-                    send(connection, self.relay.dispatch(receive(connection)))
+                    send(connection, self.relay.dispatch(receive(connection, member_request=True)))
                     return
                 phase = "boot-read"
                 deadline = time.monotonic() + FRAME_SECONDS
@@ -867,7 +867,8 @@ class Service:
                     nonlocal payload_received_ns
                     payload_received_ns = monotonic_ns()
 
-                member_request = receive(connection, deadline=deadline, observed_payload=observe_payload)
+                member_request = receive(connection, deadline=deadline,
+                                         observed_payload=observe_payload, member_request=True)
                 if time.monotonic() >= deadline:
                     raise Refused("transport_timeout")
                 phase = "member-dispatch"

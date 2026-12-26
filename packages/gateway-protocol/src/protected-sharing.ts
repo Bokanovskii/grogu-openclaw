@@ -46,6 +46,7 @@ export const ProtectedPublicAutomationSchema = node({
   id: automation.id,
   name: automation.name,
   instructions: automation.instructions,
+  howToCheck: automation.howToCheck,
   whenToNotify: automation.whenToNotify,
   doneWhen: automation.doneWhen,
   schedule: automation.schedule,

@@ -2940,6 +2940,18 @@ CREATE TABLE IF NOT EXISTS protected_automation_job_bindings (
 CREATE INDEX IF NOT EXISTS idx_protected_automation_job_bindings_owner
   ON protected_automation_job_bindings(central_owner_profile_id, automation_id);
 
+CREATE TABLE IF NOT EXISTS protected_automation_method_versions (
+  automation_id TEXT NOT NULL REFERENCES protected_automations(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  ciphertext TEXT CHECK (ciphertext IS NULL OR substr(ciphertext, 1, 8) = 'OCSEAL1:'),
+  updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+  updated_by TEXT NOT NULL CHECK (updated_by IN ('member', 'run')),
+  run_id TEXT,
+  PRIMARY KEY (automation_id, revision),
+  CHECK ((updated_by = 'run' AND run_id IS NOT NULL AND ciphertext IS NOT NULL)
+    OR (updated_by = 'member' AND run_id IS NULL))
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS protected_automation_personal_read_grants (
   automation_id TEXT NOT NULL REFERENCES protected_automations(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('gmail', 'calendar', 'messages')),

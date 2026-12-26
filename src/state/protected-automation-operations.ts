@@ -42,6 +42,7 @@ function createMutationAdmission(
   context: OpenClawStateWorkerContext,
   authority: ProtectedAutomationMutationAuthority,
   facts: Record<string, unknown>,
+  methodOnly = false,
 ): SqliteWorkerAdmissionFactory {
   return (operation) => {
     let admittedStorage: ProtectedAutomationStoredBytes | undefined;
@@ -124,7 +125,7 @@ function createMutationAdmission(
       ) {
         throw new Error("Protected automation commit has invalid storage facts.");
       }
-      if (typeof definitionRevision === "number") {
+      if (typeof definitionRevision === "number" && !methodOnly) {
         authority.onDefinitionCommitted?.(definitionRevision);
       }
       authority.onStorageCommitted?.({ ...admittedStorage, committedStoredBytes });
@@ -168,6 +169,10 @@ export function patchProtectedAutomationWithAdmission(
 ) {
   const captured = structuredClone(input);
   assertMutationProfile(captured.profileId, authority);
+  const methodOnly =
+    (captured.howToCheck !== undefined || captured.restoreHowToCheckRevision !== undefined) &&
+    captured.definition === undefined &&
+    captured.enabled === undefined;
   const facts = {
     kind: "protected-automation",
     action: "patch",
@@ -176,13 +181,32 @@ export function patchProtectedAutomationWithAdmission(
     expectedRevision: captured.expectedRevision,
     enabled: captured.enabled,
     reviewedEnable: captured.reviewedEnable,
+    ...(captured.restoreHowToCheckRevision !== undefined && {
+      restoreHowToCheckRevision: captured.restoreHowToCheckRevision,
+    }),
   };
+  const restore = captured.restoreHowToCheckRevision;
   return runOpenClawStateWorkerOperation(
     context,
-    (scope) => scope.execute({ type: "protectedAutomations.patch", input: captured }),
+    (scope) =>
+      methodOnly &&
+      restore !== undefined &&
+      captured.howToCheck === undefined &&
+      captured.reviewedEnable === undefined
+        ? scope.execute({
+            type: "protectedAutomations.restoreHowToCheck",
+            input: {
+              profileId: captured.profileId,
+              automationId: captured.automationId,
+              expectedRevision: captured.expectedRevision,
+              now: captured.now,
+              revision: restore,
+            },
+          })
+        : scope.execute({ type: "protectedAutomations.patch", input: captured }),
     {
       assertCurrent: () => authority.assertCurrent(),
-      createAdmission: createMutationAdmission(context, authority, facts),
+      createAdmission: createMutationAdmission(context, authority, facts, methodOnly),
     },
   );
 }

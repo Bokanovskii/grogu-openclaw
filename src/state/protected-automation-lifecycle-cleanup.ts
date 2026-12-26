@@ -3,7 +3,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { ProtectedAutomationLifecycleDatabase } from "./protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
-import { storedDefinitionCharge } from "./protected-automation-storage-codec.js";
+import { storedAutomationCharge } from "./protected-automation-storage-codec.js";
 import type {
   ProtectedAutomationDatabase,
   ProtectedAutomationStorageUsage,
@@ -17,6 +17,16 @@ export function retireProtectedAutomationMemberDefinitions(
   fenced: boolean,
 ): ProtectedAutomationStorageUsage["entries"] {
   const k = getNodeSqliteKysely<ProtectedAutomationDatabase>(db);
+  // Read the charge before deletion cascades to the method versions.
+  const charges = new Map(
+    executeSqliteQuerySync(
+      db,
+      k
+        .selectFrom("protected_automations")
+        .select(["id", storedAutomationCharge(db).as("bytes")])
+        .where("central_owner_profile_id", "=", profileId),
+    ).rows.map(({ id, bytes }) => [id, bytes]),
+  );
   let definitions = k
     .deleteFrom("protected_automations")
     .where("central_owner_profile_id", "=", profileId)
@@ -53,11 +63,7 @@ export function retireProtectedAutomationMemberDefinitions(
         ),
       ),
     )
-    .returning([
-      "id",
-      "central_owner_profile_id as profileId",
-      storedDefinitionCharge.as("definitionBytes"),
-    ]);
+    .returning(["id", "central_owner_profile_id as profileId"]);
   if (!fenced) {
     definitions = definitions.where("creator_profile_id", "=", profileId).where("enabled", "=", 0);
   }
@@ -83,7 +89,13 @@ export function retireProtectedAutomationMemberDefinitions(
       k.deleteFrom("protected_automation_members").where("profile_id", "=", profileId),
     );
   }
-  return retired;
+  return retired.map((entry) => {
+    const definitionBytes = charges.get(entry.id);
+    if (definitionBytes === undefined) {
+      throw new Error("Protected automation retirement is missing its storage charge.");
+    }
+    return { id: entry.id, profileId: entry.profileId, definitionBytes };
+  });
 }
 
 export function hasProtectedAutomationMemberStorage(db: DatabaseSync, profileId: string): boolean {

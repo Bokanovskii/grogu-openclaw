@@ -74,6 +74,7 @@ import {
 } from "./automations.js";
 import { createStorageAdmission, storageEntryOverheadBytes } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
+import { ProtectedError } from "./errors.js";
 import {
   readProtectedFeedbackStorageUsage,
   listProtectedTelemetry,
@@ -2127,7 +2128,14 @@ void test("scheduled personal read grants install on review and retire with the 
 void test("pause and resume during an active isolated run keep its revision and admit no other run", async (t) => {
   const f = await fixture(t, { contextAccess: "isolated" });
   const ownerAuthority = authority(f.ownerId);
-  const owner = ownerAuthority.admission;
+  let methodRefused = false;
+  const owner = {
+    ...ownerAuthority.admission,
+    reserveHowToCheck: async () => {
+      methodRefused = true;
+      throw new ProtectedError(413, "quota_exceeded", "Synthetic method storage is full.");
+    },
+  };
   const runId = randomUUID();
   const chatId = randomUUID();
   const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
@@ -2252,9 +2260,20 @@ void test("pause and resume during an active isolated run keep its revision and 
     kind: "finish",
     runId,
     now: 15,
-    outcome: { status: "succeeded", resultId: saved.id },
+    outcome: {
+      status: "succeeded",
+      resultId: saved.id,
+      howToCheck: { text: "Read the synthetic source directly.", expectedRevision: 0 },
+    },
   });
-  assert.equal(finished.status, "committed");
+  assert.ok(finished.status === "committed");
+  assert.equal(methodRefused, true);
+  assert.equal(finished.howToCheckSkipped, "how_to_check_quota_exceeded");
+  assert.equal(
+    (await readOwnedProtectedAutomationStorageRecord(f.stateDir, f.automationId, owner))
+      ?.howToCheck,
+    undefined,
+  );
   assert.equal((await write({ kind: "deliver", runId, now: 16 })).status, "committed");
   assert.deepEqual(await queueScheduled(randomUUID(), 17), { status: "disabled" });
   const runs = await listProtectedAutomationLifecycleRuns(f.stateDir, f.automationId, owner);

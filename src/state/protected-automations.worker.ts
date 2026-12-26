@@ -4,16 +4,19 @@ import {
   type ProtectedAdmissionIdentity,
 } from "./protected-admission-current.js";
 import {
+  bindProtectedAutomationJob,
+  readProtectedAutomationJobBinding,
+} from "./protected-automation-job-bindings.js";
+import {
   runProtectedAutomationPersonalReadGrant,
   type ProtectedAutomationPersonalReadGrantInput,
 } from "./protected-automation-personal-read-grants.js";
 import {
-  bindProtectedAutomationJob,
   createProtectedAutomation,
   listProtectedAutomations,
   patchProtectedAutomation,
   readProtectedAutomation,
-  readProtectedAutomationJobBinding,
+  readProtectedAutomationHowToCheckHistory,
   readProtectedAutomationStorageUsage,
 } from "./protected-automations.js";
 import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
@@ -23,6 +26,7 @@ export const protectedAutomationOperations = {
     input: {
       profileId: string;
       definition: ProtectedAutomationDraft;
+      howToCheck?: string;
       now: number;
       automationId?: string;
     },
@@ -68,6 +72,20 @@ export const protectedAutomationOperations = {
   },
   "protectedAutomations.patch": (input: Parameters<typeof patchProtectedAutomation>[1], { open }) =>
     patchProtectedAutomation(open(), input),
+  "protectedAutomations.howToCheckHistory": (
+    input: Parameters<typeof readProtectedAutomationHowToCheckHistory>[1],
+    { open },
+  ) => readProtectedAutomationHowToCheckHistory(open(), input),
+  "protectedAutomations.restoreHowToCheck": (
+    input: Pick<
+      Parameters<typeof patchProtectedAutomation>[1],
+      "profileId" | "automationId" | "expectedRevision" | "now"
+    > & { revision: number },
+    { open },
+  ) => {
+    const { revision, ...rest } = input;
+    return patchProtectedAutomation(open(), { ...rest, restoreHowToCheckRevision: revision });
+  },
   "protectedAutomations.personalReadGrant": (
     input: ProtectedAutomationPersonalReadGrantInput,
     { open },

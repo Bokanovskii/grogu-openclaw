@@ -161,9 +161,36 @@ export function isWithinProtectedAutomationQuietHours(
 export const ProtectedResearchTopicIdSchema = Type.String({
   pattern: "^[a-z0-9][a-z0-9._-]{0,95}$",
 });
+export const PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT = 16_384;
+const howToCheck = Type.String({
+  minLength: 1,
+  maxLength: PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT,
+  pattern: "\\S",
+});
+const howToCheckUpdatedFields = {
+  atMs: Type.Integer({ minimum: 0 }),
+  by: Type.Union([Type.Literal("member"), Type.Literal("run")]),
+  runId: Type.Optional(ProtectedAutomationIdSchema),
+};
+export const ProtectedAutomationHowToCheckHistoryResponseSchema = node({
+  versions: Type.Array(
+    node({
+      ...howToCheckUpdatedFields,
+      revision: Type.Integer({ minimum: 1 }),
+      howToCheck: Type.Union([howToCheck, Type.Null()]),
+    }),
+  ),
+});
+export const ProtectedAutomationHowToCheckRestoreRequestSchema = node({
+  revision: Type.Integer({ minimum: 1 }),
+});
+export type ProtectedAutomationHowToCheckHistoryResponse = Static<
+  typeof ProtectedAutomationHowToCheckHistoryResponseSchema
+>;
 const protectedAutomationDraftFields = {
   name: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
   instructions: Type.String({ minLength: 1, maxLength: 16_384, pattern: "\\S" }),
+  howToCheck: Type.Optional(howToCheck),
   whenToNotify: Type.String({ minLength: 1, maxLength: 4_096, pattern: "\\S" }),
   doneWhen: Type.Optional(Type.String({ minLength: 1, maxLength: 2_000, pattern: "\\S" })),
   agentId: protectedAgentId,
@@ -185,6 +212,7 @@ export const ProtectedAutomationCreateRequestSchema = node({
 export const ProtectedAutomationPatchRequestSchema = node({
   name: Type.Optional(protectedAutomationDraftFields.name),
   instructions: Type.Optional(protectedAutomationDraftFields.instructions),
+  howToCheck: Type.Optional(Type.Union([howToCheck, Type.Null()])),
   whenToNotify: Type.Optional(protectedAutomationDraftFields.whenToNotify),
   doneWhen: Type.Optional(
     Type.Union([Type.String({ minLength: 1, maxLength: 2_000, pattern: "\\S" }), Type.Null()]),
@@ -202,6 +230,7 @@ export const ProtectedAutomationPatchRequestSchema = node({
 });
 export const ProtectedAutomationRecordSchema = node({
   ...protectedAutomationDraftFields,
+  howToCheckUpdated: Type.Optional(node(howToCheckUpdatedFields)),
   thinking: ProtectedThinkLevelSchema,
   id: ProtectedAutomationIdSchema,
   version: Type.String({ minLength: 1, maxLength: 128 }),

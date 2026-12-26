@@ -50,13 +50,20 @@ same pull request and remove the old rule.
 - Automations run as regular chats and can use all of the member's topics. An
   isolated automation uses no topics or personal connections.
 - Automations match evidence to topics with small searches, never a full topic list.
+- The member owns what to check, when to notify, and when to stop. The run and
+  member can edit How to check. Only the member can undo edits. Published
+  automations show followers the current method. The method cannot override
+  the member's rules. Managed automations do not use it.
+- Each run starts without the last run's chat history. Automation notes carry
+  progress, comparison values, and what earlier runs reported. Notes stay
+  private to the automation. New findings go in matching Research topics when
+  the run has access to them.
 - A run stopped by a release starts again once from the beginning. It has no
   checkpoints.
 - Chats and automations find and propose topics. Research triages, follows, and
   updates them, and closes them when they are finished.
 - Personal Connections checks new mail and texts against every active topic, no
   matter who added it. It can merge duplicates and close finished topics.
-- Save lasting findings in topics. Save run progress in the automation's notes.
 - Scheduled checks that members create stay. They give the member control.
 - A post covers one topic.
 

@@ -14,6 +14,7 @@ import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 import { toolDetails, toolResultText } from "./copilot-tool-details.mjs";
 
 const maxFrameBytes = 96 * 1024;
+const maxTurnFrameBytes = 512 * 1024;
 const relayEnvelopeReserveBytes = 1024;
 const maxToolDefinitions = 64;
 const maxPendingToolCalls = 32;
@@ -98,13 +99,17 @@ async function* readFrames(socket) {
       }
       if (target === header) {
         const length = header.readUInt32BE();
-        if (length === 0 || length > maxFrameBytes) {
+        if (length === 0 || length > maxTurnFrameBytes) {
           throw new Error("Invalid native session frame length.");
         }
-        target = frame.subarray(0, length);
+        target = length <= maxFrameBytes ? frame.subarray(0, length) : Buffer.alloc(length);
       } else {
-        yield JSON.parse(decoder.decode(target));
+        const value = JSON.parse(decoder.decode(target));
+        if (target.length > maxFrameBytes && value?.type !== "turn") {
+          throw new Error("Invalid native session frame length.");
+        }
         target = header;
+        yield value;
       }
       received = 0;
     }
@@ -118,19 +123,22 @@ function frameByteBudget(socket) {
   return Math.min(maxFrameBytes, 2 * maxFrameBytes - socket.writableLength - 4);
 }
 
-function fitsExposureFrame(socket, frame) {
-  const json = JSON.stringify(frame);
-  if (Buffer.byteLength(json) > frameByteBudget(socket)) {
-    return false;
-  }
+function relayFrameBytes(json) {
   // The relay escapes non-ASCII, and the host may re-encode slashes and add boot metadata.
-  const budget = maxFrameBytes - relayEnvelopeReserveBytes;
   let bytes = json.length;
-  for (let i = 0; i < json.length && bytes <= budget; i++) {
+  for (let i = 0; i < json.length; i++) {
     const code = json.charCodeAt(i);
     bytes += code >= 0x7f ? 5 : code === 0x2f ? 1 : 0;
   }
-  return bytes <= budget;
+  return bytes;
+}
+
+function fitsExposureFrame(socket, frame) {
+  const json = JSON.stringify(frame);
+  return (
+    Buffer.byteLength(json) <= frameByteBudget(socket) &&
+    relayFrameBytes(json) <= maxFrameBytes - relayEnvelopeReserveBytes
+  );
 }
 
 function writeFrame(socket, frame) {
@@ -312,7 +320,7 @@ async function openWorkspacePublication(directory, path) {
   }
 }
 
-function bindTools(definitions, turn, socket) {
+function bindTools(definitions, turn, socket, lifetime) {
   if (!Array.isArray(definitions) || definitions.length > maxToolDefinitions) {
     throw new Error("Invalid native session tool catalog.");
   }
@@ -339,6 +347,34 @@ function bindTools(definitions, turn, socket) {
           throw new Error("Invalid native session tool call.");
         }
         invocation.signal.throwIfAborted();
+        if (!turn.acceptingTools) {
+          throw new Error("The native session turn has settled.");
+        }
+        const frame = { type: "tool", turnId: turn.id, callId, name, arguments: args ?? null };
+        let boundedBytes;
+        if (name === "automation_state") {
+          const json = JSON.stringify(frame);
+          const limit = maxFrameBytes - relayEnvelopeReserveBytes;
+          const bytes = relayFrameBytes(json);
+          if (bytes > limit) {
+            const fields = ["notes", "howToCheck"].filter((field) =>
+              Object.hasOwn(args ?? {}, field),
+            );
+            const field = fields.length ? fields.join(", ") : "input";
+            return {
+              resultType: "success",
+              textResultForLlm: JSON.stringify({
+                status: "invalid",
+                field,
+                reason: "native_tool_arguments_too_large",
+                bytes,
+                limit,
+                message: `${field}: condense the text to fit ${limit} bytes. Nothing was changed.`,
+              }),
+            };
+          }
+          boundedBytes = Buffer.byteLength(json);
+        }
         // Models can fan out more parallel calls than the host keeps in flight. Extra calls wait
         // for a slot in arrival order instead of failing.
         if (turn.acceptingTools && turn.calls.size + turn.slotWaiters.size >= maxPendingToolCalls) {
@@ -367,18 +403,22 @@ function bindTools(definitions, turn, socket) {
             abort();
             return;
           }
-          try {
-            writeFrame(socket, {
-              type: "tool",
-              turnId: turn.id,
-              callId,
-              name,
-              arguments: args ?? null,
-            });
-          } catch (error) {
-            socket.destroy();
+          const send = async () => {
+            if (boundedBytes !== undefined) {
+              const signal = AbortSignal.any([invocation.signal, lifetime]);
+              while (boundedBytes > frameByteBudget(socket)) {
+                await once(socket, "drain", { signal });
+              }
+              signal.throwIfAborted();
+            }
+            writeFrame(socket, frame);
+          };
+          void send().catch((error) => {
+            if (!invocation.signal.aborted && !lifetime.aborted) {
+              socket.destroy();
+            }
             reject(error);
-          }
+          });
         }).finally(() => {
           invocation.signal.removeEventListener("abort", abort);
           if (releaseToolSlot(turn, callId)) {
@@ -2208,7 +2248,7 @@ export async function runNativeCopilotSocket(
       );
       active = Promise.resolve()
         .then(async () => {
-          const turnTools = bindTools(frame.tools, accepted, socket);
+          const turnTools = bindTools(frame.tools, accepted, socket, lifetime.signal);
           const publisher = turnTools.find(({ name }) => name === "publish_workspace_file");
           return await session.send({
             model: frame.model,

@@ -79,12 +79,13 @@ import {
   MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MemberWorkerRetirementError,
+  MEMBER_WORKER_FRAME_BYTES,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   memberWorkerAdmissionCode,
   nativeSessionCredential,
+  NATIVE_TURN_FRAME_BYTES,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
-  NATIVE_TURN_REQUEST_BYTES,
   type NativeBrowserFailure,
 } from "./member-worker-contract.js";
 import {
@@ -2232,23 +2233,37 @@ export async function runNativeProtectedTurn(options: {
       // A claimed warm worker may hold another admitted credential; the turn installs its own.
       ...(!sparky && { github }),
     };
-    const requestBytes = (candidate: Send["turn"]) =>
-      Buffer.byteLength(
-        JSON.stringify({
-          version: MEMBER_WORKER_VERSION,
-          requestId: sizeProbeId,
-          op: "native.exchange",
-          workspaceId: sizeProbeId,
-          jobId: sizeProbeId,
-          frame: {
-            ...candidate,
-            ...(images.length > 0 && { imageCount: images.length }),
-            type: "turn",
-            turnId: sizeProbeId,
-          },
-        }),
-      );
-    if (requestBytes(request) > NATIVE_TURN_REQUEST_BYTES) {
+    const requestLimit = turn.automationTrigger
+      ? NATIVE_TURN_FRAME_BYTES
+      : MEMBER_WORKER_FRAME_BYTES;
+    const requestBytes = (candidate: Send["turn"]) => {
+      const json = JSON.stringify({
+        version: MEMBER_WORKER_VERSION,
+        requestId: sizeProbeId,
+        op: "native.exchange",
+        workspaceId: sizeProbeId,
+        jobId: sizeProbeId,
+        frame: {
+          ...candidate,
+          ...(images.length > 0 && { imageCount: images.length }),
+          type: "turn",
+          turnId: sizeProbeId,
+        },
+      });
+      if (!turn.automationTrigger) {
+        return Buffer.byteLength(json);
+      }
+      // The guest relay serializes ASCII JSON before passing the turn to the SDK worker.
+      // Counting the full envelope leaves room for the extra routing fields added at dispatch.
+      let bytes = json.length;
+      for (let index = 0; index < json.length && bytes <= requestLimit; index++) {
+        if (json.charCodeAt(index) >= 0x7f) {
+          bytes += 5;
+        }
+      }
+      return bytes;
+    };
+    if (requestBytes(request) > requestLimit) {
       throw new ProtectedError(
         422,
         "native_turn_size",
@@ -2267,7 +2282,7 @@ export async function runNativeProtectedTurn(options: {
         prompt: protectedUserModelText(userPrompt, context),
         displayPrompt: turn.input.text,
       };
-      if (requestBytes(candidate) <= NATIVE_TURN_REQUEST_BYTES) {
+      if (requestBytes(candidate) <= requestLimit) {
         Object.assign(request, candidate);
         deliveredPostSequence = turn.conversationLedgerPosts?.through;
         break;

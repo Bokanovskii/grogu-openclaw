@@ -2,15 +2,19 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { runSqlitePinnedReadSnapshotSync } from "../infra/sqlite-pinned-read-snapshot.js";
 import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA_VERSION } from "./openclaw-state-protected-marker.js";
+import { PROTECTED_AUTOMATION_METHOD_VERSIONS_TABLE } from "./openclaw-state-protected-schema.js";
 import {
   isProtectedAdmissionCurrent,
   type ProtectedAdmissionIdentity,
@@ -23,16 +27,23 @@ import {
   assertIsolatedAutomationCreation,
   automationHasActiveRun,
 } from "./protected-automation-lifecycle-retention.js";
+import {
+  commitProtectedAutomationMethodVersion,
+  planProtectedAutomationMethodVersion,
+  readProtectedAutomationMethodVersion,
+  readProtectedAutomationMethodVersions,
+  type ProtectedAutomationHowToCheckUpdated,
+} from "./protected-automation-method-versions.js";
 import { carryProtectedAutomationCheck } from "./protected-automation-pacing.js";
 import { retireProtectedAutomationPersonalReadGrants } from "./protected-automation-personal-read-grants.js";
 import {
   assertValidDraft,
-  assertStoredDefinitionBytes,
+  assertStoredAutomationBytes,
   parseProtectedAutomationDefinition,
   planProtectedAutomationDefinitionEdit,
+  readStoredAutomationBytes,
   storedDefinition,
-  storedDefinitionBytes,
-  storedDefinitionCharge,
+  storedAutomationCharge,
 } from "./protected-automation-storage-codec.js";
 
 type AutomationVisibility = "private" | "shared";
@@ -83,6 +94,10 @@ const ensureAutomationSchema = createOpenClawStateSchemaEnsurer({
   endMarker: "  ON protected_automation_job_bindings(central_owner_profile_id, automation_id);\n",
   operationLabel: "protected.automations.schema",
 });
+const ensureAutomationMethodSchema = createOpenClawStateSchemaEnsurer({
+  table: PROTECTED_AUTOMATION_METHOD_VERSIONS_TABLE,
+  operationLabel: "protected.automations.methods.schema",
+});
 
 export type ProtectedAutomationStorageRecord = {
   id: string;
@@ -98,6 +113,9 @@ export type ProtectedAutomationStorageRecord = {
   createdAt: number;
   updatedAt: number;
   completedAtMs?: number;
+  howToCheck?: string;
+  howToCheckUpdated?: ProtectedAutomationHowToCheckUpdated;
+  howToCheckRevision: number;
 };
 
 export type ProtectedAutomationStorageUsage = {
@@ -119,38 +137,26 @@ export type ProtectedAutomationCommittedBytes = ProtectedAutomationStoredBytes &
   committedStoredBytes: number;
 };
 
-export type ProtectedAutomationJobBinding = {
-  jobId: string;
-  automationId: string;
-  centralOwnerProfileId: string;
-  definitionRevision: number;
-  createdAt: number;
-  updatedAt: number;
-};
-
-export type BindProtectedAutomationJobResult =
-  | { status: "bound"; binding: ProtectedAutomationJobBinding }
-  | {
-      status:
-        | "member_inactive"
-        | "automation_not_found"
-        | "owner_mismatch"
-        | "definition_revision_mismatch"
-        | "binding_conflict";
-    };
-
 type AutomationRow = ProtectedAutomationDatabase["protected_automations"] & {
   member_role: "owner" | "follower" | null;
 };
 
 const typedDatabase = getNodeSqliteKysely<ProtectedAutomationDatabase>;
 
-function ensureSchema(database: OpenClawStateDatabase): void {
+export function ensureProtectedAutomationSchema(database: OpenClawStateDatabase): void {
   ensureProtectedAdmissionSchema(database);
   ensureAutomationSchema({ database, path: database.path });
+  if (
+    getAdmittedStateSchemaVersion(database.db) >=
+    PROTECTED_AUTOMATION_METHOD_VERSIONS_SCHEMA_VERSION
+  ) {
+    ensureAutomationMethodSchema({ database, path: database.path });
+  }
 }
 
 function toStorageRecord(db: DatabaseSync, row: AutomationRow): ProtectedAutomationStorageRecord {
+  const method =
+    row.member_role === "owner" ? readProtectedAutomationMethodVersion(db, row.id) : undefined;
   return {
     id: row.id,
     creatorProfileId: row.creator_profile_id,
@@ -165,6 +171,15 @@ function toStorageRecord(db: DatabaseSync, row: AutomationRow): ProtectedAutomat
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(row.completed_at_ms != null && { completedAtMs: row.completed_at_ms }),
+    howToCheckRevision: method?.revision ?? 0,
+    ...(typeof method?.howToCheck === "string" && { howToCheck: method.howToCheck }),
+    ...(method && {
+      howToCheckUpdated: {
+        atMs: method.atMs,
+        by: method.by,
+        ...(method.runId !== undefined && { runId: method.runId }),
+      },
+    }),
   };
 }
 
@@ -172,7 +187,7 @@ export function readProtectedAutomationStorageUsage(
   database: OpenClawStateDatabase,
   profileId: string | null,
 ): ProtectedAutomationStorageUsage {
-  ensureSchema(database);
+  ensureProtectedAutomationSchema(database);
   const entries = executeSqliteQuerySync(
     database.db,
     typedDatabase(database.db)
@@ -180,7 +195,7 @@ export function readProtectedAutomationStorageUsage(
       .select([
         "id",
         "central_owner_profile_id as profileId",
-        storedDefinitionCharge.as("definitionBytes"),
+        storedAutomationCharge(database.db).as("definitionBytes"),
       ])
       .orderBy("central_owner_profile_id")
       .orderBy("id"),
@@ -260,6 +275,7 @@ export function createProtectedAutomation(
   input: {
     profileId: string;
     definition: ProtectedAutomationDraft;
+    howToCheck?: string;
     now: number;
     /** Caller-reserved id makes a retried create return the owned record instead of a duplicate. */
     automationId?: string;
@@ -267,7 +283,7 @@ export function createProtectedAutomation(
 ):
   | { status: "created" | "exists"; automation: ProtectedAutomationStorageRecord }
   | { status: "member_inactive" } {
-  ensureSchema(database);
+  ensureProtectedAutomationSchema(database);
   assertValidDraft(input.definition);
   const automationId = input.automationId ?? randomUUID();
   const admissionFacts = {
@@ -310,10 +326,17 @@ export function createProtectedAutomation(
       }
       assertIsolatedAutomationCreation(db, automationId, input.definition);
       const definition = storedDefinition(db, automationId, input.definition);
+      const method =
+        input.howToCheck === undefined
+          ? undefined
+          : planProtectedAutomationMethodVersion(db, automationId, input.howToCheck, {
+              atMs: input.now,
+              by: "member",
+            });
       const storage = {
         automationId,
         currentStoredBytes: 0,
-        nextStoredBytes: definition.bytes,
+        nextStoredBytes: definition.bytes + (method?.deltaBytes ?? 0),
       };
       requestSqliteWorkerOperationAdmission({
         stage: "transaction",
@@ -344,11 +367,14 @@ export function createProtectedAutomation(
           added_at: input.now,
         }),
       );
+      if (method) {
+        commitProtectedAutomationMethodVersion(db, method);
+      }
       const automation = selectOwnedAutomations(db, input.profileId, automationId)[0];
       if (!automation) {
         throw new Error("Created protected automation was not visible to its owner.");
       }
-      const committedStoredBytes = assertStoredDefinitionBytes(
+      const committedStoredBytes = assertStoredAutomationBytes(
         db,
         automationId,
         storage.nextStoredBytes,
@@ -370,7 +396,7 @@ export function listProtectedAutomations(
   database: OpenClawStateDatabase,
   profileId: string,
 ): ProtectedAutomationStorageRecord[] {
-  ensureSchema(database);
+  ensureProtectedAutomationSchema(database);
   return selectOwnedAutomations(database.db, profileId);
 }
 
@@ -378,8 +404,26 @@ export function readProtectedAutomation(
   database: OpenClawStateDatabase,
   input: { profileId: string; automationId: string },
 ): ProtectedAutomationStorageRecord | undefined {
-  ensureSchema(database);
+  ensureProtectedAutomationSchema(database);
   return selectOwnedAutomations(database.db, input.profileId, input.automationId)[0];
+}
+
+export function readProtectedAutomationHowToCheckHistory(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; automationId: string },
+) {
+  ensureProtectedAutomationSchema(database);
+  return runSqlitePinnedReadSnapshotSync(database.db, () => {
+    const owner = executeSqliteQuerySync(
+      database.db,
+      selectOwnedAutomationRows(database.db, input.profileId)
+        .select("automation.id")
+        .where("automation.id", "=", input.automationId),
+    ).rows[0];
+    return owner
+      ? readProtectedAutomationMethodVersions(database.db, input.automationId)
+      : undefined;
+  });
 }
 
 export function patchProtectedAutomation(
@@ -390,6 +434,8 @@ export function patchProtectedAutomation(
     expectedRevision: number;
     /** Omitted for a pause or resume, which leaves the stored definition unchanged. */
     definition?: ProtectedAutomationDraft;
+    howToCheck?: string | null;
+    restoreHowToCheckRevision?: number;
     enabled?: boolean;
     reviewedEnable?: {
       pausedUpdatedAt: number;
@@ -398,7 +444,7 @@ export function patchProtectedAutomation(
     now: number;
   },
 ) {
-  ensureSchema(database);
+  ensureProtectedAutomationSchema(database);
   if (input.definition) {
     assertValidDraft(input.definition);
   }
@@ -410,6 +456,9 @@ export function patchProtectedAutomation(
     expectedRevision: input.expectedRevision,
     enabled: input.enabled,
     reviewedEnable: input.reviewedEnable,
+    ...(input.restoreHowToCheckRevision !== undefined && {
+      restoreHowToCheckRevision: input.restoreHowToCheckRevision,
+    }),
   };
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -437,7 +486,30 @@ export function patchProtectedAutomation(
       if (current.definitionRevision !== input.expectedRevision) {
         return { status: "version_mismatch" as const };
       }
-      const activeRun = automationHasActiveRun(db, input.automationId);
+      let methodText = input.howToCheck;
+      if (input.restoreHowToCheckRevision !== undefined) {
+        if (
+          input.definition ||
+          input.enabled !== undefined ||
+          methodText !== undefined ||
+          !Number.isSafeInteger(input.restoreHowToCheckRevision) ||
+          input.restoreHowToCheckRevision < 1
+        ) {
+          throw new Error("Invalid How to check restore.");
+        }
+        const version = readProtectedAutomationMethodVersion(
+          db,
+          input.automationId,
+          input.restoreHowToCheckRevision,
+        );
+        if (!version) {
+          return { status: "how_to_check_version_not_found" as const };
+        }
+        methodText = version.howToCheck;
+      }
+      const methodOnly =
+        methodText !== undefined && input.definition === undefined && input.enabled === undefined;
+      const activeRun = !methodOnly && automationHasActiveRun(db, input.automationId);
       if (input.definition && activeRun && current.definition.contextAccess === "isolated") {
         return { status: "automation_busy" as const };
       }
@@ -454,25 +526,35 @@ export function patchProtectedAutomation(
           .select("job_id")
           .where("automation_id", "=", input.automationId),
       ).rows[0];
-      if (currentBinding) {
+      if (currentBinding && !methodOnly) {
         return { status: "scheduler_required" as const };
       }
       const nextDefinition = edit?.definition;
       const definition = nextDefinition
         ? storedDefinition(db, input.automationId, nextDefinition)
         : undefined;
-      const currentStoredBytes = storedDefinitionBytes(db, input.automationId);
+      const method =
+        methodText === undefined
+          ? undefined
+          : planProtectedAutomationMethodVersion(db, input.automationId, methodText, {
+              atMs: input.now,
+              by: "member",
+            });
+      const currentBytes = readStoredAutomationBytes(db, input.automationId);
       const storage = {
         automationId: input.automationId,
-        currentStoredBytes,
-        nextStoredBytes: definition?.bytes ?? currentStoredBytes,
+        currentStoredBytes: currentBytes.totalBytes,
+        nextStoredBytes:
+          (definition?.bytes ?? currentBytes.definitionBytes) +
+          currentBytes.methodBytes +
+          (method?.deltaBytes ?? 0),
       };
       // A queued or running run was admitted under this revision and rechecks it until delivery.
       // Pause or resume during that run keeps it, so the run finishes and repeats stay idempotent.
       // Revision 1 is never-activated: creation recovery reads it as an unsettled start intent,
       // so a member's pause there must still advance it and supersede that intent.
       const nextRevision =
-        definition || !activeRun || input.expectedRevision === 1
+        !methodOnly && (definition || !activeRun || input.expectedRevision === 1)
           ? input.expectedRevision + 1
           : input.expectedRevision;
       const review = input.reviewedEnable;
@@ -488,29 +570,34 @@ export function patchProtectedAutomation(
         stage: "transaction",
         facts: { ...admissionFacts, storage },
       });
-      executeSqliteQuerySync(
-        db,
-        kysely
-          .updateTable("protected_automations")
-          .set({
-            ...definition?.columns,
-            definition_revision: nextRevision,
-            enabled: (input.enabled ?? current.enabled) ? 1 : 0,
-            updated_at: edit?.preserveSchedule ? current.updatedAt : input.now,
-          })
-          .where("id", "=", input.automationId)
-          .where("central_owner_profile_id", "=", input.profileId)
-          .where("definition_revision", "=", input.expectedRevision),
-      );
-      if (edit?.preserveSchedule && current.definition.pacing) {
-        carryProtectedAutomationCheck(db, input, nextRevision);
+      if (!methodOnly) {
+        executeSqliteQuerySync(
+          db,
+          kysely
+            .updateTable("protected_automations")
+            .set({
+              ...definition?.columns,
+              definition_revision: nextRevision,
+              enabled: (input.enabled ?? current.enabled) ? 1 : 0,
+              updated_at: edit?.preserveSchedule ? current.updatedAt : input.now,
+            })
+            .where("id", "=", input.automationId)
+            .where("central_owner_profile_id", "=", input.profileId)
+            .where("definition_revision", "=", input.expectedRevision),
+        );
+        if (edit?.preserveSchedule && current.definition.pacing) {
+          carryProtectedAutomationCheck(db, input, nextRevision);
+        }
+        retireProtectedAutomationPersonalReadGrants(db, input.automationId);
       }
-      retireProtectedAutomationPersonalReadGrants(db, input.automationId);
+      if (method) {
+        commitProtectedAutomationMethodVersion(db, method);
+      }
       const automation = selectOwnedAutomations(db, input.profileId, input.automationId)[0];
       if (!automation || automation.definitionRevision !== nextRevision) {
         throw new Error("Updated protected automation was not visible at its new revision.");
       }
-      const committedStoredBytes = assertStoredDefinitionBytes(
+      const committedStoredBytes = assertStoredAutomationBytes(
         db,
         input.automationId,
         storage.nextStoredBytes,
@@ -530,169 +617,4 @@ export function patchProtectedAutomation(
     { path: database.path },
     { operationLabel: "protected.automations.patch" },
   );
-}
-
-export function bindProtectedAutomationJob(
-  database: OpenClawStateDatabase,
-  input: {
-    profileId: string;
-    automationId: string;
-    jobId: string;
-    definitionRevision: number;
-    now: number;
-  },
-): BindProtectedAutomationJobResult {
-  ensureSchema(database);
-  const admissionFacts = {
-    kind: "protected-automation",
-    action: "bind-job",
-    profileId: input.profileId,
-    automationId: input.automationId,
-    jobId: input.jobId,
-    definitionRevision: input.definitionRevision,
-  };
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: admissionFacts });
-      const kysely = typedDatabase(db);
-      const activeAdmission = executeSqliteQuerySync(
-        db,
-        kysely
-          .selectFrom("protected_admissions")
-          .select("id")
-          .where("profile_id", "=", input.profileId)
-          .where("status", "=", "approved")
-          .limit(1),
-      ).rows[0];
-      if (!activeAdmission) {
-        return { status: "member_inactive" as const };
-      }
-      const automation = executeSqliteQuerySync(
-        db,
-        kysely
-          .selectFrom("protected_automations")
-          .select(["central_owner_profile_id", "definition_revision"])
-          .where("id", "=", input.automationId),
-      ).rows[0];
-      if (!automation) {
-        return { status: "automation_not_found" as const };
-      }
-      if (
-        automation.central_owner_profile_id !== input.profileId ||
-        !executeSqliteQuerySync(
-          db,
-          kysely
-            .selectFrom("protected_automation_members")
-            .select("automation_id")
-            .where("automation_id", "=", input.automationId)
-            .where("profile_id", "=", input.profileId)
-            .where("role", "=", "owner"),
-        ).rows[0]
-      ) {
-        return { status: "owner_mismatch" as const };
-      }
-      if (automation.definition_revision !== input.definitionRevision) {
-        return { status: "definition_revision_mismatch" as const };
-      }
-      const bindingByAutomation = executeSqliteQuerySync(
-        db,
-        kysely
-          .selectFrom("protected_automation_job_bindings")
-          .selectAll()
-          .where("automation_id", "=", input.automationId),
-      ).rows[0];
-      const bindingByJob = executeSqliteQuerySync(
-        db,
-        kysely
-          .selectFrom("protected_automation_job_bindings")
-          .select("automation_id")
-          .where("job_id", "=", input.jobId),
-      ).rows[0];
-      if (
-        (bindingByAutomation && bindingByAutomation.job_id !== input.jobId) ||
-        (bindingByJob && bindingByJob.automation_id !== input.automationId)
-      ) {
-        return { status: "binding_conflict" as const };
-      }
-      if (bindingByAutomation) {
-        executeSqliteQuerySync(
-          db,
-          kysely
-            .updateTable("protected_automation_job_bindings")
-            .set({
-              central_owner_profile_id: input.profileId,
-              definition_revision: input.definitionRevision,
-              updated_at: input.now,
-            })
-            .where("automation_id", "=", input.automationId),
-        );
-        const result = {
-          status: "bound" as const,
-          binding: {
-            jobId: bindingByAutomation.job_id,
-            automationId: bindingByAutomation.automation_id,
-            centralOwnerProfileId: input.profileId,
-            definitionRevision: input.definitionRevision,
-            createdAt: bindingByAutomation.created_at,
-            updatedAt: input.now,
-          },
-        };
-        requestSqliteWorkerOperationAdmission({ stage: "commit", facts: admissionFacts });
-        deferSqliteWorkerCommitReceipt(db, admissionFacts);
-        return result;
-      }
-      executeSqliteQuerySync(
-        db,
-        kysely.insertInto("protected_automation_job_bindings").values({
-          job_id: input.jobId,
-          automation_id: input.automationId,
-          central_owner_profile_id: input.profileId,
-          definition_revision: input.definitionRevision,
-          created_at: input.now,
-          updated_at: input.now,
-        }),
-      );
-      const result = {
-        status: "bound" as const,
-        binding: {
-          jobId: input.jobId,
-          automationId: input.automationId,
-          centralOwnerProfileId: input.profileId,
-          definitionRevision: input.definitionRevision,
-          createdAt: input.now,
-          updatedAt: input.now,
-        },
-      };
-      requestSqliteWorkerOperationAdmission({ stage: "commit", facts: admissionFacts });
-      deferSqliteWorkerCommitReceipt(db, admissionFacts);
-      return result;
-    },
-    { path: database.path },
-    { operationLabel: "protected.automations.bind-job" },
-  );
-}
-
-export function readProtectedAutomationJobBinding(
-  database: OpenClawStateDatabase,
-  jobId: string,
-): ProtectedAutomationJobBinding | undefined {
-  ensureSchema(database);
-  const row = executeSqliteQuerySync(
-    database.db,
-    typedDatabase(database.db)
-      .selectFrom("protected_automation_job_bindings")
-      .selectAll()
-      .where("job_id", "=", jobId),
-  ).rows[0];
-  if (!row) {
-    return undefined;
-  }
-  return {
-    jobId: row.job_id,
-    automationId: row.automation_id,
-    centralOwnerProfileId: row.central_owner_profile_id,
-    definitionRevision: row.definition_revision,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
 }

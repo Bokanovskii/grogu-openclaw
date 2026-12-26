@@ -40,7 +40,10 @@ export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;
 export const NATIVE_WORKSPACE_PUBLICATION_TOOL = "publish_workspace_file";
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
 export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
-export const NATIVE_TURN_REQUEST_BYTES = 96 * 1024;
+export const MEMBER_WORKER_FRAME_BYTES = 96 * 1024;
+// Six JSON bytes per UTF-16 unit for the bounded automation fields, plus room
+// for the existing turn envelope, topic context and tool catalog.
+export const NATIVE_TURN_FRAME_BYTES = 512 * 1024;
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
 
 export const guestNativeClaimRefusalSchema = Type.Enum([
@@ -331,7 +334,7 @@ const nativeSdkTiming = Type.Union([
 export type NativeSdkTiming = Static<typeof nativeSdkTiming>;
 export const isNativeSdkTiming = (value: unknown): value is NativeSdkTiming =>
   Value.Check(nativeSdkTiming, value);
-const nativeText = Type.String({ maxLength: NATIVE_TURN_REQUEST_BYTES });
+const nativeText = Type.String({ maxLength: MEMBER_WORKER_FRAME_BYTES });
 export const NativeBrowserFailureSchema = Type.Object(
   {
     stage: ProtectedBrowserFailureEvidenceSchema.properties.stage,

@@ -1187,7 +1187,7 @@ const memberResultDescription =
   "A staged post is not a delivery receipt. Completion requires native receipts for all required destinations. ";
 
 export const memberToolDescription =
-  "Find and maintain shared Research topics. " +
+  "Find and maintain Research topics. You can update a matching topic with new facts. Do not guess or write if nothing changed. " +
   memberEditingDescription +
   "If duplicate goals exist, update the best match and leave the others. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +

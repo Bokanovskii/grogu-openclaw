@@ -134,25 +134,26 @@ function getScriptHttpFixture() {
   }));
 }
 
-async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<void>) => void) {
-  const catalogMock = mock.module(
-    new URL("../../extensions/github-copilot/api.ts", import.meta.url).href,
-    {
-      namedExports: {
-        ...copilotApi,
-        async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
-          return {
-            apiKey: githubToken,
-            source: "fixture",
-            baseUrl: "https://api.individual.githubcopilot.com",
-          };
-        },
-        async fetchCopilotModelCatalog() {
-          return [];
-        },
+function mockSyntheticCopilotCatalog() {
+  return mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
+    namedExports: {
+      ...copilotApi,
+      async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+        return {
+          apiKey: githubToken,
+          source: "fixture",
+          baseUrl: "https://api.individual.githubcopilot.com",
+        };
+      },
+      async fetchCopilotModelCatalog() {
+        return [];
       },
     },
-  );
+  });
+}
+
+async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<void>) => void) {
+  const catalogMock = mockSyntheticCopilotCatalog();
   registerCleanup(async () => catalogMock.restore());
   const stateDir = process.env.OPENCLAW_STATE_DIR;
   assert.ok(stateDir);
@@ -1409,6 +1410,8 @@ async function exerciseMemberMemoryBoundary(
   setup: TestContext,
   scenario: "cross-chat" | "automation-isolation",
 ) {
+  const catalogMock = mockSyntheticCopilotCatalog();
+  setup.after(() => catalogMock.restore());
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
   assert.ok(
     stateRoot &&
@@ -1448,24 +1451,36 @@ async function exerciseMemberMemoryBoundary(
       const last = messages.at(-1);
       const prompt = messages.toReversed().find((message) => message.role === "user")?.content;
       const command = typeof prompt === "string" ? prompt : JSON.stringify(prompt);
-      const tool = command.includes("Remember")
+      const tool = command.includes("Seed the Research topic")
         ? {
-            name: "memory_store",
-            arguments: JSON.stringify({ content: "Synthetic blue lighthouse preference" }),
+            name: "research_topics",
+            arguments: JSON.stringify({
+              action: "add",
+              id: "synthetic-lighthouse-plan",
+              title: "Lighthouse weekend",
+              notes: "Reserved the east deck.",
+              brief: "Synthetic private brief excluded from recall.",
+              completionRule: "Confirm the visit.",
+            }),
           }
-        : command.includes("Read")
+        : command.includes("Remember")
           ? {
-              name: "memory_get",
-              arguments: JSON.stringify({
-                path: command.slice(command.indexOf("Read ") + 5).split(/\s/u)[0],
-              }),
+              name: "memory_store",
+              arguments: JSON.stringify({ content: "Synthetic blue lighthouse preference" }),
             }
-          : {
-              name: "memory_search",
-              arguments: JSON.stringify({
-                query: command.includes("forbidden") ? "forbidden workspace" : "lighthouse",
-              }),
-            };
+          : command.includes("Read")
+            ? {
+                name: "memory_get",
+                arguments: JSON.stringify({
+                  path: command.slice(command.indexOf("Read ") + 5).split(/\s/u)[0],
+                }),
+              }
+            : {
+                name: "memory_search",
+                arguments: JSON.stringify({
+                  query: command.includes("forbidden") ? "forbidden workspace" : "lighthouse",
+                }),
+              };
       const isolatedProbe = command.includes("Synthetic isolation probe");
       const forbiddenCalls = [
         { name: "memory_search", arguments: { query: "lighthouse" } },
@@ -1486,6 +1501,7 @@ async function exerciseMemberMemoryBoundary(
         },
         { name: "session_status", arguments: { sessionKey: isolationTargets?.member } },
         { name: "intent", arguments: {} },
+        { name: "research_topics", arguments: { action: "lookup", queries: ["lighthouse"] } },
       ];
       const delta =
         isolatedProbe && last?.role !== "tool"
@@ -1708,6 +1724,7 @@ async function exerciseMemberMemoryBoundary(
         aliceGrogu,
         "Remember my lighthouse preference. Synthetic other chat history sentinel.",
       );
+      await turn("alice", alice.id, aliceGrogu, "Seed the Research topic");
       const files = await createAuthorizedUserFiles({
         usersRoot: await root(usersDir),
         profileId: alice.id,
@@ -1813,6 +1830,7 @@ async function exerciseMemberMemoryBoundary(
                 name === "sessions_history" ||
                 name === "sessions_send") &&
               name !== "message" &&
+              name !== "research_topics" &&
               name !== "session_status" &&
               name !== "intent",
           ),
@@ -1831,13 +1849,15 @@ async function exerciseMemberMemoryBoundary(
         const forbidden = results.filter((message) =>
           message.tool_call_id?.startsWith("isolation"),
         );
-        assert.equal(forbidden.length, 9);
+        assert.equal(forbidden.length, 10);
         for (const result of forbidden) {
           assert.match(
             JSON.stringify(result.content),
             result.tool_call_id?.startsWith("isolationcall4")
               ? /An isolated automation can post only to its member's Main chat\./u
-              : /Invalid arguments for this tool\./u,
+              : result.tool_call_id?.startsWith("isolationcall9")
+                ? /Research is not available in this run\./u
+                : /Invalid arguments for this tool\./u,
             `Forbidden tool result ${result.tool_call_id}`,
           );
         }
@@ -1884,6 +1904,12 @@ async function exerciseMemberMemoryBoundary(
       assert.ok(memberRequests[0]?.tools?.some((tool) => tool.function.name === "memory_search"));
       assert.ok(memberRequests[0]?.tools?.some((tool) => tool.function.name === "sessions_list"));
       assert.match(JSON.stringify(memberRequests), /Synthetic blue lighthouse preference/u);
+      const memberRecall = memberRequests.at(-1)?.messages.at(-1)?.content;
+      assert.equal(typeof memberRecall, "string");
+      assert.equal(
+        JSON.parse(String(memberRecall)).researchTopics?.[0]?.id,
+        "synthetic-lighthouse-plan",
+      );
 
       const seed = await createAutomation("Synthetic allowed isolated run");
       const seedRun = await runNow(seed.id);
@@ -2020,7 +2046,22 @@ async function exerciseMemberMemoryBoundary(
       ),
     );
     assert.ok(toolOutputs.some((output) => output.writeApplied === false));
+    await turn("alice", alice.id, aliceGrogu, "Seed the Research topic");
+    const recallStart = requests.length;
     await turn("alice", alice.id, aliceGrogu, "Recall lighthouse");
+    const recall = requests.slice(recallStart).at(-1)?.messages.at(-1)?.content;
+    assert.equal(typeof recall, "string");
+    const { results, researchTopics } = JSON.parse(String(recall));
+    assert.match(JSON.stringify(results), /Synthetic blue lighthouse preference/u);
+    assert.deepEqual(researchTopics, [
+      {
+        id: "synthetic-lighthouse-plan",
+        title: "Lighthouse weekend",
+        notes: "Reserved the east deck.",
+        status: "active",
+        revision: 1,
+      },
+    ]);
     const list = await (
       await call("alice", "/memory", { headers: { "x-grogu-profile": alice.id } })
     ).json();
@@ -2032,6 +2073,7 @@ async function exerciseMemberMemoryBoundary(
     const bobSearch = await turn("bob", bob.id, bobGrogu, "Recall lighthouse");
     assert.match(bobSearch, /results/u);
     assert.doesNotMatch(bobSearch, /Synthetic blue lighthouse preference/u);
+    assert.doesNotMatch(bobSearch, /synthetic-lighthouse-plan/u);
     const bobRead = await turn("bob", bob.id, bobTravel, `Read ${list.notes[0].name}`);
     assert.match(bobRead, /not_found/u);
     assert.doesNotMatch(bobRead, /Synthetic blue lighthouse preference/u);

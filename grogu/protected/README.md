@@ -1316,6 +1316,19 @@ After native stop, both installed and candidate code must pass `release-check`.
 The check inspects child recovery without loading the chat runtime.
 Each check uses its release's compiled runtime source when available. Without
 a matching archive, the check runs from source.
+
+For a read-only retry snapshot after the runtime has fully stopped, first
+confirm neither `openclaw.sqlite-wal` nor `openclaw.sqlite-shm` exists. Open
+`file:/Users/groguProtected/state/state/openclaw.sqlite?mode=ro&immutable=1`
+with `sqlite3 -readonly`. Do not use `immutable=1` while a writer or WAL exists
+or create sidecar files to make the snapshot work.
+
+For paired media activation, compare the reviewed predecessor and candidate
+installer pins. Stage only the files whose pins change in the installer's
+input directory. For example, if only seed and control change, supply only
+`seed.iso` and `control.iso`; the installer copies the unchanged signed worker
+from the installed payload. Extra files cause a refusal before activation.
+
 Only code moves between `service/` and `releases/previous/`.
 State, secrets, configuration, and the independent client tree never move.
 Retain one previous code release for recovery, not a copy of member data.

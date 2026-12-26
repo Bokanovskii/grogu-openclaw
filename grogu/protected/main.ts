@@ -521,6 +521,7 @@ async function startProtectedRuntimeWithEntries({
   const resolveSparkyKey = () => resolveSecretRefString(sparkySecret, { config });
   const app = createProtectedHttp({
     origin,
+    filesOrigin: settings.filesOrigin,
     stateDir,
     accessIssuer,
     probeGuestReadiness:
@@ -671,6 +672,7 @@ async function startProtectedRuntimeWithEntries({
     staticClient,
     behindReleaseEntry ? "runtime-proxy" : "direct",
     stateDir,
+    behindReleaseEntry ? undefined : settings.filesOrigin,
   );
   let seatsAeroLoginActive = false;
   const deploymentControl = await createProtectedDeploymentControl(

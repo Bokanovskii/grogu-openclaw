@@ -9,6 +9,7 @@ import {
   recordProtectedApiResponse,
   recordProtectedClientFailure,
 } from "./api-response-outcomes.js";
+import { isFilePage } from "./file-pages.js";
 import { isLoopbackPeer, protectedLoopbackPeerHeader } from "./loopback-owner.js";
 
 export type OnProtectedResponseSettled = (release: () => void) => void;
@@ -81,7 +82,9 @@ export function createProtectedServer(
   staticClient?: (request: Request) => Promise<Response | undefined>,
   streamProbeHop: "entry" | "runtime-proxy" | "direct" = "direct",
   stateDir?: string,
+  filesOrigin?: string,
 ) {
+  const filesHost = filesOrigin && new URL(filesOrigin).host;
   // Large attachment uploads can spend minutes on a mobile uplink; headers keep the short deadline.
   return createServer({ requestTimeout: 300_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
     const started = performance.now();
@@ -118,6 +121,12 @@ export function createProtectedServer(
         outgoing.writeHead(400, { "cache-control": "no-store" }).end();
         return;
       }
+      const host = incoming.headers.host?.toLowerCase();
+      const fileHost = filesHost !== undefined && host === filesHost;
+      if (fileHost && !isFilePage(new URL(`${origin}${incoming.url}`).pathname)) {
+        outgoing.writeHead(404, { "cache-control": "no-store" }).end();
+        return;
+      }
 
       const method = incoming.method ?? "GET";
       const headers = new Headers();
@@ -139,7 +148,7 @@ export function createProtectedServer(
           : {}),
       });
       const response =
-        (await staticClient?.(request)) ??
+        (fileHost ? undefined : await staticClient?.(request)) ??
         (await handle(request, (release) => releases.push(release)));
       // Before pipeline takes ownership, cancel any body that cannot reach the socket.
       let piping = false;

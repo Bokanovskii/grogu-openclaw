@@ -753,9 +753,29 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker.time, "monotonic", side_effect=[0, 1, 121]), \
                 patch.object(worker.time, "sleep"), patch.object(worker, "checked") as launchctl, \
                 patch.object(worker, "lifecycle") as lifecycle:
-            with self.assertRaisesRegex(worker.Refused, "It was not forced off"):
+            with self.assertRaisesRegex(worker.Refused, "Worker disk custody did not settle in time"):
                 worker.stop_for_release()
         launchctl.assert_called_once_with(["/bin/launchctl", "kill", "SIGUSR2", "system/" + worker.LABEL])
+        lifecycle.assert_not_called()
+
+    def test_confirmed_unclean_stop_cannot_activate_paired_release(self):
+        self.path.chmod(0o750)
+        self.file("disk.img")
+        boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        with patch.object(worker, "directory", side_effect=lambda _: contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "read_small"), patch.object(worker, "verify_stop_definition"), \
+                patch.object(worker, "current_host_boot", return_value=boot), \
+                patch.object(worker, "disk_xattr", return_value=None), \
+                patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "verify_disk"), \
+                patch.object(worker, "check_stopped_filesystem") as check, \
+                patch.object(worker, "replace_guest_media") as replace, \
+                patch.object(worker, "lifecycle") as lifecycle:
+            for operation in (worker.stop_for_release, worker.activate_paired_release):
+                with self.assertRaisesRegex(worker.Refused, "No clean guest shutdown receipt"):
+                    operation()
+        check.assert_not_called()
+        replace.assert_not_called()
         lifecycle.assert_not_called()
 
     def test_production_media_transition_is_forward_only(self):

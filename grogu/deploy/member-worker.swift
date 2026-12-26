@@ -240,7 +240,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   }
 
   enum StopFailurePolicy {
-    case exitWorker, retainVM, recoverExchange
+    case exitWorker, recoverGuest
   }
 
   private enum ForcedStopReason: String {
@@ -300,8 +300,9 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   func settle() { exit(exitCode) }
 
   func finish(code: Int32, message: String, graceful: Bool = false,
-              stopFailurePolicy: StopFailurePolicy = .exitWorker, kernelPanicSupersedesStop: Bool = false) {
-    let superseding = finishing && self.stopFailurePolicy == .retainVM && kernelPanicSupersedesStop
+              stopFailurePolicy: StopFailurePolicy = .exitWorker,
+              supersedesGracefulStop: Bool = false) {
+    let superseding = finishing && supersedesGracefulStop && (vmStartPending || awaitingGuestStop)
     guard !finishing || superseding else { return }
     if superseding { awaitingGuestStop = false }
     finishing = true
@@ -361,28 +362,16 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
           scheduleStopDeadline(.now() + .seconds(30)) {
             if self.awaitingGuestStop {
               let observation = self.guestDeathConsole.shutdownObservation()
-              if self.stopFailurePolicy == .recoverExchange {
-                self.awaitingGuestStop = false
-                workerLog.error("Guest shutdown exceeded its grace period. \(observation, privacy: .public)")
-                self.forceStop(reason: .guestDeadline)
-              } else {
-                workerLog.error("Guest shutdown is still pending; leaving the VM owned. \(observation, privacy: .public) vm-state=\(self.vm.state.rawValue, privacy: .public)")
-              }
+              self.awaitingGuestStop = false
+              workerLog.error("Guest shutdown exceeded its grace period. \(observation, privacy: .public)")
+              self.forceStop(reason: .guestDeadline)
             }
           }
         } catch {
-          if stopFailurePolicy == .recoverExchange {
-            forceStop(reason: .guestRequestFailed)
-          } else {
-            workerLog.error("Guest shutdown request failed; leaving the VM owned.")
-          }
+          forceStop(reason: .guestRequestFailed)
         }
       } else {
-        if stopFailurePolicy == .recoverExchange {
-          forceStop(reason: .guestRequestUnavailable)
-        } else {
-          workerLog.error("Guest shutdown request unavailable; leaving the VM owned.")
-        }
+        forceStop(reason: .guestRequestUnavailable)
       }
       return
     }
@@ -418,7 +407,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
       return
     }
     let now = DispatchTime.now()
-    let retainOnFailure = stopFailurePolicy == .recoverExchange
+    let retainOnFailure = stopFailurePolicy == .recoverGuest
     if !retainOnFailure, let deadline = gracefulStopDeadline, now < deadline {
       watchStop(until: now + .seconds(5))
     }

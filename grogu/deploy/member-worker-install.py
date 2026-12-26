@@ -756,7 +756,8 @@ def confirm_clean_shutdown(fd, boot):
     fingerprint = f":{info.st_dev}:{info.st_ino}:{info.st_size}:{sec}:{ns}".encode("ascii")
     require(disk_xattr(fd, OWNER_XATTR) is None
             and disk_xattr(fd, CLEAN_STOP_XATTR) == boot + fingerprint,
-            "No clean guest shutdown receipt for this disk and host boot. Retain maintenance.")
+            "No clean guest shutdown receipt for this disk and host boot. Retain maintenance. "
+            "If the VM stopped uncleanly, boot the current worker for its root check and retry a clean stop.")
 
 
 class StoppedFilesystemDamaged(Refused):
@@ -1678,7 +1679,7 @@ def stop_for_release(*, on_timeout=None):
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
                         require(requested and on_timeout is not None,
-                                "Guest did not shut down cleanly in time. It was not forced off.")
+                                "Worker disk custody did not settle in time. Retain maintenance.")
                         on_timeout(fd, boot)
                         return
                     if not requested:

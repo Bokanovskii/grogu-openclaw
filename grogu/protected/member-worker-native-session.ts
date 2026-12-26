@@ -35,6 +35,7 @@ import {
   type NativeGithubSearchTimeout,
   type NativeHistoryImportMessage,
   type NativeSessionEvent,
+  type MemberWorkerRequest,
   type NativeSessionFrame,
   type NativeSdkTurnOrder,
   type NativeSessionCredential,
@@ -1052,11 +1053,11 @@ export async function openMemberWorkerNativeSession(options: {
           signal.throwIfAborted();
           options.authority.assertCurrent();
         };
-        const request = {
+        const request: MemberWorkerRequest = {
           version: MEMBER_WORKER_VERSION,
           requestId: randomUUID(),
           workspaceId,
-          op: "workspace.keepalive" as const,
+          op: "workspace.keepalive",
         };
         const result = await control.exchange(request, assertCurrent, signal);
         assertCurrent();

@@ -658,6 +658,17 @@ void describe("SDK journal HTTP", () => {
             role === "user" && String(content).includes("Watch for a synthetic booking"),
         ),
       );
+    const hostTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    assert.ok(
+      runRequests[0]?.messages.some(
+        ({ role, content }) =>
+          role === "system" &&
+          String(content).includes(
+            `The client's local time zone for this turn is ${hostTimeZone}.`,
+          ),
+      ),
+      "an interval automation gives the model the host time zone in its system prompt",
+    );
     assert.ok(
       runRequests[0]?.tools?.some((tool) => tool.function.name === "automation_complete"),
       "a run with doneWhen exposes its completion tool",

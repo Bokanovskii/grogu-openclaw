@@ -5356,7 +5356,9 @@ one window: `day` (`today`, `yesterday`, or `YYYY-MM-DD`) or `since`/`until`.
 Calendar dates use the Mac's local time zone. A date-only `until` includes that day.
 The chat and automation tools require a time zone for date-times, such as
 `2026-01-02T15:00:00Z` for UTC.
-They can filter by `chat_id` or `handle`. Leave `query` out to list recent messages
+The automation prompt gives the model the time zone of its cron schedule.
+For interval schedules, it gives the model the Mac's time zone.
+Count and search can filter by `chat_id` or `handle`. Leave `query` out to list recent messages
 (past 24 hours by default). With `query`, the reader matches literal text
 without regard to case and searches all history if no dates are given. It does
 not load an index or a model. Lists and searches page with `limit` (1 to 50)

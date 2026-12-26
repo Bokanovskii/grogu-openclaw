@@ -7699,6 +7699,10 @@ export function createProtectedHttp(options: {
         provider: definition.model.provider,
         model: definition.model.id,
         text: prompt,
+        timeZone:
+          definition.schedule.kind === "cron"
+            ? definition.schedule.tz
+            : Intl.DateTimeFormat().resolvedOptions().timeZone,
         ...(definition.thinking ? { thinking: definition.thinking } : {}),
         ...(definition.contextSize === undefined ? {} : { contextSize: definition.contextSize }),
         ...(definition.model.provider === "github-copilot" ? { account: "server" } : {}),

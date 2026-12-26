@@ -5996,6 +5996,8 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
         args = { name: catalogId("travel/travel-dashboard") };
       } else {
         assert.match(toolResult, /```html/u);
+        assert.match(toolResult, /travel-dashboard\/page\/base\.html/u);
+        assert.doesNotMatch(toolResult, /<style|<script|--trip-/u);
         assert.equal(seesAwardSkill, false);
       }
     } else if (userText.includes("Fixture invalid skill")) {

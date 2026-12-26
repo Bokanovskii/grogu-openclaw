@@ -3621,7 +3621,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   // Instructions and skill guidance stay server-side.
   assert.doesNotMatch(
     JSON.stringify(catalogV1),
-    /evidence-based summaries|careful travel planner|trip-head/i,
+    /evidence-based summaries|careful travel planner|page\/base\.html/i,
   );
   const created = await first.call("alice", "/chats", {
     method: "POST",

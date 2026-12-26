@@ -6720,7 +6720,7 @@ is reported as `unknown`; writer quiescence is not established, and the command
 does not read transcript contents or delete files. This report does not authorize
 cleanup.
 
-Travel ships with two skills and the dashboard template in
+Travel ships with two skills and the dashboard page design in
 `grogu/member-runtime/travel/`. The [Travel plugin](../plugins/travel/README.md)
 discovers Seats.aero tools when a native Copilot turn loads the Award flights
 skill. Loading the Travel dashboard skill does not contact Seats.aero.
@@ -6728,11 +6728,13 @@ After a successful plugin skill load, later eligible journal turns in the same
 chat restore its tools before inference without repeating the skill text. The journal keeps
 the plugin and skill identities for restoration, not connector authority or
 credentials. Deploy the host and worker together so both accept the list.
-Award results appear in the chat by default; the skill uses the dashboard
-template only when the member requests a file, page, dashboard, or trip plan.
+Award results appear in the chat by default; the skill makes a dashboard
+page only when the member requests a file, page, dashboard, or trip plan.
 Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.
-Skill frontmatter supplies `name` and `description`. The shared skill reader
-includes Travel's bundled `template.html`. The prompt lists skill names
+Skill frontmatter supplies `name` and `description`. The Travel dashboard
+skill gives the model only example content. Its styles, script, and section menu
+stay in `page/base.html`; the model joins that file with its content in the
+worker, so `load_plugin` never sends the design to the model. The prompt lists skill names
 and descriptions; `skills_read` loads the selected host skill's complete
 guidance on request without granting general filesystem reads. In native
 Copilot turns, Travel is discovered through `load_plugin` instead. The

@@ -47,13 +47,23 @@ RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "9008c0c902ffe2b3b631acde3ae77e5ffd76cc02df9a3babeffce8ba85df9c63"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "a8703dcb853661256992abe8a2c9c832c5fe13a3706a26da600f4651a0966ce7"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "control.iso": "1102c0c3c04c7f70703597a47b6ad0887581b553e032147cb47ce4b4a76003df",
+    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+    "seed.iso": "e3f9f488a701708ca80270fe073a560c521617f8d27a4baf3a5b306efa4e9676",
+    "worker": "ac587b5a7df4baa8da1c5813f723f51530b41f3fef6315def2d3e0610eb6ae50",
+}
+# The guest media and native worker activate with the protected host.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
+MEDIA_REPLACEMENT_FROM_PINS = {
     "control.iso": "f6175138fe59eda779cc6702824da24889b179f1b5cd22aff8d80dfabeba5e0c",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
@@ -61,9 +71,6 @@ PRODUCTION_PINS = {
     "seed.iso": "fdc90fcc2263b1d105ca7376ce752091c835cef6d710f1e06dd372d2c89f248f",
     "worker": "a8703dcb853661256992abe8a2c9c832c5fe13a3706a26da600f4651a0966ce7",
 }
-# This release replaces only the native worker through replace-worker.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = False
-MEDIA_REPLACEMENT_FROM_PINS = None
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
 MEDIA_ROLLBACK_INSTALLER_SHA256 = None
 MEDIA_STAGE = ".payload-media-next"

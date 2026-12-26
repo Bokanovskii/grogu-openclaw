@@ -240,7 +240,8 @@ function nativeBrowserServerConfig(directory, outputDirectory) {
 const alcoveIdentity =
   "Alcove is a private agent harness for Grogu, an always-on personal assistant. Answer directly in plain language. Always try to finish the request thoroughly before you respond.";
 
-const alcoveInstructions = "Link to the exact source, not a guessed URL.";
+const alcoveInstructions =
+  "Link to the exact source, not a guessed URL. Run independent tool calls and script steps in parallel.";
 
 // Replace mode sends only Alcove's text. Customize mode kept SDK templates that differ by model family.
 const systemMessage = {

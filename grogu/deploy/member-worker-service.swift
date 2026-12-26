@@ -198,6 +198,8 @@ struct WorkerDiskBoot {
   static let cleanStopMarker = "com.grogu.member-worker.clean-stop"
   static let panicMarker = "com.grogu.member-worker.last-panic"
   private static let filesystemMarker = "com.grogu.member-worker.root-check-failed"
+  private static let workspaceRecoveryMarker = "com.grogu.member-worker.workspace-io-retry"
+  private static let workspaceRecoveryWindowSeconds: Int64 = 3_600
   let boot: UUID
 
   static func current() throws -> Self {
@@ -260,6 +262,22 @@ struct WorkerDiskBoot {
     var status: UInt8 = 1
     try require(fsetxattr(disk, filesystemMarker, &status, 1, 0, 0) == 0 && fsync(disk) == 0,
       "Cannot persist the root-check failure fence.")
+  }
+
+  static func recordWorkspaceIOFailure(_ disk: Int32, unixSeconds: Int64) throws {
+    var bytes = [UInt8](repeating: 0, count: 20)
+    let count = fgetxattr(disk, workspaceRecoveryMarker, &bytes, bytes.count, 0, 0)
+    if count > 0, let previous = Int64(String(decoding: bytes.prefix(count), as: UTF8.self)),
+      previous > 0, previous <= unixSeconds, unixSeconds - previous < workspaceRecoveryWindowSeconds
+    {
+      try recordFilesystemFailure(disk)
+      workerLog.error("Workspace disk I/O failed again within an hour. Disk recovery is required.")
+      return
+    }
+    let result = Array(String(unixSeconds).utf8).withUnsafeBytes {
+      fsetxattr(disk, workspaceRecoveryMarker, $0.baseAddress, $0.count, 0, 0)
+    }
+    try require(result == 0 && fsync(disk) == 0, "Cannot persist the workspace disk retry receipt.")
   }
 
   static func settle(_ disk: Int32, cleanGuestShutdown: Bool = false) throws {
@@ -2452,6 +2470,8 @@ final class WorkerService: VMOwner {
         // On fence persistence failure, retain the existing VM-owner interlock.
         if check == .error || check == .failed {
           try WorkerDiskBoot.recordFilesystemFailure(disk)
+        } else if guestDeathConsole.sawWorkspaceIOFailure() {
+          try WorkerDiskBoot.recordWorkspaceIOFailure(disk, unixSeconds: Int64(time(nil)))
         }
         try WorkerDiskBoot.settle(disk, cleanGuestShutdown: guestShutdownCompleted)
       }

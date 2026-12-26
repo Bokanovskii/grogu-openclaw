@@ -29,6 +29,7 @@ export function startProtectedWorkerHealth(
   let turnAlerted = false;
   let failedTurnTimes: number[] = [];
   let filesystemAlerted = false;
+  let diskFailureCount = 0;
   let lastReason: string | undefined;
   const record = (reason: string, elapsedMs?: number) => {
     if (reason !== lastReason) {
@@ -46,6 +47,7 @@ export function startProtectedWorkerHealth(
 
   const sample = async () => {
     const startedAt = now();
+    const observedDiskFailures = diskFailureCount;
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
     const result = await racePromiseWithAbortSignal(
       () => probe(signal),
@@ -59,6 +61,10 @@ export function startProtectedWorkerHealth(
       return;
     }
     const sampledAt = now();
+    if (observedDiskFailures !== diskFailureCount) {
+      next = setTimeout(() => void sample(), 2_000).unref();
+      return;
+    }
     if (result.ready) {
       if (lastReason) {
         record("recovered", sampledAt - startedAt);
@@ -122,9 +128,16 @@ export function startProtectedWorkerHealth(
   return {
     unavailableReason,
     ready: () => unavailableReason() === undefined,
-    recordTurn(outcome: "worker-failed" | "complete") {
+    recordTurn(outcome: "worker-failed" | "worker-disk-io" | "complete") {
       if (lifetime.signal.aborted) {
         return;
+      }
+      if (outcome === "worker-disk-io") {
+        diskFailureCount++;
+        readyUntil = -Infinity;
+        readySince = undefined;
+        unavailableSince ??= now();
+        record("workspace-disk-io");
       }
       if (outcome === "complete") {
         failedTurnTimes = [];

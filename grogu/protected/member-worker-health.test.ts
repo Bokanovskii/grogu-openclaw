@@ -180,3 +180,33 @@ void test("worker outage alerts on repeated failed turns despite successful read
   }
   assert.deepEqual(alerts, ["turn-failures", "runtime-unavailable", "turn-failures"]);
 });
+
+void test("a workspace disk failure invalidates readiness and an in-flight successful sample", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stale = Promise.withResolvers<void>();
+  let calls = 0;
+  const alerts: string[] = [];
+  const health = startProtectedWorkerHealth(
+    async () => {
+      if (++calls === 2) {
+        return stale.promise;
+      }
+      if (calls > 2) {
+        throw new MemberWorkerFailure("filesystem-unavailable", "readiness.native");
+      }
+    },
+    (reason) => alerts.push(reason),
+  );
+  t.after(health.stop);
+  await setImmediate();
+  assert.equal(health.ready(), true);
+  t.mock.timers.tick(10_000);
+  health.recordTurn("worker-disk-io");
+  assert.equal(health.unavailableReason(), "workspace-disk-io");
+  stale.resolve();
+  await setImmediate();
+  assert.equal(health.ready(), false);
+  t.mock.timers.tick(2_000);
+  await setImmediate();
+  assert.deepEqual(alerts, ["filesystem-unavailable"]);
+});

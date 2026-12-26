@@ -667,7 +667,7 @@ async function prepareNativeTurns(
   const journalEvent = (type: string, data: object) =>
     Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`);
   let workspaceOpenError: Error | undefined;
-  let workspaceOpenDeadline: AbortController | undefined;
+  let workspaceOpenAttempts: number | undefined;
   const releaseStreamEntered = Promise.withResolvers<void>();
   let releaseDuringResearch = false;
   let releaseStreamJob: string | undefined;
@@ -773,13 +773,14 @@ async function prepareNativeTurns(
             if (workspaceOpenError) {
               throw workspaceOpenError;
             }
-            if (workspaceOpenDeadline && !request.priority) {
-              workspaceOpenDeadline.abort(new DOMException("Workspace deadline", "TimeoutError"));
-              return {
-                ...base,
-                error: "workspace-open-failed",
-                workspaceOpenDiagnostic: "image-open:errno-5",
-              };
+            if (workspaceOpenAttempts !== undefined && !request.priority) {
+              return workspaceOpenAttempts++ === 0
+                ? {
+                    ...base,
+                    error: "workspace-open-failed",
+                    workspaceOpenDiagnostic: "image-open:errno-5",
+                  }
+                : { ...base, error: "not-ready" };
             }
             return { ...base, opened: true };
           case "workspace.status": {
@@ -3276,13 +3277,7 @@ async function prepareNativeTurns(
         await call("admin", "/chats", { method: "POST", body: {}, headers }),
       );
       const requestId = randomUUID();
-      workspaceOpenDeadline = new AbortController();
-      const originalTimeout = AbortSignal.timeout;
-      const timeoutMock = t.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
-        milliseconds === 15_000 && workspaceOpenDeadline
-          ? workspaceOpenDeadline.signal
-          : originalTimeout(milliseconds),
-      );
+      workspaceOpenAttempts = 0;
       try {
         const response = await call("admin", `/chats/${chat.id}/turns`, {
           method: "POST",
@@ -3296,9 +3291,20 @@ async function prepareNativeTurns(
           },
         });
         assert.equal(response.status, 200);
-        assert.match(await response.text(), /"code":"script_worker_failed"/u);
+        const reply = await response.text();
+        assert.equal(workspaceOpenAttempts, 1);
+        assert.match(reply, /"code":"script_worker_failed"/u);
+        assert.ok(
+          reply.includes(
+            "Grogu could not open the workspace because of a disk error. The worker is restarting. Try again in a minute.",
+          ),
+        );
         const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
-        assert.equal(health.run.causeKey, "worker:worker_error");
+        assert.equal(health.run.causeKey, "worker:workspace_open_failed");
+        const failedEvent = health.events.find(
+          (event: { type: string }) => event.type === "send.failed",
+        );
+        assert.equal(failedEvent?.facts.workspace_open_diagnostic, "image-open:errno-5");
         const diagnostics = health.events.find(
           (event: { type: string }) => event.type === "turn.diagnostics",
         );
@@ -3307,7 +3313,6 @@ async function prepareNativeTurns(
           refusalReason: "workspace-open-failed",
           errorClass: "worker_refusal",
         });
-        assert.doesNotMatch(JSON.stringify(health), /image-open:errno-5/u);
         assert.deepEqual(
           health.events
             .filter(
@@ -3330,8 +3335,7 @@ async function prepareNativeTurns(
         );
       } finally {
         failure = undefined;
-        workspaceOpenDeadline = undefined;
-        timeoutMock.mock.restore();
+        workspaceOpenAttempts = undefined;
       }
       return;
     }

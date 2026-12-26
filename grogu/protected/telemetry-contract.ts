@@ -7,6 +7,7 @@ import {
   ProtectedToolFailureEvidenceSchema,
   ProtectedTurnIssueSchema,
   ProtectedToolValidationRuleSchema,
+  WorkspaceOpenDiagnosticSchema,
   protectedWorkerStartFailureSchema,
   type ProtectedSdkIdentityFailure,
   type ProtectedWorkerStartFailure,
@@ -115,6 +116,15 @@ const failureEvent = {
     duration_ms: time.nullable(),
   }),
 } as const;
+const turnFailureEvent = {
+  ...failureEvent,
+  reason: issueReason.or(z.literal("workspace_open_failed")),
+  facts: failureEvent.facts.extend({
+    workspace_open_diagnostic: z
+      .custom<string>((value) => Value.Check(WorkspaceOpenDiagnosticSchema, value))
+      .optional(),
+  }),
+};
 const measuredMs = z.number().nonnegative().nullable();
 export const automationLifecycleReason = z.string().regex(/^[a-z][a-z0-9_-]{0,127}$/u);
 const automationDeliveryStage = z.enum([
@@ -311,8 +321,12 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     facts: turnDiagnosticFacts,
   }),
   z.strictObject({ ...failureEvent, type: z.literal("model.failed"), phase: issuePhase }),
-  z.strictObject({ ...failureEvent, type: z.literal("send.failed"), phase: issuePhase }),
-  z.strictObject({ ...failureEvent, type: z.literal("automation.turn_failed"), phase: issuePhase }),
+  z.strictObject({ ...turnFailureEvent, type: z.literal("send.failed"), phase: issuePhase }),
+  z.strictObject({
+    ...turnFailureEvent,
+    type: z.literal("automation.turn_failed"),
+    phase: issuePhase,
+  }),
   z.strictObject({
     ...eventIdentity,
     type: z.literal("automation.lifecycle"),

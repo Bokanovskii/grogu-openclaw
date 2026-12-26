@@ -838,8 +838,8 @@ export function createProtectedScriptBroker(options: {
 
   /**
    * Capacity refusals wait without a time limit: the turn ends only through its lifetime signal
-   * (Stop, access loss, release or shutdown). A guest workspace-open failure is retried for
-   * nativeWorkspaceOpenFailedRetryMs from its first occurrence, then settles with that failure.
+   * (Stop, access loss, release or shutdown). Retry guest workspace-open failures for
+   * nativeWorkspaceOpenFailedRetryMs, except disk I/O errors that fence the guest.
    */
   async function openNativeWorkspace(scope: Scope, markSetup?: ProtectedTurnTimer["at"]) {
     const signal = scope.lifetime.signal;
@@ -911,6 +911,9 @@ export function createProtectedScriptBroker(options: {
           last = current;
           scope.quietWorkspaceRefusals = true;
           if (openFailed) {
+            if (error.workspaceOpenDiagnostic?.endsWith(":errno-5")) {
+              throw error;
+            }
             openFailedWindow ??= AbortSignal.timeout(nativeWorkspaceOpenFailedRetryMs);
             if (openFailedWindow.aborted) {
               throw error;

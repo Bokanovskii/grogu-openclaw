@@ -29,6 +29,7 @@ export const protectedMeCapabilities = node({
   firstTurn: Type.Optional(Type.Boolean()),
   chatWarm: Type.Optional(Type.Literal(true)),
   files: Type.Optional(Type.Boolean()),
+  filesOrigin: Type.Optional(Type.String()),
   artifactRetention: Type.Optional(Type.Boolean()),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
   personalConnectionsStatusV2: Type.Optional(Type.Literal(true)),

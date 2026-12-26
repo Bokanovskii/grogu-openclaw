@@ -48,6 +48,7 @@ import {
   type ProtectedSharedChatModel,
   type ProtectedChatStorage,
   type ProtectedChatSummary,
+  type ProtectedMemberArtifact,
   type ProtectedCreateSideChatResponse,
   type ProtectedFirstTurnRequest,
   type ProtectedMessage,
@@ -387,6 +388,7 @@ import {
   type ProtectedTurnTelemetryInput,
   readProtectedModelHealth,
 } from "./feedback-store.js";
+import { filePageDownload, filePageListing, filePageNames, isFilePage } from "./file-pages.js";
 import {
   beginFirstTurnFiles,
   recoverFirstTurnFiles,
@@ -951,6 +953,7 @@ function accessReceipt(request: Request): string | undefined {
 }
 export function createProtectedHttp(options: {
   origin: string;
+  filesOrigin?: string;
   stateDir: string;
   accessIssuer: string;
   ownerSubject?: string;
@@ -9868,6 +9871,7 @@ export function createProtectedHttp(options: {
     let automationCatalog = catalogFor();
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
+    const filePage = isFilePage(path);
     const isChatWarm = path === `${base}${chatWarmPath}` && request.method === "POST";
     let warmChatId: string | null = null;
     const logChatWarmFailure = (reason: string, status: number) => {
@@ -9942,6 +9946,7 @@ export function createProtectedHttp(options: {
       }
       const publicBase = "/request-access/api";
       if (
+        !filePage &&
         !path.startsWith(`${base}/`) &&
         path !== publicBase &&
         !path.startsWith(`${publicBase}/`)
@@ -9950,6 +9955,12 @@ export function createProtectedHttp(options: {
       }
       const pathname = path.startsWith(`${base}/`) ? path.slice(base.length) : "";
       const method = request.method;
+      if (filePage && method !== "GET" && method !== "HEAD") {
+        return new Response(null, {
+          status: 405,
+          headers: { ...commonHeaders, allow: "GET, HEAD" },
+        });
+      }
       if (
         (pathname === "/widget-sandbox" || pathname === "/widget-measurement") &&
         method === "GET"
@@ -9970,14 +9981,23 @@ export function createProtectedHttp(options: {
         return await options.answerAccessProof(request);
       }
       const origin = request.headers.get("origin");
+      const fetchSite = request.headers.get("sec-fetch-site");
+      const fileNavigation =
+        filePage &&
+        method === "GET" &&
+        request.headers.get("sec-fetch-mode") === "navigate" &&
+        request.headers.get("sec-fetch-dest") === "document" &&
+        (origin === null || origin === "null" || origin === options.filesOrigin);
       const gmailCallback = path === PROTECTED_OWNER_GMAIL_CALLBACK_PATH && method === "GET";
       const seatsAeroCallback = path === protectedSeatsAeroCallbackPath && method === "GET";
       if (
-        (origin !== null && origin !== options.origin) ||
-        (method !== "GET" && origin !== options.origin) ||
-        (!gmailCallback &&
-          !seatsAeroCallback &&
-          request.headers.get("sec-fetch-site") === "cross-site")
+        !fileNavigation &&
+        ((origin !== null && origin !== options.origin) ||
+          (method !== "GET" && !(filePage && method === "HEAD") && origin !== options.origin) ||
+          (!gmailCallback &&
+            !seatsAeroCallback &&
+            (fetchSite === "cross-site" ||
+              (fetchSite === "same-site" && origin === null && !filePage))))
       ) {
         throw new ProtectedError(
           403,
@@ -12708,6 +12728,7 @@ export function createProtectedHttp(options: {
         owner = authority,
         sharedCheck?: () => Promise<void>,
         sharedChatId?: string,
+        inline?: { chatId?: string },
       ) => {
         const check = sharedCheck ?? revalidate;
         const scope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
@@ -12734,8 +12755,15 @@ export function createProtectedHttp(options: {
             "The file changed. Read it before downloading.",
           );
         }
+        if (
+          inline &&
+          (inline.chatId ? !file.chatIds.includes(inline.chatId) : file.chatIds.length)
+        ) {
+          return notFound();
+        }
         let offset = 0;
-        const stream = new ReadableStream<Uint8Array>({
+        let end = file.size;
+        const source: UnderlyingSource<Uint8Array> = {
           async pull(controller) {
             try {
               const result = await files(
@@ -12745,7 +12773,7 @@ export function createProtectedHttp(options: {
                     id: file.id,
                     expectedVersion: file.version,
                     offset,
-                    length: 262144,
+                    length: Math.min(262144, end - offset),
                   }),
                 owner.assertCurrent,
                 request.signal,
@@ -12756,7 +12784,7 @@ export function createProtectedHttp(options: {
               }
               await check();
               controller.enqueue(Buffer.from(result.content, "base64"));
-              if (result.nextOffset === undefined) {
+              if (result.nextOffset === undefined || result.nextOffset >= end) {
                 controller.close();
               } else {
                 offset = result.nextOffset;
@@ -12765,8 +12793,16 @@ export function createProtectedHttp(options: {
               controller.error(error);
             }
           },
-        });
-        return new Response(stream, {
+        };
+        if (inline) {
+          await check();
+          return filePageDownload(request, file, (start, length) => {
+            offset = start;
+            end = start + length;
+            return new ReadableStream(source);
+          });
+        }
+        return new Response(new ReadableStream(source), {
           headers: {
             ...commonHeaders,
             "content-type": "application/octet-stream",
@@ -12962,6 +12998,7 @@ export function createProtectedHttp(options: {
             });
           }),
           capabilities: {
+            ...(options.filesOrigin && { filesOrigin: options.filesOrigin }),
             modelAccounts: {
               server: modelAccounts.available(),
               delegation: modelAccounts.available() && identity.kind !== "development",
@@ -15592,6 +15629,153 @@ export function createProtectedHttp(options: {
       });
       const ownerChatSummary = async (ownerProfileId: string, chatId: string) =>
         (await chats.list(ownerAuthority(ownerProfileId))).find((chat) => chat.id === chatId);
+      const sharedChatGrants = () =>
+        sharing("protectedSharing.sharedChats", { profileId: profile.id });
+      const grantKey = ({
+        ownerProfileId,
+        chatId,
+        grantedAt,
+        shareId,
+      }: Awaited<ReturnType<typeof sharedChatGrants>>[number]) =>
+        JSON.stringify([ownerProfileId, chatId, grantedAt, shareId]);
+      const sharedChatReader = async (ownerProfileId: string, chatId: string) => {
+        const owner = ownerAuthority(ownerProfileId);
+        const readAccess = () =>
+          sharing("protectedSharing.chatAccess", { profileId: profile.id, ownerProfileId, chatId });
+        if (!(await readAccess())) {
+          return notFound();
+        }
+        await holdChatDisclosure(ownerProfileId, chatId);
+        const access = await readAccess();
+        if (!access) {
+          return notFound();
+        }
+        await chats.readEntry(owner, chatId);
+        const check = async () => {
+          const current = await readAccess();
+          if (
+            !current ||
+            current.shareId !== access.shareId ||
+            current.grantedAt !== access.grantedAt
+          ) {
+            notFound();
+          }
+          await revalidate();
+        };
+        await check();
+        return { owner, check, access };
+      };
+      if (filePage) {
+        const parts = /^\/files\/(?:([a-f0-9-]{36}|saved)\/([^/]*))?$/u.exec(path);
+        if (
+          !parts ||
+          (parts[1] !== undefined && parts[1] !== "saved" && !uuidPattern.test(parts[1]))
+        ) {
+          return notFound();
+        }
+        const [, folder, name] = parts;
+        const head = method === "HEAD";
+        const ownChats = folder === "saved" ? [] : await visibleChats();
+        const ownChat = ownChats.find(({ id }) => id === folder);
+        const grants =
+          ownChat || folder === "saved" || identity.kind === "development"
+            ? []
+            : await sharedChatGrants();
+        if (!folder) {
+          const links = [
+            { href: "saved/", label: "Files without a chat" },
+            ...ownChats.map(({ id, title }) => ({ href: `${id}/`, label: title })),
+          ];
+          const sharedLinks = new Map<string, (typeof links)[number]>();
+          for (const grant of grants) {
+            try {
+              const { check } = await sharedChatReader(grant.ownerProfileId, grant.chatId);
+              const chat = await ownerChatSummary(grant.ownerProfileId, grant.chatId);
+              if (chat) {
+                await check();
+                sharedLinks.set(grantKey(grant), { href: `${chat.id}/`, label: chat.title });
+              }
+            } catch (error) {
+              if (!(error instanceof ProtectedError) || error.status !== 404) {
+                throw error;
+              }
+            }
+          }
+          await revalidate();
+          if (sharedLinks.size) {
+            const current = await sharedChatGrants();
+            assertCurrent();
+            for (const grant of current) {
+              const link = sharedLinks.get(grantKey(grant));
+              if (link) {
+                links.push(link);
+              }
+            }
+          }
+          return filePageListing("Saved files", links, head);
+        }
+        const chatId = folder === "saved" ? undefined : folder;
+        const grant = grants.find(({ chatId: id }) => id === chatId);
+        if (chatId && !ownChat && !grant) {
+          return notFound();
+        }
+        if (ownChat) {
+          await holdOrdinaryOwnerRead(ownChat.id);
+        }
+        const shared = grant && (await sharedChatReader(grant.ownerProfileId, grant.chatId));
+        const owner = shared ? shared.owner : authority;
+        const check = shared ? shared.check : revalidate;
+        const entries = await files(
+          async (owned) => {
+            const scope = artifactScope(owned, chatId, owner, shared ? check : undefined);
+            const artifacts: ProtectedMemberArtifact[] = [];
+            let cursor: string | undefined;
+            do {
+              const result = await memberArtifacts.execute(scope, {
+                action: "list",
+                scope: chatId ? "chat" : "library",
+                cursor,
+              });
+              if (!("artifacts" in result)) {
+                throw new Error("Saved file listing is unavailable.");
+              }
+              artifacts.push(...result.artifacts.filter((file) => chatId || !file.chatIds.length));
+              cursor = result.nextCursor;
+            } while (cursor);
+            await check();
+            return filePageNames(artifacts);
+          },
+          owner.assertCurrent,
+          request.signal,
+          owner.profileId,
+        );
+        if (!name) {
+          return filePageListing(
+            ownChat?.title ?? (chatId ? "Shared chat files" : "Files without a chat"),
+            [
+              { href: "../", label: "All saved files" },
+              ...entries.map(({ file, segment }) => ({
+                href: segment,
+                label: file.name,
+              })),
+            ],
+            head,
+          );
+        }
+        const selected = entries.find(
+          ({ file, segment }) => segment === name || `~${file.id}` === name,
+        );
+        if (!selected) {
+          return notFound();
+        }
+        return await artifactDownload(
+          selected.file.id,
+          owner,
+          shared ? check : undefined,
+          shared ? chatId : undefined,
+          { chatId },
+        );
+      }
       const removeOrphanShare = async (ownerProfileId: string, chatId: string) =>
         retireSharing(
           await sharing("protectedSharing.delete", {
@@ -15660,14 +15844,8 @@ export function createProtectedHttp(options: {
       }
       if (pathname === "/shared/chats" && method === "GET") {
         requireSharing();
-        const grants = await sharing("protectedSharing.sharedChats", { profileId: profile.id });
+        const grants = await sharedChatGrants();
         const owned = new Map<string, ProtectedChatSummary[]>();
-        const grantKey = ({
-          ownerProfileId,
-          chatId,
-          grantedAt,
-          shareId,
-        }: (typeof grants)[number]) => JSON.stringify([ownerProfileId, chatId, grantedAt, shareId]);
         const shared = new Map<string, ProtectedSharedChatSummary>();
         for (const grant of grants) {
           await holdChatDisclosure(grant.ownerProfileId, grant.chatId);
@@ -15692,7 +15870,7 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         if (grants.length) {
-          const current = await sharing("protectedSharing.sharedChats", { profileId: profile.id });
+          const current = await sharedChatGrants();
           assertCurrent();
           const currentKeys = new Set(current.map(grantKey));
           for (const key of shared.keys()) {
@@ -15710,31 +15888,7 @@ export function createProtectedHttp(options: {
       if (sharedChat?.[1] && sharedChat[2] && method === "GET") {
         requireSharing();
         const [, ownerProfileId, chatId, sharedRest] = sharedChat;
-        const target = { ownerProfileId, chatId };
-        const owner = ownerAuthority(ownerProfileId);
-        const readAccess = () =>
-          sharing("protectedSharing.chatAccess", { profileId: profile.id, ...target });
-        if (!(await readAccess())) {
-          return notFound();
-        }
-        await holdChatDisclosure(ownerProfileId, chatId);
-        const access = await readAccess();
-        if (!access) {
-          return notFound();
-        }
-        await chats.readEntry(owner, chatId);
-        const check = async () => {
-          const current = await readAccess();
-          if (
-            !current ||
-            current.shareId !== access.shareId ||
-            current.grantedAt !== access.grantedAt
-          ) {
-            notFound();
-          }
-          await revalidate();
-        };
-        await check();
+        const { owner, check, access } = await sharedChatReader(ownerProfileId, chatId);
         if (!sharedRest) {
           const { chat } = await readChat(chatId, owner, undefined, check);
           delete chat.activeRun;

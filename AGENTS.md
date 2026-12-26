@@ -106,6 +106,11 @@ than accepting the implementing agent's conclusions; do not repeat the task's fu
 investigation or require an evidence matrix.
 Use the outer loop's completed checks as evidence; do not repeat tests, builds,
 lint, reproductions, screenshots, environment setup, CI watching, or publication work.
+Review the knowledge saved in the repository as part of every code review. Lasting
+decisions and lessons from the change must be in the document that owns them, and the
+documents for the changed behavior must be correct, useful, free of superseded guidance,
+and consistent with the [product direction](grogu/product-direction.md). Missing or wrong
+guidance is a finding. Do not ask for text that repeats the code.
 Read test code to assess coverage. If a concrete code concern needs missing or stale
 validation, report the specific gap and the smallest useful check for the outer loop.
 Do not perform that check or restart the outer loop from the reviewer.
@@ -146,7 +151,7 @@ Run the CLI via `pnpm openclaw ...` or `pnpm dev`, never `node --import tsx src/
 
 Read matching guides in full; commands and details stay with them.
 
-- **Alcove/Grogu cross-repository work:** [agent workflow](grogu/agent-workflow.md) maps frontend/backend owners, paired protocol artifacts, isolated checks, and GroguBot setup/debugging. Shared lessons belong in versioned owner docs, not private memory.
+- **Alcove/Grogu cross-repository work:** [agent workflow](grogu/agent-workflow.md) maps frontend/backend owners, paired protocol artifacts, isolated checks, GroguBot setup/debugging, and the [rules for prompts and tool text](grogu/agent-workflow.md#change-prompts-and-tool-text). Shared lessons belong in versioned owner docs, not private memory.
 - **Plugins/SDK:** [plugins](extensions/AGENTS.md), [loader](src/plugins/AGENTS.md), [SDK](src/plugin-sdk/AGENTS.md) (owns public boundary expansion, including outside callers).
 - **Channels/message actions:** [channel boundary](src/channels/AGENTS.md), [channel responsibilities](docs/plugins/sdk-channel-plugins.md).
 - **Agent tools, prompts, admission, lifecycle:** [agents](src/agents/AGENTS.md), [Gateway](src/gateway/AGENTS.md).

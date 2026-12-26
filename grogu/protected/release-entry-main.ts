@@ -16,7 +16,7 @@ async function main() {
   if (!configPath || !clientPath || !path.isAbsolute(configPath) || !path.isAbsolute(clientPath)) {
     throw new Error("Select absolute release configuration and client paths.");
   }
-  const { origin, port } = parseDeploySettings(await readSettingsJson(configPath));
+  const { origin, filesOrigin, port } = parseDeploySettings(await readSettingsJson(configPath));
   const configDirectory = path.dirname(configPath);
   const releases = path.resolve(configDirectory, "../releases");
   const disclosures = createProtectedEntryDisclosures();
@@ -35,7 +35,7 @@ async function main() {
   });
   const client = await createProtectedStaticClient(await root(clientPath, { symlinks: "reject" }));
   const stateDir = path.resolve(path.dirname(configPath), "../state");
-  const server = createProtectedServer(origin, entry.fetch, client, "entry", stateDir);
+  const server = createProtectedServer(origin, entry.fetch, client, "entry", stateDir, filesOrigin);
   const control = await createProtectedDeploymentControl(
     path.join(configDirectory, "entry-control.sock"),
     entry.control,

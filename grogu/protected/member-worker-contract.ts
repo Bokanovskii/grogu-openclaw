@@ -1007,7 +1007,7 @@ export function parseNativeSessionExchange(
 export type NativeChatWorkspace = { profileDirectory: string; chatId: string };
 
 export type WorkspaceRequest =
-  | { op: "workspace.open"; memberKey: string; priority?: "warm" }
+  | { op: "workspace.open"; memberKey: string; priority?: "warm" | "chat-warm" }
   | {
       op: "workspace.write";
       path: string;

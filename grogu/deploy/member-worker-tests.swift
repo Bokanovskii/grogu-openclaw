@@ -827,6 +827,16 @@ let workspaceOpenBinding: [String: Any] = [
 let workspaceOpen = try ControlRequest(json(workspaceOpenBinding.merging([
   "memberKey": jobID,
 ]) { _, new in new }))
+for priority in ["warm", "chat-warm"] {
+  _ = try ControlRequest(json(workspaceOpenBinding.merging([
+    "memberKey": jobID, "priority": priority,
+  ]) { _, new in new }))
+}
+expectRefusal {
+  _ = try ControlRequest(json(workspaceOpenBinding.merging([
+    "memberKey": jobID, "priority": "foreground",
+  ]) { _, new in new }))
+}
 var workspaceOpenReply = workspaceOpenBinding
 workspaceOpenReply["error"] = "workspace-open-failed"
 expectRefusal { try workspaceOpen.validateResponse(json(workspaceOpenReply)) }

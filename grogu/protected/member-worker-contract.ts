@@ -182,6 +182,7 @@ export type NativeSessionFrame =
       sessionId: string;
       model: string;
       github: NativeSessionCredential | null;
+      alternateGithub?: NativeSessionCredential;
       sparky: { model: string } | null;
       prepareSdk?: true;
       historyOnly?: true;
@@ -598,6 +599,15 @@ const nativeEvent = Type.Union([
             modelCatalogMs: Type.Optional(nativeSdkTimingMs),
             githubMcpMs: Type.Optional(nativeSdkTimingMs),
             githubToolsMs: Type.Optional(nativeSdkTimingMs),
+            alternateAccountMs: Type.Optional(nativeSdkTimingMs),
+            alternateAccountFailure: Type.Optional(
+              Type.Union([
+                Type.Literal("session"),
+                Type.Literal("catalog"),
+                Type.Literal("cleanup"),
+                Type.Literal("timeout"),
+              ]),
+            ),
           },
           { additionalProperties: false },
         ),

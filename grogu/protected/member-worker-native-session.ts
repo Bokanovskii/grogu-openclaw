@@ -108,7 +108,7 @@ async function waitOutNotReady<T>(operation: () => Promise<T>, signal: AbortSign
   }
 }
 
-type Opening = Extract<NativeSessionFrame, { type: "open" }> & {
+type Opening = Omit<Extract<NativeSessionFrame, { type: "open" }>, "alternateGithub"> & {
   traceSdk?: true;
   sdkCache?: string;
 };
@@ -340,6 +340,9 @@ export async function openMemberWorkerNativeSession(options: {
   opening: Opening;
   sparky?: NativeSparkyRoute;
   warm?: true;
+  warmAlternate?: Pick<Authority, "assertCurrent" | "revalidate"> & {
+    github: NativeSessionCredential;
+  };
   residentAdmission?: true;
   relayContextTiers?: boolean;
   journal?: NativeJournal;
@@ -355,6 +358,7 @@ export async function openMemberWorkerNativeSession(options: {
     options;
   let openingAuthority: Authority | undefined = options.authority;
   let exchangeAuthority: Authority | undefined = openingAuthority;
+  const { warmAlternate } = options;
   const { traceSdk, sdkCache, ...opening } = options.opening;
   // The SDK's current Copilot inference credential, or undefined once a failed rebind or
   // continuation makes it unknown; a turn sends its credential only when it may differ.
@@ -613,6 +617,7 @@ export async function openMemberWorkerNativeSession(options: {
   try {
     const authority = openingAuthority;
     if (
+      (warmAlternate && (!warm || journal?.restore)) ||
       (opening.historyOnly && !journal) ||
       (journal &&
         (residentAdmission ||
@@ -734,15 +739,76 @@ export async function openMemberWorkerNativeSession(options: {
     options.markSetup?.("nativeWorkerReady");
     const openStartedAt = performance.now();
     options.markSetup?.("nativeSdkOpenExchangeStarted", openStartedAt);
-    let event = (
-      await exchange(
-        { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
-        authority,
+    const dispatchOpen = (
+      admission: Authority,
+      onDispatch: () => void,
+      alternateGithub?: NativeSessionCredential,
+    ) =>
+      exchange(
+        {
+          ...opening,
+          ...(alternateGithub && { alternateGithub }),
+          sparky: options.sparky ? { model: options.sparky.model } : null,
+        },
+        admission,
         startSignal,
         null,
-        options.markSetup && (() => options.markSetup?.("nativeSdkOpenDispatched")),
-      )
-    ).frame;
+        onDispatch,
+      );
+    const markDispatch = () => options.markSetup?.("nativeSdkOpenDispatched");
+    const open = async () => {
+      if (warmAlternate) {
+        let dispatched = false;
+        let alternateRefused = false;
+        // Release the alternate credential only while its admission is live.
+        // After delivery the primary account owns readiness, claim, and the journal.
+        const alternateAdmission: Authority = {
+          ...authority,
+          assertCurrent() {
+            authority.assertCurrent();
+            if (!dispatched) {
+              try {
+                warmAlternate.assertCurrent();
+              } catch (error) {
+                alternateRefused = true;
+                throw error;
+              }
+            }
+          },
+          async revalidate() {
+            try {
+              await warmAlternate.revalidate();
+            } catch (error) {
+              alternateRefused = true;
+              throw error;
+            }
+          },
+        };
+        try {
+          return await dispatchOpen(
+            alternateAdmission,
+            () => {
+              dispatched = true;
+              markDispatch();
+            },
+            warmAlternate.github,
+          );
+        } catch (error) {
+          if (!alternateRefused || dispatched) {
+            throw error;
+          }
+          console.warn(
+            "[protected-copilot-alternate-warm]",
+            JSON.stringify({
+              reason: publicError(error).code,
+              durationMs: Math.round(performance.now() - openStartedAt),
+            }),
+          );
+        }
+      }
+      return dispatchOpen(authority, markDispatch);
+    };
+    let event = (await open()).frame;
     options.markSetup?.("nativeSdkOpenAcknowledged");
     if (!event) {
       options.markSetup?.("nativeSdkOpenPollingStarted");
@@ -836,7 +902,13 @@ export async function openMemberWorkerNativeSession(options: {
       options.noteSetup?.("nativeSdkRuntimeWaitMs", event.openTiming.runtimeWaitMs);
       options.noteSetup?.("nativeSdkSessionOpenMs", event.openTiming.sessionMs);
       options.noteSetup?.("nativeSdkGuestOpenMs", event.openTiming.guestOpenMs);
-      const { modelCatalogMs, githubMcpMs, githubToolsMs } = event.openTiming;
+      const {
+        modelCatalogMs,
+        githubMcpMs,
+        githubToolsMs,
+        alternateAccountMs,
+        alternateAccountFailure,
+      } = event.openTiming;
       if (modelCatalogMs !== undefined) {
         options.noteSetup?.("nativeSdkWarmModelCatalogMs", modelCatalogMs);
       }
@@ -845,6 +917,15 @@ export async function openMemberWorkerNativeSession(options: {
       }
       if (githubToolsMs !== undefined) {
         options.noteSetup?.("nativeSdkWarmGithubToolsMs", githubToolsMs);
+      }
+      if (alternateAccountMs !== undefined) {
+        options.noteSetup?.("nativeSdkWarmAlternateAccountMs", alternateAccountMs);
+        if (alternateAccountFailure) {
+          console.warn(
+            "[protected-copilot-alternate-warm]",
+            JSON.stringify({ reason: alternateAccountFailure, durationMs: alternateAccountMs }),
+          );
+        }
       }
     }
     options.markSetup?.("nativeSdkReady");

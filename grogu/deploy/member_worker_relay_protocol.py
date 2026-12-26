@@ -263,7 +263,12 @@ def validate_request(value):
                     github = selection["github"]
             if frame["type"] == "turn" and "github" in frame:
                 github = frame["github"]
-            if ((frame["type"] == "continueSettledTurn" and frame.get("selection") is not None)
+            if frame["type"] == "open" and "alternateGithub" in frame:
+                github = frame["alternateGithub"]
+                if frame.get("prepareSdk") is not True or frame.get("github") is None:
+                    raise Refused("invalid-request")
+            if ((frame["type"] == "open" and "alternateGithub" in frame)
+                    or (frame["type"] == "continueSettledTurn" and frame.get("selection") is not None)
                     or (frame["type"] == "turn" and "github" in frame)):
                 if not isinstance(github, dict) or set(github) != {"kind", "token"}:
                     raise Refused("invalid-request")
@@ -275,7 +280,8 @@ def validate_request(value):
                 if not pattern or not re.fullmatch(pattern, token):
                     raise Refused("invalid-request")
             if frame["type"] == "open":
-                optional = {"prepareSdk", "historyOnly", "historyCompaction", "githubSearchStartup"}
+                optional = {"prepareSdk", "historyOnly", "historyCompaction", "githubSearchStartup",
+                            "alternateGithub"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
                     raise Refused("invalid-request")
                 if "githubSearchStartup" in frame and (

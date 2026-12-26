@@ -208,6 +208,7 @@ export const protectedTurnNotes = [
   "nativeSdkWarmModelCatalogMs",
   "nativeSdkWarmGithubMcpMs",
   "nativeSdkWarmGithubToolsMs",
+  "nativeSdkWarmAlternateAccountMs",
   "nativeFirstRequestWebSocket",
   "nativeFirstRequestStartedWsFallback",
   "nativeFirstRequestWsFallbackMs",

@@ -2367,35 +2367,42 @@ async function captureLunaResponses(
   t,
   answer,
   calls = [],
-  { onSession, model = "gpt-6-luna" } = {},
+  { onSession, model = "gpt-6-luna", models = [model], credentialRequests } = {},
 ) {
   const lunaRequests = [];
+  const entries = models.map((id) => ({
+    id,
+    name: "Synthetic Copilot model",
+    vendor: "OpenAI",
+    model_picker_enabled: true,
+    supported_endpoints: ["/responses"],
+    capabilities: {
+      family: "gpt-6",
+      type: "chat",
+      tokenizer: "o200k_base",
+      limits: { max_prompt_tokens: 60000, max_output_tokens: 4096 },
+      supports: { streaming: true, tool_calls: true, vision: true },
+    },
+  }));
   const capi = createServer(async (req, res) => {
     if (req.method === "GET") {
+      credentialRequests?.push(req.url);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify(
           req.url === "/models"
-            ? {
-                object: "list",
-                data: [
-                  {
-                    id: model,
-                    name: "Synthetic Copilot model",
-                    vendor: "OpenAI",
-                    model_picker_enabled: true,
-                    supported_endpoints: ["/responses"],
-                    capabilities: {
-                      family: "gpt-6",
-                      type: "chat",
-                      tokenizer: "o200k_base",
-                      limits: { max_prompt_tokens: 60000, max_output_tokens: 4096 },
-                      supports: { streaming: true, tool_calls: true, vision: true },
-                    },
-                  },
-                ],
-              }
-            : {},
+            ? { object: "list", data: entries }
+            : req.url === "/meta" && credentialRequests
+              ? { models: { data: entries } }
+              : req.url === "/copilot_internal/user" && credentialRequests
+                ? {
+                    login: req.headers.authorization?.includes("github_pat_")
+                      ? "synthetic-delegated"
+                      : "synthetic-owner",
+                    chat_enabled: true,
+                    endpoints: { api: url },
+                  }
+                : {},
         ),
       );
       return;
@@ -2429,7 +2436,7 @@ async function captureLunaResponses(
       id: "resp_fixture",
       object: "response",
       created_at: 1,
-      model,
+      model: request.model,
       status: "completed",
       output: [item],
       usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
@@ -2475,7 +2482,9 @@ async function captureLunaResponses(
         credentials: {
           ...credentials,
           host: url,
-          copilotUser: { login: "synthetic", chat_enabled: true, endpoints: { api: url } },
+          ...(!credentialRequests && {
+            copilotUser: { login: "synthetic", chat_enabled: true, endpoints: { api: url } },
+          }),
         },
       });
     t.mock.method(session.rpc.gitHubAuth, "setCredentials", ({ credentials }) =>
@@ -2485,7 +2494,7 @@ async function captureLunaResponses(
       const installed = await routeCredentials({ type: "token", token });
       assert.equal(installed.success, true);
     }
-    onSession?.(session);
+    onSession?.(session, token);
     return session;
   };
   const create = CopilotClient.prototype.createSession;
@@ -2499,6 +2508,115 @@ async function captureLunaResponses(
     return redirect(await resume.call(this, id, { ...config, github }), token);
   });
   return lunaRequests;
+}
+
+for (const [expectedFailure, name] of [
+  [
+    undefined,
+    "cross-account warm Send keeps credential and catalog fetches before the journal save",
+  ],
+  ["catalog", "a failed alternate catalog leaves the primary warm worker usable"],
+  ["timeout", "a stalled alternate catalog does not hold the primary warm worker"],
+]) {
+  test(name, (t) => checkWarmAccounts(t, expectedFailure));
+}
+
+async function checkWarmAccounts(t, expectedFailure) {
+  const directory = await mkdtemp(join(tmpdir(), "native-warm-accounts-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const model = "gpt-6-luna";
+  const selected = "claude-haiku-5.5";
+  const credentialRequests = [];
+  const alternateGithub = { kind: "delegated-copilot", token: "github_pat_synthetic" };
+  const catalogStarted = Promise.withResolvers();
+  const releaseCatalog = Promise.withResolvers();
+  if (expectedFailure === "timeout") {
+    const originalTimeout = AbortSignal.timeout;
+    t.mock.method(AbortSignal, "timeout", (ms) => {
+      if (ms !== 150) {
+        return originalTimeout(ms);
+      }
+      const deadline = new AbortController();
+      void catalogStarted.promise.then(() => deadline.abort());
+      return deadline.signal;
+    });
+  }
+  const requests = await captureLunaResponses(t, "PONG", [], {
+    models: [model, selected],
+    credentialRequests,
+    onSession(session, token) {
+      t.mock.method(session.rpc.mcp, "list", async () => ({ servers: [] }));
+      t.mock.method(session.rpc.tools, "initializeAndValidate", async () => ({}));
+      if (expectedFailure && token === alternateGithub.token) {
+        t.mock.method(session.rpc.model, "list", async () => {
+          if (expectedFailure === "timeout") {
+            catalogStarted.resolve();
+            await releaseCatalog.promise;
+          }
+          throw new Error("Synthetic alternate catalog failure.");
+        });
+      }
+    },
+  });
+  const [sessionId, turnId, clientTurnId] = Array.from({ length: 3 }, randomUUID);
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
+  void worker.catch(() => {});
+  try {
+    send({
+      type: "open",
+      sessionId,
+      model,
+      github: { kind: "member-oauth", token: "gho_syntheticowner" },
+      alternateGithub,
+      sparky: null,
+      prepareSdk: true,
+    });
+    const ready = await receive();
+    assert.equal(ready.type, "ready");
+    assert.equal(typeof ready.openTiming?.alternateAccountMs, "number");
+    assert.equal(ready.openTiming?.alternateAccountFailure, expectedFailure);
+    const beforeSend = credentialRequests.length;
+    send({
+      type: "turn",
+      turnId,
+      clientTurnId,
+      model: selected,
+      ...(!expectedFailure && { github: alternateGithub }),
+      prompt: "Reply PONG.",
+      tools: [],
+      commitFirstMessage: true,
+    });
+    const saved = await receive();
+    assert.equal(saved.type, "firstMessageSaved");
+    assert.equal(requests.length, 0, "Inference must wait for the host to commit the message.");
+    send({ type: "firstMessageCommitted", turnId, messageId: saved.messageId });
+    for (;;) {
+      const event = await receive();
+      assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      if (event.type === "complete") {
+        assert.equal(event.text, "PONG");
+        break;
+      }
+    }
+    assert.deepEqual(
+      requests.map((request) => request.model),
+      [selected],
+    );
+    assert.deepEqual(
+      credentialRequests
+        .slice(beforeSend)
+        .filter((path) => ["/copilot_internal/user", "/meta"].includes(path)),
+      [],
+    );
+    releaseCatalog.resolve();
+    send({ type: "close" });
+    await worker;
+  } finally {
+    releaseCatalog.resolve();
+    disconnect();
+  }
 }
 
 test("native image-only turns ask the Copilot provider to describe the attached image", async (t) => {

@@ -601,7 +601,13 @@ async function prepareNativeTurns(
   const claimedJobs = new Set<string>();
   let refuseNextWarmClaim = false;
   const turnsOnClaimedJobs = new Map<string, string>();
-  const warmOpening = new AsyncLocalStorage<{ slot: string; chatId: string }>();
+  const warmOpening = new AsyncLocalStorage<{
+    slot: string;
+    chatId: string;
+    alternateGithub: Extract<NativeSessionFrame, { type: "open" }>["alternateGithub"];
+    alternateExpired: boolean;
+  }>();
+  let expireNextWarmAlternateAfterDispatch = false;
   const warmOpenings: NonNullable<ReturnType<typeof warmOpening.getStore>>[] = [];
   const warmJobs = new Map<string, NonNullable<ReturnType<typeof warmOpening.getStore>>>();
   const warmSparkyJobs = new Set<string>();
@@ -632,8 +638,9 @@ async function prepareNativeTurns(
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
     control: {
-      async exchange(request, assertCurrent, signal) {
+      async exchange(request, assertCurrent, signal, onDispatch) {
         assertCurrent();
+        onDispatch?.();
         const base = {
           version: request.version,
           requestId: request.requestId,
@@ -1443,6 +1450,14 @@ async function prepareNativeTurns(
                   });
                 }
                 if (frame.prepareSdk) {
+                  const opening = warmJobs.get(request.jobId);
+                  if (opening) {
+                    opening.alternateGithub = frame.alternateGithub;
+                    if (frame.alternateGithub && expireNextWarmAlternateAfterDispatch) {
+                      expireNextWarmAlternateAfterDispatch = false;
+                      opening.alternateExpired = true;
+                    }
+                  }
                   if (frame.sparky?.model === model.id) {
                     warmSparkyJobs.add(request.jobId);
                   }
@@ -2844,13 +2859,40 @@ async function prepareNativeTurns(
     if (!slot) {
       return openNative(...args);
     }
-    const opening = { slot, chatId: args[0].sessionId };
+    const invocation = args[0];
+    const alternate = invocation.warmAlternate;
+    const opening = {
+      slot,
+      chatId: invocation.sessionId,
+      alternateGithub: undefined,
+      alternateExpired: false,
+    };
+    if (alternate) {
+      const assertNotExpired = () => {
+        assert.equal(opening.alternateExpired, false, "The unused warm credential has expired.");
+      };
+      args[0] = {
+        ...invocation,
+        warmAlternate: {
+          ...alternate,
+          assertCurrent() {
+            assertNotExpired();
+            alternate.assertCurrent();
+          },
+          async revalidate() {
+            assertNotExpired();
+            await alternate.revalidate();
+          },
+        },
+      };
+    }
     warmOpenings.push(opening);
     return warmOpening.run(opening, () => openNative(...args));
   });
   const warm = turns.requestNativeChatWarm;
   assert.ok(warm);
   let warmRequests = 0;
+  let lastSharedWarm: { alternate: boolean } | undefined;
   const assertFirstSendWorkspace = (stream: string, requestId: string) => {
     const events = stream
       .trim()
@@ -2869,7 +2911,7 @@ async function prepareNativeTurns(
       .find((candidate) => candidate.slot === opening.slot);
     assert.ok(refill, "Claiming the worker refilled its spare slot.");
     assert.notEqual(refill.chatId, chatId, "The refill was reserved for a different chat.");
-    return { chatId, events };
+    return { chatId, events, opening, refill };
   };
   const claimedRequests = new Set<string>();
   const joinedRequests = new Set<string>();
@@ -2880,6 +2922,9 @@ async function prepareNativeTurns(
     ...turns,
     requestNativeChatWarm(...args) {
       warmRequests++;
+      if (args[3]?.token === delegationPat) {
+        lastSharedWarm = { alternate: Boolean(args[0].warmAlternate) };
+      }
       return warm(...args);
     },
     async run(turn) {
@@ -3080,7 +3125,12 @@ async function prepareNativeTurns(
     }
     if (warmOnly) {
       assert.equal(warmRequests, 0, "The disabled startup warm path must not prime this fixture.");
-      await ok(await call("admin", "/me", {}));
+      const ownerStorageHeaders = {
+        "x-test-login": "owner-test",
+        "x-grogu-owner-storage": "owner",
+      };
+      expireNextWarmAlternateAfterDispatch = true;
+      await ok(await call("admin", "/me", { headers: ownerStorageHeaders }));
       await firstPreparedOpen.promise;
       const missingChatId = randomUUID();
       for (const [chatId, status] of [
@@ -3101,6 +3151,7 @@ async function prepareNativeTurns(
       await ok(
         await call("admin", "/chat-warm", {
           method: "POST",
+          headers: ownerStorageHeaders,
           body: { provider: "github-copilot", model: copilotModel, draftRequestId: freshId },
         }),
         204,
@@ -3117,6 +3168,7 @@ async function prepareNativeTurns(
       );
       const fresh = await call("admin", "/first-turns", {
         method: "POST",
+        headers: ownerStorageHeaders,
         body: {
           provider: model.provider,
           model: model.id,
@@ -3135,7 +3187,13 @@ async function prepareNativeTurns(
         timingRecords.find(({ requestId }) => requestId === freshId)?.warmWorkerFailure,
         undefined,
       );
-      const { chatId } = assertFirstSendWorkspace(freshStream, freshId);
+      const { chatId, opening, refill } = assertFirstSendWorkspace(freshStream, freshId);
+      assert.equal(opening.alternateExpired, true, "The unused credential expired before Send.");
+      assert.deepEqual(opening.alternateGithub, {
+        kind: "delegated-copilot",
+        token: delegationPat,
+      });
+      assert.deepEqual(refill.alternateGithub, opening.alternateGithub);
       await ok(
         await call("admin", "/account/model-defaults", {
           method: "PUT",
@@ -3298,7 +3356,11 @@ async function prepareNativeTurns(
           ms: 3,
         },
       );
-      const { chatId: tracedChatId } = assertFirstSendWorkspace(traceStream, traceId);
+      const { chatId: tracedChatId, opening: tracedOpening } = assertFirstSendWorkspace(
+        traceStream,
+        traceId,
+      );
+      assert.equal(tracedOpening.alternateGithub, undefined);
       assert.equal((await call("admin", `/chats/${tracedChatId}`)).status, 404);
       assert.equal(
         (await call("admin", `/chats/${tracedChatId}`, { headers: traceHeaders })).status,
@@ -3384,6 +3446,56 @@ async function prepareNativeTurns(
       const timing = health.events.find((event: { type: string }) => event.type === "turn.timing");
       assert.equal(timing?.facts.warm_outcome, "miss");
       assert.equal(timing?.facts.warm_miss_reason, "nativeHotMissClaimPreempted");
+      const recipientId = randomUUID();
+      await ok(
+        await call("recipient", "/chat-warm", {
+          method: "POST",
+          body: { provider: model.provider, model: model.id, draftRequestId: recipientId },
+        }),
+        204,
+      );
+      const recipient = await call("recipient", "/first-turns", {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: "Check warm settings: sparky recipient.",
+          requestId: recipientId,
+        },
+      });
+      const recipientStream = await recipient.text();
+      assert.ifError(failure);
+      assert.equal(recipient.status, 200, recipientStream);
+      assert.match(recipientStream, /"type":"done"/u);
+      const recipientWorker = assertFirstSendWorkspace(recipientStream, recipientId);
+      assert.equal(recipientWorker.opening.alternateGithub, undefined);
+      assert.equal(recipientWorker.refill.alternateGithub, undefined);
+      await ok(
+        await call("admin", "/model-fallback", {
+          method: "PUT",
+          body: { defaultModel: { provider: "github-copilot", id: copilotModel } },
+        }),
+      );
+      await accounts.revoke({
+        profileId: fixture.id("admin"),
+        assertCurrent() {},
+        async revalidate() {},
+      });
+      lastSharedWarm = undefined;
+      await ok(
+        await call("admin", "/chat-warm", {
+          method: "POST",
+          headers: ownerStorageHeaders,
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            accountGrantId: PROTECTED_SHARED_CHAT_ACCOUNT_ID,
+            draftRequestId: randomUUID(),
+          },
+        }),
+        204,
+      );
+      assert.deepEqual(lastSharedWarm, { alternate: false }, "The delegated spare still warms.");
       return;
     }
     assert.equal(heartbeatSignal?.aborted, false);

@@ -141,6 +141,7 @@ type NativeInvocation = Pick<
     typeof openMemberWorkerNativeSession
   >[0]["authority"]["streamAuthority"];
   firstChatId?: string;
+  warmAlternate?: Parameters<typeof openMemberWorkerNativeSession>[0]["warmAlternate"];
   chatWorkspace?: NativeChatWorkspace;
   prepareChatWorkspace?: (signal: AbortSignal) => Promise<{
     workspace: NativeChatWorkspace;
@@ -2461,7 +2462,7 @@ export function createProtectedScriptBroker(options: {
       };
     },
     async openNativeCopilot(
-      invocation: NativeInvocation,
+      { warmAlternate, ...invocation }: NativeInvocation,
       opening: NativeOpening,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       markSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["markSetup"],
@@ -2648,6 +2649,7 @@ export function createProtectedScriptBroker(options: {
           },
           relayContextTiers: native.contextTiers === true,
           warm: warm ? true : undefined,
+          warmAlternate,
           residentAdmission: journal ? undefined : native.residentAdmission,
           journal,
           chatWorkspace,

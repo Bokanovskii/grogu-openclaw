@@ -1221,6 +1221,23 @@ for value: Any in [false, 1, NSNull()] {
 expectRefusal {
   _ = try nativeExchange(["type": "close", "prepareSdk": true])
 }
+let dualAccountOpen = preparedOpen.merging([
+  "github": ["kind": "member-oauth", "token": "gho_fixture"],
+  "alternateGithub": ["kind": "delegated-copilot", "token": "github_pat_fixture"],
+]) { _, new in new }
+_ = try nativeExchange(dualAccountOpen)
+for (field, value) in [
+  ("prepareSdk", nil), ("prepareSdk", false), ("github", NSNull()),
+  ("github", ["kind": "member-oauth", "token": "invalid"]),
+  ("historyOnly", true), ("alternateGithub", NSNull()),
+  ("alternateGithub", ["kind": "delegated-copilot", "token": "invalid"]),
+] as [(String, Any?)] {
+  expectRefusal {
+    var invalid = dualAccountOpen
+    invalid[field] = value
+    _ = try nativeExchange(invalid)
+  }
+}
 var historyEditor = preparedOpen
 historyEditor.removeValue(forKey: "prepareSdk")
 historyEditor["historyOnly"] = true

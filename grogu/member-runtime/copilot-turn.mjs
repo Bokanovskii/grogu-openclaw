@@ -36,6 +36,7 @@ export const nativeBrowserTimeouts = { action: 5000, navigation: 60_000 };
 const nativeImageTool = "image_generation";
 const nativeGithubServer = "github-mcp-server";
 const nativeGithubSearchStartupLimitMs = 8_000;
+const nativeAlternateWarmGraceMs = 150;
 const nativeGithubSearchToolset = githubSearchToolName;
 const nativeFetchHttpError =
   /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code ([45]\d\d)\b/u;
@@ -952,6 +953,7 @@ export async function createNativeCopilotSession({
   sessionId,
   model: initialModel,
   github,
+  alternateGithub,
   sparky,
   signal: sessionSignal,
   runtime,
@@ -965,6 +967,7 @@ export async function createNativeCopilotSession({
 }) {
   sessionSignal.throwIfAborted();
   const token = nativeGithubCredentialToken(github);
+  const alternateToken = nativeGithubCredentialToken(alternateGithub);
   let inferenceToken = token;
   if (
     (historyCompaction === true && !historyOnly) ||
@@ -973,7 +976,8 @@ export async function createNativeCopilotSession({
         Number(Boolean(github)) + Number(Boolean(sparky)) !== Number(Boolean(historyCompaction)) ||
         prepareSdk
       : !github && !sparky) ||
-    (github && !token)
+    (github && !token) ||
+    (alternateGithub && (!prepareSdk || !token || !alternateToken || token === alternateToken))
   ) {
     throw new Error("Native Copilot requires the credential for its admitted GitHub account.");
   }
@@ -992,6 +996,14 @@ export async function createNativeCopilotSession({
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
   const allowCopilotInference = Boolean(github) && (!sparky || dualProvider);
+  async function installInferenceToken(session, nextToken) {
+    const installed = await session.rpc.gitHubAuth.setCredentials({
+      credentials: { type: "token", host: "https://github.com", token: nextToken },
+    });
+    if (!installed.success) {
+      throw new Error("The SDK could not install the admitted Copilot credential.");
+    }
+  }
   const availableTools = allowCopilotInference
     ? [...nativeAssistantToolFilter, `builtin:${nativeImageTool}`]
     : nativeAssistantToolFilter;
@@ -1024,10 +1036,14 @@ export async function createNativeCopilotSession({
         await (runtime ? runtime.stop() : client.stop());
       } finally {
         try {
-          await browser?.close();
+          await alternatePreparation;
         } finally {
-          if (browserOutput) {
-            await rm(browserOutput, { recursive: true, force: true });
+          try {
+            await browser?.close();
+          } finally {
+            if (browserOutput) {
+              await rm(browserOutput, { recursive: true, force: true });
+            }
           }
         }
       }
@@ -1063,6 +1079,78 @@ export async function createNativeCopilotSession({
 
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
+  let alternatePreparation;
+  let alternateStartedAt;
+  async function prepareAlternateAccount(started) {
+    let temporaryDirectory;
+    let alternateSession;
+    let failure;
+    let phase = "session";
+    try {
+      temporaryDirectory = await mkdtemp(join(tmpdir(), "copilot-warm-account-"));
+      sessionSignal.throwIfAborted();
+      // The SDK shares these caches by credential. A tool-free session can prime them
+      // without changing the primary session's identity or touching its journal.
+      alternateSession = await client.createSession({
+        workingDirectory: directory,
+        configDirectory: temporaryDirectory,
+        enableConfigDiscovery: false,
+        github: {
+          token: alternateToken,
+          capi: { enabled: true, enableWebSocketResponses: false },
+          telemetryEnabled: false,
+        },
+        mcp: { disabledServers: [nativeGithubServer] },
+        state: { enableCrossSessionStore: false, skipEmbeddingRetrieval: true },
+        tools: { availableTools: [] },
+      });
+      phase = "catalog";
+      await alternateSession.rpc.model.list();
+    } catch {
+      failure = phase;
+    } finally {
+      try {
+        await alternateSession?.disconnect();
+      } catch {
+        failure ??= "cleanup";
+      }
+      if (temporaryDirectory) {
+        try {
+          await rm(temporaryDirectory, { recursive: true, force: true });
+        } catch {
+          failure ??= "cleanup";
+        }
+      }
+    }
+    return {
+      alternateAccountMs: Math.round(performance.now() - started),
+      ...(failure && { alternateAccountFailure: failure }),
+    };
+  }
+  async function readAlternateTiming() {
+    if (!alternatePreparation) {
+      return;
+    }
+    // Do not make the primary worker wait for a slow optional account. The
+    // alternate task still owns its isolated session until it settles.
+    const deadline = AbortSignal.timeout(nativeAlternateWarmGraceMs);
+    let timeoutListener;
+    try {
+      return await Promise.race([
+        alternatePreparation,
+        new Promise((resolve) => {
+          timeoutListener = addAbortListener(deadline, () =>
+            resolve({
+              alternateAccountMs: Math.round(performance.now() - alternateStartedAt),
+              alternateAccountFailure: "timeout",
+            }),
+          );
+        }),
+      ]);
+    } finally {
+      timeoutListener?.[Symbol.dispose]();
+    }
+  }
   const journalProvider = {
     name: "grogu-journal",
     type: "openai",
@@ -1234,6 +1322,10 @@ export async function createNativeCopilotSession({
         ? { ...config, mcp: { ...config.mcp, disabledServers: [nativeGithubServer] } }
         : config;
     const sessionStarted = performance.now();
+    if (alternateToken && allowCopilotInference) {
+      alternateStartedAt = sessionStarted;
+      alternatePreparation = prepareAlternateAccount(alternateStartedAt);
+    }
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {
           ...sessionConfig,
@@ -1368,7 +1460,9 @@ export async function createNativeCopilotSession({
           modelCatalog,
           github && !historyOnly ? prepareTools() : undefined,
         ]);
-        preparationTiming = { modelCatalogMs, ...toolTimings };
+        const alternateTiming = await readAlternateTiming();
+        sessionSignal.throwIfAborted();
+        preparationTiming = { modelCatalogMs, ...toolTimings, ...alternateTiming };
       } finally {
         cancelPreparation[Symbol.dispose]();
       }
@@ -1704,15 +1798,7 @@ export async function createNativeCopilotSession({
             throw new Error("This session cannot switch its admitted Copilot credential.");
           }
           if (turnToken !== inferenceToken) {
-            const installed = await Promise.race([
-              setup.promise,
-              session.rpc.gitHubAuth.setCredentials({
-                credentials: { type: "token", host: "https://github.com", token: turnToken },
-              }),
-            ]);
-            if (!installed.success) {
-              throw new Error("The SDK could not install the admitted Copilot credential.");
-            }
+            await Promise.race([setup.promise, installInferenceToken(session, turnToken)]);
             inferenceToken = turnToken;
           }
         }

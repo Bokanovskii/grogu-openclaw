@@ -1413,6 +1413,8 @@ export async function runNativeCopilotSocket(
           (frame.historyCompaction !== undefined &&
             (frame.historyOnly !== true || frame.historyCompaction !== true)) ||
           (frame.prepareSdk !== undefined && frame.prepareSdk !== true) ||
+          (frame.alternateGithub !== undefined &&
+            (frame.prepareSdk !== true || !frame.github || frame.historyOnly)) ||
           (frame.githubSearchStartup !== undefined &&
             (!frame.github ||
               frame.prepareSdk ||
@@ -1458,6 +1460,7 @@ export async function runNativeCopilotSocket(
             sessionId: frame.sessionId,
             model: frame.model,
             github: frame.github,
+            alternateGithub: frame.alternateGithub,
             sparky: sparky && {
               model: frame.sparky.model,
               baseUrl: sparky.baseUrl,

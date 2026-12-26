@@ -2433,7 +2433,6 @@ void test("protected Research pages encrypted member lanes with quota and retire
         source: { kind: "automation", id: "synthetic-automation", name: "Synthetic monitor" },
       })),
     );
-    assert.deepEqual(history.topic.relatedAutomations, []);
     const isolatedDetail = await ok(await detail("owner", "synthetic-goal", "?lane=isolated"));
     assert.equal(isolatedDetail.topic.title, "Isolated goal");
     assert.equal(isolatedDetail.topic.brief, "Private run context");
@@ -4190,7 +4189,7 @@ void test("protected topics and result posts bind ordinary and side turns to the
   assert.deepEqual(await ok(await invoke("owner", "/research/topics")), ownerTopics);
 });
 
-void test("member automation checks its followed Research topic on Run now", async (t) => {
+void test("member automation adds a topic and records fresh evidence by name on Run now", async (t) => {
   const factory = memberResearchFactory();
   const observed = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
   const schedule = GatewayScheduler.prototype.schedule;
@@ -4286,34 +4285,42 @@ void test("member automation checks its followed Research topic on Run now", asy
             status: "ok",
             markers: { lastProcessedAt: 1000 },
           });
-          assert.match(turn.input.text, /Followed Research topics .*"id":"producer-goal"/u);
-          assert.match(turn.input.text, /"details":"Synthetic producer brief\."/u);
-          assert.match(turn.input.text, /"learned":"Synthetic prior finding\."/u);
-          assert.match(
-            turn.input.text,
-            /Other automations covering those topic IDs .*"name":"Synthetic sibling watcher"/u,
-          );
-          assert.match(turn.input.text, /"lastRunAtMs":null,"nextRunAtMs":\d+/u);
-          assert.match(
-            turn.input.text,
-            /look up each followed topic by exact ID.*Use record_check for all linked checks/u,
-          );
-          assert.match(turn.input.text, /even if no source worked or nothing changed/u);
-          const selected = (
-            await tool.execute("get-linked", { action: "lookup", id: "producer-goal" })
-          ).details;
-          assert.ok(isRecord(selected) && typeof selected.revision === "number");
-          const checked = (
-            await tool.execute("check-linked", {
-              action: "record_check",
-              id: "producer-goal",
-              expectedRevision: selected.revision,
-              operationId: "manual-check",
-              observation: "The source result did not change.",
+          assert.match(turn.input.text, /member source evidence/u);
+          assert.doesNotMatch(turn.input.text, /Synthetic prior finding|Followed Research topics/u);
+          const matches = (
+            await tool.execute("find-named", {
+              action: "lookup",
+              queries: ["member source evidence"],
             })
           ).details;
-          assert.ok(isRecord(checked));
-          assert.equal(checked.serviceCount, 1);
+          assert.ok(isRecord(matches) && Array.isArray(matches.topics));
+          const match: unknown = matches.topics[0];
+          assert.ok(isRecord(match) && match.id === "producer-goal");
+          const selected = (await tool.execute("get-matched", { action: "lookup", id: match.id }))
+            .details;
+          assert.ok(isRecord(selected) && typeof selected.revision === "number");
+          await tool.execute("record-finding", {
+            action: "update",
+            updates: [
+              {
+                id: match.id,
+                expectedRevision: selected.revision,
+                changes: {
+                  observation: "The source published the decision.",
+                  newInformation: true,
+                },
+              },
+            ],
+          });
+          const saved = (await tool.execute("read-finding", { action: "lookup", id: match.id }))
+            .details;
+          assert.ok(isRecord(saved));
+          assert.equal(
+            saved.serviceCount,
+            0,
+            "A producer finding does not spend a Research round.",
+          );
+          assert.ok(typeof saved.lastFindingAtMs === "number");
           assert.equal(turn.pendingAutomationReply?.(), undefined);
           assert.equal(turn.pendingAutomationReply?.("recovery"), "decide");
           assert.ok(turn.decideNotification);
@@ -4326,10 +4333,7 @@ void test("member automation checks its followed Research topic on Run now", asy
         }
         return;
       }
-      assert.match(
-        turn.input.text,
-        /First call research_topics lookup with automationId "[^"]+" and status active/u,
-      );
+      assert.doesNotMatch(turn.input.text, /First call research_topics lookup with automationId/u);
       assert.match(
         turn.input.text,
         /If a post has a Research topic, pass only its ID in topicIds\./u,
@@ -4360,6 +4364,14 @@ void test("member automation checks its followed Research topic on Run now", asy
         ).details,
         { status: "staged", writeApplied: false },
       );
+      const existing = (
+        await tool.execute("find-before-add", {
+          action: "lookup",
+          queries: ["member source evidence"],
+        })
+      ).details;
+      assert.ok(isRecord(existing));
+      assert.deepEqual(existing.topics, []);
       const createdTopic = (
         await tool.execute("intake", {
           action: "add",
@@ -4447,7 +4459,7 @@ void test("member automation checks its followed Research topic on Run now", asy
         method: "POST",
         body: {
           name: `${lane} source producer`,
-          instructions: "Collect one bounded synthetic source update.",
+          instructions: "Collect one new source update about member source evidence.",
           whenToNotify: "Only for useful new evidence.",
           agentId: catalog.defaultAgentId,
           model: { provider: "sparky", id: "synthetic" },
@@ -4486,33 +4498,10 @@ void test("member automation checks its followed Research topic on Run now", asy
     if (lane === "member") {
       const topic = found.get(lane);
       assert.ok(isRecord(topic));
-      assert.deepEqual(saved.automation.researchTopicIds, ["producer-goal"]);
+      assert.ok(!Object.hasOwn(saved.automation, "researchTopicIds"));
       assert.equal(topic.serviceCount, 0);
       assert.equal(topic.origin, "automation");
       assert.deepEqual(topic.sessionRefs, []);
-      const { automation: sibling } = await ok(
-        await invoke("owner", "/automations", {
-          method: "POST",
-          body: {
-            name: "Synthetic sibling watcher",
-            instructions: "Read the same synthetic goal.",
-            whenToNotify: "Never.",
-            agentId: catalog.defaultAgentId,
-            model: { provider: "sparky", id: "synthetic" },
-            contextAccess: "member",
-            researchTopicIds: ["producer-goal"],
-            schedule: { kind: "every", everyMs: 3_600_000 },
-          },
-        }),
-        201,
-      );
-      await ok(
-        await invoke("owner", `/automations/${sibling.id}`, {
-          method: "PATCH",
-          headers: { "if-match": sibling.version },
-          body: { enabled: true },
-        }),
-      );
       await ok(await invoke("owner", `/automations/${automation.id}/run`, { method: "POST" }), 202);
       await manualCheck.promise;
     }
@@ -4958,16 +4947,12 @@ void test("scheduled Personal Connections keeps its notification decision and st
       prompt,
       /Do not advance a source's progress marker past an item whose lookup did not finish/u,
     );
+    assert.match(prompt, /Match the subject and relevant event, location, and dates/u);
     assert.match(
       prompt,
-      /A lookup match is only a lead.*same subject and, when relevant, the same event, location, and dates.*If they do not match, do not update or close the topic or notify about it/u,
+      /confirmation or reminder.*same reservation and dates is proof of booking/u,
     );
-    // Report e13b: a provider reminder ("your upcoming reservation", 1 guest, the watched
-    // course and dates) left a "until the owner confirms booking" topic open, and its mail
-    // was already behind the Gmail progress marker.
-    assert.match(prompt, /reminder of my upcoming reservation.*shows that I booked it/u);
-    assert.match(prompt, /'until the owner confirms booking'; do not wait for me to confirm/u);
-    assert.match(prompt, /older than the progress marker can still close.*search Gmail once/u);
+    assert.doesNotMatch(prompt, /older than the progress marker|this automation follows/u);
   }
   const history: unknown = await ok(
     await call("admin", `/automations/${automationId}/run-history`),

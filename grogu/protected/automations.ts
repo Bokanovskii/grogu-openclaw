@@ -80,7 +80,6 @@ const diagnosticFields = new Set([
 export const automationValidationCodes = [
   "catalog_unavailable",
   "invalid_value",
-  "requires_member_context",
   "too_large",
   "too_long",
   "unsupported_agent",
@@ -91,11 +90,7 @@ export const automationValidationCodes = [
 ] as const;
 
 export function projectAutomationValidationField(issue: unknown) {
-  if (
-    !isRecord(issue) ||
-    typeof issue.field !== "string" ||
-    (!diagnosticFields.has(issue.field) && !/^researchTopicIds\.[0-9]{1,2}$/u.test(issue.field))
-  ) {
+  if (!isRecord(issue) || typeof issue.field !== "string" || !diagnosticFields.has(issue.field)) {
     return undefined;
   }
   const code = automationValidationCodes.find((candidate) => candidate === issue.code);
@@ -212,9 +207,6 @@ export function validateProtectedAutomationDraft(
   if (candidate.agentId === undefined) {
     candidate.agentId = protectedAutomationAgentId;
   }
-  if (Array.isArray(candidate.researchTopicIds) && candidate.researchTopicIds.length === 0) {
-    delete candidate.researchTopicIds;
-  }
   if (
     typeof candidate.doneWhen === "string" &&
     candidate.doneWhen.trim() === "" &&
@@ -264,15 +256,6 @@ export function validateProtectedAutomationDraft(
         catalogModel.accountGrantId === draft.model.accountGrantId,
     );
   if (draft) {
-    if (draft.contextAccess === "isolated" && draft.researchTopicIds?.length) {
-      errors.push(
-        error(
-          "researchTopicIds",
-          "requires_member_context",
-          "Isolated automations cannot follow Research topics.",
-        ),
-      );
-    }
     if (
       !catalog.agents.some((agent) => agent.id === draft.agentId) &&
       retainedAgent?.id !== draft.agentId

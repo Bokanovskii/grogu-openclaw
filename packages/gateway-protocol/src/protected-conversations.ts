@@ -129,15 +129,6 @@ export const ProtectedResearchTopicDetailSchema = node({
   serviceCount: Type.Integer({ minimum: 0 }),
   linkedConversationCount: Type.Integer({ minimum: 0 }),
   learnedFetchFlow: Type.Optional(Type.String({ minLength: 1, maxLength: 4_000 })),
-  relatedAutomations: Type.Optional(
-    Type.Array(
-      node({
-        id: Type.String({ minLength: 1, maxLength: 128 }),
-        name: Type.String({ minLength: 1, maxLength: 160 }),
-      }),
-      { maxItems: 50 },
-    ),
-  ),
   history: Type.Optional(
     Type.Array(
       node({

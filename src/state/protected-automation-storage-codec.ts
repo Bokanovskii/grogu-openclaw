@@ -55,7 +55,6 @@ export function planProtectedAutomationDefinitionEdit(
   },
   input: {
     definition: ProtectedAutomationDraft;
-    expectedResearchTopicIds?: readonly string[];
     enabled?: boolean;
   },
 ) {
@@ -72,13 +71,7 @@ export function planProtectedAutomationDefinitionEdit(
     return undefined;
   }
   return {
-    definition: {
-      ...input.definition,
-      contextAccess,
-      researchTopicIds: input.expectedResearchTopicIds
-        ? input.definition.researchTopicIds
-        : current.definition.researchTopicIds,
-    },
+    definition: { ...input.definition, contextAccess },
     preserveSchedule:
       contextChanged &&
       isDeepStrictEqual(input.definition.schedule, current.definition.schedule) &&
@@ -120,6 +113,10 @@ export function readStoredDefinition(
   if (!isSqliteStorageValueEncryptionStrict(db)) {
     return row.definition_json;
   }
+  return openStoredDefinition(db, row);
+}
+
+function openStoredDefinition(db: DatabaseSync, row: { id: string; definition_json: string }) {
   let envelope: unknown;
   try {
     envelope = JSON.parse(row.definition_json);
@@ -130,6 +127,38 @@ export function readStoredDefinition(
     throw new Error("Stored protected automation envelope is invalid.");
   }
   return openSqliteStorageText(db, envelope, protectedAutomationDefinitionContext(row.id));
+}
+
+export function retireProtectedAutomationResearchFollowsInTransaction(db: DatabaseSync): void {
+  if (!db.isTransaction || !hasSqliteStorageValueEncryption(db)) {
+    throw new Error("Retiring Research follows requires the protected schema transaction and key.");
+  }
+  if (!tableExists(db, "protected_automations")) {
+    return;
+  }
+  // sqlite-allow-raw: rewrite only encrypted definition payloads during schema publication.
+  const rows = db.prepare("SELECT id, definition_json FROM protected_automations ORDER BY id");
+  const update = db.prepare("UPDATE protected_automations SET definition_json = ? WHERE id = ?");
+  for (const { id, definition_json } of rows.iterate()) {
+    if (typeof id !== "string" || typeof definition_json !== "string") {
+      throw new Error("Retiring Research follows found an invalid automation row.");
+    }
+    const definition: unknown = JSON.parse(openStoredDefinition(db, { id, definition_json }));
+    if (typeof definition !== "object" || definition === null || Array.isArray(definition)) {
+      throw new Error("Retiring Research follows found an invalid automation definition.");
+    }
+    if ("researchTopicIds" in definition) {
+      delete definition.researchTopicIds;
+      const sealed = sealSqliteStoragePlaintext(
+        db,
+        JSON.stringify(definition),
+        protectedAutomationDefinitionContext(id),
+      );
+      if (Number(update.run(JSON.stringify(sealed), id).changes) !== 1) {
+        throw new Error("Retiring Research follows could not update the automation definition.");
+      }
+    }
+  }
 }
 
 export function assertValidDraft(draft: ProtectedAutomationDraft): void {

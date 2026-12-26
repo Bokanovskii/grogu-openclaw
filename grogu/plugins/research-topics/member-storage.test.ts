@@ -203,7 +203,6 @@ describe("encrypted MEMBER research owner", () => {
       });
     }
 
-    const followed = new Set<string>();
     const producer = factory?.create({
       ...caller,
       assertInvocationCurrent: assertCurrent,
@@ -214,14 +213,6 @@ describe("encrypted MEMBER research owner", () => {
           assertCurrent,
           withMutationAdmission: binding.withMutationAdmission,
           retainCompletion: retain,
-          changeTopicFollow: (id: string, follow: boolean) => {
-            if (follow) {
-              followed.add(id);
-            } else {
-              followed.delete(id);
-            }
-            return true;
-          },
         } satisfies ResearchMemberBinding,
       },
     });
@@ -231,15 +222,12 @@ describe("encrypted MEMBER research owner", () => {
     expect(
       JSON.stringify({ description: producer.description, parameters: producer.parameters }),
     ).toBe(JSON.stringify({ description: tool.description, parameters: tool.parameters }));
-    await expect(tool.execute("chat-follow", { action: "follow", id: target.id })).rejects.toThrow(
-      /only available to automations/u,
-    );
+    for (const action of ["follow", "unfollow"]) {
+      expect(Check(producer.parameters, { action, id: target.id })).toBe(false);
+    }
     await expect(producer.execute("automation-due", { action: "due" })).rejects.toThrow(
       /Only managed Research runs can use "due"/u,
     );
-    await expect(
-      producer.execute("follow", { action: "follow", id: "different-member" }),
-    ).rejects.toThrow(/from this member's topic list/u);
     await expect(
       producer.execute("read-unlinked", { action: "lookup", id: target.id }),
     ).resolves.toMatchObject({ details: { id: target.id, revision: 1 } });
@@ -255,7 +243,11 @@ describe("encrypted MEMBER research owner", () => {
       title: "Find an open course",
       completionRule: "An open course is available.",
     });
-    expect([...followed]).toEqual(["open-registration"]);
+    await expect(tool.execute("queue", { action: "due", limit: 20 })).resolves.toMatchObject({
+      details: {
+        topics: expect.arrayContaining([expect.objectContaining({ id: "open-registration" })]),
+      },
+    });
     const check = {
       action: "record_check",
       id: target.id,
@@ -287,7 +279,6 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       details: { id: target.id, serviceCount: 1, nextDueAtMs, workState: "monitoring" },
     });
-    expect(followed.has(target.id)).toBe(false);
     await expect(
       producer.execute("complete-unlinked", {
         action: "complete",
@@ -304,10 +295,6 @@ describe("encrypted MEMBER research owner", () => {
         reason: "Registration opened.",
       }),
     ).resolves.toMatchObject({ details: { deleted: true } });
-    await producer.execute("drop-uncommitted-follow", {
-      action: "unfollow",
-      id: "open-registration",
-    });
   });
 
   it("keys host check ids on the check facts so a second check is not an operation reuse", async () => {
@@ -618,7 +605,6 @@ describe("encrypted MEMBER research owner", () => {
       producer: true,
       observationSource: source("personal-connections"),
       retainCompletion: retain,
-      changeTopicFollow: () => true,
     });
     for (const [id, title] of [
       ["ski-course", "Avalanche course booking"],
@@ -704,6 +690,55 @@ describe("encrypted MEMBER research owner", () => {
         { id: "rail-fares", revision: 3 },
       ],
     });
+    const news = tool(reader, { producer: true, observationSource: source("news") });
+    await news.execute("add-workshop", {
+      action: "add",
+      id: "workshop-booking",
+      title: "Ceramics workshop booking",
+      completionRule: "The member has booked the workshop.",
+    });
+    const connections = tool(reader, {
+      producer: true,
+      observationSource: source("personal-connections"),
+      retainCompletion: retain,
+    });
+    await expect(
+      connections.execute("match-confirmation", {
+        action: "lookup",
+        queries: ["ceramics workshop"],
+        status: "active",
+      }),
+    ).resolves.toMatchObject({ details: { topics: [{ id: "workshop-booking", revision: 1 }] } });
+    const confirmation = "The provider emailed a confirmation for the member's workshop booking.";
+    await connections.execute("save-confirmation", {
+      action: "update",
+      updates: [
+        {
+          id: "workshop-booking",
+          expectedRevision: 1,
+          changes: { observation: confirmation, newInformation: true },
+        },
+      ],
+    });
+    await expect(
+      connections.execute("verify-finding", { action: "lookup", id: "workshop-booking" }),
+    ).resolves.toMatchObject({
+      details: {
+        revision: 2,
+        observations: [
+          { source: { automationId: "personal-connections" }, text: confirmation },
+          { source: { automationId: "news" }, text: "Created the topic." },
+        ],
+      },
+    });
+    await expect(
+      connections.execute("close-booking", {
+        action: "complete",
+        id: "workshop-booking",
+        expectedRevision: 2,
+        reason: confirmation,
+      }),
+    ).resolves.toMatchObject({ details: { id: "workshop-booking", deleted: true } });
   });
 
   it("accepts a slightly long observation and a null monitoring reason on the first call", async () => {

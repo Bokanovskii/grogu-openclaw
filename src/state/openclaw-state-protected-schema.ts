@@ -27,6 +27,7 @@ import {
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION,
   PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -274,7 +275,10 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
     return OPENCLAW_STATE_SCHEMA_SQL;
   }
   const version = getAdmittedStateSchemaVersion(db);
-  if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+  if (
+    version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
+    version === PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION
+  ) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
   if (version === PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION) {
@@ -325,6 +329,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
     version === PROTECTED_RUN_CHAT_SCHEMA_VERSION ||
     version === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION ||
     version === PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION ||
+    version === PROTECTED_TELEMETRY_ACCESS_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

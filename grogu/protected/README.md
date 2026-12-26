@@ -3643,15 +3643,18 @@ notification intent, not the copy saved when the record was admitted, so
 objective changes reach existing records without a migration. Personal
 Connections skips the member's own sent messages and routine account notices.
 Only Personal Connections gets the connector batch instruction. It matches
-each email or message before advancing the source's progress marker.
+each email or message against all active topics, whoever created them, before
+advancing the source's progress marker.
 It treats lookup results as leads and checks the actual source against the
 topic's subject, event, location, and dates before changing it or posting an
 alert. It closes a topic in the same run when mail shows its goal is done, even
 when it still reports a remaining step such as a waiver. A provider's
 confirmation or reminder of the member's reservation counts as the member's
-booking confirmation. For each followed booking, registration, or purchase
-topic, the run searches Gmail once, so mail behind the progress marker can still
-close it. `GET /automations` lists both with `managed: true`.
+booking confirmation. Personal Connections processes new items. For a due
+booking, registration, or purchase, Research searches the member's connected
+Gmail before the web and verifies the confirmation against the topic's subject,
+event, and dates. That search is not limited by the Personal Connections
+progress marker. `GET /automations` lists both with `managed: true`.
 Members may pause either one and change its model, thinking, context size, or
 quiet hours. They may also run Personal Connections now. Other definition changes,
 deletion, and publication return 409 `research_managed`.
@@ -3680,16 +3683,10 @@ Each eligible lane runs through a separate native isolated child. The child
 starts without prior run-chat history and receives only its selected Research
 binding and current run controls. It saves its result in the stable read-only
 run chat before native cleanup deletes the child.
-In the member lane, Research sees which topics other enabled automations
-follow. It reuses fresh work they already recorded when no other work needs
-attention. It still checks due topics when evidence is missing or stale.
-Paused automations do not cover a topic.
+In the member lane, Research takes routine work from the due queue and uses
+evidence already recorded on each topic.
 The `research` capability requires the Research storage owner and the
 started automation scheduler.
-
-A member automation also receives a short status for each followed topic that
-closed in the last seven days. This includes the recorded reason, not its
-history. The automation can use that evidence to meet its own completion rule.
 
 ### Accepted Research delivery staging
 
@@ -3766,21 +3763,17 @@ automation markers and the Research topic ledger carry progress between runs.
 adapters remain internal automation compatibility paths, not duplicate advertised
 send choices. Model-supplied completion receipt and finalization actions are refused.
 
-Member-context automations can read, check, update, or request completion for
-any topic in their member's ledger. Links help runs coordinate. They do not
-grant access. A run searches active topics for the key terms of each email or
-message it reads. It records verified findings on matching topics. When evidence
-meets the goal, the run can complete it. If notification is allowed, stage the
-post before completing the topic. Isolated automations do not receive this
-intake. Producers cannot select the Research queue, change source budgets,
-or bypass confirmed member Close.
+Managed Research handles routine follow-up from the due queue. Other member
+automations and chats look for matching goals before adding topics, and save
+new evidence to matching topics. Personal Connections can recognize a
+completed goal from a new email or message, such as a booking confirmation.
+If notification is allowed, stage the post before completing the topic. Isolated
+automations do not receive this intake. Producers cannot select the Research
+queue, change source budgets, or bypass confirmed member Close.
 The host binds automation origin without inventing an originating conversation.
 Member chats and runs receive the same Research tool definition. The host
 enforces each run's action limits.
 
-To propose changing topic links from a chat, read the automation, then pass its
-ID, version, and the full `fields.researchTopicIds` list to
-`automations_propose` with `mode: "edit"`.
 If a draft fails settings validation, the tool returns the rejected field paths
 and reasons so it can correct the draft before proposing again. The private
 proposal failure log keeps only recognized field paths and error codes, not
@@ -3788,15 +3781,8 @@ draft values or validation messages.
 For a new draft, `model` is a scheduled model ID from the member's current
 catalog. Omit it to use the member's eligible automation default. If an ID
 identifies more than one account, choose the account in the card editor.
-The member saves the change from the proposal card. An empty list
-removes all links. When creating a member-context automation, look for an
-existing topic before adding one, and put relevant topic IDs in the draft.
-Member automation runs receive a bounded snapshot of their linked goals
-after the shared instructions. The snapshot includes topic status, deadline,
-recent evidence, and the schedule and last and next run of related automations.
-A run can reuse fresh evidence another watcher recorded. It does not skip a
-needed check just because another run is scheduled. It still records new
-findings.
+The member saves the change from the proposal card. If an automation needs a
+specific Research topic, name it in its instructions so the run can look it up.
 
 After both the native result and successful lifecycle outcome commit, the
 automation owner associates staged operations with that saved result. Association
@@ -4198,20 +4184,6 @@ Unfollowing, unpublishing, or deleting the automation removes the entries at
 once, and a retired run takes every recipient's entry with it. A receipt names
 the run and result only; it never makes private text readable. Followers read
 them while publication, follow, and membership stay current.
-A member-context automation can follow up to 16 Research topics. Its definition
-stores the IDs in `researchTopicIds`. An empty list removes all follows. A run
-starts with the IDs and titles of its active followed topics. It can also list
-topics, change its follows, or add a topic. The host saves follow changes after
-a successful run. An isolated automation cannot follow member topics.
-Automation records include the linked IDs.
-Change with Grogu can edit the list. An omitted list keeps the current follows.
-Keep **What to check** in plain language about the goal and decision criteria.
-Save reusable fetch steps and notes on where to resume in the topic brief.
-Scheduled and manual runs record a check for each followed topic they inspect,
-even when the evidence does not change. The automation still decides when to post
-from its own notification instructions.
-Before rolling back to a release without `researchTopicIds` support, unlink
-all topics from affected automations. Older releases reject the new definition field.
 
 Automation IDs are canonical lowercase UUID v4 values. The protocol's
 `ProtectedAutomationIdSchema` defines the accepted form.

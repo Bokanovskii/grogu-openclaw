@@ -2,27 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProtectedAutomationStartRequest } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import type { ProtectedAutomationRecord } from "../../packages/gateway-protocol/src/protected.js";
-import { createManagedResearchOwner, managedResearchCoverage } from "./managed-research.js";
-
-void test("Research only treats enabled member watchers as covering linked topics", () => {
-  const coverage = managedResearchCoverage("research", [
-    { id: "research", enabled: true, definition: { researchTopicIds: ["managed"] } },
-    { id: "paused", enabled: false, definition: { researchTopicIds: ["paused"] } },
-    {
-      id: "isolated",
-      enabled: true,
-      definition: { contextAccess: "isolated", researchTopicIds: ["isolated"] },
-    },
-    { id: "news", enabled: true, definition: { researchTopicIds: ["weather", "news"] } },
-    {
-      id: "watch",
-      enabled: true,
-      definition: { contextAccess: "member", researchTopicIds: ["weather"] },
-    },
-  ]);
-  assert.deepEqual(JSON.parse(coverage[0]!.split(": ").at(-1)!), ["news", "weather"]);
-  assert.deepEqual(managedResearchCoverage("research", []), []);
-});
+import { createManagedResearchOwner } from "./managed-research.js";
 
 void test("managed Research starts paced and retries a deferred cadence update", async () => {
   type Stored = Pick<
@@ -69,6 +49,10 @@ void test("managed Research starts paced and retries a deferred cadence update",
   );
   assert.equal(first.version, "1");
   assert.equal(started?.draft.contextAccess, "member");
+  assert.match(
+    started.draft.instructions,
+    /For a booking, registration, or purchase, search the member's Gmail before the web and verify the confirmation against the topic's subject, event, and dates\./u,
+  );
   busy = false;
   const second = await owner.reconcile("profile");
   assert.deepEqual([second.version, second.enabled], ["2", true]);

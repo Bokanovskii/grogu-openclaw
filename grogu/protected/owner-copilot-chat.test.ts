@@ -631,6 +631,7 @@ async function prepareNativeTurns(
   let expireNextWarmAlternateAfterDispatch = false;
   const warmOpenings: NonNullable<ReturnType<typeof warmOpening.getStore>>[] = [];
   const warmJobs = new Map<string, NonNullable<ReturnType<typeof warmOpening.getStore>>>();
+  const warmWorkspaceJobs = new Map<string, string>();
   const warmSparkyJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
@@ -693,6 +694,7 @@ async function prepareNativeTurns(
             const opening = warmOpening.getStore();
             if (opening) {
               warmJobs.set(request.jobId, opening);
+              warmWorkspaceJobs.set(request.workspaceId, request.jobId);
             }
             journalJobs.set(request.jobId, {
               journal,
@@ -756,7 +758,7 @@ async function prepareNativeTurns(
             if (workspaceOpenError) {
               throw workspaceOpenError;
             }
-            if (workspaceOpenDeadline && request.priority !== "warm") {
+            if (workspaceOpenDeadline && !request.priority) {
               workspaceOpenDeadline.abort(new DOMException("Workspace deadline", "TimeoutError"));
               return {
                 ...base,
@@ -792,6 +794,12 @@ async function prepareNativeTurns(
               textTruncated: false,
             };
           }
+          case "workspace.keepalive": {
+            const jobId = warmWorkspaceJobs.get(request.workspaceId);
+            return jobId && !claimedJobs.has(jobId) && journalJobs.get(jobId)?.closed === false
+              ? { ...base, retained: true }
+              : { ...base, error: "workspace-missing" };
+          }
           case "network.exchange":
             return {
               ...base,
@@ -800,6 +808,7 @@ async function prepareNativeTurns(
               messages: [],
             };
           case "workspace.close":
+            warmWorkspaceJobs.delete(request.workspaceId);
             if (stalledSearchOpen?.workspaceId === request.workspaceId) {
               stalledSearchOpen.retired = true;
             }
@@ -3502,6 +3511,33 @@ async function prepareNativeTurns(
       const recipientWorker = assertFirstSendWorkspace(recipientStream, recipientId);
       assert.equal(recipientWorker.opening.alternateGithub, undefined);
       assert.equal(recipientWorker.refill.alternateGithub, undefined);
+      const { chat: empty } = await ok(
+        await call("admin", "/chats", {
+          method: "POST",
+          body: { title: "Saved empty chat" },
+        }),
+        200,
+      );
+      await ok(
+        await call("admin", "/chat-warm", {
+          method: "POST",
+          body: { provider: "github-copilot", model: copilotModel, chatId: empty.id },
+        }),
+        204,
+      );
+      const emptyRequestId = randomUUID();
+      const emptyTurn = await call("admin", `/chats/${empty.id}/turns`, {
+        method: "POST",
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          requestId: emptyRequestId,
+          text: "Send from a saved empty chat.",
+        },
+      });
+      assert.match(await emptyTurn.text(), /"type":"done"/u);
+      assert.ok(turnsOnClaimedJobs.has(emptyRequestId));
       await ok(
         await call("admin", "/model-fallback", {
           method: "PUT",

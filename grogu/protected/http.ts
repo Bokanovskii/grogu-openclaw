@@ -2866,6 +2866,7 @@ export function createProtectedHttp(options: {
   };
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
+    options.turns.retireRevokedNativeChatWarm?.();
     scheduledPersonalRead?.retire(profileId);
     options.providerRelay?.invalidate({ profileId });
     abortMemberWork((work) => work.profileId === profileId);
@@ -5988,6 +5989,7 @@ export function createProtectedHttp(options: {
                             binding: chatWarmBinding(sessionHash, accountId ?? null, grantId),
                           };
                         },
+                        ...(context.first && { nativeFirstChatId: id }),
                         recordWarmWorkerFailure: timing.warmWorkerFailure,
                       }),
                     ...((context.interactiveOwner || context.automationOwner) &&
@@ -13697,7 +13699,10 @@ export function createProtectedHttp(options: {
           },
           sideChatIds,
           artifactDeletion?.chats.filter((chat) => chat.id !== chatId),
-          (id) => admitStorage?.deletedChat(profile.id, id),
+          (id) => {
+            options.turns.retireNativeChatWarm?.(profile.id, id);
+            admitStorage?.deletedChat(profile.id, id);
+          },
         );
         await revalidate();
         return retirement;
@@ -14401,6 +14406,7 @@ export function createProtectedHttp(options: {
       }
       if (pathname === "/logout" && method === "POST") {
         revokedSessions.add(identity.sessionId);
+        options.turns.retireRevokedNativeChatWarm?.();
         options.providerRelay?.invalidate({ sessionHash: identity.sessionId });
         abortMemberWork((work) => work.sessionHash === identity.sessionId);
         if (!(await touch("logout", identity.assertCurrent))) {
@@ -14509,6 +14515,7 @@ export function createProtectedHttp(options: {
         }
         if (modelGrant && method === "DELETE") {
           const revoked = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
+          options.turns.retireRevokedNativeChatWarm?.();
           if (!revoked) {
             return notFound();
           }
@@ -14643,6 +14650,7 @@ export function createProtectedHttp(options: {
         }
         if (pathname === "/model-accounts/github-copilot" && method === "DELETE") {
           await modelAccounts.revoke(accountAuthority);
+          options.turns.retireRevokedNativeChatWarm?.();
           return noContent();
         }
         if (pathname === "/model-accounts/github-copilot/token" && method === "PUT") {
@@ -14666,6 +14674,7 @@ export function createProtectedHttp(options: {
             ...(expiresAt === undefined ? {} : { expiresAt }),
             ...(login ? { login } : {}),
           });
+          options.turns.retireRevokedNativeChatWarm?.();
           await warmOwnCopilotCatalog(true);
           return json({ account });
         }
@@ -14691,6 +14700,7 @@ export function createProtectedHttp(options: {
             return json(result);
           }
           const account = await modelAccounts.connect(accountAuthority, result.credential);
+          options.turns.retireRevokedNativeChatWarm?.();
           await warmOwnCopilotCatalog(true);
           return json({ status: "authorized", account });
         }
@@ -14814,10 +14824,13 @@ export function createProtectedHttp(options: {
         }
         const entry = "chatId" in input ? await chats.readEntry(authority, input.chatId) : null;
         if (entry && (entry.archivedAt !== undefined || entry.protectedAutomationRunId)) {
+          options.turns.retireNativeChatWarm?.(profile.id, entry.sessionId);
           return notFound();
         }
         const id = "chatId" in input ? input.chatId : undefined;
-        const journalGeneration = entry?.protectedSdkJournal?.generation;
+        const journalGeneration = entry
+          ? (entry.protectedSdkJournal?.generation ?? null)
+          : undefined;
         await Promise.all([
           warmChatStorage(
             profile.id,
@@ -14897,7 +14910,7 @@ export function createProtectedHttp(options: {
         input: { provider: "github-copilot" | "sparky"; accountGrantId?: string },
         id: string | undefined,
         model: string,
-        journalGeneration?: string,
+        journalGeneration?: string | null,
         prime?: true | "idle",
       ) {
         const warm = options.turns.requestNativeChatWarm;
@@ -14946,9 +14959,13 @@ export function createProtectedHttp(options: {
           );
         }
         await (prime ? checkGrant() : revalidate());
-        const assertWarmCurrent =
-          account?.assertCurrent ?? githubTools?.assertCurrent ?? assertGrant;
+        const assertWarmCurrent = () => {
+          assertGrant();
+          account?.assertCurrent();
+          githubTools?.assertCurrent();
+        };
         const revalidateWarm = async () => {
+          await checkGrant(assertWarmCurrent);
           if (account?.grant) {
             await account.revalidate();
             delegatedLimits.assertAvailable(
@@ -14956,9 +14973,7 @@ export function createProtectedHttp(options: {
               account.limits,
             );
           } else {
-            await checkGrant();
             await account?.revalidateOwnSelection();
-            githubTools?.assertCurrent();
           }
         };
         if (account && !prime) {
@@ -14969,11 +14984,24 @@ export function createProtectedHttp(options: {
           github,
           ownerWarmAlternate && journalGeneration === undefined,
         );
+        const prepareChatWorkspace = await warmMemberFiles(profile.id, assertWarmCurrent);
+        const exactChatId = journalGeneration !== undefined ? id : undefined;
+        // Account and file preparation can overlap a journal commit. Read the
+        // generation at handoff, not from the route's earlier authorization read.
+        const latest = exactChatId
+          ? await chats.readEntry({ ...authority, assertCurrent: assertWarmCurrent }, exactChatId)
+          : undefined;
+        if (latest && latest.archivedAt !== undefined) {
+          options.turns.retireNativeChatWarm?.(profile.id, latest.sessionId);
+          return;
+        }
+        const generation = latest?.protectedSdkJournal?.generation;
         const active = id ? runs.get(id) : undefined;
         if (
           !releaseMaintenance.active &&
           (!id || !mutations.has(id)) &&
-          (!active || (prime === "idle" && active.terminal))
+          (!active || active.terminal) &&
+          !latest?.protectedAutomationRunId
         ) {
           assertWarmCurrent();
           warm(
@@ -14984,24 +15012,47 @@ export function createProtectedHttp(options: {
               revalidate: revalidateWarm,
               warmAlternate,
               shutdownSignal: shutdown.signal,
-              prepareChatWorkspace: await warmMemberFiles(profile.id, assertWarmCurrent),
+              prepareChatWorkspace,
+              ...(exactChatId && {
+                exactChat: true as const,
+                async chatStillOpen(signal: AbortSignal) {
+                  try {
+                    const entry = await chats.readEntry(
+                      {
+                        ...authority,
+                        assertCurrent() {
+                          signal.throwIfAborted();
+                          assertWarmCurrent();
+                        },
+                      },
+                      exactChatId,
+                    );
+                    return entry.archivedAt === undefined;
+                  } catch (error) {
+                    if (error instanceof ProtectedError && error.status === 404) {
+                      return false;
+                    }
+                    throw error;
+                  }
+                },
+              }),
             },
             chatWarmBinding(session.sessionHash, authProfileId ?? null, input.accountGrantId),
             model,
             github,
             undefined,
             input.provider,
-            id && journalGeneration
+            exactChatId && generation
               ? {
-                  generation: journalGeneration,
+                  generation,
                   withRestore: (open, signal) =>
                     files(
                       (owned) =>
                         open((worker) =>
                           chats.prepareSdkJournalWarm({
                             authority: { ...authority, assertCurrent: assertWarmCurrent },
-                            chatId: id,
-                            expectedGeneration: journalGeneration,
+                            chatId: exactChatId,
+                            expectedGeneration: generation,
                             worker,
                             files: owned,
                           }),
@@ -15015,7 +15066,11 @@ export function createProtectedHttp(options: {
           );
         }
       }
-      function primeChatDefault(id: string, generation?: string, prime: true | "idle" = true) {
+      function primeChatDefault(
+        id: string,
+        generation?: string | null,
+        prime: true | "idle" = true,
+      ) {
         if (usesNativeChatWarm) {
           options.turns.observeNativeChatWarmActivity?.(profile.id);
           if (generation === undefined) {
@@ -15024,7 +15079,11 @@ export function createProtectedHttp(options: {
         }
         const canPrime = () =>
           usesNativeChatWarm &&
-          options.turns.canPrimeNativeChatWarm?.(profile.id, generation, prime);
+          options.turns.canPrimeNativeChatWarm?.(
+            profile.id,
+            generation === undefined ? undefined : id,
+            generation ?? undefined,
+          );
         if (!canPrime()) {
           return;
         }
@@ -15727,18 +15786,18 @@ export function createProtectedHttp(options: {
         assertRunChatWritable(chatEntry);
       }
       if (!rest && method === "GET") {
+        if (chatEntry.archivedAt !== undefined) {
+          options.turns.retireNativeChatWarm?.(profile.id, id);
+        }
         if (
           chatEntry.archivedAt === undefined &&
           !chatEntry.protectedAutomationRunId &&
           !chatEntry.protectedAuthoringKind &&
-          !runs.has(id) &&
+          (!runs.has(id) || runs.get(id)?.terminal) &&
           !mutations.has(id)
         ) {
           primeChatDefault(id);
-          const generation = chatEntry.protectedSdkJournal?.generation;
-          if (generation !== undefined) {
-            primeChatDefault(id, generation);
-          }
+          primeChatDefault(id, chatEntry.protectedSdkJournal?.generation ?? null);
         }
         if (tracksProtectedChatAdmission(chatEntry, profile.id)) {
           await holdOrdinaryOwnerRead(id);

@@ -114,6 +114,7 @@ export type ProtectedTurn = {
   nativeWarmBindings?: (githubToolsAccountId?: string) => {
     binding: string;
   };
+  nativeFirstChatId?: string;
   recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<
     | {

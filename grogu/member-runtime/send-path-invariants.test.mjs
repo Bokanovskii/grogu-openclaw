@@ -270,8 +270,8 @@ test("server Copilot enrollment primes a fresh worker; only interactive turns re
       await turn.delta("PONG");
       await publish("PONG");
     },
-    canPrimeNativeChatWarm(_member, generation, prime) {
-      if (generation && prime === "idle" && !settlementOrder.includes("warm committed history")) {
+    canPrimeNativeChatWarm(_member, _chatId, generation) {
+      if (generation && !settlementOrder.includes("warm committed history")) {
         settlementOrder.push("warm committed history");
       }
       return true;

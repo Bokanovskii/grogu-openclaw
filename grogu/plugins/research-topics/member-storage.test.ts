@@ -690,6 +690,55 @@ describe("encrypted MEMBER research owner", () => {
         { id: "rail-fares", revision: 3 },
       ],
     });
+    const news = tool(reader, { producer: true, observationSource: source("news") });
+    await news.execute("add-workshop", {
+      action: "add",
+      id: "workshop-booking",
+      title: "Ceramics workshop booking",
+      completionRule: "The member has booked the workshop.",
+    });
+    const connections = tool(reader, {
+      producer: true,
+      observationSource: source("personal-connections"),
+      retainCompletion: retain,
+    });
+    await expect(
+      connections.execute("match-confirmation", {
+        action: "lookup",
+        queries: ["ceramics workshop"],
+        status: "active",
+      }),
+    ).resolves.toMatchObject({ details: { topics: [{ id: "workshop-booking", revision: 1 }] } });
+    const confirmation = "The provider emailed a confirmation for the member's workshop booking.";
+    await connections.execute("save-confirmation", {
+      action: "update",
+      updates: [
+        {
+          id: "workshop-booking",
+          expectedRevision: 1,
+          changes: { observation: confirmation, newInformation: true },
+        },
+      ],
+    });
+    await expect(
+      connections.execute("verify-finding", { action: "lookup", id: "workshop-booking" }),
+    ).resolves.toMatchObject({
+      details: {
+        revision: 2,
+        observations: [
+          { source: { automationId: "personal-connections" }, text: confirmation },
+          { source: { automationId: "news" }, text: "Created the topic." },
+        ],
+      },
+    });
+    await expect(
+      connections.execute("close-booking", {
+        action: "complete",
+        id: "workshop-booking",
+        expectedRevision: 2,
+        reason: confirmation,
+      }),
+    ).resolves.toMatchObject({ details: { id: "workshop-booking", deleted: true } });
   });
 
   it("accepts a slightly long observation and a null monitoring reason on the first call", async () => {

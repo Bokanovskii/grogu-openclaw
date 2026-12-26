@@ -49,6 +49,10 @@ void test("managed Research starts paced and retries a deferred cadence update",
   );
   assert.equal(first.version, "1");
   assert.equal(started?.draft.contextAccess, "member");
+  assert.match(
+    started.draft.instructions,
+    /For a booking, registration, or purchase, search the member's Gmail before the web and verify the confirmation against the topic's subject, event, and dates\./u,
+  );
   busy = false;
   const second = await owner.reconcile("profile");
   assert.deepEqual([second.version, second.enabled], ["2", true]);

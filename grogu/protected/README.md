@@ -3629,15 +3629,18 @@ notification intent, not the copy saved when the record was admitted, so
 objective changes reach existing records without a migration. Personal
 Connections skips the member's own sent messages and routine account notices.
 Only Personal Connections gets the connector batch instruction. It matches
-each email or message before advancing the source's progress marker.
+each email or message against all active topics, whoever created them, before
+advancing the source's progress marker.
 It treats lookup results as leads and checks the actual source against the
 topic's subject, event, location, and dates before changing it or posting an
 alert. It closes a topic in the same run when mail shows its goal is done, even
 when it still reports a remaining step such as a waiver. A provider's
 confirmation or reminder of the member's reservation counts as the member's
-booking confirmation. Personal Connections processes new items; it does not
-search Gmail behind its saved progress marker. `GET /automations` lists both
-with `managed: true`.
+booking confirmation. Personal Connections processes new items. For a due
+booking, registration, or purchase, Research searches the member's connected
+Gmail before the web and verifies the confirmation against the topic's subject,
+event, and dates. That search is not limited by the Personal Connections
+progress marker. `GET /automations` lists both with `managed: true`.
 Members may pause either one and change its model, thinking, context size, or
 quiet hours. They may also run Personal Connections now. Other definition changes,
 deletion, and publication return 409 `research_managed`.

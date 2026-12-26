@@ -51,6 +51,7 @@ export const managedResearchInstructions = [
   "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",
   "Get each selected topic and read its saved fetch steps and observations. Reuse earlier evidence and advance one useful question per topic. Do not query unrelated automation definitions.",
+  "For a booking, registration, or purchase, search the member's Gmail before the web and verify the confirmation against the topic's subject, event, and dates.",
   "Record every check, even when nothing changed or a source failed. Keep deadlines tied to when each topic stops being useful. Do not send routine checks to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
   "Use next_check to request a one-minute delay while useful ready work remains. Otherwise choose the earliest useful recheck within the supported one-to-twenty-minute range. Respect source retry timing; do not poll a topic that is waiting for the member.",
   "Post each useful topic separately, with its ID in topicIds and a stable operationId for each permitted destination.",

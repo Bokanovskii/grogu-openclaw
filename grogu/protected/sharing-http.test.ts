@@ -8785,6 +8785,42 @@ void test("the reports grant returns only the member chat prefix they attached",
   assert.match(JSON.stringify(detail.transcript), /Synthetic member question/u);
   assert.match(JSON.stringify(detail.transcript), /Synthetic reply/u);
   assert.doesNotMatch(JSON.stringify(detail), /Synthetic later private message/u);
+  const later = await chats.readReportChatSource({ profileId, assertCurrent() {} }, chatId);
+  const laterReply = later.chat.messages.at(-1);
+  assert.equal(laterReply?.role, "assistant");
+  const olderEvents = structuredClone(later.events);
+  olderEvents.at(-1)!.message.content = `Checking the source.\n\n${laterReply.text}`;
+  const older = await submitProtectedFeedbackReport(stateDir, {
+    profileId,
+    memberLabel: "Synthetic member",
+    chatId,
+    responseId: laterReply.id,
+    submissionId: randomUUID(),
+    category: "other",
+    description: "Synthetic report with a previous transcript digest",
+    now,
+    storageOverheadBytes: 1024,
+    chatReference: captureProtectedReportChatReference(
+      olderEvents,
+      [],
+      now,
+      chat.title,
+      source.source,
+    ),
+  });
+  assert.ok(older.kind === "created");
+  const olderRoute = `/admin/reports/${older.report.id}`;
+  const olderDetail = await ok(await call("admin", olderRoute));
+  assert.equal(olderDetail.report.id, older.report.id);
+  const olderTranscript = await ok(await call("admin", `${olderRoute}/chat`));
+  assert.deepEqual(olderTranscript.chat, { state: "unavailable", reason: "not_retained" });
+  const olderExport = await ok(
+    await call("development", `/report-reader/reports/${older.report.id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.equal(olderExport.report.id, older.report.id);
+  assert.equal(olderExport.transcript, undefined);
   const telemetry = await ok(
     await call("development", `/report-reader/telemetry?chatId=${chatId}`, {
       headers: { Authorization: `Bearer ${token}` },

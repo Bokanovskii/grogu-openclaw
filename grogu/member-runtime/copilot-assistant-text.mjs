@@ -46,6 +46,21 @@ export function joinCopilotAssistantText(previous, next) {
   return `${boundary.continuation ? previous.trimEnd() : previous}${boundary.separator}${boundary.text}`;
 }
 
+export function copilotWorkNote(text, hasWork) {
+  return `${hasWork ? "\n\n" : ""}${text}\n\n`;
+}
+
+export function isCopilotReplyToolStart(event, replyTurnId) {
+  if (event.checkpoint || event.ephemeral || event.agentId !== undefined) {
+    return false;
+  }
+  const { type, data } = event;
+  return (
+    (type === "tool.execution_start" || type === "subagent.started") &&
+    (!replyTurnId || !data.turnId || data.turnId === replyTurnId)
+  );
+}
+
 export function createCopilotAssistantStream() {
   let messageId;
   let lastText = "";

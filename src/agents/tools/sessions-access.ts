@@ -211,7 +211,9 @@ export async function resolveSessionToolAccess(params: {
   readConfig?: () => OpenClawConfig;
   sandboxed?: boolean;
   callGateway?: AgentToolGatewayRequestCaller;
-}): Promise<SessionVisibilityDecision & { assertCurrent?: () => void }> {
+}): Promise<
+  SessionVisibilityDecision & { assertCurrent?: () => void; transcriptRevision?: string }
+> {
   const authorizationTargetSessionKey =
     params.authorizationTargetSessionKey ?? params.targetSessionKey;
   const deny = (denial: SessionToolAccessDenied) => {
@@ -273,6 +275,7 @@ export async function resolveSessionToolAccess(params: {
     return {
       allowed: true,
       expectedSessionId: grant.sessionId,
+      transcriptRevision: grant.transcriptRevision,
       assertCurrent: hostScope.assertCurrent,
     };
   }

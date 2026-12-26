@@ -54,7 +54,7 @@ under Sessions or Messages. Identifier searches retain their literal matching.
 
 Control UI message searches match the final word as a prefix while requiring the
 preceding words in full. For example, `session communi` finds **session
-communication**. The agent-facing `sessions_search` tool keeps exact-word matching.
+communication**. The Gateway-backed `sessions_search` tool keeps exact-word matching.
 
 The command palette also finds agent-created conversations assigned to a custom
 sidebar group, by title or transcript, after you switch to another conversation.
@@ -82,7 +82,7 @@ indexing finishes. Deleting a session removes its index entries in the same tran
 
 Search uses SQLite's Unicode word tokenizer with diacritic removal.
 
-Encrypted stores do not save a plaintext index. Their existing reader worker
+The Gateway does not save a plaintext index for encrypted stores. Its reader worker
 decrypts at most 4,000 recent active message rows and 4 MiB of transcript payloads
 per search, after applying the session scope. Matching ignores case and accents,
 excludes tool results and reasoning, and supports the final-word prefix option.

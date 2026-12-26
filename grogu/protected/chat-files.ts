@@ -56,10 +56,15 @@ export function restrictChatFiles(
   return mapChatFilePaths(files, check);
 }
 
+export const protectedChatSearchSnapshot = ".chat-search.sqlite";
+
 /** Fetched working content stays chat-owned; only requested deliverables enter the library. */
 export function chatWorkingFiles(files: AuthorizedUserFiles): AuthorizedUserFiles {
   const working = mapChatFilePaths(files, (name) => {
     const [root, , directory] = name.toLowerCase().split("/");
+    if (root === protectedChatSearchSnapshot) {
+      throw new FsSafeError("invalid-path", "Chat search is not a working file.");
+    }
     if (root === "chats" && directory === "sdk-journal") {
       throw new FsSafeError("invalid-path", "SDK journals are not working files.");
     }
@@ -69,6 +74,9 @@ export function chatWorkingFiles(files: AuthorizedUserFiles): AuthorizedUserFile
     ...working,
     async list(name = "") {
       const children = await working.list(name);
+      if (!name) {
+        return children.filter((child) => child.toLowerCase() !== protectedChatSearchSnapshot);
+      }
       return /^chats\/[^/]+$/iu.test(name)
         ? children.filter((child) => child.toLowerCase() !== "sdk-journal")
         : children;

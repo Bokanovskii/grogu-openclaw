@@ -4974,9 +4974,17 @@ export function createProtectedHttp(options: {
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
-      transcriptSearchMatch: "prefix",
       readTranscript: (sessionKey, expectedSessionId) =>
         chats.readCommittedToolTranscript(runAuthority, sessionKey, expectedSessionId),
+      searchTranscripts: (search) =>
+        chats.searchCommittedToolTranscripts(runAuthority, search, () => {
+          // A finished index belongs to the member, even if the requesting turn stops.
+          shutdown.signal.throwIfAborted();
+          profileAuthority.assertCurrent();
+          if (deniedProfiles.has(profile.id) || retiringProfiles.has(profile.id)) {
+            unauthorized();
+          }
+        }),
       postResult: async (
         post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
       ) => {
@@ -5300,6 +5308,8 @@ export function createProtectedHttp(options: {
           sessionKey: chats.scope(runAuthority, targetId).sessionKey,
           sessionId: entry.sessionId,
           agentId: chats.agentId,
+          transcriptRevision:
+            entry.archivedAt === undefined ? entry.protectedSdkJournal?.generation : undefined,
         };
       } catch (error) {
         if (error instanceof ProtectedError && error.status === 404) {
@@ -11721,6 +11731,9 @@ export function createProtectedHttp(options: {
         let revokeAccess: Promise<unknown> | undefined;
         let person;
         try {
+          if (targetProfileId) {
+            await chats.clearChatSearch(targetProfileId, assertCurrent);
+          }
           if (admitStorage) {
             const deadline = AbortSignal.timeout(8_000);
             try {
@@ -18147,7 +18160,11 @@ export function createProtectedHttp(options: {
         await researchStorage?.close();
       } finally {
         try {
-          await Promise.all([protectedTelemetry?.close(), traceHealth?.close()]);
+          await Promise.all([
+            protectedTelemetry?.close(),
+            traceHealth?.close(),
+            chats.closeChatSearch(),
+          ]);
         } finally {
           ownerRouteCounts.flush();
           ownerGmail?.close();
@@ -18162,6 +18179,7 @@ export function createProtectedHttp(options: {
         { env: chats.env },
       );
       await researchStorage?.retire(profileId);
+      await chats.clearChatSearch(profileId, () => shutdown.signal.throwIfAborted());
       return result;
     },
   };

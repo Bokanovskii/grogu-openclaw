@@ -1359,6 +1359,19 @@ else:
         self.assertIn("path: /usr/local/lib/member_worker_resources.py", control_seed)
         self.assertIn("path: /usr/local/lib/member-worker-guest.py", control_seed)
 
+    def test_service_stop_keeps_engine_children_alive_during_grace(self):
+        relay_sources = {
+            name: Path(__file__).with_name(name).read_text() for name in prepare.RELAY_FILES
+        }
+        seed = prepare.seed_user_data("print('synthetic')", "service", "a" * 64,
+                                      relay_sources, "c" * 40)
+        unit = seed.split("  - path: /etc/systemd/system/grogu-member-runtime-v2.service\n", 1)[1]
+        unit = unit.split("  - path:", 1)[0]
+        modes = [line.strip() for line in unit.splitlines() if line.strip().startswith("KillMode=")]
+        self.assertEqual(modes, ["KillMode=mixed"])
+        self.assertIn("      TimeoutStopSec=15\n", unit)
+        self.assertIn(" --record-service-exit\n", unit)
+
     def test_service_seed_changes_instance_identity_only_when_contents_change(self):
         relay_sources = {
             name: Path(__file__).with_name(name).read_text() for name in prepare.RELAY_FILES

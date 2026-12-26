@@ -631,6 +631,7 @@ async function prepareNativeTurns(
   let expireNextWarmAlternateAfterDispatch = false;
   const warmOpenings: NonNullable<ReturnType<typeof warmOpening.getStore>>[] = [];
   const warmJobs = new Map<string, NonNullable<ReturnType<typeof warmOpening.getStore>>>();
+  const warmWorkspaceJobs = new Map<string, string>();
   const warmSparkyJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
@@ -693,6 +694,7 @@ async function prepareNativeTurns(
             const opening = warmOpening.getStore();
             if (opening) {
               warmJobs.set(request.jobId, opening);
+              warmWorkspaceJobs.set(request.workspaceId, request.jobId);
             }
             journalJobs.set(request.jobId, {
               journal,
@@ -792,6 +794,12 @@ async function prepareNativeTurns(
               textTruncated: false,
             };
           }
+          case "workspace.keepalive": {
+            const jobId = warmWorkspaceJobs.get(request.workspaceId);
+            return jobId && !claimedJobs.has(jobId) && journalJobs.get(jobId)?.closed === false
+              ? { ...base, retained: true }
+              : { ...base, error: "workspace-missing" };
+          }
           case "network.exchange":
             return {
               ...base,
@@ -800,6 +808,7 @@ async function prepareNativeTurns(
               messages: [],
             };
           case "workspace.close":
+            warmWorkspaceJobs.delete(request.workspaceId);
             if (stalledSearchOpen?.workspaceId === request.workspaceId) {
               stalledSearchOpen.retired = true;
             }

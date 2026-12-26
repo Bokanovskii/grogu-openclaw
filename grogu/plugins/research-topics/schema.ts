@@ -459,7 +459,7 @@ export function researchReadResult(request: Request, rows: readonly { id: string
       // Only reached for a ledger with no rows yet; matches the worker's empty batch shape.
       return {
         topics: [],
-        results: (request.queries ?? []).map((query) => ({ query, match: "terms", ids: [] })),
+        results: (request.queries ?? []).map(() => ({ matches: [] })),
       };
     case "due":
       return { topics: rows };
@@ -1154,7 +1154,7 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "lookup: id reads one full topic, queries batches searches, no scope browses (nextCursor goes in after). Read the brief before edits. " +
+  "lookup: batch queries. Results follow query order; matches index topics from zero. Narrow queries with omitted hits. Read the brief by id before editing. Unscoped lookup browses (use nextCursor as after). " +
   "For add, supply a stable slug id, a 2–5 word title, and a deadline or completion rule. " +
   `Use ${updateShape}. Updates are atomic. Reread on conflict. ` +
   "For a deadline edit, use update with expiresAtMs inside changes. Use the real deadline, or now if the topic is no longer useful. " +

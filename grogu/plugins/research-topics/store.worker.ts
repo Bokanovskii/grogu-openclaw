@@ -11,6 +11,7 @@ import {
   type SqliteWorkerBackend,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { expireResearchTopic, handleCompletion } from "./completion.ts";
+import { lookupTopics } from "./lookup.ts";
 import {
   bindPublications,
   confirmPublication,
@@ -557,80 +558,8 @@ class Ledger {
     const r = this.records;
     const { db, query } = r;
     switch (request.action) {
-      case "lookup": {
-        if ("id" in request) {
-          return r.get(request.id);
-        }
-        let candidates = query.selectFrom("topics").select(summaryColumns);
-        if (request.automationId !== undefined) {
-          candidates = candidates.where("topics.automationId", "=", request.automationId);
-        }
-        if (request.status) {
-          candidates = candidates.where("topics.status", "=", request.status);
-        }
-        if (request.sessionKey) {
-          candidates = candidates.where((eb) =>
-            eb.exists(
-              eb
-                .selectFrom("topic_sessions")
-                .select("topicId")
-                .whereRef("topicId", "=", "topics.id")
-                .where("sessionKey", "=", request.sessionKey!),
-            ),
-          );
-        }
-        if (request.category) {
-          candidates = candidates.where((eb) =>
-            eb.exists(
-              eb
-                .selectFrom("topic_tags")
-                .select("topicId")
-                .whereRef("topicId", "=", "topics.id")
-                .where("tag", "=", request.category!),
-            ),
-          );
-        }
-        const limit = request.limit ?? (request.queries ? 8 : 20);
-        const topics = new Map<string, { id: string }>();
-        const keep = (rows: { id: string }[]) => {
-          for (const row of rows) {
-            topics.set(row.id, row);
-          }
-          return rows.map((row) => row.id);
-        };
-        if (!request.queries) {
-          keep(
-            executeSqliteQuerySync(
-              db,
-              candidates.orderBy("topics.updatedAtMs", "desc").limit(limit),
-            ).rows,
-          );
-          return { topics: [...topics.values()], results: [] };
-        }
-        const results = request.queries.map((text) => {
-          const exact = executeSqliteQuerySync(db, candidates.where("topics.id", "=", text)).rows;
-          if (exact.length) {
-            return { query: text, match: "id" as const, ids: keep(exact) };
-          }
-          const terms = [...new Set(text.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [])]
-            .slice(0, 16)
-            .map((word) => `"${word}"`)
-            .join(" OR ");
-          const rows = terms
-            ? executeSqliteQuerySync(
-                db,
-                candidates
-                  .innerJoin("topic_search", "topic_search.topicId", "topics.id")
-                  .where("topic_search.topic_search", "match", terms)
-                  .orderBy("topic_search.rank")
-                  .orderBy("topics.id")
-                  .limit(limit),
-              ).rows
-            : [];
-          return { query: text, match: "terms" as const, ids: keep(rows) };
-        });
-        return { topics: [...topics.values()], results };
-      }
+      case "lookup":
+        return lookupTopics(r, request);
       case "list": {
         const limit = request.limit ?? 20;
         const rows = executeSqliteQuerySync(
@@ -941,6 +870,9 @@ class Ledger {
               })
               .where("id", "=", topic.id),
           );
+          if (r.member) {
+            r.index(topic.id);
+          }
           return r.get(topic.id);
         };
         const topics = request.updates.map((check, index) => {

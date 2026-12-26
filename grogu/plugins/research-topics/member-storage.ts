@@ -49,6 +49,7 @@ export class MemberStorage {
   readonly records: Records;
   private readonly database;
   private readonly aad: string;
+  private restoredRead?: { payload: Buffer | undefined; upgrade: boolean };
   private pending:
     | { token: string; before: Buffer | undefined; after: Buffer | undefined; result: unknown }
     | undefined;
@@ -56,7 +57,7 @@ export class MemberStorage {
   constructor(
     databasePath: string,
     private readonly identity: { memberId: string; laneId: string },
-    existingOnly = false,
+    private readonly existingOnly = false,
   ) {
     this.aad = JSON.stringify(["research-member-storage-v1", identity.memberId, identity.laneId]);
     if (
@@ -132,7 +133,7 @@ export class MemberStorage {
       }
       working.exec("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;");
       runSqliteImmediateTransactionSync(working, () => {
-        initializeLedgerDatabase(working, Date.now());
+        initializeLedgerDatabase(working, Date.now(), true);
         working.exec(`
           CREATE TABLE topic_tombstones (
             id TEXT PRIMARY KEY, revision INTEGER NOT NULL, operationId TEXT
@@ -284,18 +285,25 @@ export class MemberStorage {
         `)
           .run(Date.now());
       }
-      for (const topic of this.records.db.prepare("SELECT id FROM topics").all()) {
-        if (typeof topic.id !== "string") {
-          throw new Error("Invalid MEMBER topic identity.");
-        }
-        this.records.index(topic.id);
-      }
+      this.records.indexMemberTopics();
     });
   }
 
   read<T>(operation: () => T): T {
     return runSqliteDeferredTransactionSync(this.database, () => {
-      this.restore(this.payload(), this.version() === 100);
+      const payload = this.payload();
+      const upgrade = this.version() === 100;
+      const restored = this.restoredRead;
+      if (
+        !restored ||
+        restored.upgrade !== upgrade ||
+        !(payload ? restored.payload?.equals(payload) : restored.payload === undefined)
+      ) {
+        this.restore(payload, upgrade);
+        if (this.existingOnly) {
+          this.restoredRead = { payload, upgrade };
+        }
+      }
       return operation();
     });
   }

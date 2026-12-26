@@ -53,11 +53,22 @@ not the automation list, when deciding what to check next.
 Version 6 adds an optional `shortTitle` of up to 40 characters. Set it with
 `add` or `update`. It does not replace the full `title`.
 
-Member `lookup` searches the worker's full-text index. It ranks matches across
-titles, short titles, aliases, tags, completion goals, notes, and the first
-4,000 characters of the brief. Its optional `status` limits the search before
-ranking. Results contain summaries, not private briefs. The member index
-stays in memory and is rebuilt from the encrypted topic ledger.
+Member `lookup` uses SQLite FTS5 with Porter stemming and accent-insensitive
+Unicode matching. Search drops common words unless they are the only words in
+the query. BM25 gives titles and short titles more weight than aliases
+and tags, and gives those more weight than goals, reasons, notes, the first
+4,000 characters of the brief, and recent observations. An exact ID takes
+precedence over text matches. Use `status: "active"` to search all active
+topics without listing them. Exact automation, tag, and session filters can
+also narrow the search.
+
+Batch up to 20 queries. The combined reply stays within 6,000 UTF-8 bytes.
+Each `results` entry corresponds to one query in input order. Its `matches`
+are zero-based indexes into the deduplicated `topics` array, strongest first.
+Each query gets its best hit if it has one; `omitted` counts hits within the
+per-query limit that did not fit in the reply. A topic card includes its ID,
+title, revision, status, a goal or deadline when set, and a short excerpt.
+Look up the exact ID for the full brief and observations.
 
 One native storage-encryption envelope in `member_ledger` contains all relational rows, including
 source IDs, aliases, tags, session links, completion text, receipt data, and closed
@@ -67,8 +78,10 @@ stores are created. The worker uses a transient `:memory:` relational working se
 with FTS and restores it from each durable snapshot. The envelope is bounded
 to 16 MiB. This is not whole-file encryption: SQLite structure, envelope size,
 and write timing remain visible. Text lookup uses only the transient FTS index,
-which the worker rebuilds when it restores the encrypted envelope. Exact-ID lookup,
-list, get, due, and exact tag/session filtering remain available.
+which the worker builds in one pass when it restores the encrypted envelope.
+An existing-only reader reuses the admitted index while the envelope is
+unchanged. Exact-ID lookup, list, due, and exact tag/session filtering remain
+available.
 
 ### Admission and quota
 
@@ -503,7 +516,7 @@ callers do not set service time.
 | `finalize`           | `id`, `expectedRevision`, `completionId`                                                                                | Deletes only after all required outcomes have native receipts                                                     |
 | `forget`             | `id`, `expectedRevision`                                                                                                | `{id, deleted:true}`; immediate permanent deletion for an explicit owner request                                  |
 
-`lookup` uses SQLite FTS5 over title, aliases, and the short `why`/`notes`
+Personal `lookup` uses SQLite FTS5 over title, aliases, and the short `why`/`notes`
 summary. It tokenizes at most 16 Unicode word terms and quotes each term before
 joining them with OR. Words are literal, not operators. A query matching an exact
 ID uses the ID index first, still applying supplied filters. Session and tag

@@ -534,7 +534,7 @@ describe("encrypted MEMBER research owner", () => {
         run({ action: "lookup", queries: [query], status: "active" }, admit, reader),
       ).resolves.toMatchObject({
         topics: [{ id: "shared-watch" }],
-        results: [{ query, match: "terms", ids: ["shared-watch"] }],
+        results: [{ matches: [0] }],
       });
     }
     await expect(
@@ -597,7 +597,7 @@ describe("encrypted MEMBER research owner", () => {
     const empty = open(path.join(path.dirname(databasePath), "topic-batches-empty.sqlite"));
     await expect(run({ action: "lookup", queries: ["avalanche"] }, admit, empty)).resolves.toEqual({
       topics: [],
-      results: [{ query: "avalanche", match: "terms", ids: [] }],
+      results: [{ matches: [] }],
     });
     await empty.close();
     const writer = open(filename);
@@ -634,11 +634,7 @@ describe("encrypted MEMBER research owner", () => {
       run({ action: "lookup", queries: ["avalanche", "ski-course", "zzz"] }, admit, reader),
     ).resolves.toMatchObject({
       topics: [{ id: "chat-topic" }, { id: "ski-course" }],
-      results: [
-        { query: "avalanche", match: "terms" },
-        { query: "ski-course", match: "id", ids: ["ski-course"] },
-        { query: "zzz", match: "terms", ids: [] },
-      ],
+      results: [{ matches: [0, 1] }, { exact: true, matches: [1] }, { matches: [] }],
     });
     const owned = await run(
       { action: "lookup", automationId: "personal-connections", status: "active" },

@@ -620,6 +620,35 @@ export function isQueryStopWordToken(token: string): boolean {
   return STOP_WORDS_GENERAL.has(token) || STOP_WORDS_JA_ZH.has(token) || STOP_WORDS_KO.has(token);
 }
 
+export const MEMBER_FTS_TOKENIZER = "porter unicode61 remove_diacritics 2";
+
+/** Build a bounded set of literal clauses, without splitting words in non-Latin scripts. */
+export function prepareMemberFtsTerms(query: string, keepCommonWordsIfEmpty = false): string[] {
+  const terms = new Map<string, string>();
+  const common = new Set<string>();
+  for (const [word] of query.matchAll(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu)) {
+    const key = word.normalize("NFKC").toLowerCase();
+    if (isQueryStopWordToken(key)) {
+      if (keepCommonWordsIfEmpty && common.size < 16) {
+        common.add(word);
+      }
+    } else if (!terms.has(key)) {
+      terms.set(key, word);
+      if (terms.size === 16) {
+        break;
+      }
+    }
+  }
+  const words = terms.size ? terms.values() : common;
+  return Array.from(words, (word) => {
+    const forms = Array.from(
+      new Set([word, word.normalize("NFC"), word.normalize("NFD"), word.normalize("NFKC")]),
+      (form) => `"${form.replaceAll('"', '""')}"`,
+    );
+    return forms.length === 1 ? forms[0]! : `(${forms.join(" OR ")})`;
+  });
+}
+
 function isValidKeyword(token: string): boolean {
   return (
     token.length > 0 &&

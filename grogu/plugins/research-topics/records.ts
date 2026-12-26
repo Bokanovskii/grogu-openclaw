@@ -251,26 +251,46 @@ export class Records {
   }
 
   index(id: string) {
-    const topic = this.topic(id);
-    const { aliases, tags } = this.links(id);
     executeSqliteQuerySync(
       this.db,
       this.query.deleteFrom("topic_search").where("topicId", "=", id),
     );
+    if (this.member) {
+      this.indexMemberTopics(id);
+      return;
+    }
+    const topic = this.topic(id);
+    const { aliases } = this.links(id);
     executeSqliteQuerySync(
       this.db,
       this.query.insertInto("topic_search").values({
         topicId: id,
-        title:
-          this.member && topic.shortTitle && topic.shortTitle !== topic.title
-            ? `${topic.title}\n${topic.shortTitle}`
-            : topic.title,
-        aliases: (this.member ? [...aliases, ...tags] : aliases).join("\n"),
-        summary: this.member
-          ? `${topic.why}\n${topic.notes}\n${topic.completionRule ?? ""}\n${topic.brief.slice(0, 4_000)}`
-          : `${topic.why}\n${topic.notes}`,
+        title: topic.title,
+        aliases: aliases.join("\n"),
+        summary: `${topic.why}\n${topic.notes}`,
       }),
     );
+  }
+
+  indexMemberTopics(id?: string) {
+    // Restore starts with an empty FTS table; one insert avoids per-topic queries and scans.
+    const insert = `
+      INSERT INTO topic_search(topicId, title, aliases, summary)
+      SELECT t.id, t.title || coalesce(char(10) || nullif(t.shortTitle, t.title), ''),
+        coalesce((SELECT group_concat(alias, char(10) ORDER BY alias) FROM topic_aliases
+                  WHERE topicId = t.id), '') || char(10) ||
+        coalesce((SELECT group_concat(tag, char(10) ORDER BY tag) FROM topic_tags
+                  WHERE topicId = t.id), ''),
+        t.why || char(10) || t.notes || char(10) || coalesce(t.completionRule, '') ||
+        char(10) || substr(t.brief, 1, 4000) || char(10) ||
+        coalesce((SELECT group_concat(value ->> '$.text', char(10))
+                  FROM json_each(t.observationsJson)), '')
+      FROM topics t`;
+    if (id === undefined) {
+      this.db.exec(insert);
+    } else {
+      this.db.prepare(`${insert} WHERE t.id = ?`).run(id);
+    }
   }
 
   bump(topic: Topic, now: number, changes: Partial<Topic>) {

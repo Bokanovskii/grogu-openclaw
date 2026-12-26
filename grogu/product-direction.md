@@ -49,6 +49,7 @@ same pull request and remove the old rule.
 
 - Automations run as regular chats and can use all of the member's topics. An
   isolated automation uses no topics or personal connections.
+- Automations match evidence to topics with small searches, never a full topic list.
 - A run stopped by a release starts again once from the beginning. It has no
   checkpoints.
 - Chats and automations find and propose topics. Research triages, follows, and

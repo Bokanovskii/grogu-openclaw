@@ -184,7 +184,7 @@ type HotMissReason =
   | "revoked"
   | "replaced"
   | "not-requested";
-type HotMismatch = "other-chat" | "binding" | "github" | "trace" | "model";
+type HotMismatch = "other-chat" | "journal-generation" | "binding" | "github" | "trace" | "model";
 type HotKeyParts = {
   binding?: string;
   github: NativeOpening["github"];
@@ -243,7 +243,7 @@ function hotLeaseKey({ binding, github, traceSdk, journalGeneration }: HotKeyPar
 }
 function hotMismatch(lease: HotKeyParts, send: HotKeyParts): HotMismatch {
   if (lease.journalGeneration !== send.journalGeneration) {
-    return "other-chat";
+    return "journal-generation";
   }
   if (lease.binding !== send.binding) {
     return "binding";

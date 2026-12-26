@@ -534,7 +534,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   );
   assert.deepEqual(
     await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, randomUUID()),
-    { outcome: "binding-mismatch", mismatch: "other-chat" },
+    { outcome: "binding-mismatch", mismatch: "journal-generation" },
   );
   assert.equal(emptyJobs.size, 1);
   finishEmptyOpen.resolve();

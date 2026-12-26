@@ -240,7 +240,7 @@ test("native send diagnostics name a terminal journal mismatch without copying i
   assert.doesNotMatch(diagnostic, /Synthetic private reply text|Exception message withheld/u);
 });
 
-test("the native SDK projection accepts both edit and check items under updates", () => {
+test("the native SDK projection accepts Research edits, checks, and merges", () => {
   const [tool] = projectNativeToolDefinitions([
     {
       name: "research_topics",
@@ -253,6 +253,13 @@ test("the native SDK projection accepts both edit and check items under updates"
   for (const input of [
     { action: "update", updates: [{ ...topic, changes: { notes: "Revised hours." } }] },
     { action: "record_check", updates: [{ ...topic, observation: "No new hours." }] },
+    {
+      action: "merge",
+      ...topic,
+      sourceId: "duplicate-hours",
+      sourceRevision: 2,
+      changes: { title: "Museum hours", brief: "Retain the latest hours." },
+    },
   ]) {
     assert.equal(Check(tool.parameters, input), true, input.action);
   }

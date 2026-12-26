@@ -497,6 +497,10 @@ class Ledger {
     } else {
       links.sessionRefs = authorizedSessions(existing.sessionRefs, sessionRefs, caller);
     }
+    const memberMerge = r.member ? merged : undefined;
+    if (memberMerge && changes.findingsRef === undefined) {
+      changes.findingsRef = topic.findingsRef || memberMerge.findingsRef;
+    }
     parseRequest({
       action: "update",
       updates: [
@@ -530,7 +534,11 @@ class Ledger {
               now,
               evidence.observationSource,
               observation ??
-                (merged ? "Merged this topic with a related goal." : "Updated the topic."),
+                (memberMerge
+                  ? undefined
+                  : merged
+                    ? "Merged this topic with a related goal."
+                    : "Updated the topic."),
               readTopicObservations(topic.observationsJson),
               ...(merged ? [readTopicObservations(merged.observationsJson)] : []),
             ),
@@ -541,7 +549,7 @@ class Ledger {
       ...(evidence.automationId !== undefined && { automationId: evidence.automationId }),
     });
     if (merged) {
-      r.delete(merged.id);
+      r.delete(merged.id, undefined, r.member);
       return { ...result, mergedId: merged.id, affectedSessionRefs: result.sessionRefs };
     }
     return result;
@@ -1161,9 +1169,7 @@ function openBackend(
               ? [command.input.input.id]
               : action?.action === "complete"
                 ? [action.id]
-                : action?.action === "merge"
-                  ? [action.sourceId]
-                  : [];
+                : [];
         return member.prepare(
           () =>
             command.input.type === "hostRetireMember"

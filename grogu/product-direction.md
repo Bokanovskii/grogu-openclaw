@@ -53,6 +53,10 @@ same pull request and remove the old rule.
   checkpoints.
 - Chats and automations find and propose topics. Research triages, follows, and
   updates them, and closes them when they are finished.
+- Personal Connections checks new mail and texts against every active topic, no
+  matter who added it. It can merge duplicates and close finished topics.
+- Save lasting findings in topics. Save run progress in the automation's notes.
+- Scheduled checks that members create stay. They give the member control.
 - A post covers one topic.
 
 ## Files and pages

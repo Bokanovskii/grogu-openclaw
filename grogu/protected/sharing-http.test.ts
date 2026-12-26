@@ -3619,6 +3619,7 @@ void test("Research completes without a post and retains staged delivery and fir
   const factory = memberResearchFactory();
   const reason = "Verified synthetic evidence answers the question.";
   const stagedMessage = "Synthetic Research completion posted to Main.";
+  const mergedMessage = "Synthetic Research result staged before merge.";
   const fixture = await createSharingFixture(t, async (turn) => {
     const id = turn.input.text;
     const member = turn.researchTopics;
@@ -3657,17 +3658,34 @@ void test("Research completes without a post and retains staged delivery and fir
       title: "Synthetic Research question",
       completionRule: reason,
     });
-    if (id === "with-post") {
+    if (id === "with-post" || id === "merge-source") {
       const post = turn.sessionAccess.postResult;
       assert.ok(post);
       const staged = await post({
         reference: "main",
-        message: stagedMessage,
+        message: id === "with-post" ? stagedMessage : mergedMessage,
         topicId: id,
         operationId: id,
         assertCurrent: turn.assertCurrent,
       });
       assert.equal(staged.status, "staged");
+    }
+    if (id === "merge-source") {
+      await tool.execute("add-kept-topic", {
+        action: "add",
+        id: "merge-target",
+        title: "Synthetic Research question",
+        completionRule: reason,
+      });
+      await tool.execute("merge-duplicates", {
+        action: "merge",
+        id: "merge-target",
+        expectedRevision: 1,
+        sourceId: id,
+        sourceRevision: 1,
+        changes: { title: "Synthetic Research question", brief: reason },
+      });
+      return;
     }
     const complete = { action: "complete", id, expectedRevision: 1, reason };
     if (id === "retry" || id === "close-after-interruption") {
@@ -3692,7 +3710,13 @@ void test("Research completes without a post and retains staged delivery and fir
   const { app, call, ok, id, restart } = fixture;
   await app.startAutomations(() => {});
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
-  for (const text of ["no-post", "with-post", "retry", "close-after-interruption"]) {
+  for (const text of [
+    "no-post",
+    "with-post",
+    "retry",
+    "close-after-interruption",
+    "merge-source",
+  ]) {
     const response = await call("owner", `/chats/${chat.id}/turns`, {
       method: "POST",
       body: { text, provider: "sparky", model: "synthetic" },
@@ -3731,7 +3755,12 @@ void test("Research completes without a post and retains staged delivery and fir
     "with-post",
   ]);
   assert.ok(outcomes.every((item) => item.summary === reason && item.main === undefined));
-  assert.deepEqual((await ok(await call("owner", "/research/topics"))).topics, []);
+  assert.deepEqual(
+    (await ok(await call("owner", "/research/topics"))).topics.map(
+      ({ id: topicId }: { id: string }) => topicId,
+    ),
+    ["merge-target"],
+  );
   const { chatId } = await ok(await call("owner", "/conversations/main"));
   for (const afterRestart of [false, true]) {
     if (afterRestart) {
@@ -3739,6 +3768,7 @@ void test("Research completes without a post and retains staged delivery and fir
     }
     const { chat: main }: ProtectedChatResponse = await ok(await call("owner", `/chats/${chatId}`));
     assert.equal(main.messages.filter(({ text }) => text === stagedMessage).length, 1);
+    assert.equal(main.messages.filter(({ text }) => text === mergedMessage).length, 1);
   }
 });
 

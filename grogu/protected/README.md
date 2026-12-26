@@ -3853,12 +3853,15 @@ milliseconds. The minimum is one minute and the maximum is 30 days. The fallback
 must fit between the limits. Omit `pacing` on PATCH to keep the bounds, or send
 `pacing: null` to return to a fixed schedule. A calendar schedule cannot use pacing.
 
-Member and isolated runs can use `automation_state` to get or replace progress
-markers. The run receives its last saved markers in its prompt when they fit.
-The tool can also read them. Save read positions, last-processed IDs, and times
-there. Save findings in Research topics, not in automation state. A set is
-staged until the run finishes successfully. Failed and interrupted runs leave
-the previous markers intact.
+Member and isolated runs can use `automation_state` for short working notes for
+the same automation's next run. Examples include read positions, last values to
+compare, and ways to read a source that work or are blocked. Do not save
+credentials or source contents. Put new findings in matching Research topics
+when the run has access to them.
+
+The saved notes appear in the next run's prompt if they fit. The tool can also
+read them. `set` replaces the entire record after a successful run. Failed and
+interrupted runs leave the previous notes intact.
 
 For a Research check, pass the topic ID and its current revision. Protected
 member tools supply an operation ID when omitted, so retrying the same check

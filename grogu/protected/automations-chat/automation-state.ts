@@ -16,12 +16,10 @@ const parameters = Type.Union([
   Type.Object({ action: Type.Literal("set"), markers }, { additionalProperties: false }),
 ]);
 
-export const automationStateGuidance =
-  "Save only where this automation left off, such as read markers, last-processed IDs, and times. Save findings in Research topics, not automation state. Never save credentials or source contents.";
-
 export const automationStateDefinition = {
   name: "automation_state",
-  description: `${automationStateGuidance} Get returns this run's state. If it returns a JSON chunk, follow nextOffset and join the chunks. Set replaces the markers and stages them until the run finishes successfully.`,
+  description:
+    "Keep short notes for this automation's next run: progress, last values to compare, and ways to read a source that work or are blocked. Record new findings in matching Research topics if available. Never save credentials or source contents. Get reads the notes. If it returns a JSON chunk, follow nextOffset and join the chunks. Set replaces all notes. Changes save only after a successful run.",
   parameters,
 };
 

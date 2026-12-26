@@ -134,13 +134,11 @@ test("native chat opens use one shared session builder", async () => {
     const source = await readFile(new URL(file, import.meta.url), "utf8");
     const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
     const calls = [];
-    function visit(node, owner) {
+    function visit(node, enclosing) {
       if (!node || typeof node !== "object") {
         return;
       }
-      if (node.type === "FunctionDeclaration") {
-        owner = node.id.name;
-      }
+      const owner = node.type === "FunctionDeclaration" ? node.id.name : enclosing;
       if (node.type === "CallExpression") {
         const callee = node.callee;
         const name =

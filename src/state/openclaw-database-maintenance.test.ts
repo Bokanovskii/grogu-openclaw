@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { ensureMemoryIndexSchema } from "../../packages/memory-host-sdk/src/host/memory-schema.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
+import {
+  disposeSqliteStorageValueEncryption,
+  registerSqliteStorageValueEncryption,
+  setSqliteStorageValueEncryptionStrict,
+} from "../storage/sqlite-encryption.js";
 import { assertOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
@@ -16,6 +21,8 @@ import {
   ensureDevicePairSetupBootstrapSchema,
 } from "./openclaw-state-db-schema-additive.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "./openclaw-state-db.js";
+import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "./openclaw-state-protected-marker.js";
+import { PROTECTED_SHARED_STATE_SCHEMA_SQL } from "./openclaw-state-protected-schema.js";
 import { OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
@@ -140,8 +147,14 @@ describe("OpenClaw database maintenance schema validation", () => {
     );
     expect(new Set(additiveColumns).size).toBe(additiveColumns.length);
 
-    const database = createGlobalDatabase();
+    // The protected schema also owns additive columns such as run_chat_id.
+    const database = createGlobalDatabase(
+      PROTECTED_SHARED_STATE_SCHEMA_SQL,
+      PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+    );
     try {
+      registerSqliteStorageValueEncryption(database);
+      setSqliteStorageValueEncryptionStrict(database, true);
       const authorizationIndex = database
         .prepare(
           "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'idx_user_profile_identities_authorization'",
@@ -202,6 +215,7 @@ describe("OpenClaw database maintenance schema validation", () => {
         type: "TEXT",
       });
     } finally {
+      disposeSqliteStorageValueEncryption(database);
       database.close();
     }
   });
@@ -505,10 +519,13 @@ describe("OpenClaw database maintenance schema validation", () => {
   });
 });
 
-function createGlobalDatabase(schemaSql = OPENCLAW_STATE_SCHEMA_SQL): DatabaseSync {
+function createGlobalDatabase(
+  schemaSql = OPENCLAW_STATE_SCHEMA_SQL,
+  version: number = OPENCLAW_STATE_SCHEMA_VERSION,
+): DatabaseSync {
   const database = new DatabaseSync(":memory:");
   database.exec(schemaSql);
-  database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};`);
+  database.exec(`PRAGMA user_version = ${version};`);
   database
     .prepare(
       `
@@ -523,7 +540,7 @@ function createGlobalDatabase(schemaSql = OPENCLAW_STATE_SCHEMA_SQL): DatabaseSy
         ) VALUES ('primary', 'global', ?, NULL, NULL, 1, 1)
       `,
     )
-    .run(OPENCLAW_STATE_SCHEMA_VERSION);
+    .run(version);
   return database;
 }
 

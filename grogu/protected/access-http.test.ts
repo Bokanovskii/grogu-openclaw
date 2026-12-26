@@ -12,6 +12,7 @@ import {
   repairOpenClawStateDatabaseSchema,
 } from "../../src/state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION } from "../../src/state/openclaw-state-protected-marker.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../src/state/openclaw-state-worker-store.js";
 import { createProtectedAccessInvites } from "./access-invites.js";
@@ -32,8 +33,43 @@ import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { createProtectedPolicySync, type ProtectedPolicyResult } from "./policy-sync.js";
 import { COPILOT_TOKEN_SETTINGS_URL } from "./push.js";
+import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { createProtectedStaticClient } from "./static-client.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
+
+void test("a protected v36 database upgrades with existing member grants off", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-telemetry-migration-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const scope = await useTestStorageKey(t, stateDir);
+  const pathname = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
+  scope.defer(() => rm(stateDir, { recursive: true, force: true }));
+  scope.defer(async () => {
+    await closeOpenClawStateDatabaseByPathAsync(pathname);
+  });
+  const { DatabaseSync } = requireNodeSqlite();
+  const issuer = "https://access.example";
+  await prepareProtectedSharedState(stateDir, () => {});
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: ["owner", "member"] });
+  const predecessor = PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION;
+  await closeOpenClawStateDatabaseByPathAsync(pathname);
+  {
+    using database = new DatabaseSync(pathname);
+    database.exec(`
+      ALTER TABLE protected_admissions DROP COLUMN telemetry_access;
+      PRAGMA user_version = ${predecessor};
+      UPDATE schema_meta SET schema_version = ${predecessor};
+      UPDATE config_machine_state SET value_json = '${predecessor}'
+        WHERE state_key = 'state.schema.contentVersion';
+    `);
+  }
+  await prepareProtectedSharedState(stateDir, () => {});
+  const people = await listProtectedAdmissions(stateDir, { issuer, ownerSubject: "owner" });
+  const member = people.find(({ subject }) => subject === "member");
+  assert.ok(member);
+  assert.equal(member.status, "approved");
+  assert.equal(member.revision, 1);
+  assert.equal(member.telemetryAccess, false);
+});
 
 void test("one verified setup wins an invite; cleanup only changes invite-owned policy entries", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-invites-${randomUUID()}`);

@@ -16,6 +16,7 @@ import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-versio
 import {
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION,
   PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
@@ -164,8 +165,33 @@ const prePostsSchema = toolReceiptsSchema.replace(
     `  provider_http_status INTEGER,\n${runChatColumn}`,
   ),
 );
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${prePostsSchema}\n${PROTECTED_CONVERSATION_POSTS_SCHEMA}`;
+const conversationPostsSchema = `${prePostsSchema}\n${PROTECTED_CONVERSATION_POSTS_SCHEMA}`;
+const admissionTable = "protected_admissions";
+const admissionBeforeTelemetryAccess = extractSqliteTableSchema(
+  conversationPostsSchema,
+  admissionTable,
+);
+const telemetryAccessColumn =
+  "telemetry_access INTEGER NOT NULL DEFAULT 0 CHECK (telemetry_access IN (0, 1))";
+const admissionWithTelemetryAccess = admissionBeforeTelemetryAccess.replace(
+  "  UNIQUE (issuer, subject)",
+  `  ${telemetryAccessColumn},\n  UNIQUE (issuer, subject)`,
+);
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = conversationPostsSchema.replace(
+  admissionBeforeTelemetryAccess,
+  admissionWithTelemetryAccess,
+);
 const modelGrantsSchema = toolReceiptsSchema.replace(",\n  tool_calls_json TEXT", "");
+
+export function installProtectedTelemetryAccessInTransaction(db: DatabaseSync): void {
+  if (!db.isTransaction || admissionWithTelemetryAccess === admissionBeforeTelemetryAccess) {
+    throw new Error("Protected telemetry access requires canonical migration DDL.");
+  }
+  if (tableExists(db, admissionTable)) {
+    db.exec(`ALTER TABLE ${admissionTable} ADD COLUMN ${telemetryAccessColumn}`);
+    assertSqliteSchemaContains(db, "Protected telemetry access", admissionWithTelemetryAccess);
+  }
+}
 
 export function detachProtectedModelGrantCredentialsInTransaction(
   db: DatabaseSync,
@@ -251,6 +277,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
+  if (version === PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION) {
+    return conversationPostsSchema;
+  }
   if (
     version === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION ||
     version === PROTECTED_RUN_CHAT_SCHEMA_VERSION
@@ -295,6 +324,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
     version === PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION ||
     version === PROTECTED_RUN_CHAT_SCHEMA_VERSION ||
     version === PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION ||
+    version === PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

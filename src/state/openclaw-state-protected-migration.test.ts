@@ -117,6 +117,7 @@ it.each([
       previous.exec("COMMIT");
       cleanupProtectedSharedStateAfterMigration(previous, () => {});
       previous.exec(`
+        ALTER TABLE protected_admissions DROP COLUMN telemetry_access;
         ALTER TABLE protected_feedback_runs DROP COLUMN tool_calls_json;
         ALTER TABLE protected_feedback_runs DROP COLUMN request_id;
         ALTER TABLE protected_feedback_runs DROP COLUMN run_details_json;
@@ -576,6 +577,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
+        ALTER TABLE protected_admissions DROP COLUMN telemetry_access;
         DROP TABLE protected_conversation_posts;
         ${
           previousVersion < PROTECTED_MODEL_GRANTS_SCHEMA_VERSION

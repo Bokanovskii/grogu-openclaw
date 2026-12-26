@@ -21,11 +21,11 @@ import {
   withdrawProtectedAccessRequest,
 } from "./protected-access-requests.js";
 import { isProtectedAdmissionCurrent } from "./protected-admission-current.js";
+import { protectedAdmissionPeopleOperations } from "./protected-admission-people.js";
 import {
   migrateProtectedSubjects,
   setProtectedRequestStatus,
   bindProtectedAdmission,
-  listProtectedAdmissions,
   bindProtectedProfile,
   removeProtectedAdmission,
   addProtectedSubject,
@@ -260,6 +260,7 @@ export type UserProfileWriteOperations = WorkerOperations<typeof userProfileWrit
 
 export const userProfileOperations = {
   ...userProfileWriteOperations,
+  ...protectedAdmissionPeopleOperations,
   "userProfiles.access": updateUserProfileAccess,
   "userProfiles.modelAccount.grant.create": accountWrite(
     (
@@ -390,8 +391,6 @@ export const userProfileOperations = {
   ) => bindProtectedAdmission(open(), input),
   "protectedAccess.invite": (input: InviteOperation, { open }) =>
     runProtectedInviteOperation(open(), input),
-  "protectedAccess.listAdmissions": (_input: undefined, { open }) =>
-    listProtectedAdmissions(open()),
   "protectedAccess.modelRecipient": (
     input: { issuer: string; profileId: string; preference?: { profileId: string; key: string } },
     { open },

@@ -57,8 +57,13 @@ import {
   protectedOpenClawConfig,
   sparkyRef,
 } from "./settings.js";
-import { createSharingFixture, waitForTelemetry } from "./sharing-fixture.test-support.js";
+import {
+  createSharingFixture,
+  subjects,
+  waitForTelemetry,
+} from "./sharing-fixture.test-support.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
+import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 
 type NativeWorkerFailureCase =
@@ -91,7 +96,7 @@ describe("native worker failure receipts", () => {
     exercise(false, "worker-exit"));
 });
 
-for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly] of [
+for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly, telemetryOnly] of [
   [
     "native warm worker fixture",
     "prepared native workers serve fresh, resumed, provider, model, reasoning, context, side and Main turns",
@@ -117,6 +122,14 @@ for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly] of [
     false,
     true,
   ],
+  [
+    "native member telemetry fixture",
+    "the owner can grant and revoke a member's telemetry tool without replacing a warm worker",
+    false,
+    false,
+    false,
+    true,
+  ],
 ] as const) {
   describe(suite, () => {
     const cleanup = new AsyncDisposableStack();
@@ -129,7 +142,7 @@ for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly] of [
       );
     });
     after(() => cleanup.disposeAsync());
-    test(name, () => exercise(workspaceFailureOnly, undefined, sharedOnly));
+    test(name, () => exercise(workspaceFailureOnly, undefined, sharedOnly, telemetryOnly));
   });
 }
 
@@ -220,6 +233,7 @@ async function prepareNativeTurns(
     },
   );
   const { call, ok } = fixture;
+  let revokeMemberTelemetry: (() => Promise<void>) | undefined;
   const accounts = createProtectedModelAccounts(stateDir, () => {});
   const setPlatformFallback = (enabled: boolean, replacement = copilotModel) =>
     call("admin", "/model-fallback", {
@@ -1909,6 +1923,30 @@ async function prepareNativeTurns(
                 const memberTurn = frame.prompt.includes("Synthetic member question.");
                 const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
                 const hasAdminSql = frame.tools.some(({ name }) => name === "admin_telemetry_sql");
+                if (frame.prompt.includes("Probe the member telemetry catalog.")) {
+                  assert.equal(hasAdminSql, false);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: { type: "complete", turnId: frame.turnId, text: "No telemetry tool." },
+                  };
+                }
+                if (frame.prompt.includes("Query telemetry as a granted member.")) {
+                  assert.ok(hasAdminSql);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "member-telemetry-query",
+                      name: "admin_telemetry_sql",
+                      arguments: {
+                        sql: "SELECT trace_id FROM traces WHERE trace_id = 'synthetic-other-member'",
+                      },
+                    },
+                  };
+                }
                 if (frame.prompt.includes("Check the synthetic test grant.")) {
                   assert.equal(hasAdminSql, false, "An owner test grant is not owner authority.");
                   return {
@@ -2225,6 +2263,43 @@ async function prepareNativeTurns(
                     type: "complete",
                     turnId: frame.turnId,
                     text: "Synthetic system telemetry was read.",
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "member-telemetry-query") {
+                assert.deepEqual(
+                  JSON.parse(frame.text).rows,
+                  [["synthetic-other-member"]],
+                  frame.text,
+                );
+                assert.ok(revokeMemberTelemetry);
+                await revokeMemberTelemetry();
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "member-telemetry-after-revocation",
+                    name: "admin_telemetry_sql",
+                    arguments: { sql: "SELECT 'this result must not be disclosed'" },
+                  },
+                };
+              }
+              if (
+                frame?.type === "toolResult" &&
+                frame.callId === "member-telemetry-after-revocation"
+              ) {
+                assert.deepEqual(JSON.parse(frame.text), {
+                  error: "System telemetry access was turned off.",
+                });
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: "The next query was refused.",
                   },
                 };
               }
@@ -3036,7 +3111,102 @@ async function prepareNativeTurns(
     workspaceFailureOnly = false,
     failureCase?: NativeWorkerFailureCase,
     sharedOnly = false,
+    telemetryOnly = false,
   ) {
+    if (telemetryOnly) {
+      const writer = createProtectedTelemetryWriter(stateDir);
+      const now = Date.now();
+      try {
+        await writer.write({
+          traces: [
+            {
+              trace_id: "synthetic-other-member",
+              request_id: null,
+              feature: "chat",
+              trigger: "human",
+              started_at_ms: now - 1,
+              ended_at_ms: now,
+              outcome: "complete",
+            },
+          ],
+          spans: [],
+          events: [],
+        });
+      } finally {
+        await writer.close();
+      }
+      const readPeople = async () =>
+        (await ok(await call("admin", "/admin/people"))).people as Array<{
+          id: string;
+          subject?: string;
+          telemetryAccess?: boolean;
+        }>;
+      const people = await readPeople();
+      const member = people.find(({ subject }) => subject === subjects.recipient);
+      const owner = people.find(({ subject }) => subject === subjects.admin);
+      assert.ok(member && owner);
+      assert.equal(member.telemetryAccess, false);
+      assert.ok(!Object.hasOwn(owner, "telemetryAccess"));
+      const route = `/admin/people/${member.id}/telemetry-access`;
+      const update = (enabled: boolean) =>
+        call("admin", route, { method: "PUT", body: { enabled } });
+      const send = (text: string, requestId: string) =>
+        call("recipient", "/first-turns", {
+          method: "POST",
+          body: { provider: model.provider, model: model.id, text, requestId },
+        });
+      const probeCatalog = async () => {
+        assert.match(
+          await (await send("Probe the member telemetry catalog.", randomUUID())).text(),
+          /No telemetry tool\./u,
+        );
+        assert.ifError(failure);
+      };
+      await probeCatalog();
+
+      const requestId = randomUUID();
+      await ok(
+        await call("recipient", "/chat-warm", {
+          method: "POST",
+          body: { provider: model.provider, model: model.id, draftRequestId: requestId },
+        }),
+        204,
+      );
+      assert.deepEqual(await ok(await update(true)), { telemetryAccess: true });
+      assert.deepEqual(
+        await ok(await call("recipient", route, { method: "PUT", body: { enabled: false } }), 403),
+        { error: { code: "owner_required", message: "Owner access is required." } },
+      );
+      for (const adminRoute of ["/admin/telemetry", "/admin/people"]) {
+        assert.equal((await call("recipient", adminRoute)).status, 403);
+      }
+      assert.equal((await readPeople()).find(({ id }) => id === member.id)?.telemetryAccess, true);
+      revokeMemberTelemetry = async () => {
+        assert.deepEqual(await ok(await update(false)), { telemetryAccess: false });
+      };
+      const stream = await (await send("Query telemetry as a granted member.", requestId)).text();
+      assert.ifError(failure);
+      assert.match(stream, /The next query was refused\./u);
+      assertFirstSendWorkspace(stream, requestId);
+      assert.equal((await readPeople()).find(({ id }) => id === member.id)?.telemetryAccess, false);
+      await probeCatalog();
+
+      assert.deepEqual(await ok(await update(true)), { telemetryAccess: true });
+      await fixture.removeMember("recipient");
+      assert.equal((await update(true)).status, 404);
+      using state = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"), {
+        readOnly: true,
+      });
+      assert.deepEqual(
+        {
+          ...state
+            .prepare("SELECT status, telemetry_access FROM protected_admissions WHERE id = ?")
+            .get(member.id),
+        },
+        { status: "removed", telemetry_access: 0 },
+      );
+      return;
+    }
     if (sharedOnly) {
       return await checkSharedModel();
     }

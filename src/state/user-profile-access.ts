@@ -6,10 +6,21 @@ import type { UserProfileWorkerOperations } from "./user-profiles.worker.js";
 type Input = UserProfileWorkerOperations["userProfiles.access"]["input"];
 
 /** Access session state belongs to the profile worker. Never send the bearer token. */
-export function updateCanonicalUserProfileAccess(
+export async function updateCanonicalUserProfileAccess(
   input: Input,
   options: { env: NodeJS.ProcessEnv; assertCurrent?: () => void },
 ) {
+  return (await runAccess(input, options)).accepted;
+}
+
+export function admitCanonicalUserProfileAccess(
+  input: Omit<Extract<Input, { action: "admit" }>, "action">,
+  options: { env: NodeJS.ProcessEnv; assertCurrent?: () => void },
+) {
+  return runAccess({ action: "admit", ...input }, options);
+}
+
+function runAccess(input: Input, options: { env: NodeJS.ProcessEnv; assertCurrent?: () => void }) {
   const context = captureOpenClawStateWorkerContext(options);
   const assertCurrent = () => {
     context.admission.assertCurrent();

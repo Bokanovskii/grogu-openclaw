@@ -228,6 +228,7 @@ const protectedTemplates = [
   "/admin/people/:person/remove",
   "/admin/people/:person/retry-policy",
   "/admin/people/:person/storage-limit",
+  "/admin/people/:person/telemetry-access",
   "/admin/reports/:report",
   "/admin/reports/:report/chat",
   "/admin/requests/:request/approve",

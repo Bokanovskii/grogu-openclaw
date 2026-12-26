@@ -26,6 +26,7 @@ import {
   LEGACY_PROTECTED_STATE_V24,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION,
   PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
@@ -45,6 +46,7 @@ import {
 import {
   detachProtectedModelGrantCredentialsInTransaction,
   installProtectedScheduledDisclosureInTransaction,
+  installProtectedTelemetryAccessInTransaction,
   PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
   PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
   PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
@@ -139,7 +141,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_MODEL_GRANTS_SCHEMA_VERSION
     | typeof PROTECTED_TOOL_RECEIPTS_SCHEMA_VERSION
     | typeof PROTECTED_RUN_CHAT_SCHEMA_VERSION
-    | typeof PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION,
+    | typeof PROTECTED_OWNER_PRIVATE_CHAT_RETIREMENT_SCHEMA_VERSION
+    | typeof PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -244,7 +247,7 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "protected_feedback_runs",
   ]);
   db.exec("DROP TABLE IF EXISTS protected_owner_private_chats");
-  if (previousVersion < PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+  if (previousVersion < PROTECTED_CONVERSATION_POSTS_SCHEMA_VERSION) {
     migrateProtectedConversationPostsInTransaction(db);
   }
   assertSqliteSchemaContains(
@@ -252,6 +255,9 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "Protected conversation posts",
     PROTECTED_CONVERSATION_POSTS_SCHEMA,
   );
+  if (previousVersion < PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+    installProtectedTelemetryAccessInTransaction(db);
+  }
   const updated = db
     .prepare(
       `UPDATE schema_meta SET schema_version = ?, updated_at = ?

@@ -9,6 +9,7 @@ import {
   selectCurrentProtectedAdmission,
   type ProtectedAdmissionIdentity,
 } from "./protected-admission-current.js";
+import { readProtectedTelemetryAccess } from "./protected-admission-people.js";
 import {
   bindProtectedProfileInTransaction,
   ensureProtectedAdmissionSchema,
@@ -31,12 +32,16 @@ export const ensureUserProfileAccessDenialsSchema = createOpenClawStateSchemaEns
 
 export function updateUserProfileAccess(
   input:
-    | ({ action: "admit"; protectedIdentity?: { issuer: string; subject: string } } & Session)
+    | ({
+        action: "admit";
+        protectedIdentity?: { issuer: string; subject: string };
+        includeTelemetryAccess?: true;
+      } & Session)
     | ({ action: "validate" | "logout" } & Session)
     | ({ action: "protected-profile-current" } & ProtectedAdmissionIdentity)
     | { action: "revoke"; profileId: string },
   { open, stateOptions }: WorkerOperationContext,
-): boolean {
+): { accepted: boolean; telemetryAccess?: true } {
   const database = open();
   const options = { ...stateOptions(), database };
   ensureSessions(options);
@@ -56,7 +61,7 @@ export function updateUserProfileAccess(
         .where("profile_id", "=", input.profileId),
     ).rows.length !== 0;
   if (input.action === "protected-profile-current") {
-    return runSqliteDeferredTransactionSync(
+    const accepted = runSqliteDeferredTransactionSync(
       database.db,
       () =>
         currentProfile() &&
@@ -64,6 +69,7 @@ export function updateUserProfileAccess(
         executeSqliteQuerySync(database.db, selectCurrentProtectedAdmission(database, input)).rows
           .length > 0,
     );
+    return { accepted };
   }
   const readSession = (sessionHash: string) =>
     executeSqliteQuerySync(
@@ -78,7 +84,7 @@ export function updateUserProfileAccess(
     row.expires_at === session.expiresAt &&
     row.revoked === 0;
   if (input.action === "validate") {
-    return runSqliteDeferredTransactionSync(
+    const accepted = runSqliteDeferredTransactionSync(
       database.db,
       () =>
         currentProfile() &&
@@ -86,12 +92,14 @@ export function updateUserProfileAccess(
         input.expiresAt > Date.now() &&
         isCurrentSession(input, readSession(input.sessionHash)),
     );
+    return { accepted };
   }
   let sweptAt: number | undefined;
   const result = runOpenClawStateWriteTransaction(
     ({ db }) => {
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: input.action });
       let accepted = false;
+      let telemetryAccess: true | undefined;
       if (currentProfile()) {
         if (input.action === "revoke") {
           executeSqliteQuerySync(
@@ -154,12 +162,21 @@ export function updateUserProfileAccess(
                 { ...input.protectedIdentity, profileId: input.profileId, now },
                 protectedActivityRefreshMs,
               );
+              if (
+                input.includeTelemetryAccess &&
+                readProtectedTelemetryAccess(db, {
+                  ...input.protectedIdentity,
+                  profileId: input.profileId,
+                })
+              ) {
+                telemetryAccess = true;
+              }
             }
           }
         }
       }
       requestSqliteWorkerOperationAdmission({ stage: "commit", facts: input.action });
-      return accepted;
+      return { accepted, ...(telemetryAccess && { telemetryAccess }) };
     },
     options,
     { operationLabel: "userProfiles.access.update" },

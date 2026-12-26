@@ -510,11 +510,53 @@ export function bindProtectedAdmission(
   );
 }
 
-export function listProtectedAdmissions(stateDir: string) {
+export function listProtectedAdmissions(
+  stateDir: string,
+  telemetryAuthority?: { issuer: string; ownerSubject: string },
+) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedAccess.listAdmissions",
-    input: undefined,
+    input: telemetryAuthority,
   });
+}
+
+export function readProtectedTelemetryAccess(
+  stateDir: string,
+  input: { issuer: string; subject: string; profileId: string },
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedAccess.telemetryAccess.read",
+    input,
+  });
+}
+
+export function setProtectedTelemetryAccess(
+  stateDir: string,
+  input: { id: string; issuer: string; ownerSubject: string; enabled: boolean },
+  assertCurrent: () => void,
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const assertOwnerCurrent = () => {
+    context.admission.assertCurrent();
+    assertCurrent();
+  };
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) => scope.execute({ type: "protectedAccess.telemetryAccess.set", input }),
+    {
+      assertCurrent: assertOwnerCurrent,
+      createAdmission: () => ({
+        nativeLocations: [context.admission.databasePath],
+        admission: createSqliteWorkerOperationAdmission((request, grant) => {
+          assertOwnerCurrent();
+          if (!isDeepStrictEqual(request.facts, input)) {
+            throw new Error("Telemetry access mutation lost its authority.");
+          }
+          grant();
+        }),
+      }),
+    },
+  );
 }
 
 export function readProtectedModelRecipient(

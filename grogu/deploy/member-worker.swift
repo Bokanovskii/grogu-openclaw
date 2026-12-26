@@ -178,6 +178,9 @@ func makeConfiguration(
   if production {
     boot.commandLine +=
       " systemd.mask=dpkg-db-backup.service systemd.mask=dpkg-db-backup.timer"
+      + " systemd.mask=apt-daily.timer systemd.mask=apt-daily-upgrade.timer"
+      + " systemd.mask=apt-daily.service systemd.mask=apt-daily-upgrade.service"
+      + " systemd.mask=unattended-upgrades.service"
       + " systemd.mask=snapd.service systemd.mask=snapd.socket"
       + " systemd.mask=grogu-member-worker.service"
       + " systemd.mask=grogu-member-runtime.service"

@@ -12,6 +12,7 @@ import type {
   ProtectedActivity,
   ProtectedChatResponse,
   ProtectedMessage,
+  ProtectedTopicOutcome,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
@@ -2868,22 +2869,37 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     id: randomUUID(),
     text: `Synthetic notice [${index + 1}].`,
   }));
-  const post = async ({ id: postId, text }: (typeof alerts)[number], now: number) => {
+  const post = async (
+    { id: postId, text }: (typeof alerts)[number],
+    now: number,
+    topicShortTitle?: string,
+    researchReplay?: true,
+  ) => {
     const result = await publishProtectedMainPost(stateDir, authority, {
       chatId,
       lifecycleRevision,
       now,
+      researchReplay,
       message: {
         id: postId,
         text,
         role: "assistant",
         status: "complete",
-        automationAlert: { automationId: automation.id, runId, resultId, audience: "owner" },
+        automationAlert: {
+          automationId: automation.id,
+          runId,
+          resultId,
+          audience: "owner",
+          ...(topicShortTitle && { topicShortTitle }),
+        },
       },
     });
     assert.equal(result.status, "published");
+    return result.post;
   };
-  for (const alert of alerts.slice(0, 12)) {
+  const original = await post(alerts[0]!, postedAt, "Synthetic short title");
+  assert.deepEqual(await post(alerts[0]!, postedAt + 1, undefined, true), original);
+  for (const alert of alerts.slice(1, 12)) {
     await post(alert, postedAt);
   }
   await appendJournalPost("owner", chatId, "synthetic-imported-alert", {
@@ -3443,7 +3459,134 @@ void test("a chat post is visible during the recipient reply and reaches its nex
   );
 });
 
-void test("chat Research completion posts settle after failure, Stop and release restart", async (t) => {
+void test("Research completes without a post and retains staged delivery and first History evidence", async (t) => {
+  const factory = memberResearchFactory();
+  const reason = "Verified synthetic evidence answers the question.";
+  const stagedMessage = "Synthetic Research completion posted to Main.";
+  const fixture = await createSharingFixture(t, async (turn) => {
+    const id = turn.input.text;
+    const member = turn.researchTopics;
+    assert.ok(member);
+    let failDelete = false;
+    const tool = factory.create({
+      sessionKey: turn.target.sessionKey,
+      sessionId: turn.id,
+      assertInvocationCurrent: turn.assertCurrent,
+      toolRuntimeBindings: {
+        "research-topics": {
+          ...member,
+          withMutationAdmission: (operation: Parameters<typeof member.withMutationAdmission>[0]) =>
+            member.withMutationAdmission((assertCurrent, admission, retirement) =>
+              operation(
+                assertCurrent,
+                admission && {
+                  ...admission,
+                  admit(projection) {
+                    if (failDelete && projection.retirementBytes > 0) {
+                      throw new Error("Synthetic interruption after History retention");
+                    }
+                    admission.admit(projection);
+                  },
+                },
+                retirement,
+              ),
+            ),
+        },
+      },
+    });
+    assert.ok(tool && !Array.isArray(tool));
+    await tool.execute("add-topic", {
+      action: "add",
+      id,
+      title: "Synthetic Research question",
+      completionRule: reason,
+    });
+    if (id === "with-post") {
+      const post = turn.sessionAccess.postResult;
+      assert.ok(post);
+      const staged = await post({
+        reference: "main",
+        message: stagedMessage,
+        topicId: id,
+        operationId: id,
+        assertCurrent: turn.assertCurrent,
+      });
+      assert.equal(staged.status, "staged");
+    }
+    const complete = { action: "complete", id, expectedRevision: 1, reason };
+    if (id === "retry" || id === "close-after-interruption") {
+      failDelete = true;
+      await assert.rejects(
+        tool.execute("complete", complete),
+        /interruption after History retention/u,
+      );
+      failDelete = false;
+      if (id === "close-after-interruption") {
+        return;
+      }
+      await tool.execute("revise-topic", {
+        action: "update",
+        updates: [{ id, expectedRevision: 1, changes: { notes: "More context." } }],
+      });
+      complete.expectedRevision = 2;
+      complete.reason = "Different wording must not replace the first saved result.";
+    }
+    await tool.execute("complete", complete);
+  });
+  const { app, call, ok, id, restart } = fixture;
+  await app.startAutomations(() => {});
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  for (const text of ["no-post", "with-post", "retry", "close-after-interruption"]) {
+    const response = await call("owner", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic" },
+    });
+    assert.match(await response.text(), /"type":"done"/u);
+    const admission = await app.chatDisclosures.closeTrackedAdmission(
+      { ownerProfileId: id("owner"), chatId: chat.id },
+      t.signal,
+    );
+    assert.equal(admission.status, "closed");
+    admission.reopen();
+  }
+  const closeRequest = {
+    requestId: "manual-close",
+    expectedRevision: "1",
+    lane: "member",
+    confirm: true,
+  };
+  const close = async () =>
+    ok(
+      await call("owner", "/research/topics/close-after-interruption/close", {
+        method: "POST",
+        body: closeRequest,
+      }),
+    );
+  const closed = await close();
+  assert.equal(closed.outcome.outcome, "evidence-completed");
+  assert.deepEqual(await close(), closed);
+  const { outcomes }: { outcomes: ProtectedTopicOutcome[] } = await ok(
+    await call("owner", "/research/outcomes"),
+  );
+  assert.deepEqual(outcomes.map(({ topicId }) => topicId).toSorted(), [
+    "close-after-interruption",
+    "no-post",
+    "retry",
+    "with-post",
+  ]);
+  assert.ok(outcomes.every((item) => item.summary === reason && item.main === undefined));
+  assert.deepEqual((await ok(await call("owner", "/research/topics"))).topics, []);
+  const { chatId } = await ok(await call("owner", "/conversations/main"));
+  for (const afterRestart of [false, true]) {
+    if (afterRestart) {
+      await restart();
+    }
+    const { chat: main }: ProtectedChatResponse = await ok(await call("owner", `/chats/${chatId}`));
+    assert.equal(main.messages.filter(({ text }) => text === stagedMessage).length, 1);
+  }
+});
+
+void test("chat Research posts settle after failure, Stop and release restart", async (t) => {
   const topicId = "chat-completion";
   const committedTopic = "committed-chat-completion";
   const stoppedRun = Promise.withResolvers<string>();
@@ -3467,20 +3610,12 @@ void test("chat Research completion posts settle after failure, Stop and release
         toolRuntimeBindings: { "research-topics": turn.researchTopics },
       });
       assert.ok(tool && !Array.isArray(tool));
-      const added = await tool.execute("add-topic", {
+      await tool.execute("add-topic", {
         action: "add",
         id: topic,
         title: "Synthetic chat Research",
         completionRule: "The result is confirmed.",
       });
-      assert.ok(isRecord(added.details) && typeof added.details.revision === "number");
-      const completed = await tool.execute("complete-topic", {
-        action: "complete",
-        id: topic,
-        expectedRevision: added.details.revision,
-        reason: "The result is confirmed.",
-      });
-      assert.ok(isRecord(completed.details) && completed.details.status === "completion_pending");
       return;
     }
     const post = turn.sessionAccess.postResult;
@@ -5552,11 +5687,9 @@ async function pendingLinkedResearch(t: TestContext, holdMain = false) {
     await restarting;
     await pass.promise;
     assert.deepEqual(canonical.errors, []);
-    assert.equal(canonical.requests.length, 3);
-    assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, []);
-    const pending = (await ok(await invoke("/research/topics"))).topics;
-    assert.equal(pending.length, 1);
-    assert.equal(pending[0].status, "completion_pending");
+    assert.equal(canonical.requests.length, 4);
+    assert.equal((await ok(await invoke("/research/outcomes"))).outcomes.length, 1);
+    assert.deepEqual((await ok(await invoke("/research/topics"))).topics, []);
     const partialMain = (await ok(await invoke(`/chats/${main.id}`))).chat.messages;
     assert.equal(
       partialMain.filter(
@@ -6531,28 +6664,22 @@ void test("native Research recovers busy and quota-deferred delivery after resul
   } finally {
     await ledgerReader.close();
   }
-  const operationFor = (kind: "main" | "session") => {
-    const operations = staged.filter(
-      (operation) => operation.kind === kind && operation.topicId === "scheduled-ready",
-    );
-    assert.equal(operations.length, 1);
-    const [operation] = operations;
-    assert.ok(operation);
-    return operation.operationId;
-  };
-  const mainOperationId = operationFor("main");
+  assert.equal(
+    staged.filter(({ kind, topicId }) => kind === "session" && topicId === "scheduled-ready")
+      .length,
+    1,
+  );
   const originalUserLimit = storageLimits.userBytes;
   storageLimits.userBytes = 0;
   try {
     await restart();
     assert.equal(
       canonical.requests.length,
-      3,
+      4,
       "Quota recovery must not rerun successful Research.",
     );
-    assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, []);
-    const pending = (await ok(await invoke("/research/topics"))).topics;
-    assert.equal(pending[0].status, "completion_pending");
+    assert.equal((await ok(await invoke("/research/outcomes"))).outcomes.length, 1);
+    assert.deepEqual((await ok(await invoke("/research/topics"))).topics, []);
     const mainMessages = (await ok(await invoke(`/chats/${main.id}`))).chat.messages;
     assert.equal(
       mainMessages.filter(
@@ -6681,23 +6808,19 @@ void test("native Research recovers busy and quota-deferred delivery after resul
   );
   await restart();
   assert.deepEqual(canonical.errors, []);
-  assert.equal(canonical.requests.length, 3);
+  assert.equal(canonical.requests.length, 4);
   const { outcomes } = await ok(await invoke("/research/outcomes"));
-  assert.equal(outcomes.length, 1, "Actual Main acknowledgment must retain the completed goal.");
+  assert.equal(outcomes.length, 1);
   const outcome = outcomes[0];
   assert.equal(outcome.topicId, "scheduled-ready");
   assert.equal(outcome.outcome, "evidence-completed");
-  const mainPublication = staged.find((operation) => operation.operationId === mainOperationId);
-  assert.ok(mainPublication);
-  assert.equal(outcome.summary, mainPublication.message);
-  assert.equal(outcome.automationId, research.automationId);
-  assert.equal(outcome.main.chatId, main.id);
+  assert.equal(outcome.summary, "Synthetic evidence answers the recorded question.");
+  assert.equal(outcome.main, undefined);
   const { chat } = await ok(await invoke(`/chats/${main.id}`));
   const card = chat.messages.find(
-    (message: { id: string }) => message.id === outcome.main.messageId,
+    (message: ProtectedMessage) => message.automationAlert?.resultId === originalResultId,
   );
-  assert.ok(card, "The retained outcome must refer to an actual saved Main card.");
-  assert.equal(card.automationAlert.resultId, outcome.resultId);
+  assert.ok(card);
   assert.equal(card.automationAlert.topicId, outcome.topicId);
   assert.equal(
     card.text,
@@ -6705,7 +6828,7 @@ void test("native Research recovers busy and quota-deferred delivery after resul
   );
   assert.equal(
     chat.messages.filter(
-      (message: ProtectedMessage) => message.automationAlert?.resultId === outcome.resultId,
+      (message: ProtectedMessage) => message.automationAlert?.resultId === originalResultId,
     ).length,
     1,
   );
@@ -6730,14 +6853,13 @@ void test("native Research recovers busy and quota-deferred delivery after resul
   });
   assert.ok(linkedReceipt);
   assert.equal(linkedReceipt.message.postSource?.kind, "automation");
-  assert.equal(outcome.completedAtMs, Math.max(receipt.postedAt, linkedReceipt.postedAt));
   assert.deepEqual((await ok(await invoke("/research/topics"))).topics, []);
   await restart();
   assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, outcomes);
-  assert.equal(canonical.requests.length, 3, "Recovery cannot rerun successful research.");
+  assert.equal(canonical.requests.length, 4, "Recovery cannot rerun successful research.");
 });
 
-void test("native Research fences deleted and replaced linked destinations without fabricated completion", async (t) => {
+void test("native Research fences deleted and replaced linked destinations independently of the Research outcome", async (t) => {
   const { invoke, ok, restart, canonical, id, main, linked, nativeChats } =
     await pendingLinkedResearch(t);
   const current = await ok(await invoke(`/chats/${linked.id}`));
@@ -6760,10 +6882,9 @@ void test("native Research fences deleted and replaced linked destinations witho
       );
     }
     await restart();
-    assert.equal(canonical.requests.length, 3);
-    assert.deepEqual((await ok(await invoke("/research/outcomes"))).outcomes, []);
-    const pending = (await ok(await invoke("/research/topics"))).topics;
-    assert.equal(pending[0].status, "completion_pending");
+    assert.equal(canonical.requests.length, 4);
+    assert.equal((await ok(await invoke("/research/outcomes"))).outcomes.length, 1);
+    assert.deepEqual((await ok(await invoke("/research/topics"))).topics, []);
     const mainMessages = (await ok(await invoke(`/chats/${main.id}`))).chat.messages;
     assert.equal(
       mainMessages.filter(
@@ -6807,7 +6928,7 @@ void test("native member removal fences pending linked Research and preserves an
   await restart();
   assert.equal((await call("owner", "/research/topics", {})).status, 401);
   assert.deepEqual(await ok(await recipient("/research/topics")), retainedTopics);
-  assert.equal(canonical.requests.length, 3, "Retirement must not rerun committed Research.");
+  assert.equal(canonical.requests.length, 4, "Retirement must not rerun committed Research.");
   for (const lane of ["member", "isolated"] as const) {
     await assert.rejects(stat(protectedResearchDatabasePath(stateDir, id("owner"), lane)), {
       code: "ENOENT",

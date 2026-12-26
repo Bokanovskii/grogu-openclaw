@@ -233,7 +233,7 @@ export function createResearchTopicsTool(
   const selectedDelivery = "member" in binding ? binding.member.delivery : binding.delivery;
   const ledger = "member" in binding ? () => binding.member.ledger : binding.personal;
   const resultScope = member?.resultScope;
-  const canComplete = Boolean(member?.producerMainSession);
+  const canComplete = Boolean(member?.retainCompletion);
   const memberCheckRunId = member?.checkRunId;
   return {
     ...declareResearchTopicsTool(Boolean(member)),
@@ -303,11 +303,7 @@ export function createResearchTopicsTool(
         }
         if (follow.action === "follow") {
           const topic = await ledger().readTopicDetail(follow.id, assertCurrent);
-          const resumingCompletion =
-            topic?.status === "completion_pending" &&
-            topic.completionId !== null &&
-            !(await ledger().readTopic(follow.id, assertCurrent)).closure;
-          if (!topic || (topic.status !== "active" && !resumingCompletion)) {
+          if (topic?.status !== "active") {
             throw new ResearchCheckRefusal("followTopic");
           }
           requireTopicEnd(topic);
@@ -397,16 +393,15 @@ export function createResearchTopicsTool(
         throw new Error("Only configured Main can prepare or confirm completion texts.");
       }
       const managedMain =
-        resultScope && (request.action === "complete" || request.action === "notify_main")
+        resultScope && request.action === "notify_main"
           ? await resultScope.mainSession(assertCurrent)
           : undefined;
       const mainSession =
-        request.action === "complete" || (resultScope && request.action === "notify_main")
+        (!member && request.action === "complete") ||
+        (resultScope && request.action === "notify_main")
           ? managedMain
             ? { sessionKey: managedMain.sessionKey, sessionId: managedMain.sessionId }
-            : producerCompletion
-              ? await member?.producerMainSession?.(assertCurrent)
-              : await requireDelivery().mainSession(assertCurrent)
+            : await requireDelivery().mainSession(assertCurrent)
           : undefined;
       const publicationDestination =
         managedMain ??
@@ -516,7 +511,19 @@ export function createResearchTopicsTool(
           },
           mutation,
           admitLedgerMutation,
-          admitLedgerRetirement,
+          member && request.action === "complete"
+            ? async ([topic]) => {
+                if (!member.retainCompletion || !topic) {
+                  throw new Error(
+                    "Member Research completion requires retained History admission.",
+                  );
+                }
+                await member.retainCompletion(topic, request.reason, () => {
+                  assertCurrent();
+                  assertAdmission();
+                });
+              }
+            : admitLedgerRetirement,
         );
       const details =
         mutation && member

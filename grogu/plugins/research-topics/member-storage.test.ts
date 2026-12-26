@@ -213,10 +213,7 @@ describe("encrypted MEMBER research owner", () => {
           producer: true,
           assertCurrent,
           withMutationAdmission: binding.withMutationAdmission,
-          producerMainSession: async () => ({
-            ...mainSession,
-            lifecycleRevision: "main-generation",
-          }),
+          retainCompletion: retain,
           changeTopicFollow: (id: string, follow: boolean) => {
             if (follow) {
               followed.add(id);
@@ -238,7 +235,7 @@ describe("encrypted MEMBER research owner", () => {
       /only available to automations/u,
     );
     await expect(producer.execute("automation-due", { action: "due" })).rejects.toThrow(
-      /due-queue selection to managed Research/u,
+      /Only managed Research runs can use "due"/u,
     );
     await expect(
       producer.execute("follow", { action: "follow", id: "different-member" }),
@@ -298,7 +295,7 @@ describe("encrypted MEMBER research owner", () => {
         expectedRevision: 2,
         reason: "The registration dates are confirmed.",
       }),
-    ).resolves.toMatchObject({ details: { status: "completion_pending" } });
+    ).resolves.toMatchObject({ details: { deleted: true } });
     await expect(
       producer.execute("complete", {
         action: "complete",
@@ -306,15 +303,10 @@ describe("encrypted MEMBER research owner", () => {
         expectedRevision: 1,
         reason: "Registration opened.",
       }),
-    ).resolves.toMatchObject({ details: { status: "completion_pending" } });
+    ).resolves.toMatchObject({ details: { deleted: true } });
     await producer.execute("drop-uncommitted-follow", {
       action: "unfollow",
       id: "open-registration",
-    });
-    await expect(
-      producer.execute("recover-pending-completion", { action: "follow", id: "open-registration" }),
-    ).resolves.toMatchObject({
-      details: { status: "pending-run-commit", id: "open-registration" },
     });
   });
 
@@ -625,7 +617,7 @@ describe("encrypted MEMBER research owner", () => {
     const producer = tool(writer, {
       producer: true,
       observationSource: source("personal-connections"),
-      producerMainSession: async () => mainSession,
+      retainCompletion: retain,
       changeTopicFollow: () => true,
     });
     for (const [id, title] of [
@@ -909,7 +901,7 @@ describe("encrypted MEMBER research owner", () => {
     }
   });
 
-  it("keeps private fields and native completion evidence encrypted, and authenticates reopen", async () => {
+  it("keeps private topic fields encrypted and authenticates reopen", async () => {
     const missingPath = path.join(path.dirname(databasePath), "missing-member.sqlite");
     const missing = open(missingPath);
     expect(await missing.storedBytes(assertCurrent, true)).toBe(0);
@@ -930,10 +922,6 @@ describe("encrypted MEMBER research owner", () => {
       "private-message-id",
       mainSession.sessionKey,
       mainSession.sessionId,
-      "private-completion",
-      "private-owner-text",
-      "private-owner-receipt",
-      "private-session-receipt",
     ];
     await run({ action: "source_set", id: "private-source", minimumIntervalMinutes: 1 });
     await run({
@@ -951,96 +939,6 @@ describe("encrypted MEMBER research owner", () => {
       sourceIds: [secrets[9]],
       sessionRefs: [{ ...caller, messageId: "private-message-id" }],
     });
-    await run({
-      action: "complete",
-      id: "encrypted",
-      expectedRevision: 1,
-      reason: "private-completion",
-    });
-    const publication = await ledger.run(
-      (scope) =>
-        scope.execute({ type: "publication", input: { id: "encrypted", expectedRevision: 2 } }),
-      assertCurrent,
-      false,
-    );
-    const completionId = publication.completionId;
-    if (!completionId) {
-      throw new Error("Expected a native completion identity");
-    }
-    await expect(
-      run({
-        action: "prepare_text",
-        id: "encrypted",
-        expectedRevision: 2,
-        completionId,
-        ownerText: "private-owner-text",
-      }),
-    ).rejects.toThrow("Only the recorded Main");
-    const mainWrite = (
-      request: unknown,
-      receipt?: {
-        kind: "owner_inbox" | "session_message";
-        messageId: string;
-        sessionKey: string;
-        sessionId: string;
-      },
-    ) =>
-      ledger.run(
-        (scope) =>
-          scope.execute({
-            type: "request",
-            input: {
-              request: parseRequest(request),
-              now,
-              caller: mainSession,
-              verifiedReceipt: receipt ? { ...receipt, completedAtMs: now } : undefined,
-            },
-          }),
-        assertCurrent,
-        true,
-        admit,
-      );
-    await mainWrite({
-      action: "prepare_text",
-      id: "encrypted",
-      expectedRevision: 2,
-      completionId,
-      ownerText: "private-owner-text",
-    });
-    await expect(
-      run({ action: "finalize", id: "encrypted", expectedRevision: 3, completionId }),
-    ).rejects.toThrow("unconfirmed");
-    await mainWrite(
-      { action: "confirm_completion", id: "encrypted", expectedRevision: 3, completionId },
-      { ...mainSession, kind: "owner_inbox", messageId: "private-owner-receipt" },
-    );
-    await mainWrite(
-      {
-        action: "post_update",
-        id: "encrypted",
-        expectedRevision: 3,
-        completionId,
-        ...caller,
-        message: "Done",
-        operationId: "post",
-      },
-      { ...caller, kind: "session_message", messageId: "private-session-receipt" },
-    );
-    await expect(
-      ledger.run(
-        (scope) =>
-          scope.execute({
-            type: "request",
-            input: {
-              request: { action: "finalize", id: "encrypted", expectedRevision: 3, completionId },
-              now,
-            },
-          }),
-        assertCurrent,
-        true,
-        admit,
-      ),
-    ).rejects.toThrow("result-retirement admission");
     for (const filename of readdirSync(path.dirname(databasePath))) {
       if (!filename.startsWith("ledger.sqlite")) {
         continue;
@@ -1081,22 +979,84 @@ describe("encrypted MEMBER research owner", () => {
     await expect(run({ action: "lookup", id: "encrypted" })).resolves.toMatchObject({
       title: "private-title",
       brief: "private-brief",
-      destinations: expect.arrayContaining([
-        expect.objectContaining({
-          receipt: expect.objectContaining({ messageId: "private-owner-receipt" }),
-        }),
-        expect.objectContaining({
-          receipt: expect.objectContaining({ messageId: "private-session-receipt" }),
-        }),
-      ]),
     });
-    await run({ action: "finalize", id: "encrypted", expectedRevision: 3, completionId });
+    await run({
+      action: "complete",
+      id: "encrypted",
+      expectedRevision: 1,
+      reason: "Verified evidence.",
+    });
     await expect(run({ action: "add", id: "encrypted", title: "Late producer" })).rejects.toThrow(
       "closed",
     );
   });
 
-  it("persists staged publications and requires bound matching receipts before retirement", async () => {
+  it("returns an old pending evidence completion to ready work and lets it close", async () => {
+    const filename = path.join(path.dirname(databasePath), "old-pending.sqlite");
+    const id = "old-pending";
+    let owner = open(filename);
+    await run(
+      { action: "add", id, title: "Old pending topic", completionRule: "Verified externally." },
+      admit,
+      owner,
+    );
+    await owner.close();
+    const database = openNodeSqliteDatabase(filename, undefined, {
+      version: 1,
+      encryption: "required",
+      environment: workerContext.stateContext.environment,
+    });
+    try {
+      const aad = JSON.stringify(["research-member-storage-v1", "synthetic-member", "research"]);
+      const payload = database
+        .prepare("SELECT payload FROM member_ledger WHERE singleton=1")
+        .get()?.payload;
+      if (!(payload instanceof Uint8Array)) {
+        throw new Error("Expected the encrypted topic fixture");
+      }
+      const state: unknown = JSON.parse(openSqliteStorageBytes(database, payload, aad).toString());
+      if (!Array.isArray(state) || !Array.isArray(state[1]?.[0])) {
+        throw new Error("Expected a v100 topic row");
+      }
+      const row = state[1][0];
+      const deadline = Date.now() - 1_000;
+      row[8] = "waiting";
+      row[9] = "completion_pending";
+      row[15] = deadline - 2;
+      row[16] = deadline - 1;
+      row[24] = "legacy-completion";
+      row[25] = "Legacy evidence.";
+      row[27] = deadline - 1;
+      row[28] = deadline;
+      database.exec("PRAGMA user_version=100");
+      database
+        .prepare("UPDATE member_ledger SET payload=? WHERE singleton=1")
+        .run(sealSqliteStorageBytes(database, Buffer.from(JSON.stringify(state)), aad));
+    } finally {
+      database.close();
+    }
+    owner = open(filename);
+    await expect(run({ action: "due" }, admit, owner)).resolves.toMatchObject({
+      topics: [{ id, workState: "ready", revision: 2 }],
+    });
+    await expect(run({ action: "lookup", id }, admit, owner)).resolves.toMatchObject({
+      completionId: null,
+      completionReason: null,
+      expiresAtMs: null,
+    });
+    await expect(
+      run(
+        { action: "complete", id, expectedRevision: 2, reason: "Evidence verified again." },
+        admit,
+        owner,
+      ),
+    ).resolves.toMatchObject({ deleted: true });
+    await owner.close();
+    owner = open(filename);
+    await expect(owner.readTopic(id, assertCurrent)).resolves.toMatchObject({ topic: null });
+  });
+
+  it("persists staged publications and validates native result receipts", async () => {
     const filename = path.join(path.dirname(databasePath), "publications.sqlite");
     let owner = open(filename);
     await run(
@@ -1112,25 +1072,16 @@ describe("encrypted MEMBER research owner", () => {
       mainSession,
     );
     await run({ action: "link_session", id: "publication" }, admit, owner);
-    await run(
-      { action: "complete", id: "publication", expectedRevision: 1, reason: "Supported answer" },
-      admit,
-      owner,
-    );
     const topic = await owner.run(
       (scope) =>
-        scope.execute({ type: "publication", input: { id: "publication", expectedRevision: 2 } }),
+        scope.execute({ type: "publication", input: { id: "publication", expectedRevision: 1 } }),
       assertCurrent,
       false,
     );
-    if (!topic.completionId) {
-      throw new Error("Expected a native completion identity");
-    }
     const post = {
       action: "post_update" as const,
       id: topic.id,
       expectedRevision: topic.revision,
-      completionId: topic.completionId,
       ...caller,
       message: "private queued publication",
       operationId: "thread-update",
@@ -1218,22 +1169,6 @@ describe("encrypted MEMBER research owner", () => {
     };
     await expect(
       write((scope) => scope.execute({ type: "hostStagePublication", input: mainPost })),
-    ).rejects.toMatchObject({ code: "research-check:publicationAlreadyStaged" });
-    await expect(
-      write((scope) =>
-        scope.execute({
-          type: "hostStagePublication",
-          input: {
-            ...mainPost,
-            source: {
-              kind: "chat",
-              ...caller,
-              lifecycleRevision: "fixture-chat-revision",
-              runId: "another-chat-run",
-            },
-          },
-        }),
-      ),
     ).rejects.toMatchObject({ code: "research-check:publicationAlreadyStaged" });
     const pending = (await page()).operations;
     expect(pending).toHaveLength(2);
@@ -1415,18 +1350,6 @@ describe("encrypted MEMBER research owner", () => {
         }),
       ),
     ).rejects.toThrow("does not match");
-    await expect(
-      run(
-        {
-          action: "finalize",
-          id: topic.id,
-          expectedRevision: topic.revision,
-          completionId: topic.completionId,
-        },
-        admit,
-        owner,
-      ),
-    ).rejects.toThrow("unconfirmed");
     for (const publication of pending) {
       const confirmation = {
         operationId: publication.operationId,
@@ -1456,14 +1379,6 @@ describe("encrypted MEMBER research owner", () => {
       ).rejects.toThrow("cannot become deferred");
     }
     expect((await page()).operations).toEqual([]);
-    await expect(
-      write((scope) =>
-        scope.execute({
-          type: "hostStagePublication",
-          input: { ...mainPost, source: { ...mainPost.source, runId: "another-run" } },
-        }),
-      ),
-    ).rejects.toMatchObject({ code: "research-check:publicationAlreadyCompleted" });
     for (const file of readdirSync(path.dirname(filename))) {
       if (file.startsWith("publications.sqlite")) {
         const bytes = readFileSync(path.join(path.dirname(filename), file));
@@ -1473,10 +1388,10 @@ describe("encrypted MEMBER research owner", () => {
     }
     await run(
       {
-        action: "finalize",
+        action: "complete",
         id: topic.id,
         expectedRevision: topic.revision,
-        completionId: topic.completionId,
+        reason: "Verified evidence.",
       },
       admit,
       owner,

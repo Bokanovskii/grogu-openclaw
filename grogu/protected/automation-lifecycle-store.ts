@@ -654,7 +654,13 @@ export async function listProtectedMainPostHistory(
 export async function publishProtectedMainPost(
   stateDir: string,
   authority: ProtectedAutomationLifecycleAuthority,
-  input: { chatId: string; lifecycleRevision: string; message: ProtectedMessage; now: number },
+  input: {
+    chatId: string;
+    lifecycleRevision: string;
+    message: ProtectedMessage;
+    now: number;
+    researchReplay?: true;
+  },
 ) {
   const { chatId, lifecycleRevision, message, now } = input;
   const alert = message.automationAlert;
@@ -701,7 +707,20 @@ export async function publishProtectedMainPost(
     postId: message.id,
     limit: 1,
   });
-  if (!post || !isDeepStrictEqual(post.message, sealed.message)) {
+  const comparable = (candidate: ProtectedMessage) => {
+    if (!input.researchReplay || result.status !== "unchanged" || !candidate.automationAlert) {
+      return candidate;
+    }
+    // The native replay already verified the destination generation and result.
+    // A completed topic's display fields may no longer be available.
+    const {
+      topicTitle: _title,
+      topicShortTitle: _short,
+      ...automationAlert
+    } = candidate.automationAlert;
+    return { ...candidate, automationAlert };
+  };
+  if (!post || !isDeepStrictEqual(comparable(post.message), comparable(sealed.message))) {
     throw new Error("The committed Main post does not match its publication request.");
   }
   return { status: "published" as const, post };

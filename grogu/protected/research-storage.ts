@@ -398,7 +398,7 @@ async function closeProtectedResearchTopic(input: {
     ) {
       throw new ProtectedError(409, "topic_closed", "This topic already has another closure.");
     }
-    if (outcome && (outcome.id !== operationId || outcome.outcome !== "closed-by-member")) {
+    if (outcome?.outcome === "closed-by-member" && outcome.id !== operationId) {
       throw new ProtectedError(409, "request_conflict", "Resume the original topic closure.");
     }
     if (!state.topic) {
@@ -446,6 +446,9 @@ async function closeProtectedResearchTopic(input: {
           topic.revision !== Number(request.expectedRevision)
         ) {
           throw new Error("Confirmed Close requires its exact native topic snapshot.");
+        }
+        if (outcome?.outcome === "evidence-completed") {
+          return;
         }
         const retained = await writeProtectedTopicOutcome(
           input.stateDir,
@@ -558,6 +561,46 @@ export function createProtectedResearchStorage(input: {
     return selected;
   };
   const owner = {
+    async retainCompletion(
+      authority: ProtectedTopicOutcomeAuthority,
+      lane: ProtectedTopicOutcomeLane,
+      topic: TopicRecord,
+      reason: string,
+    ) {
+      const topicId = topic.id;
+      // A previous attempt may have saved History before losing the ledger commit.
+      const previous = await getProtectedTopicClosure(input.stateDir, { topicId, lane }, authority);
+      if (
+        previous?.outcome === "evidence-completed" &&
+        previous.completedAtMs >= topic.createdAtMs
+      ) {
+        return;
+      }
+      const id = protectedConversationId(
+        authority.profileId,
+        JSON.stringify(["research-completion", lane, topicId, topic.createdAtMs]),
+      );
+      const outcome: ProtectedTopicOutcome = {
+        id,
+        topicId,
+        title: topic.title,
+        outcome: "evidence-completed",
+        summary: reason,
+        completedAtMs: Date.now(),
+      };
+      const retained = await writeProtectedTopicOutcome(
+        input.stateDir,
+        { profileId: authority.profileId, lane, operationId: id, outcome },
+        authority,
+      );
+      if (retained.status !== "created" && retained.status !== "duplicate") {
+        throw new ProtectedError(
+          409,
+          "request_conflict",
+          "Research History changed before completion.",
+        );
+      }
+    },
     async endAutomationTopics(
       authority: Authority,
       automation: { id: string; researchTopicIds?: readonly string[] },
@@ -860,7 +903,10 @@ export function createProtectedResearchStorage(input: {
                         type: "memberTopic",
                         input: { id: publication.topicId },
                       });
-                      if (!selected.topic || selected.closure) {
+                      if (
+                        selected.closure?.operationId != null ||
+                        (!selected.topic && !selected.closure)
+                      ) {
                         return;
                       }
                     }
@@ -913,23 +959,29 @@ export function createProtectedResearchStorage(input: {
                         type: "memberTopic",
                         input: { id: current.topicId },
                       });
-                      if (!selected.topic || selected.closure) {
+                      if (
+                        selected.closure?.operationId != null ||
+                        (!selected.topic && !selected.closure)
+                      ) {
                         return;
                       }
-                      const currentTopic = await scope.execute({
-                        type: "publication",
-                        input: { id: current.topicId, expectedRevision: selected.topic.revision },
-                      });
+                      const currentTopic = selected.topic
+                        ? await scope.execute({
+                            type: "publication",
+                            input: {
+                              id: current.topicId,
+                              expectedRevision: selected.topic.revision,
+                            },
+                          })
+                        : undefined;
                       if (
-                        currentTopic.status === "expired" ||
-                        (currentTopic.status === "active" &&
+                        currentTopic?.status === "expired" ||
+                        (currentTopic?.status === "active" &&
                           currentTopic.expiresAtMs !== null &&
                           currentTopic.expiresAtMs <= Date.now()) ||
-                        currentTopic.createdAtMs !== current.topicCreatedAtMs ||
-                        (current.completionId !== null &&
-                          (currentTopic.status !== "completion_pending" ||
-                            currentTopic.completionId !== current.completionId)) ||
-                        (current.kind === "session" &&
+                        (currentTopic && currentTopic.createdAtMs !== current.topicCreatedAtMs) ||
+                        (currentTopic &&
+                          current.kind === "session" &&
                           !currentTopic.sessionRefs.some(
                             (ref) =>
                               ref.sessionKey === current.sessionKey &&
@@ -942,7 +994,15 @@ export function createProtectedResearchStorage(input: {
                           "Research delivery belongs to a retired topic or destination.",
                         );
                       }
-                      topic = { title: currentTopic.title, shortTitle: currentTopic.shortTitle };
+                      topic = currentTopic;
+                      if (!topic) {
+                        const outcome = await getProtectedTopicClosure(
+                          input.stateDir,
+                          { topicId: current.topicId, lane },
+                          { ...authority, assertCurrent: assertAdmission },
+                        );
+                        topic = outcome && { title: outcome.title, shortTitle: null };
+                      }
                     }
                     await authority.revalidate();
                     assertAdmission();
@@ -994,186 +1054,6 @@ export function createProtectedResearchStorage(input: {
             if (publication.kind === "main") {
               pendingMainReason ??= error.code;
             }
-          }
-        }
-        const last = page.operations.at(-1);
-        after =
-          page.hasMore && last
-            ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
-            : undefined;
-      } while (after);
-      do {
-        await authority.revalidate();
-        authority.assertCurrent();
-        const page = await ledger.run(
-          (scope) =>
-            scope.execute({
-              type: "memberPublications",
-              input: {
-                runId: result.runId,
-                limit: 50,
-                after,
-                includeConfirmed: true,
-                recoveryOnly: true,
-              },
-            }),
-          authority.assertCurrent,
-          false,
-        );
-        for (const publication of page.operations) {
-          const { completionId, receiptJson } = publication;
-          if (
-            publication.kind !== "main" ||
-            publication.topicId === null ||
-            completionId === null ||
-            receiptJson === null
-          ) {
-            continue;
-          }
-          const topicId = publication.topicId;
-          if (
-            publication.automationId !== result.automationId ||
-            publication.resultId !== result.resultId
-          ) {
-            throw new Error("Research completion has no matching committed native result.");
-          }
-          try {
-            let retirement: { topic: TopicRecord; outcome: ProtectedTopicOutcome } | undefined;
-            await owner.mutate(authority, lane, (assertAdmission, admission) =>
-              ledger.run(
-                async (scope) => {
-                  const selected = await scope.execute({
-                    type: "memberTopic",
-                    input: { id: topicId },
-                  });
-                  if (!selected.topic || selected.closure) {
-                    return;
-                  }
-                  const topic = await scope.execute({
-                    type: "publication",
-                    input: { id: topicId, expectedRevision: selected.topic.revision },
-                  });
-                  if (
-                    topic.createdAtMs !== publication.topicCreatedAtMs ||
-                    topic.status !== "completion_pending" ||
-                    topic.completionId !== publication.completionId
-                  ) {
-                    throw new ProtectedError(
-                      409,
-                      "delivery_pending",
-                      "Research completion belongs to a retired topic generation.",
-                    );
-                  }
-                  if (topic.destinations.some((destination) => destination.receipt === null)) {
-                    return;
-                  }
-                  const main = topic.destinations.find(
-                    (destination) => destination.kind === "main",
-                  );
-                  const receipt: unknown = JSON.parse(receiptJson);
-                  if (!main || !isDeepStrictEqual(main.receipt, receipt)) {
-                    return;
-                  }
-                  await publicationBoundary.assertReady(publication, assertAdmission);
-                  assertAdmission();
-                  const operationId = protectedConversationId(
-                    authority.profileId,
-                    JSON.stringify([
-                      "research-completion",
-                      lane,
-                      topic.id,
-                      topic.createdAtMs,
-                      topic.completionId,
-                    ]),
-                  );
-                  let completedAtMs = 0;
-                  for (const destination of topic.destinations) {
-                    const acknowledged = destination.receipt;
-                    if (
-                      !isRecord(acknowledged) ||
-                      acknowledged.sessionKey !== destination.sessionKey ||
-                      acknowledged.sessionId !== destination.sessionId ||
-                      typeof acknowledged.messageId !== "string" ||
-                      !acknowledged.messageId ||
-                      typeof acknowledged.completedAtMs !== "number" ||
-                      !Number.isSafeInteger(acknowledged.completedAtMs) ||
-                      acknowledged.completedAtMs < (topic.completedAtMs ?? 0)
-                    ) {
-                      throw new Error("Research completion has an invalid native receipt.");
-                    }
-                    completedAtMs = Math.max(completedAtMs, acknowledged.completedAtMs);
-                  }
-                  if (!isRecord(receipt) || typeof receipt.messageId !== "string") {
-                    throw new Error("Research completion has no actual Main message.");
-                  }
-                  retirement = {
-                    topic,
-                    outcome: {
-                      id: operationId,
-                      topicId: topic.id,
-                      title: topic.title,
-                      outcome: "evidence-completed",
-                      summary: publication.message.slice(0, 2000),
-                      completedAtMs,
-                      ...(publication.automationId !== null
-                        ? { automationId: publication.automationId, resultId: result.resultId }
-                        : {}),
-                      main: { chatId: main.sessionId, messageId: receipt.messageId },
-                    },
-                  };
-                  await scope.execute({
-                    type: "request",
-                    input: {
-                      request: {
-                        action: "finalize",
-                        id: topic.id,
-                        expectedRevision: topic.revision,
-                        completionId,
-                      },
-                      now: Date.now(),
-                    },
-                  });
-                },
-                assertAdmission,
-                true,
-                admission,
-                async (topics) => {
-                  const topic = topics[0];
-                  if (
-                    topics.length !== 1 ||
-                    !retirement ||
-                    !isDeepStrictEqual(topic, retirement.topic)
-                  ) {
-                    throw new Error("Research retirement requires its exact completed topic.");
-                  }
-                  const retained = await writeProtectedTopicOutcome(
-                    input.stateDir,
-                    {
-                      profileId: authority.profileId,
-                      operationId: retirement.outcome.id,
-                      lane,
-                      outcome: retirement.outcome,
-                    },
-                    { ...authority, assertCurrent: assertAdmission },
-                  );
-                  if (retained.status !== "created" && retained.status !== "duplicate") {
-                    throw new ProtectedError(
-                      409,
-                      "request_conflict",
-                      "Research completion conflicts with its retained outcome.",
-                    );
-                  }
-                },
-              ),
-            );
-          } catch (error) {
-            if (!(error instanceof ProtectedError) || !pendingPublicationCodes.has(error.code)) {
-              throw error;
-            }
-            process.stderr.write(
-              `Protected Research completion remains pending (${error.code}).\n`,
-            );
-            pendingReason ??= error.code;
           }
         }
         const last = page.operations.at(-1);

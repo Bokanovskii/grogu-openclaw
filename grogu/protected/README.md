@@ -1261,9 +1261,14 @@ clean checkout of the exact archive commit. It runs the prepared chat Send guard
 automation orchestration smoke: GitHub MCP `web_search` in the catalog, base
 tools loaded eagerly and identically for every model family (including the configured Research plugin's actual schema),
 and a scheduled run that searches, fetches, updates a topic and saves its result.
+It also verifies the SDK's retry guidance for invalid Research arguments and
+that deferred Main posts issue one push across a restart.
 Use the pinned Node version and install
-the checkout's frozen dependencies. Also install the guest test dependencies
-with `npm ci --prefix grogu/member-runtime --ignore-scripts --omit=optional`.
+the checkout's frozen dependencies. Run `pnpm build:plugin-sdk:strict-smoke`
+and `pnpm --dir packages/gateway-protocol build` to prepare the isolated HTTP
+fixture's runtime artifacts. Install the guest test
+dependencies with `npm ci --prefix grogu/member-runtime --ignore-scripts --include=optional`;
+the Research retry test uses the platform-specific Copilot SDK runtime.
 Supply the reviewed entry archive and its pins. The entry check uses native
 authentication, so run from an approved maintenance session. A failed check
 or upgrade stops before backend activation.

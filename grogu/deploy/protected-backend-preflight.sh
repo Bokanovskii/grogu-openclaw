@@ -21,12 +21,18 @@ require_candidate() {
 }
 
 run_guard() {
-  local pattern=$1 file=$2 result selector
-  local -a selectors
+  local pattern=$1 file=$2
   shift 2
   # Match the send-path test budget so cold host imports do not cancel the assertions.
-  if ! result=$(node --test-reporter=tap "$@" --test --test-timeout=90000 \
-    --test-name-pattern="$pattern" "$file" </dev/null); then
+  require_guard_selection "$pattern" node --test-reporter=tap "$@" --test --test-timeout=90000 \
+    --test-name-pattern="$pattern" "$file"
+}
+
+require_guard_selection() {
+  local pattern=$1 result selector
+  local -a selectors
+  shift
+  if ! result=$("$@" </dev/null); then
     printf '%s\n' "$result" >&2
     echo "Backend preflight guard failed for $candidate." >&2
     return 1
@@ -53,8 +59,15 @@ require_candidate
   run_guard 'a warm-claimed new chat Send|a warm-claimed reopened chat Send|native turn types share the same base tool prefix' \
     grogu/member-runtime/send-path-invariants.test.mjs --import ./scripts/tsx.mjs
   # Automation orchestration: GitHub MCP web_search, eager base tools and a scheduled run.
-  run_guard 'register the host catalog with GitHub MCP web_search|a scheduled run searches, fetches, updates a topic and saves its result' \
+  run_guard 'register the host catalog with GitHub MCP web_search|a scheduled run searches, fetches, updates a topic and saves its result|the native SDK guides a model to retry empty or malformed Research arguments' \
     grogu/member-runtime/copilot-native-auth.test.mjs
+  if [[ $(uname -s) == Darwin || $# -gt 0 ]]; then
+    restart_push='a run whose two Main posts are deferred sends one push after restart'
+    require_guard_selection "$restart_push" bash grogu/protected/test-http-isolated.sh \
+      --file sharing-http.test.ts --test-reporter=tap --test-name-pattern="$restart_push"
+  else
+    echo 'Isolated macOS HTTP guard not run here; the offline sharing-http CI shard owns Linux coverage.' >&2
+  fi
   run_guard 'every model family receives one identical Alcove system prompt and host tool set' \
     grogu/member-runtime/copilot-native-prompt-parity.test.mjs
   run_guard 'fresh and reopened Sends claim separate workers|new focus hint prepares a lease|interactive spare claims reuse' \

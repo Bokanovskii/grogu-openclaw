@@ -891,6 +891,8 @@ with an error if free space stays below the 33,564,160 KiB build floor or if
 the protected release lock is held. Do not continue the release after that
 error. Read the telemetry to see what was kept and why.
 
+After production proof passes, remove the release's temporary checkouts and build copies as the last step. Keep the proof and any files needed for active recovery.
+
 ### Cleanup telemetry
 
 Each run appends one JSON line to `/private/var/log/ai.grogu.host-storage.jsonl`.

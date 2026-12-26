@@ -4598,6 +4598,9 @@ export function createProtectedHttp(options: {
         throw error;
       } finally {
         mutations.delete(id);
+        if (deferredMainPushes.has(profile.id) && id === mainInboxTarget(profile.id).chatId) {
+          scheduleIdleMainRecovery(profile.id);
+        }
       }
     })();
     const {
@@ -7005,6 +7008,13 @@ export function createProtectedHttp(options: {
             .finally(async () => {
               chatWrite?.release();
               if (
+                chatWrite &&
+                deferredMainPushes.has(profile.id) &&
+                id === mainInboxTarget(profile.id).chatId
+              ) {
+                scheduleIdleMainRecovery(profile.id);
+              }
+              if (
                 (context.automationRunId || toolAccessReleases.size) &&
                 pendingSourceWrites.size
               ) {
@@ -8471,6 +8481,88 @@ export function createProtectedHttp(options: {
     ownerProfileId,
     chatId: protectedConversationId(ownerProfileId, "main"),
   });
+  const deferredMainPushes = new Map<
+    string,
+    {
+      queued: boolean;
+      automations: Map<string, { ownerProfileId: string; since: number }>;
+    }
+  >();
+  function scheduleIdleMainRecovery(profileId: string) {
+    const state = deferredMainPushes.get(profileId);
+    const { chatId } = mainInboxTarget(profileId);
+    const cannotRecover = () =>
+      releaseMaintenance.active ||
+      shutdown.signal.aborted ||
+      runs.has(chatId) ||
+      mutations.has(chatId);
+    if (!state?.automations.size || state.queued || cannotRecover()) {
+      return;
+    }
+    state.queued = true;
+    setImmediate(() => {
+      void track(
+        (async () => {
+          const batch = Array.from(state.automations);
+          for (const [automationId, deferral] of batch) {
+            if (cannotRecover()) {
+              return;
+            }
+            try {
+              const owner = await findAutomationMember(deferral.ownerProfileId);
+              if (cannotRecover()) {
+                return;
+              }
+              state.automations.delete(automationId);
+              process.stderr.write(
+                `${JSON.stringify({
+                  event: "automation-main-idle-recovery",
+                  reason: "busy",
+                  waitMs: Math.round(performance.now() - deferral.since),
+                })}\n`,
+              );
+              if (owner) {
+                const release = releaseMaintenance.trackUser();
+                try {
+                  await retryProtectedAutomationInbox(owner, automationId);
+                } finally {
+                  release();
+                }
+              }
+            } catch (error) {
+              state.automations.delete(automationId);
+              process.stderr.write(
+                `${JSON.stringify({
+                  event: "automation-main-idle-recovery",
+                  outcome: "failed",
+                  reason: publicError(error).code,
+                })}\n`,
+              );
+            }
+          }
+        })().finally(() => {
+          state.queued = false;
+          if (state.automations.size) {
+            scheduleIdleMainRecovery(profileId);
+          } else {
+            deferredMainPushes.delete(profileId);
+          }
+        }),
+      );
+    });
+  }
+  function deferMainPush(profileId: string, ownerProfileId: string, automationId: string) {
+    let state = deferredMainPushes.get(profileId);
+    if (!state) {
+      state = { queued: false, automations: new Map() };
+      deferredMainPushes.set(profileId, state);
+    }
+    if (!state.automations.has(automationId)) {
+      state.automations.set(automationId, { ownerProfileId, since: performance.now() });
+    }
+    // The turn may have released while the asynchronous refusal was being recorded.
+    scheduleIdleMainRecovery(profileId);
+  }
   const readSavedMainReportPost = async (
     authority: Parameters<typeof listProtectedMainPosts>[1],
     chatId: string,
@@ -8536,6 +8628,7 @@ export function createProtectedHttp(options: {
       );
       let main = anchor?.main;
       let mainText = anchor?.text;
+      let mainRefusal: string | undefined;
       if (
         !main &&
         !isManagedResearchAutomation(authority.profileId, entry.automationId) &&
@@ -8575,10 +8668,12 @@ export function createProtectedHttp(options: {
           process.stderr.write(
             `Protected Main alert remains unavailable for one recipient (${code}).\n`,
           );
+          mainRefusal = code;
         }
       }
       projected.push({
         ...entry,
+        mainRefusal,
         ...(main
           ? {
               main,
@@ -8656,6 +8751,9 @@ export function createProtectedHttp(options: {
           }
           const reason = deferredMain.get(runId);
           if (reason) {
+            if (reason === "busy") {
+              deferMainPush(owner.profileId, owner.profileId, automationId);
+            }
             recordPush(runId, "deferred-main", reason);
             continue;
           }
@@ -8706,7 +8804,10 @@ export function createProtectedHttp(options: {
                 if (isManagedResearchAutomation(owner.profileId, automationId)) {
                   await finishWithoutSend("pending", "no-main-post");
                 } else {
-                  recordPush(runId, "deferred-main", "no-main-post");
+                  if (entry.mainRefusal === "busy") {
+                    deferMainPush(profileId, owner.profileId, automationId);
+                  }
+                  recordPush(runId, "deferred-main", entry.mainRefusal ?? "no-main-post");
                 }
                 return;
               }
@@ -13696,6 +13797,7 @@ export function createProtectedHttp(options: {
             entries: entries.map(
               ({
                 main,
+                mainRefusal: _mainRefusal,
                 mainText,
                 readAtMs,
                 automationName,

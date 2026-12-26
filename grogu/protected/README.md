@@ -4126,7 +4126,9 @@ For each queued automation push, runtime stderr records JSON
 and a fixed `outcome`. A run sends one alert per device: it links to the earliest
 saved Main post and adds `(+N more)` to its headline if there are more posts.
 If Main publication is pending, the push waits for publication recovery and the
-log records why. The inbox retains the disposition per recipient, so restart
+log records why. When a Main turn releases the chat, the host retries the
+affected automations together and records the wait in milliseconds. The inbox
+retains the disposition per recipient, so restart
 recovery does not resend settled pushes or backfill old inbox entries. If a
 restart interrupts a claimed send, `provider-outcome-unknown` means it was not
 retried because the provider may already have accepted it.

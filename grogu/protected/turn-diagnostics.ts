@@ -309,6 +309,13 @@ export function turnErrorIssue(
   if (primary instanceof MemberWorkerConnectionLost) {
     return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
   }
+  if (primary instanceof MemberWorkerControlTimeout) {
+    return {
+      phase: "worker",
+      reason: "worker_unavailable",
+      summary: "The private worker stopped responding.",
+    };
+  }
   if (primary instanceof NativeJournalOpenFailure && primary.sdkFailure.identityFailure) {
     const failure = primary.sdkFailure.identityFailure;
     if (failure.kind === "http") {

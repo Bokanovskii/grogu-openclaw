@@ -10,6 +10,7 @@ import {
 import { ProtectedRequestFieldError, publicError } from "./errors.js";
 import {
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MemberWorkerRetirementError,
 } from "./member-worker-contract.js";
@@ -39,6 +40,17 @@ void test("worker retirement keeps the close refusal separate from the original 
   assert.ok(isProtectedRunDetails(details));
   assert.equal(turnErrorIssue(publicError(failure), "sdk_session", failure).reason, "worker_died");
   assert.equal(workerCleanupFailure(new Error("Unrelated SDK failure.")), undefined);
+});
+
+void test("a worker that stops answering mid-reply is not recorded as a model stream error", () => {
+  const timeout = new MemberWorkerControlTimeout("reply");
+  for (const failure of [timeout, new MemberWorkerRetirementError(timeout, timeout)]) {
+    assert.deepEqual(turnErrorIssue(publicError(failure), "stream", failure), {
+      phase: "worker",
+      reason: "worker_unavailable",
+      summary: "The private worker stopped responding.",
+    });
+  }
 });
 
 void test("missing final replies carry a fixed diagnostic accepted by the timing reader", () => {

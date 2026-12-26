@@ -1626,6 +1626,28 @@ Chat messages can still reference files through
 `GET /api/protected/v1/chats/:chatId/widgets/:id`. These routes check chat
 ownership again. File responses are downloads, not HTML pages.
 
+Open `/files/` to browse saved files. A chat folder uses its chat ID and shows its
+title in the list. The `saved/` folder holds files without a chat, including files
+kept after chat deletion. Use `/files/<folder>/~<artifact-id>` for a stable link.
+The list uses saved names when they are unique. Each request reads the existing
+library and requires current ownership or a current share.
+
+Set `filesOrigin` to `https://files.bokanovski.com` to open the same paths on
+a second host. `/me` advertises it as `capabilities.filesOrigin`. This host
+serves only `/files/`, not the app or API. Use a proxied `files` CNAME pointing
+to the existing tunnel, route that exact hostname to the existing protected
+entry without rewriting `Host`, and add it to the existing Access app without
+changing the audience. An Access logout can still sign out both hosts.
+
+The browser opens files inline where it supports the format. Byte ranges support
+media seeking. Listings prohibit scripts and forms without sandboxing downloads.
+HTML, SVG, XML, and unknown file types use a sandbox that gives them no access to
+Alcove's origin or storage. Pages can load remote resources and open links.
+The API rejects requests from the sandbox's opaque origin, so these pages do not
+need a blanket network block to protect Alcove data. Remote sites can still receive
+data that the saved page sends them. Known inert formats such as PDF and video
+omit the sandbox so native browser viewers can open them. No file can be framed.
+
 `GET /api/protected/v1/chats/:chatId/artifacts` returns the same page shape for
 one chat. It needs `X-Grogu-Profile`, returns the same 404 as the chat for a
 foreign or missing chat. `GET /shared/chats/:owner/:chat/artifacts`

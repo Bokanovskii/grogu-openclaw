@@ -13,10 +13,11 @@ export function parseDeploySettings(value: unknown) {
   if (!isRecord(value)) {
     throw new Error("Invalid protected deployment settings");
   }
-  const { origin, accessIssuer, accessAudience, port } = value;
+  const { origin, filesOrigin, accessIssuer, accessAudience, port } = value;
   const issuer = typeof accessIssuer === "string" ? URL.parse(accessIssuer) : null;
   if (
     origin !== "https://chat.bokanovski.com" ||
+    (filesOrigin !== undefined && filesOrigin !== "https://files.bokanovski.com") ||
     port !== 19789 ||
     typeof accessIssuer !== "string" ||
     issuer?.protocol !== "https:" ||
@@ -27,5 +28,5 @@ export function parseDeploySettings(value: unknown) {
   ) {
     throw new Error("Invalid protected deployment settings");
   }
-  return { origin, accessIssuer, accessAudience, port };
+  return { origin, filesOrigin, accessIssuer, accessAudience, port };
 }

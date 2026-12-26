@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { appendFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -17,6 +18,42 @@ import {
 } from "./api-response-outcomes.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
+
+void test("the configured files host never dispatches the shell or API", async (t) => {
+  const server = createProtectedServer(
+    "https://alcove.example",
+    async () => new Response("files"),
+    async () => new Response("shell"),
+    "entry",
+    undefined,
+    "https://files.example",
+  );
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const request = (pathname: string) =>
+    new Promise<number | undefined>((resolve, reject) => {
+      get(
+        {
+          hostname: "127.0.0.1",
+          port: address.port,
+          path: pathname,
+          headers: { host: "files.example" },
+        },
+        (response) => {
+          response.resume();
+          response.once("end", () => resolve(response.statusCode));
+          response.once("error", reject);
+        },
+      ).once("error", reject);
+    });
+  for (const path of ["/", "/sw.js", "/api/protected/v1/me", "/files/../healthz"]) {
+    assert.equal(await request(path), 404);
+  }
+  assert.equal(await request("/files/"), 200);
+});
 
 void test("API Health counts only final non-success responses without identifiers", async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), "alcove-api-outcomes-"));

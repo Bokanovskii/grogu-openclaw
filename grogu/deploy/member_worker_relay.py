@@ -547,6 +547,7 @@ class Relay:
         warm = priority is not None
         opened_at = time.monotonic()
         reclaim_deadline = opened_at + FOREGROUND_RECLAIM_SECONDS
+        warm_recheck = False
         with self.capacity_changed:
             while True:
                 try:
@@ -554,10 +555,21 @@ class Relay:
                     break
                 except Refused as error:
                     remaining = reclaim_deadline - time.monotonic()
-                    if (error.code != "capacity" or warm
-                            or self.memory_admission is None or remaining <= 0
-                            or not (any(item.preempted for item in self.warm.values())
-                                    or any(item.closing for item in self.workspaces.values()))):
+                    if (error.code != "capacity" or self.memory_admission is None
+                            or remaining <= 0):
+                        raise
+                    if warm:
+                        if (not isinstance(error, WorkspaceOpenRefused)
+                                or error.diagnostic not in ("admission:workspace-custody",
+                                                           "admission:startup-memory",
+                                                           "admission:memory-pressure")):
+                            raise
+                        if not (any(item.closing for item in self.workspaces.values())
+                                or not warm_recheck and self.reclaim_reopened()):
+                            raise
+                        warm_recheck = True
+                    elif not (any(item.preempted for item in self.warm.values())
+                              or any(item.closing for item in self.workspaces.values())):
                         raise
                     # Recheck the real admission budget after cleanup; never spend capacity
                     # based on an eviction request or make the host poll for completion.
@@ -610,8 +622,9 @@ class Relay:
                 raise Refused("not-ready")
         held = self.workspaces.keys() | self.opening
         custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
-        if len(held) + int(warm) >= custody:
-            if not warm and self.memory_admission is not None:
+        custody_full = len(held) + int(warm) >= custody
+        if custody_full and not warm:
+            if self.memory_admission is not None:
                 self.reclaim_idle()
             raise WorkspaceOpenRefused("capacity", "admission:workspace-custody")
         if self.memory_admission is not None:
@@ -625,6 +638,8 @@ class Relay:
                 if not warm:
                     self.reclaim_idle()
                 raise WorkspaceOpenRefused("capacity", f"admission:{refusal}")
+        if custody_full:
+            raise WorkspaceOpenRefused("capacity", "admission:workspace-custody")
         if warm:
             self.warm[identity] = WarmWorkspace(priority == "chat-warm", time.monotonic())
         self.opening.add(identity)
@@ -634,6 +649,15 @@ class Relay:
         workspace = self.workspaces.get(identity)
         if workspace is not None:
             self.begin_close(workspace)
+
+    def reclaim_reopened(self):
+        oldest = min((entry for entry in self.warm.items()
+                      if entry[1].reopened and entry[0] in self.workspaces),
+                     key=lambda entry: self.workspaces[entry[0]].last_used, default=None)
+        if oldest is None:
+            return False
+        self.preempt_warm(*oldest)
+        return True
 
     def reclaim_idle(self):
         residents = [

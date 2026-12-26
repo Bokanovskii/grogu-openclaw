@@ -981,6 +981,53 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(relay.dispatch(warm)["opened"])
             self.assertEqual(relay.dispatch(overflow)["error"], "capacity")
 
+    def test_warm_admission_reclaims_one_reopened_workspace_then_rechecks(self):
+        for pressure in ("custody", "startup-memory", "memory-shrink", "no-reopened"):
+            for priority in ("warm", "chat-warm"):
+                with self.subTest(pressure=pressure, priority=priority):
+                    now = time.monotonic()
+                    older_id = "44444444-4444-4444-8444-444444444444"
+                    closed = []
+                    opened = {}
+
+                    def workspace(identity, _):
+                        entry = SimpleNamespace(
+                            identity=identity, job=None, closing=False, last_used=now,
+                            close=lambda: closed.append(identity))
+                        opened[identity] = entry
+                        return entry
+
+                    def capacity(held, _opening, **_kwargs):
+                        if len(list(held)) >= 3 and pressure in ("startup-memory", "memory-shrink"):
+                            return pressure
+
+                    relay = relay_module.Relay(
+                        SimpleNamespace(available=True, native_network="fixture"),
+                        memory_admission=SimpleNamespace(capacity_refusal=capacity))
+                    hint = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID)
+                    reopened = "warm" if pressure == "no-reopened" else "chat-warm"
+                    limit = 4 if pressure in ("custody", "no-reopened") else 16
+                    with (patch.object(relay_module, "MAX_WORKSPACE_CUSTODY", limit),
+                          patch.object(relay_module, "Workspace", side_effect=workspace)):
+                        self.assertTrue(relay.dispatch({**hint, "priority": "warm"})["opened"])
+                        self.assertTrue(relay.dispatch({
+                            **hint, "workspaceId": TRANSFER_ID, "priority": reopened,
+                        })["opened"])
+                        third = {**hint, "workspaceId": older_id}
+                        if pressure != "no-reopened":
+                            third["priority"] = reopened
+                        self.assertTrue(relay.dispatch(third)["opened"])
+                        opened[older_id].last_used = now - 1
+                        reply = relay.dispatch({
+                            **hint, "workspaceId": REQUEST_ID, "priority": priority,
+                        })
+                        if pressure in ("no-reopened", "memory-shrink"):
+                            self.assertEqual(reply.get("error"), "capacity")
+                            self.assertEqual(closed, [])
+                        else:
+                            self.assertTrue(reply.get("opened"), reply)
+                            self.assertEqual(closed, [older_id])
+
     def test_foreground_open_waits_for_reclaimed_workspace_on_the_same_exchange(self):
         teardown_started = threading.Event()
         teardown_can_finish = threading.Event()

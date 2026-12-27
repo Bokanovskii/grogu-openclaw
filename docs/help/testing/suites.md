@@ -339,6 +339,7 @@ Use the ordinary local config, not the CI-only prebuilt config. The adapter uses
 
 ### E2E: OpenShell backend smoke
 
+- Upstream only: the Alcove checkout does not contain the OpenShell plugin or this test.
 - Command: `pnpm test:e2e:openshell`
 - File: `extensions/openshell/src/backend.e2e.test.ts`
 - Scope:

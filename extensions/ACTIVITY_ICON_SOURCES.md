@@ -6,7 +6,7 @@ Activity assets use a transparent background and monochrome geometry. They conta
 
 ## Existing provider marks
 
-The following defaults reuse the corresponding files in [`ui/public/provider-icons`](../ui/public/provider-icons). Original sources and license notices are retained in [provider icon attribution](../ui/public/provider-icons/ATTRIBUTION.md). The mappings match the existing compact provider picker. Colors are normalized to `currentColor`; geometry and view boxes are retained.
+The following defaults reuse files from the [historical provider icon directory](https://github.com/Bokanovskii/grogu-openclaw/tree/4b38f9f0ef91c34935a10bc2468033393f91ddc7/ui/public/provider-icons). Original sources and license notices are in the [historical provider icon attribution](https://github.com/Bokanovskii/grogu-openclaw/blob/4b38f9f0ef91c34935a10bc2468033393f91ddc7/ui/public/provider-icons/ATTRIBUTION.md). Colors are normalized to `currentColor`; geometry and view boxes are retained.
 
 | Plugin                  | Source file                    |
 | ----------------------- | ------------------------------ |
@@ -118,13 +118,13 @@ TypeSafe AI preserves the single-path header mark from [typesafe.ai](https://typ
 
 ## OpenClaw action glyphs
 
-Browser, Canvas, Diffs, and the memory family preserve the approved shapes from [`icons-tools.ts`](../ui/src/components/icons-tools.ts). The optional overrides preserve Intent, memory store/forget, file fetch/write, and directory list/fetch geometry. Lobster preserves both progress-claw paths, with a solid fill and the jaw’s resting `rotate(-10 8.6 11)` transform from [`working-indicator.css`](../ui/src/styles/chat/working-indicator.css). Linux Node reuses the existing platform silhouette from [`brand-icons.ts`](../ui/src/pages/apps/brand-icons.ts).
+Browser, Canvas, Diffs, and the memory family preserve the approved shapes from [`icons-tools.ts`](https://github.com/Bokanovskii/grogu-openclaw/blob/4b38f9f0ef91c34935a10bc2468033393f91ddc7/ui/src/components/icons-tools.ts). The optional overrides preserve Intent, memory store/forget, file fetch/write, and directory list/fetch geometry. Lobster preserves both progress-claw paths, with a solid fill and the jaw’s resting `rotate(-10 8.6 11)` transform from [`working-indicator.css`](https://github.com/Bokanovskii/grogu-openclaw/blob/4b38f9f0ef91c34935a10bc2468033393f91ddc7/ui/src/styles/chat/working-indicator.css). The retired Linux Node icon reused the platform silhouette from [`brand-icons.ts`](https://github.com/Bokanovskii/grogu-openclaw/blob/4b38f9f0ef91c34935a10bc2468033393f91ddc7/ui/src/pages/apps/brand-icons.ts).
 
 FaceTime reuses the existing [Voice Call phone glyph](voice-call/assets/activity.svg) byte-for-byte for its realtime voice carrier.
 
 Kie reuses the existing [Vydra video glyph](vydra/assets/activity.svg) byte-for-byte for video generation.
 
-QuickJS Code Mode reuses the existing [mxc sandbox glyph](mxc/assets/activity.svg) byte-for-byte for its isolated executor.
+QuickJS Code Mode reuses the [historical mxc sandbox glyph](https://github.com/Bokanovskii/grogu-openclaw/blob/a11b8d66533182814bb1b436823addf9861e3a06/extensions/mxc/assets/activity.svg) byte-for-byte for its isolated executor.
 
 Other defaults are OpenClaw functional glyphs drawn for the 24-unit activity grid. They indicate the capability rather than reproducing a service’s larger app tile. Related actions deliberately share a visual family:
 

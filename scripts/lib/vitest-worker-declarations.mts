@@ -57,8 +57,6 @@ export const vitestWorkerDeclarationEntries = {
     "src/wizard/clack-prompter-process-runtime.test-support.ts",
   "extensions/memory-core/manager-search-knn-runtime.test-support":
     "extensions/memory-core/src/memory/manager-search-knn-runtime.test-support.ts",
-  "test-support/qa-otel-smoke-entrypoint.test-support":
-    "test/e2e/qa-lab/runtime/qa-otel-smoke-entrypoint.test-support.ts",
   "extensions/matrix/src/matrix/config-update-runtime.test-support":
     "extensions/matrix/src/matrix/config-update-runtime.test-support.ts",
   "extensions/openai/realtime-audio-worker-entrypoints.test-support":

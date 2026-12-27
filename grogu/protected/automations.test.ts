@@ -82,12 +82,11 @@ const baseDraft = {
   model: { provider: "sparky", id: "synthetic-sparky" },
 };
 
-void test("a new chat proposal requires a method and defaults an omitted schedule", () => {
+void test("a new chat proposal requires a method and defaults omitted choices", () => {
   const schedule = { kind: "every", everyMs: 604_800_000 };
   const fields = {
     name: baseDraft.name,
     instructions: baseDraft.instructions,
-    whenToNotify: baseDraft.whenToNotify,
   };
   const create = { mode: "create", fields };
   for (const howToCheck of [undefined, null, "   "]) {
@@ -108,15 +107,23 @@ void test("a new chat proposal requires a method and defaults an omitted schedul
     parseAutomationProposalParameters({ ...create, fields: { ...fields, howToCheck } }),
     {
       mode: "create",
-      draft: { ...fields, howToCheck, schedule: { kind: "every", everyMs: 86_400_000 } },
+      draft: {
+        ...fields,
+        howToCheck,
+        schedule: { kind: "every", everyMs: 86_400_000 },
+        whenToNotify: "Only notify when there is a new, useful result. Stay quiet otherwise.",
+      },
     },
   );
   assert.deepEqual(
     parseAutomationProposalParameters({
       ...create,
-      fields: { ...fields, schedule, howToCheck },
+      fields: { ...fields, schedule, howToCheck, whenToNotify: baseDraft.whenToNotify },
     }),
-    { mode: "create", draft: { ...fields, schedule, howToCheck } },
+    {
+      mode: "create",
+      draft: { ...fields, schedule, howToCheck, whenToNotify: baseDraft.whenToNotify },
+    },
   );
   assert.ok(Value.Check(ProtectedAutomationCreateRequestSchema, { ...baseDraft, schedule }));
 });

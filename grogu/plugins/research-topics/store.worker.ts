@@ -272,6 +272,7 @@ class Ledger {
     checkerId,
     linkedOnly,
     includeInactive,
+    dueAtMs,
   }: LedgerOperations["memberCheckTopics"]["input"]) {
     const r = this.records;
     let topics = r.query
@@ -288,7 +289,23 @@ class Ledger {
           .rows
       : executeSqliteQuerySync(
           r.db,
-          topics.select("brief").where("checkerId", "=", checkerId).orderBy("id"),
+          (dueAtMs === undefined
+            ? topics
+            : topics
+                .select("nextDueAtMs")
+                .select((eb) => eb("id", "in", r.eligible(dueAtMs).select("id")).as("due"))
+                .orderBy((eb) =>
+                  eb
+                    .case()
+                    .when("expiresAtMs", "<=", dueAtMs)
+                    .then(eb.ref("expiresAtMs"))
+                    .else(eb.fn.coalesce("nextDueAtMs", "waitingSinceMs"))
+                    .end(),
+                )
+          )
+            .select("brief")
+            .where("checkerId", "=", checkerId)
+            .orderBy("id"),
         ).rows;
   }
 
@@ -769,6 +786,20 @@ class Ledger {
                 now,
               )
             : end;
+        const checkerId =
+          r.member &&
+          evidence.automationId &&
+          executeSqliteQuerySync(
+            db,
+            query
+              .selectFrom("topics")
+              .select("id")
+              .where("status", "=", "active")
+              .where("checkerId", "=", evidence.automationId)
+              .limit(1),
+          ).rows.length
+            ? evidence.automationId
+            : null;
         const row: Omit<Topic, "checkerId"> = {
           id: request.id,
           title: request.title,
@@ -811,7 +842,10 @@ class Ledger {
           completedAtMs: null,
           automationId: evidence.automationId ?? null,
         };
-        executeSqliteQuerySync(db, query.insertInto("topics").values(row));
+        executeSqliteQuerySync(
+          db,
+          query.insertInto("topics").values(checkerId ? { ...row, checkerId } : row),
+        );
         r.setLinks(row.id, {
           ...request,
           sessionRefs: authorizedSessions(

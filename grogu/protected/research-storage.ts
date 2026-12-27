@@ -89,11 +89,27 @@ export function protectedResearchDatabasePath(
 }
 
 export function checkedTopicPrompt(
-  topics: readonly { id: string; title: string; brief: string; revision: number }[],
+  assigned: readonly Pick<
+    LedgerOperations["memberCheckTopics"]["output"][number],
+    "id" | "title" | "brief" | "revision" | "due" | "nextDueAtMs"
+  >[],
   wrap: (text: string) => string,
+  dueAtMs?: number,
 ) {
+  const topics = dueAtMs === undefined ? assigned : assigned.filter((topic) => topic.due);
+  let earliest = Infinity;
+  if (dueAtMs !== undefined) {
+    for (const { due, nextDueAtMs } of assigned) {
+      if (!due && nextDueAtMs != null && nextDueAtMs > dueAtMs) {
+        earliest = Math.min(earliest, nextDueAtMs);
+      }
+    }
+  }
+  const next = Number.isFinite(earliest)
+    ? ` Next assigned topic due at ${new Date(earliest).toISOString()}.`
+    : "";
   if (!topics.length) {
-    return { text: "", overflow: false, revisions: [] };
+    return { text: next ? `\n\n${next.trimStart()}` : "", overflow: false, revisions: [] };
   }
   // Leave room in the native turn for instructions, notes and tools, even after JSON escaping.
   const sectionChars = 20_000;
@@ -132,12 +148,14 @@ export function checkedTopicPrompt(
     needsLookup ||= preview !== brief;
   }
   const lookup = overflow
-    ? ` Showing ${rows.length} of ${topics.length}. Use research_topics list for all assigned topics and lookup for full briefs.`
+    ? dueAtMs === undefined
+      ? ` Showing ${rows.length} of ${topics.length}. Use research_topics list for all assigned topics and lookup for full briefs.`
+      : ` Showing the ${rows.length} oldest of ${topics.length} due topics.`
     : needsLookup
       ? " Use research_topics lookup to read a full brief."
       : "";
   return {
-    text: `\n\nAssigned Research topics:${lookup}\n${wrap(rows.join("\n"))}`,
+    text: `\n\n${dueAtMs === undefined ? "Assigned Research topics" : "Due assigned Research topics"}:${next}${lookup}\n${wrap(rows.join("\n"))}`,
     overflow,
     revisions: topics.slice(0, rows.length).map(({ id, revision }) => [id, revision] as const),
   };

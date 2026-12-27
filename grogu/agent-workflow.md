@@ -2,10 +2,8 @@
 
 Use this guide to find the owner of a change, pair frontend and backend work,
 and debug the right service on GroguBot. Read each repository's `AGENTS.md` and
-the nearest scoped instructions before editing. This guide adds downstream
-routing. It does not replace OpenClaw's contributor or safety instructions.
-Read the [product direction](product-direction.md) before you design or review
-a change.
+the nearest scoped instructions before editing. Read the
+[product direction](product-direction.md) before you design or review a change.
 
 ## Find the owner
 

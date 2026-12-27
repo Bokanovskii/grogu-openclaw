@@ -355,12 +355,7 @@ async function main() {
     return;
   }
   if (
-    (action === "automations" ||
-      action === "reset-main-alert-journals" ||
-      action === "research-import" ||
-      action === "research-end-states" ||
-      action === "research-titles" ||
-      action === "memory-import") &&
+    (action === "automations" || action === "reset-main-alert-journals") &&
     arg === "--json" &&
     rest.length === 0
   ) {
@@ -370,16 +365,7 @@ async function main() {
     ) => Promise<unknown> =
       action === "automations"
         ? (await import("./maintain-automations.js")).maintainProtectedAutomations
-        : action === "reset-main-alert-journals"
-          ? (await import("./maintain-main-alert-journals.js")).maintainMainAlertJournals
-          : action === "research-import"
-            ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
-            : action === "research-end-states"
-              ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
-              : action === "research-titles"
-                ? (await import("./maintain-research-import.js"))
-                    .backfillProtectedResearchTopicTitles
-                : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
+        : (await import("./maintain-main-alert-journals.js")).maintainMainAlertJournals;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {
@@ -1370,7 +1356,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, seats-aero-login, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, seats-aero-login, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

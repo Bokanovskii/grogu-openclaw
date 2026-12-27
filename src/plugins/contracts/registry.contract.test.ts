@@ -133,6 +133,7 @@ describe("plugin contract registry", () => {
         credentialOnly: true,
         channelLogin: {},
         appGuidedSecret: true,
+        personalAccount: true,
         choiceId: "github-copilot",
         choiceLabel: "GitHub Copilot",
         choiceHint: "Device login with your GitHub account",

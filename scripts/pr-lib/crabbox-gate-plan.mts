@@ -7,7 +7,6 @@ import { sharedVitestExcludePatterns } from "../../test/vitest/vitest.pattern-fi
 import { controlUiTestGlobs, isControlUiSourcePath } from "../../test/vitest/vitest.ui-paths.mjs";
 import { listTrackedTestPlanFiles } from "../lib/extension-test-plan.mts";
 import {
-  buildVitestRunPlans,
   findUnmatchedExplicitTestTargets,
   isTestFileTarget,
   resolveChangedTestTargetPlan,

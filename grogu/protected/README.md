@@ -7455,13 +7455,14 @@ survives the restart. `GET /healthz` reports service readiness without user data
 The owner test grant is off until issued. It is a production owner credential:
 the approved Access test client and the separate grant must both be present, and
 the owner and test-client admissions must both remain active. Requests act as the
-owner, with the owner's models, model accounts, tools, connectors, research topics
-and admin rights, but they use the test client's profile as storage. Its chats,
+owner, with the owner's models, model accounts, tools, connectors, and admin
+rights, but they use the test client's profile as storage. Its chats,
 Main, files, memory and automations never appear in the owner's Alcove, and
 `GET /me` returns that storage profile, so clients send it as `X-Grogu-Profile`.
-Research topic tools and `GET /research/topics` read and update the owner's real
-topics. Test chats are never linked to those topics or used as their delivery
-destination; completion, updates and Main notices from a test chat are refused.
+The Research topic list, detail, and Close use the selected storage profile.
+Research tools in test chats can still access the owner's real topics. Test
+chats are never linked to those topics or used as their delivery destination;
+completion, updates and Main notices from a test chat are refused.
 This is a separate sign-in: existing connector permissions or approvals
 that are tied to a particular browser session do not transfer. The grant does not
 replace those checks. Use a dedicated journey chat; topic changes affect production.
@@ -7469,10 +7470,10 @@ replace those checks. Use a dedicated journey chat; topic changes affect product
 For unaltered production checks, the same grant can explicitly select the
 owner's own storage with `X-Grogu-Owner-Storage: owner`. The agent then reads and
 sends in the owner's real chats and Main, runs the owner's automations, and reads
-the owner's Health and memory, under a separate owner-agent session. Without the
-header, requests keep the isolated test profile. Either way, the lane cannot
-change sign-ins or the platform model setting, and it can truncate only turns
-it sent.
+the owner's Research topics, Health, and memory under a separate owner-agent
+session. Without the header, requests keep the isolated test profile. Either
+way, the lane cannot change sign-ins or the platform model setting, and it can
+truncate only turns it sent.
 
 During approved maintenance, stop the protected listener. From the MacBook
 checkout, issue (or rotate) the one grant directly into the MacBook Keychain:

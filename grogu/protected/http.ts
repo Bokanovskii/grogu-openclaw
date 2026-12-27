@@ -13402,9 +13402,9 @@ export function createProtectedHttp(options: {
           await readProtectedResearchTopics(
             options.stateDir,
             { limit: Number(rawLimit ?? "50"), cursor: params.get("cursor") ?? undefined },
-            { ...authority, profileId: principal.id, revalidate },
+            { ...authority, revalidate },
             ownedEncryption,
-            await topicCheckers({ ...authority, profileId: principal.id }),
+            await topicCheckers(authority),
           ),
         );
       }
@@ -13429,7 +13429,7 @@ export function createProtectedHttp(options: {
               id: topicDetail[1]!,
               lane,
               expiry: true,
-              checkers: await topicCheckers({ ...authority, profileId: principal.id }),
+              checkers: await topicCheckers(authority),
               history: {
                 async readChatName(id: string) {
                   try {
@@ -13443,7 +13443,7 @@ export function createProtectedHttp(options: {
                 },
               },
             },
-            { ...authority, profileId: principal.id, revalidate },
+            { ...authority, revalidate },
           ),
         );
       }

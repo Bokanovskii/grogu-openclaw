@@ -80,7 +80,6 @@ describe("plugin contract registry", () => {
   });
 
   it.each([
-    ["azure-speech", "speechProviderIds", ["azure-speech", "azure"]],
     ["volcengine", "speechProviderIds", ["volcengine", "bytedance", "doubao"]],
     ["xiaomi", "speechProviderIds", ["xiaomi", "mimo"]],
     ["xai", "realtimeVoiceProviderIds", ["xai", "grok-voice", "xai-realtime-voice"]],

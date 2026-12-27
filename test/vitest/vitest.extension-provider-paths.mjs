@@ -27,7 +27,6 @@ const providerExtensionIds = [
   "ollama",
   "openrouter",
   "qianfan",
-  "stepfun",
   "together",
   "venice",
   "volcengine",

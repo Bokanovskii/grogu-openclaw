@@ -768,7 +768,11 @@
     },
     {
       "source": "/onboarding",
-      "destination": "/start/onboarding"
+      "destination": "/start/onboarding-overview"
+    },
+    {
+      "source": "/start/onboarding",
+      "destination": "/start/onboarding-overview#macos-app-onboarding"
     },
     {
       "source": "/pairing",
@@ -1353,8 +1357,7 @@
                 "pages": [
                   "start/getting-started",
                   "start/onboarding-overview",
-                  "start/wizard",
-                  "start/onboarding"
+                  "start/wizard"
                 ]
               },
               {

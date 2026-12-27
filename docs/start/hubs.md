@@ -15,7 +15,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 
 - [Index](/)
 - [Getting Started](/start/getting-started)
-- [Onboarding](/start/onboarding)
+- [Onboarding overview](/start/onboarding-overview)
 - [Onboarding (CLI)](/start/wizard)
 - [Setup](/start/setup)
 - [Dashboard](/web/dashboard) - on the Gateway host it opens at `http://127.0.0.1:18789/`

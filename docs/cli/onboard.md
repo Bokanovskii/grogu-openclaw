@@ -27,7 +27,7 @@ writes the baseline config/workspace.
   <Card title="CLI automation" href="/start/wizard-cli-automation" icon="terminal">
     Non-interactive flags and scripted setups.
   </Card>
-  <Card title="macOS app onboarding" href="/start/onboarding" icon="apple">
+  <Card title="macOS app onboarding" href="/start/onboarding-overview#macos-app-onboarding" icon="apple">
     Onboarding flow for the macOS menu bar app.
   </Card>
 </CardGroup>

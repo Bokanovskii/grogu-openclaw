@@ -348,5 +348,5 @@ For the full flag reference, see [`openclaw onboard`](/cli/onboard).
 
 - CLI command reference: [`openclaw onboard`](/cli/onboard)
 - Onboarding overview: [Onboarding overview](/start/onboarding-overview)
-- macOS app onboarding: [Onboarding](/start/onboarding)
+- [macOS app onboarding](/start/onboarding-overview#macos-app-onboarding)
 - Agent first-run ritual: [Agent Bootstrapping](/start/bootstrapping)

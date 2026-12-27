@@ -100,7 +100,7 @@ but Gemini CLI and Antigravity are not offered as detected inference routes.
 Use Google AI Studio API-key or Vertex AI for guided setup. The optional Gemini
 CLI runtime specifically requires an AI Studio API-key profile.
 
-Full reference: [Onboarding (macOS App)](/start/onboarding)
+For the full first-run guide, see [macOS onboarding in upstream OpenClaw](https://github.com/openclaw/openclaw/blob/main/docs/start/onboarding.md).
 
 ## Linux app onboarding
 

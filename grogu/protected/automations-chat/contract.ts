@@ -87,7 +87,7 @@ const chatSchedule = Type.Union(
     node({ ...cronSchedule.properties, tz: Type.Optional(cronSchedule.properties.tz) }),
   ],
   {
-    description: `Use cron for local times. If omitted, the time zone is ${defaultAutomationTimeZone}.`,
+    description: "Use cron for local times.",
   },
 );
 const AutomationsChatDraftSchema = node({

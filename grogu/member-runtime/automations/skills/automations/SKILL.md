@@ -31,8 +31,8 @@ check wrong.
 
 ## Set the schedule, model, and access
 
-- Use a calendar schedule and a time zone for a wall-clock time, or an interval
-  for an elapsed-time check. Do not invent a location or time zone. For a saved
+- Use a calendar schedule for a wall-clock time, or an interval for an
+  elapsed-time check. Do not invent a location. For a saved
   automation, preserve cadence and model unless the member asks to change them.
 - New chat drafts default to member access. Member-context runs use the same
   available plugins and connected accounts as regular chats, including Travel

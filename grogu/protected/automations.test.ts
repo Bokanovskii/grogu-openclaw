@@ -89,15 +89,6 @@ void test("the chat proposal defaults an omitted cron zone without changing API 
     assert.ok(description, `Missing guidance for ${field}`);
     assert.deepEqual(parameter, apiFields[field], `Only proposal metadata can change ${field}`);
   }
-  const catalog = createProtectedAutomationCatalog({
-    agents,
-    models: [model],
-    calendarDraftValidationAvailable: true,
-  });
-  assert.ok(catalog?.schedule.cron?.timeZones.length);
-  for (const timeZone of catalog.schedule.cron.timeZones) {
-    assert.ok(fields.schedule.description.includes(timeZone));
-  }
   const schedule = { kind: "cron", expr: "0 8 * * *" };
   const proposal = {
     mode: "edit",

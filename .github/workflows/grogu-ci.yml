@@ -256,7 +256,7 @@ jobs:
           pnpm test test/scripts/grogu-research-topics.test.ts
           test/scripts/grogu-research-delivery.test.ts test/scripts/grogu-test-shard.test.ts
           test/grogu-coordination.test.ts
-          test/scripts/grogu-operator.test.ts test/scripts/grogu-release.test.ts test/scripts/grogu-compaction-config.test.ts test/scripts/grogu-workflows.test.ts
+          test/scripts/grogu-operator.test.ts test/scripts/grogu-compaction-config.test.ts test/scripts/grogu-workflows.test.ts
           src/flows/doctor-health.legacy-update.test.ts
           packages/ai/src/transports/sparky-policy.test.ts packages/ai/src/transports/openai-completions-transport.test.ts
           src/agents/grogu-private-profile.test.ts src/agents/sparky-request-queue.test.ts

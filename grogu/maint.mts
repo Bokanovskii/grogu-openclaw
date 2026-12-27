@@ -9,7 +9,6 @@ import {
   stageNativeRestore,
 } from "./operator.js";
 import { bootstrapGroguPlugins } from "./plugins.js";
-import { buildRelease, verifyRelease } from "./release.js";
 import { withGroguStorageLock } from "./storage-artifacts.js";
 
 const program = new Command()
@@ -36,26 +35,6 @@ program
       JSON.stringify(
         await withGroguStorageLock(selected, () => stageGroguCompactionConfig(selected)),
       ),
-    );
-  });
-
-program
-  .command("release-build <source>")
-  .description("Build and verify a complete source-pinned native package; never activate it")
-  .action(async (source: string) => {
-    const selected = profile();
-    console.log(
-      JSON.stringify(await withGroguStorageLock(selected, () => buildRelease(selected, source))),
-    );
-  });
-
-program
-  .command("release-verify <manifest>")
-  .description("Check immutable package digest and platform; never infer rollback compatibility")
-  .action(async (manifest: string) => {
-    const selected = profile();
-    console.log(
-      JSON.stringify(await withGroguStorageLock(selected, () => verifyRelease(selected, manifest))),
     );
   });
 

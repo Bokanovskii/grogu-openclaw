@@ -32,6 +32,8 @@ import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
+  MemberWorkerTransportFailure,
   type MemberWorkerRequest,
   type NativeSessionEvent,
   type NativeSessionFrame,
@@ -3371,6 +3373,76 @@ async function prepareNativeTurns(
       } finally {
         failure = undefined;
         workspaceOpenAttempts = undefined;
+      }
+      for (const [error, refusalReason, errorClass, controlPhase] of [
+        [
+          new MemberWorkerTransportFailure(
+            "workspace.open",
+            "endpoint-socket-custody",
+            "Synthetic private transport detail.",
+          ),
+          "endpoint-socket-custody",
+          "transport_refusal",
+          undefined,
+        ],
+        [
+          new MemberWorkerConnectionLost("Synthetic disconnect."),
+          "connection-lost",
+          "control_disconnected",
+          undefined,
+        ],
+        [
+          new MemberWorkerControlTimeout("connect"),
+          "control-timeout",
+          "control_timeout",
+          "connect",
+        ],
+        [new Error("Synthetic unclassified failure."), "unknown", "unclassified", undefined],
+      ] as const) {
+        workspaceOpenError = error;
+        const startupRequestId = randomUUID();
+        try {
+          const response = await call("admin", `/chats/${chat.id}/turns`, {
+            method: "POST",
+            headers,
+            body: {
+              provider: "github-copilot",
+              model: copilotModel,
+              account: "server",
+              text: "Synthetic workspace startup failure.",
+              requestId: startupRequestId,
+            },
+          });
+          const lastLine = (await response.text()).trim().split("\n").at(-1);
+          assert.ok(lastLine);
+          const terminal = JSON.parse(lastLine);
+          assert.equal(terminal.type, "error");
+          assert.equal(
+            terminal.code,
+            error instanceof MemberWorkerTransportFailure
+              ? "script_transport_unavailable"
+              : refusalReason === "unknown"
+                ? "operation_failed"
+                : "script_worker_failed",
+          );
+          const health = await ok(
+            await call("admin", `/admin/health?requestId=${startupRequestId}`),
+          );
+          const diagnostic = health.events.find(
+            (event: { type: string }) => event.type === "turn.diagnostics",
+          );
+          assert.deepEqual(diagnostic?.facts.worker_start, {
+            operation: "workspace.open",
+            refusalReason,
+            errorClass,
+            ...(controlPhase && { controlPhase }),
+          });
+          assert.ok(
+            !health.events.some((event: { type: string }) => event.type === "model.request"),
+          );
+        } finally {
+          workspaceOpenError = undefined;
+        }
       }
       return;
     }

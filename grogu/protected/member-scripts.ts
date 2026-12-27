@@ -31,7 +31,9 @@ import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
+  MemberWorkerRetirementError,
   nativeWorkerStartFailure,
+  workerStartupOperation,
   decodeMemberWorkerChunk,
   parseMemberWorkerResponse,
   readFields,
@@ -2234,9 +2236,16 @@ export function createProtectedScriptBroker(options: {
       noteMiss("replaced");
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
+      const openingMarks = new Set<string>();
+      const startupFailure = (error: unknown) =>
+        nativeWorkerStartFailure(
+          error,
+          workerStartupOperation((mark) => openingMarks.has(mark)),
+        );
       const { prepareChatWorkspace: prepareWarmChatWorkspace, ...warmInvocation } = invocation;
-      const openSpare = (prepareJournal?: PrepareNativeJournal) =>
-        broker.openNativeCopilot(
+      const openSpare = (prepareJournal?: PrepareNativeJournal) => {
+        openingMarks.clear();
+        return broker.openNativeCopilot(
           {
             ...warmInvocation,
             sessionId: lease.firstChat?.id ?? invocation.sessionId,
@@ -2259,6 +2268,7 @@ export function createProtectedScriptBroker(options: {
           },
           sparky,
           (step, at = performance.now()) => {
+            openingMarks.add(step);
             if (step === "nativeWorkspaceReady") {
               setupNotes.push(["nativeWarmStartToWorkspaceMs", performance.now() - started]);
             } else if (step === "nativeStartAccepted") {
@@ -2275,6 +2285,7 @@ export function createProtectedScriptBroker(options: {
           (...note) => setupNotes.push(note),
           prepareJournal,
         );
+      };
       const prepareSpare = () =>
         !journal
           ? openSpare()
@@ -2292,7 +2303,7 @@ export function createProtectedScriptBroker(options: {
         let refusal: MemberWorkerFailure | undefined;
         const noteRefusal = (error: MemberWorkerFailure) => {
           refusal = error;
-          lease.workerFailure = nativeWorkerStartFailure(error) ?? lease.workerFailure;
+          lease.workerFailure = startupFailure(error) ?? lease.workerFailure;
         };
         try {
           return await retryNativeWorkerCapacity(prepareSpare, signal, (error) => {
@@ -2358,7 +2369,7 @@ export function createProtectedScriptBroker(options: {
               if (error.reason === "not-ready" && error.operation === "readiness.native") {
                 warmReadinessFailure = error;
               }
-              noteMiss(error.reason, nativeWorkerStartFailure(error) ?? lease.workerFailure);
+              noteMiss(error.reason, startupFailure(error) ?? lease.workerFailure);
               deferredHot.set(target, {
                 key,
                 start: () => lease.refill(),
@@ -2372,7 +2383,7 @@ export function createProtectedScriptBroker(options: {
                 scheduleDraftRetry();
               }
             } else {
-              noteMiss("start-failed", nativeWorkerStartFailure(error) ?? lease.workerFailure);
+              noteMiss("start-failed", startupFailure(error) ?? lease.workerFailure);
               options.onCleanupError(error);
             }
           } else if (!(error instanceof MemberWorkerFailure && error.reason === "capacity")) {
@@ -2590,6 +2601,7 @@ export function createProtectedScriptBroker(options: {
       noteSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["noteSetup"],
       prepareJournal?: PrepareNativeJournal,
     ): Promise<NativeSession> {
+      markSetup?.("nativeReadinessStarted");
       const control = options.control;
       if (!control || closed || testAdmission) {
         unavailable();
@@ -2626,9 +2638,6 @@ export function createProtectedScriptBroker(options: {
         const pendingWarmFailure = warm && warmReadinessFailure;
         const readinessFailure = warmReadinessFailure;
         let needsGuestReadiness = !ready || Boolean(readinessFailure);
-        if (!warm) {
-          markSetup?.("nativeReadinessStarted");
-        }
         const native = warm
           ? await probeNative(signal)
           : await waitForWorkerReadiness(
@@ -2687,9 +2696,7 @@ export function createProtectedScriptBroker(options: {
           warmReadinessFailure = undefined;
         }
         ready = true;
-        if (!warm) {
-          markSetup?.("nativeReadinessReady");
-        }
+        markSetup?.("nativeReadinessReady");
         const scope = openScope(
           { ...invocation, runId: randomUUID() },
           {
@@ -2708,9 +2715,7 @@ export function createProtectedScriptBroker(options: {
           try {
             await close(scope);
           } catch (cleanupError) {
-            throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
-              cause: cleanupError,
-            });
+            throw new MemberWorkerRetirementError(error, cleanupError);
           }
           throw error;
         }
@@ -2755,9 +2760,7 @@ export function createProtectedScriptBroker(options: {
           try {
             await close(scope);
           } catch (cleanupError) {
-            throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
-              cause: cleanupError,
-            });
+            throw new MemberWorkerRetirementError(error, cleanupError);
           }
           throw error;
         }

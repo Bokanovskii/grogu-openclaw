@@ -3942,7 +3942,13 @@ export function createProtectedHttp(options: {
     operation,
     refusalReason,
     errorClass,
-  }: ProtectedWorkerStartFailure) => ({ operation, refusalReason, errorClass });
+    ...detail
+  }: ProtectedWorkerStartFailure) => ({
+    operation,
+    refusalReason,
+    errorClass,
+    ...("controlPhase" in detail && { controlPhase: detail.controlPhase }),
+  });
   const recordTurnTrace = ({
     traceId,
     automationRun,
@@ -5634,6 +5640,7 @@ export function createProtectedHttp(options: {
           let nativeModelSelected = false;
           let nativeSdkFailure: RetainedSdkFailure | undefined;
           let cleanupFailure: ReturnType<typeof workerCleanupFailure>;
+          let workspaceOpenDiagnostic: string | undefined;
           const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
           let browserPreparationFailure: ProtectedTurnDiagnostics["browserPreparationFailure"];
@@ -6648,7 +6655,9 @@ export function createProtectedHttp(options: {
             } catch (capacityError) {
               failure = capacityError;
             }
-            workerStartFailure = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
+            workerStartFailure = signal.aborted
+              ? undefined
+              : nativeWorkerStartFailure(error, timing.workerStartOperation());
             cleanupFailure = signal.aborted ? undefined : workerCleanupFailure(error);
             const primary =
               failure instanceof MemberWorkerRetirementError ? failure.primary : failure;
@@ -6663,10 +6672,21 @@ export function createProtectedHttp(options: {
               workerStartFailure?.refusalReason === "filesystem-unavailable";
             const filesystemMessage =
               "Chat is temporarily unavailable because its worker disk needs maintenance. Your saved chats and files are still available.";
-            const workspaceDiskIO =
+            workspaceOpenDiagnostic =
               workerStartFailure?.operation === "workspace.open" &&
               workerStartFailure.refusalReason === "workspace-open-failed" &&
-              workerStartFailure.workspaceOpenDiagnostic.endsWith(":errno-5");
+              "workspaceOpenDiagnostic" in workerStartFailure &&
+              typeof workerStartFailure.workspaceOpenDiagnostic === "string"
+                ? workerStartFailure.workspaceOpenDiagnostic
+                : undefined;
+            const workspaceDiskIO = workspaceOpenDiagnostic?.endsWith(":errno-5");
+            const workerStageIssue =
+              workerStartFailure &&
+              workerStartFailure.errorClass !== "unclassified" &&
+              failure === error &&
+              (!(primary instanceof ProtectedError) || primary instanceof MemberWorkerFailure)
+                ? workerStartFailure
+                : undefined;
             const workspaceStartMessage = filesystemOutage
               ? filesystemMessage
               : workspaceDiskIO
@@ -6691,7 +6711,7 @@ export function createProtectedHttp(options: {
                   : undefined;
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
-              : workerStartFailure
+              : workerStageIssue
                 ? new ProtectedError(
                     503,
                     filesystemOutage ? "script_unavailable" : "script_worker_failed",
@@ -6707,15 +6727,15 @@ export function createProtectedHttp(options: {
                       )
                     : publicError(failure)));
             errorCode = issue.code;
-            const terminal = workerStartFailure
+            const terminal = workerStageIssue
               ? {
                   phase: "worker" as const,
                   reason:
-                    workerStartFailure.refusalReason === "capacity" ||
-                    workerStartFailure.refusalReason === "not-ready" ||
+                    workerStageIssue.refusalReason === "capacity" ||
+                    workerStageIssue.refusalReason === "not-ready" ||
                     filesystemOutage
                       ? ("worker_unavailable" as const)
-                      : workerStartFailure.errorClass === "worker_refusal"
+                      : workerStageIssue.errorClass === "worker_refusal"
                         ? ("worker_error" as const)
                         : ("worker_died" as const),
                   summary: workspaceStartMessage,
@@ -6850,11 +6870,6 @@ export function createProtectedHttp(options: {
                 );
               }
             }
-            const workspaceOpenDiagnostic =
-              workerStartFailure?.operation === "workspace.open" &&
-              workerStartFailure.refusalReason === "workspace-open-failed"
-                ? workerStartFailure.workspaceOpenDiagnostic
-                : undefined;
             if (outcome === "failed" && diagnostics?.issue?.phase === "worker") {
               workerHealth?.recordTurn(
                 workspaceOpenDiagnostic?.endsWith(":errno-5") ? "worker-disk-io" : "worker-failed",
@@ -7018,12 +7033,14 @@ export function createProtectedHttp(options: {
               chatId: id,
               responseId,
               errorCode,
-              errorDiagnostic: workerStartFailure
-                ? serializeProtectedWorkerStartFailure(workerStartFailure)
-                : (errorDiagnostic ??
-                  (gmailProof.search || gmailProof.readThreadRef
-                    ? `gmail-proof:${JSON.stringify(gmailProof)}`
-                    : undefined)),
+              errorDiagnostic:
+                workerStartFailure &&
+                (workerStartFailure.errorClass !== "unclassified" || !errorDiagnostic)
+                  ? serializeProtectedWorkerStartFailure(workerStartFailure)
+                  : (errorDiagnostic ??
+                    (gmailProof.search || gmailProof.readThreadRef
+                      ? `gmail-proof:${JSON.stringify(gmailProof)}`
+                      : undefined)),
               diagnostics,
               toolCalls: timing.toolCalls.snapshot(),
               reasoningSummaryChars,

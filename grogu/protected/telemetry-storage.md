@@ -140,6 +140,9 @@ If a turn has additional failure evidence, `turn.diagnostics` links to its
 timing event. It keeps fixed worker, SDK, journal, and run error codes, plus
 HTTP status where known. `unlisted_code` means a code was present but not
 approved for storage; `reason_unavailable` means there was no usable code.
+Worker startup evidence names the attempted operation and
+bounded reason even when startup produced no receipt. An unclassified failure
+records `unknown`. A control timeout also names its control phase.
 It does not copy messages, stacks, or journal contents. `native_worker_failure`
 names the operation, refusal code, and source. A host rejection names the known
 frame type and, for `complete`, the guard that rejected it. A relay refusal

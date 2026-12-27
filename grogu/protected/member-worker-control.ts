@@ -388,7 +388,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
       const refuse: TransportRefusal = (reason, message) =>
         new MemberWorkerTransportFailure(request.op, reason, message);
       const reportFailure = (error: unknown) => {
-        if (error instanceof MemberWorkerConnectionLost) {
+        if (
+          error instanceof MemberWorkerConnectionLost ||
+          error instanceof MemberWorkerControlTimeout
+        ) {
           error.operation = request.op;
         }
         if (healthProbe) {

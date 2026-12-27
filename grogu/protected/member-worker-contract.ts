@@ -15,9 +15,13 @@ import {
   ProtectedWorkerAdmissionTerminationSchema,
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
+  WorkerStartupOperationSchema,
+  type WorkerStartupControlPhaseSchema,
+  type WorkerStartupTransportReasonSchema,
   WorkspaceOpenCapacitySchema,
   WorkspaceOpenDiagnosticSchema,
   type ProtectedWorkerStartFailure,
+  type WorkerStartupOperation,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
@@ -1271,13 +1275,7 @@ export class MemberWorkerNativeAdmissionDisconnected extends MemberWorkerConnect
 export class MemberWorkerTransportFailure extends ProtectedError {
   constructor(
     readonly operation: MemberWorkerRequest["op"],
-    readonly transportReason:
-      | "service-identity"
-      | "endpoint-directory-custody"
-      | "endpoint-socket-custody"
-      | "endpoint-custody-timeout"
-      | "endpoint-changed"
-      | "request-size",
+    readonly transportReason: Static<typeof WorkerStartupTransportReasonSchema>,
     message: string,
   ) {
     super(503, "script_transport_unavailable", message);
@@ -1285,7 +1283,9 @@ export class MemberWorkerTransportFailure extends ProtectedError {
 }
 
 export class MemberWorkerControlTimeout extends Error {
-  constructor(readonly controlPhase: "connect" | "write" | "reply" | "admission") {
+  operation?: MemberWorkerRequest["op"];
+
+  constructor(readonly controlPhase: Static<typeof WorkerStartupControlPhaseSchema>) {
     super(
       `The script worker ${
         {
@@ -1311,7 +1311,10 @@ export class MemberWorkerRetirementError extends AggregateError {
   }
 }
 
-export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFailure | undefined {
+export function nativeWorkerStartFailure(
+  cause: unknown,
+  step?: WorkerStartupOperation,
+): ProtectedWorkerStartFailure | undefined {
   const error = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
   if (
     error instanceof MemberWorkerFailure &&
@@ -1340,23 +1343,39 @@ export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFa
       workspaceOpenDiagnostic: error.workspaceOpenDiagnostic,
     };
   }
-  if (error instanceof MemberWorkerNativeAdmissionTimeout) {
+  const reportedOperation =
+    error instanceof MemberWorkerFailure ||
+    error instanceof MemberWorkerConnectionLost ||
+    error instanceof MemberWorkerControlTimeout ||
+    error instanceof MemberWorkerTransportFailure
+      ? error.operation
+      : undefined;
+  const operation =
+    error instanceof MemberWorkerNativeAdmissionTimeout ||
+    error instanceof MemberWorkerNativeAdmissionDisconnected ||
+    error instanceof MemberWorkerNativeAdmissionRefusal
+      ? "native.exchange"
+      : (reportedOperation !== "native.exchange" || step !== undefined) &&
+          Value.Check(WorkerStartupOperationSchema, reportedOperation)
+        ? reportedOperation
+        : step;
+  if (!operation) {
+    return undefined;
+  }
+  if (error instanceof MemberWorkerTransportFailure) {
+    return { operation, refusalReason: error.transportReason, errorClass: "transport_refusal" };
+  }
+  if (error instanceof MemberWorkerControlTimeout) {
     return {
-      operation: "native.exchange",
+      operation,
       refusalReason: "control-timeout",
       errorClass: "control_timeout",
       controlPhase: error.controlPhase,
     };
   }
-  if (
-    error instanceof MemberWorkerNativeAdmissionDisconnected ||
-    (error instanceof MemberWorkerConnectionLost && error.operation === "native.start")
-  ) {
+  if (error instanceof MemberWorkerConnectionLost) {
     return {
-      operation:
-        error instanceof MemberWorkerNativeAdmissionDisconnected
-          ? "native.exchange"
-          : "native.start",
+      operation,
       refusalReason: "connection-lost",
       errorClass: "control_disconnected",
     };
@@ -1370,13 +1389,6 @@ export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFa
         ...error.admissionTermination,
       };
     }
-    if (Value.Check(ProtectedWorkerRefusalSchema, error.reason)) {
-      return {
-        operation: "native.exchange",
-        refusalReason: error.reason,
-        errorClass: "worker_refusal",
-      };
-    }
   } else if (error instanceof MemberWorkerFailure && error.operation === "native.start") {
     if (error.termination) {
       return {
@@ -1385,15 +1397,33 @@ export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFa
         ...error.termination,
       };
     }
-    if (Value.Check(ProtectedWorkerRefusalSchema, error.reason)) {
-      return {
-        operation: error.operation,
-        refusalReason: error.reason,
-        errorClass: "worker_refusal",
-      };
-    }
   }
-  return undefined;
+  return error instanceof MemberWorkerFailure &&
+    Value.Check(ProtectedWorkerRefusalSchema, error.reason)
+    ? { operation, refusalReason: error.reason, errorClass: "worker_refusal" }
+    : { operation, refusalReason: "unknown", errorClass: "unclassified" };
+}
+
+export function workerStartupOperation(
+  has: (
+    mark:
+      | "nativeReadinessStarted"
+      | "nativeReadinessReady"
+      | "nativeWorkspaceReady"
+      | "nativeStartAccepted"
+      | "nativeSdkReady",
+  ) => boolean,
+): WorkerStartupOperation | undefined {
+  if (!has("nativeReadinessStarted") || has("nativeSdkReady")) {
+    return undefined;
+  }
+  return has("nativeStartAccepted")
+    ? "native.exchange"
+    : has("nativeWorkspaceReady")
+      ? "native.start"
+      : has("nativeReadinessReady")
+        ? "workspace.open"
+        : "readiness.native";
 }
 
 export type MemberWorkerAdmissionCode =

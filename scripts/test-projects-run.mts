@@ -45,7 +45,6 @@ import {
   applyFullExtensionsHeapBudget,
   applyParallelVitestCachePaths,
   buildFullSuiteVitestRunPlans,
-  createVitestPreflightPnpmArgs,
   createVitestRunSpecs,
   findUnmatchedExplicitTestTargets,
   formatFailedShardDigest,
@@ -71,19 +70,7 @@ type VitestRunSpec = BaseVitestRunSpec & {
   workerRun?: VitestWorkerRun;
   cacheAssignment?: VitestCacheAssignment;
 };
-type VitestCommandOutcome = Awaited<ReturnType<typeof runPnpmSpecCommand>>;
-
 type ShardTiming = NonNullable<ReturnType<typeof createShardTimingSample>>;
-
-function assertCacheLeaseJoined(spec: VitestRunSpec, result: VitestCommandOutcome) {
-  if (
-    spec.cacheAssignment?.kind === "scheduler" &&
-    spec.cacheAssignment.leased &&
-    !result.groupJoined
-  ) {
-    throw new Error("Cannot continue a Vitest cache lease without verified group completion");
-  }
-}
 
 function printHelp() {
   console.log(`Usage: node --import tsx scripts/test-projects.mts [--changed <base>] [--watch] [targets...] [-- vitest-args...]
@@ -138,32 +125,17 @@ async function runPnpmSpecCommand(
 }
 
 async function runVitestSpec(spec: VitestRunSpec, reports: VitestReportOwner) {
-  let preflightJoined = true;
   if (spec.includeFilePath && spec.includePatterns) {
     writeVitestIncludeFile(spec.includeFilePath, spec.includePatterns, {
       expandGlobs: !spec.watchMode,
     });
   }
   try {
-    if (spec.preflightPnpmArgs) {
-      console.error(`[test] preflight ${spec.config}`);
-      const preflightResult = await runPnpmSpecCommand(
-        spec,
-        spec.preflightPnpmArgs,
-        undefined,
-        "tooling",
-      );
-      preflightJoined = preflightResult.groupJoined;
-      if (preflightResult.code !== 0 || preflightResult.signal) {
-        return preflightResult;
-      }
-      assertCacheLeaseJoined(spec, preflightResult);
-    }
     const attempt = reports?.attempt(spec.reportIndex!, spec.pnpmArgs);
     try {
       const result = await runPnpmSpecCommand(spec, attempt?.args ?? spec.pnpmArgs, spec.workerRun);
       attempt?.complete(result);
-      return { ...result, groupJoined: preflightJoined && result.groupJoined };
+      return result;
     } catch (error) {
       attempt?.fail(error);
       throw error;
@@ -345,7 +317,6 @@ export async function runTestProjects(
             plan.config,
             ...plan.forwardedArgs,
           ],
-          preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
           watchMode: plan.watchMode,
         }))
       : createVitestRunSpecs(args, {
@@ -450,10 +421,6 @@ export async function runTestProjects(
     const admitted = runSpecs.map((spec) => {
       const cliArgs = spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1);
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
-      // Metadata and invalid input must not install browser prerequisites either.
-      if (!execution) {
-        spec.preflightPnpmArgs = null;
-      }
       return { spec, cliArgs, execution };
     });
     const runnable = admitted.filter(({ execution }) => execution !== null);

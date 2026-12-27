@@ -913,13 +913,9 @@ syncBuiltinESMExports();
       stderr: ["dist/index.js imports missing dist/worker.js"],
     },
     {
-      name: "rejects missing Control UI assets",
+      name: "accepts a package without retired Control UI assets",
       options: { includeControlUi: false },
-      status: "nonzero",
-      stderr: [
-        "missing required tar entry dist/control-ui/index.html",
-        "missing required tar entries under dist/control-ui/assets/",
-      ],
+      status: 0,
     },
     {
       name: "rejects package tarballs without workspace templates",

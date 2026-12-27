@@ -111,10 +111,6 @@ const config = {
         "src/cli/update-cli/update-command-{git-admission,runtime}.ts!",
       ],
     },
-    "packages/gateway-protocol": {
-      entry: ["scripts/native-codegen.ts!"],
-      project: ["scripts/native-codegen.ts!"],
-    },
   },
 };
 

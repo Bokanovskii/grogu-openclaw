@@ -27,7 +27,6 @@ import {
   listRunnableVitestConfigTargets,
   resolveAffectedTestsFromImportGraph,
   resolveChangedTestTargetPlan,
-  UI_E2E_VITEST_CONFIG,
 } from "../test-projects.test-support.mts";
 import { getChangedPathFacts, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
@@ -949,9 +948,7 @@ export function createChangedNodeTestShards(
     }
     if (
       (options.dedicatedUiTests && isUiTestTarget(target)) ||
-      (options.dedicatedUiE2e &&
-        (target === BROWSER_EXTENSION_E2E_TEST_FILE ||
-          plans.every((plan) => plan.config === UI_E2E_VITEST_CONFIG)))
+      (options.dedicatedUiE2e && target === BROWSER_EXTENSION_E2E_TEST_FILE)
     ) {
       continue;
     }
@@ -1062,10 +1059,6 @@ export function createChangedNodeTestShards(
         !target.startsWith("extensions/") ||
         isPluginControlUiPath(target) ||
         plans.some((plan) => !plan.includePatterns),
-    )
-    .filter(
-      ({ plans }) =>
-        !options.dedicatedUiE2e || !plans.every(({ config }) => config === UI_E2E_VITEST_CONFIG),
     )
     .filter(
       ({ target, plans }) =>

@@ -422,8 +422,7 @@ const errors: string[] = [];
 const warnings: string[] = [];
 const LEGACY_CODE_MODE_WORKER_PATH = "dist/agents/code-mode.worker.js";
 const CODE_MODE_WORKER_PATH = "dist/agents/code-mode-node.worker.js";
-const REQUIRED_TARBALL_ENTRIES = ["dist/control-ui/index.html", ...WORKSPACE_TEMPLATE_PACK_PATHS];
-const REQUIRED_TARBALL_ENTRY_PREFIXES = ["dist/control-ui/assets/"];
+const REQUIRED_TARBALL_ENTRIES = WORKSPACE_TEMPLATE_PACK_PATHS;
 // 2026.8.1 shipped the old dist guard. Historical inspection must still accept it.
 const LEGACY_LIFECYCLE_MARKER_COMPAT_MAX = { year: 2026, month: 8, day: 1 };
 
@@ -466,11 +465,6 @@ if (!normalized.some((entry) => entry.startsWith("dist/"))) {
 for (const requiredEntry of REQUIRED_TARBALL_ENTRIES) {
   if (!entrySet.has(requiredEntry)) {
     errors.push(`missing required tar entry ${requiredEntry}`);
-  }
-}
-for (const requiredPrefix of REQUIRED_TARBALL_ENTRY_PREFIXES) {
-  if (!normalized.some((entry) => entry.startsWith(requiredPrefix))) {
-    errors.push(`missing required tar entries under ${requiredPrefix}`);
   }
 }
 let packageVersion: string;

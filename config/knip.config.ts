@@ -184,8 +184,6 @@ const repositoryScriptEntries = [
   "scripts/embedded-run-abort-leak.ts!",
   "scripts/embedded-run-liveness-leak.ts!",
   "scripts/fixtures/packed-plugin-sdk-type-smoke.ts!",
-  // Generates the native browser page scripts from their UI source modules.
-  "scripts/generate-browser-inspect-script-swift.mts!",
   // The diagnostics guide invokes the sustained Gateway heap rig by path.
   "scripts/gateway-heap-rig.mjs!",
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
@@ -633,17 +631,6 @@ function workspacePackage(packageDir: string, extraEntries: readonly string[] = 
   } as const;
 }
 
-function compileNativeProtocolConsumer(source: string, filePath: string): string {
-  if (path.resolve(filePath) !== path.resolve("scripts/prepare-native-protocol.mjs")) {
-    return source;
-  }
-  // The temporary esbuild bundle exports this source module's unchanged API.
-  return source.replace(
-    "import(pathToFileURL(bundlePath).href)",
-    'import("../packages/gateway-protocol/scripts/native-codegen.ts")',
-  );
-}
-
 function bundledPluginWorkspace(extraEntries: readonly string[] = []) {
   return {
     entry: [...bundledPluginEntries, ...extraEntries],
@@ -713,7 +700,6 @@ const config = {
   compilers: {
     yml: compileWorkflowConsumers,
     sh: compileShellConsumers,
-    mjs: compileNativeProtocolConsumer,
   },
   ignoreFiles: [
     // Production mode excludes dev/maintainer executables. The full-tree

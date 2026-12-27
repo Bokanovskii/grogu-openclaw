@@ -44,7 +44,6 @@ describe("Kysely declarations", () => {
     for (const file of [
       "package.json",
       "scripts/prepare-git-hooks.mjs",
-      "scripts/prepare-native-protocol.mjs",
       "scripts/runtime-postbuild-shared.mjs",
       "scripts/generate-kysely-types.mts",
       "scripts/lib/direct-run.mjs",
@@ -103,11 +102,7 @@ describe("Kysely declarations", () => {
         env,
         encoding: "utf8",
       });
-    for (const file of [
-      "scripts/generate-kysely-types.mts",
-      "scripts/prepare-git-hooks.mjs",
-      "scripts/prepare-native-protocol.mjs",
-    ]) {
+    for (const file of ["scripts/generate-kysely-types.mts", "scripts/prepare-git-hooks.mjs"]) {
       const result = run(file);
       expect(result.status, result.stderr).toBe(0);
     }

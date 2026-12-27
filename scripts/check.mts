@@ -34,8 +34,6 @@ export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "media download helper guard", args: ["check:media-download-helpers"] },
   { name: "runtime sidecar loader guard", args: ["check:runtime-sidecar-loaders"] },
   { name: "tool display", args: ["tool-display:check"] },
-  { name: "host env policy", args: ["check:host-env-policy:swift"] },
-  { name: "browser inspect script", args: ["check:browser-inspect-script:swift"] },
   { name: "native conversation privacy defaults", args: ["native-catalogs:check"] },
   { name: "opengrep rule metadata", args: ["check:opengrep-rule-metadata"] },
   { name: "duplicate scan target coverage", args: ["dup:check:coverage"] },
@@ -62,8 +60,7 @@ export function usage() {
     "  --timed                 Print timing summary even when checks pass.",
     "  --include-architecture  Run architecture import-cycle checks instead of runtime cycles.",
     "  --include-test-types    Typecheck production and test sources.",
-    "  --skip-lint             Skip pnpm lint: Control UI i18n verification, type-aware Oxlint,",
-    "                          and Stylelint. Format and every other gate still run.",
+    "  --skip-lint             Skip type-aware Oxlint. Format and every other gate still run.",
     `  --stage <name>          Run only this stage; repeatable. Stages: ${CHECK_STAGES.join(", ")}.`,
     "                          CI shards the check graph by stage.",
     "  -h, --help              Show this help.",
@@ -128,7 +125,7 @@ export async function main(
   }
   if (args.skipLint) {
     console.error(
-      "[check] skipping pnpm lint (Control UI i18n verify, type-aware Oxlint, Stylelint) via --skip-lint: run pnpm check without it locally before merging",
+      "[check] skipping type-aware Oxlint via --skip-lint: run pnpm check without it locally before merging",
     );
   }
 

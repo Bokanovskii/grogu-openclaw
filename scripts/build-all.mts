@@ -88,7 +88,6 @@ const pluginAssetStep = (phase: "build" | "copy") =>
     phase,
   ]);
 export const BUILD_ALL_STEPS: BuildAllStep[] = [
-  nodeStep("native-protocol", ["scripts/prepare-native-protocol.mjs"]),
   nodeStep("clean:dist", [
     "-e",
     'require("node:fs").rmSync("dist", { recursive: true, force: true })',
@@ -166,14 +165,6 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
     env: { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0" },
   },
   tsxStep("check-plugin-sdk-exports", "scripts/check-plugin-sdk-exports.mts"),
-  {
-    ...nodeStep("ui:build", ["--run", "ui:build"]),
-    // No build-all cache: ui/vite.config.ts derives the Control UI build ID
-    // from package.json, git HEAD, and OPENCLAW_CONTROL_UI_BUILD_ID env, so a
-    // file-input signature cannot exactly invalidate generated assets and a
-    // warm hit could restore stale service-worker/app cache metadata.
-    cache: undefined,
-  },
   tsxStep("write-build-info", "scripts/write-build-info.ts"),
   {
     ...tsxStep("write-cli-startup-metadata", "scripts/write-cli-startup-metadata.ts"),
@@ -210,11 +201,9 @@ const ASSET_RUNTIME_STEP_LABELS = [
 const BUILD_METADATA_STEP_LABELS = ["write-build-info", "write-cli-startup-metadata"] as const;
 const FINAL_BUILD_ARTIFACTS_STEP_LABELS = [
   "check-plugin-sdk-exports",
-  "ui:build",
   ...BUILD_METADATA_STEP_LABELS,
 ] as const;
 const CI_ARTIFACT_STEP_LABELS = [
-  "native-protocol",
   ...ASSET_RUNTIME_STEP_LABELS,
   "write-plugin-sdk-entry-dts",
   ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
@@ -228,18 +217,14 @@ const FULL_RUNTIME_STEP_LABELS = ASSET_RUNTIME_STEP_LABELS.flatMap((step) =>
       ? [step, "write-unified-entry-dts"]
       : [step],
 );
-const FULL_BUILD_STEP_LABELS = [
-  "native-protocol",
-  ...FULL_RUNTIME_STEP_LABELS,
-  ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
-];
+const FULL_BUILD_STEP_LABELS = [...FULL_RUNTIME_STEP_LABELS, ...FINAL_BUILD_ARTIFACTS_STEP_LABELS];
 
 const BUILD_ALL_PROFILES: Record<string, string[]> = {
   full: [...FULL_BUILD_STEP_LABELS],
   alcoveHost: ["tsdown-alcove", "write-build-info"],
   package: ["clean:dist", ...FULL_BUILD_STEP_LABELS],
   ciArtifacts: [...CI_ARTIFACT_STEP_LABELS],
-  // Smoke builds retain typed compilation and publication checks without the UI/metadata tail.
+  // Smoke builds retain typed compilation and publication checks without the metadata tail.
   strictSmoke: [...FULL_RUNTIME_STEP_LABELS, "check-plugin-sdk-exports"],
   pluginSdkStrictSmoke: [
     ...FULL_RUNTIME_STEP_LABELS.filter((step) => !step.startsWith("plugins:assets:")),
@@ -251,12 +236,7 @@ const BUILD_ALL_PROFILES: Record<string, string[]> = {
   cliStartup: ["tsdown", ...RUNTIME_STEP_LABELS, "write-cli-startup-metadata"],
 };
 
-const FULL_RUNTIME_ONLY_STEPS = [
-  "native-protocol",
-  ...ASSET_RUNTIME_STEP_LABELS,
-  "ui:build",
-  ...BUILD_METADATA_STEP_LABELS,
-];
+const FULL_RUNTIME_ONLY_STEPS = [...ASSET_RUNTIME_STEP_LABELS, ...BUILD_METADATA_STEP_LABELS];
 
 const FULL_BUILD_PROFILE_STEP_ENV = {
   tsdown: {

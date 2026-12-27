@@ -1,15 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { classifyGatewaySecret } from "../../ui/src/lib/gateway-secret-shape.ts";
 import { issueDevicePairSetupBootstrapToken } from "../infra/device-bootstrap.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   PAIRING_SETUP_BOOTSTRAP_PROFILE,
 } from "../shared/device-bootstrap-profile.js";
-import {
-  encodePairingSetupCode,
-  resolvePairingGatewayUrl,
-  resolvePairingSetupFromConfig,
-} from "./setup-code.js";
+import { resolvePairingGatewayUrl, resolvePairingSetupFromConfig } from "./setup-code.js";
 
 // mock-isolation: Keep bootstrap credential issuance outside this URL and payload fixture.
 vi.mock("../infra/device-bootstrap.js", () => ({
@@ -153,13 +148,4 @@ describe("trusted-proxy pairing setup", () => {
       expect(result.payload).not.toHaveProperty("setupId");
     }
   });
-});
-
-it("recognizes an encoded setup link in the Control UI even after expiry", () => {
-  const setupCode = encodePairingSetupCode({
-    url: "wss://gateway.example/日本語",
-    bootstrapToken: "synthetic-bootstrap-token",
-    expiresAtMs: 1,
-  });
-  expect(classifyGatewaySecret(`  OC-PAIR://${setupCode}\n`)).toBe("setup-code");
 });

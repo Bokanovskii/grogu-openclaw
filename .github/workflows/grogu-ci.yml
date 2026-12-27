@@ -208,7 +208,7 @@ jobs:
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
-      # pnpm lint (Control UI i18n verify, type-aware Oxlint/tsgolint, Stylelint) is skipped here:
+      # pnpm lint (type-aware Oxlint/tsgolint) is skipped here:
       # tsgolint peaks near 6.5 GB RSS on a ~7.7 GB runner and repeatedly killed hosted attempts.
       # Focused pull requests use pnpm check:changed and tests for the touched contract.
       # Use full `pnpm check` for broad changes: dependencies, toolchain, shared config or
@@ -261,14 +261,7 @@ jobs:
           src/agents/model-request-telemetry.test.ts src/agents/research-checkpoint-guard.test.ts
           src/agents/tools/web-fetch-workspace-artifacts.test.ts src/agents/provider-transport-fetch.test.ts
           src/chat/canvas-render.test.ts src/gateway/session-utils-row.materialize.test.ts
-          test/scripts/vitest-worker-artifacts.test.ts ui/src/pages/chat/chat-thread.test.ts
-          ui/src/pages/chat/chat-thread-grouping.test.ts ui/src/pages/chat/chat-widget-projection.node.test.ts
-          ui/src/pages/chat/stream-causal-boundary.node.test.ts ui/src/pages/chat/components/chat-message.test.ts
-          ui/src/pages/chat/chat-state.test.ts ui/src/pages/chat/chat-thread-reply-attribution.test.ts
-          ui/src/pages/chat/components/chat-position-projection.test.ts
-          ui/src/pages/chat/components/chat-transcript-message-index.test.ts
-          ui/src/pages/chat/components/chat-transcript-replies.test.ts
-          ui/src/e2e/chat-reasoning-visibility.e2e.test.ts
+          test/scripts/vitest-worker-artifacts.test.ts
       - name: Test member worker boot and release tooling
         if: matrix.shard == 'tests'
         run: python3 -B grogu/deploy/member-worker-test.py

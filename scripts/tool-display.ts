@@ -5,14 +5,8 @@ import { fileURLToPath } from "node:url";
 import { TOOL_DISPLAY_CONFIG } from "../src/agents/tool-display-config.js";
 import { isTestOnlyPath } from "./lib/changed-path-facts.mjs";
 
-type ToolDisplayConfig = typeof TOOL_DISPLAY_CONFIG;
-
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..");
-const outputPath = path.join(
-  repoRoot,
-  "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
-);
 const toolSources = [
   path.join(repoRoot, "src/agents/apply-patch.ts"),
   path.join(repoRoot, "src/agents/bash-tools.exec-run.ts"),
@@ -22,46 +16,12 @@ const toolSources = [
 
 const args = new Set(process.argv.slice(2));
 const shouldCheck = args.has("--check");
-const shouldWrite = args.has("--write");
-
-if (!shouldCheck && !shouldWrite) {
-  console.error("Usage: node --import tsx scripts/tool-display.ts --check|--write");
+if (!shouldCheck) {
+  console.error("Usage: node --import tsx scripts/tool-display.ts --check");
   process.exit(1);
 }
 
-const expected = serializeToolDisplayConfig();
 ensureCoreToolCoverage();
-
-if (shouldWrite) {
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, expected);
-  process.stdout.write(`wrote ${path.relative(repoRoot, outputPath)}\n`);
-  process.exit(0);
-}
-
-if (!fs.existsSync(path.dirname(outputPath))) {
-  process.stdout.write(
-    `skip tool-display snapshot check; missing ${path.relative(repoRoot, path.dirname(outputPath))}\n`,
-  );
-  process.exit(0);
-}
-
-if (!fs.existsSync(outputPath)) {
-  console.error(
-    `missing generated snapshot: ${path.relative(repoRoot, outputPath)}\nrun: pnpm tool-display:write`,
-  );
-  process.exit(1);
-}
-
-const actual = fs.readFileSync(outputPath, "utf8");
-if (actual !== expected) {
-  console.error(
-    `tool-display snapshot is stale: ${path.relative(repoRoot, outputPath)}\nrun: pnpm tool-display:write`,
-  );
-  process.exit(1);
-}
-
-process.stdout.write("tool-display snapshot is up to date\n");
 
 function ensureCoreToolCoverage() {
   const toolNames = new Set<string>();
@@ -91,21 +51,4 @@ function collectToolNamesFromFile(sourcePath: string, names: Set<string>) {
       names.add(name);
     }
   }
-}
-
-function serializeToolDisplayConfig(config: ToolDisplayConfig = TOOL_DISPLAY_CONFIG): string {
-  const tools = Object.entries(config.tools);
-  return [
-    "{",
-    `  "version": ${JSON.stringify(config.version)},`,
-    `  "fallback": ${JSON.stringify(config.fallback)},`,
-    '  "tools": {',
-    ...tools.map(
-      ([name, spec], index) =>
-        `    ${JSON.stringify(name)}: ${JSON.stringify(spec)}${index === tools.length - 1 ? "" : ","}`,
-    ),
-    "  }",
-    "}",
-    "",
-  ].join("\n");
 }

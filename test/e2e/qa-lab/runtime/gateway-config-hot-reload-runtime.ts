@@ -17,7 +17,6 @@ import type { CronJob } from "../../../../src/cron/types.js";
 import { loadOrCreateDeviceIdentity } from "../../../../src/infra/device-identity.js";
 import { closeOpenClawStateDatabaseByPath } from "../../../../src/state/openclaw-state-db-cache.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
-import { proveHotReloadBrowserSettings } from "./gateway-config-hot-reload-browser.js";
 import { proveHotReloadChannels } from "./gateway-config-hot-reload-channels.js";
 import {
   connectHotReloadClient,
@@ -37,7 +36,6 @@ import { proveHotReloadSecurity } from "./gateway-config-hot-reload-security.js"
 import { proveHotReloadServicePolicy } from "./gateway-config-hot-reload-service-policy.js";
 import { proveHotReloadTerminalDeferredRestart } from "./gateway-config-hot-reload-terminal-deferred.js";
 import {
-  proveHotReloadTerminalLifecycle,
   proveHotReloadTerminalStartup,
   writeHotReloadTerminalCatalog,
 } from "./gateway-config-hot-reload-terminal.js";
@@ -62,7 +60,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-hot-reload-"));
   const connections: HotReloadConnection[] = [];
   let gateway: QaGatewayChild | undefined;
-  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   let pairingFixture: Awaited<ReturnType<typeof prepareGatewayPairingFixture>> | undefined;
   const asyncErrors: unknown[] = [];
   let summary: unknown;
@@ -71,7 +68,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
   let security: Awaited<ReturnType<typeof proveHotReloadSecurity>> | undefined;
   await runQaGatewayFixture(
     async () => {
-      await fs.access(path.join(repoRoot, "dist/control-ui/index.html"));
       pairingFixture = await prepareGatewayPairingFixture(temporaryRoot);
       const catalogPath = await writeHotReloadTerminalCatalog(temporaryRoot);
       const browserExecutable = await fs.realpath(chromium.executablePath());
@@ -293,11 +289,9 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
       };
 
       const terminalProof = {
-        gateway: activeGateway,
         primary,
         rpc,
         patch,
-        http,
         verifyContinuity,
         proveGroup,
       };
@@ -338,9 +332,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
         probeMetadata,
         proveGroup,
       });
-
-      browser = await chromium.launch({ headless: true });
-      await proveHotReloadTerminalLifecycle({ ...terminalProof, browser, outputDir });
 
       // Node identities and relay grants are generated for this isolated fixture only.
       const nodeIdentity = loadOrCreateDeviceIdentity({
@@ -523,32 +514,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
         proveGroup,
       });
 
-      await proveGroup("Control UI browser fixture", async () => {
-        await patch(
-          {
-            gateway: {
-              nodes: {
-                pairing: { autoApproveLocal: true, autoApproveCidrs: [], sshVerify: false },
-              },
-            },
-          },
-          ["gateway.nodes.pairing.autoApproveCidrs", "gateway.nodes.pairing.sshVerify.cidrs"],
-        );
-        assert(browser, "Control UI browser must be running");
-        await proveHotReloadBrowserSettings({
-          browser,
-          gateway: activeGateway,
-          outputDir,
-          fixture,
-          rpc,
-          patch,
-          turn,
-          verifyContinuity,
-          http,
-          proveGroup,
-        });
-      });
-
       await proveHotReloadBrowserLaunch({
         gateway: activeGateway,
         temporaryRoot,
@@ -689,8 +654,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
       await waitForHotReloadFact("startup-only replacement boot", () =>
         primary.hellos > 1 && primary.bootId !== bootId ? true : undefined,
       );
-      assert.equal((await http("/chat/qa")).status, 404);
-      assert.equal((await http("/reload-proof/chat/qa")).status, 200);
       summary = {
         passed: failures.length === 0,
         failures,
@@ -734,7 +697,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
         appendLog(gateway.logs());
       }
     },
-    () => browser?.close(),
     async () => {
       await Promise.all(
         connections.map((connection) => connection.client.stopAndWait({ timeoutMs: 2_000 })),
@@ -784,7 +746,6 @@ async function main() {
     );
     const summaryPath = path.join(outputDir, "gateway-config-hot-reload-summary.json");
     await fs.writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`);
-    const artifactFiles = new Set(await fs.readdir(outputDir));
     const passed = failures.length === 0;
     await writer.write({
       status: passed ? "pass" : "fail",
@@ -805,24 +766,6 @@ async function main() {
           kind: "summary",
           filePath: path.join(outputDir, `gateway-config-hot-reload-${name}.json`),
         })),
-        ...["control-ui-hot-reload.webm", "terminal-hot-reload.webm"]
-          .filter((name) => artifactFiles.has(name))
-          .map((name) => ({ kind: "video", filePath: path.join(outputDir, name) })),
-        ...[
-          "environment-teal",
-          "environment-amber",
-          "external-embed-0",
-          "external-embed-1",
-          "external-embed-2",
-          "embed-strict",
-          "embed-scripts",
-          "embed-trusted",
-          "terminal-enabled",
-          "terminal-disabled",
-          "terminal-reenabled",
-        ]
-          .filter((name) => artifactFiles.has(`${name}.png`))
-          .map((name) => ({ kind: "screenshot", filePath: path.join(outputDir, `${name}.png`) })),
       ],
     });
     if (!passed) {

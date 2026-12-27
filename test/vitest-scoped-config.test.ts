@@ -512,13 +512,11 @@ describe("scoped vitest configs", () => {
     }
   });
 
-  it("normalizes ui include patterns relative to the scoped dir", () => {
+  it("normalizes plugin browser include patterns relative to the scoped dir", () => {
     const testConfig = requireTestConfig(defaultUiConfig);
     expect(testConfig.dir).toBe(process.cwd());
     const files = [
-      ["ui/src/pages/chat/chat-view.test.ts", true],
-      ["ui/src/components/form-controls.browser.test.ts", true],
-      ["ui/src/components/markdown-mermaid.runtime.browser.test.ts", false],
+      ["extensions/workboard/src/catalog.test.ts", false],
       ["extensions/workboard/browser/catalog.test.ts", true],
       ["extensions/workboard/browser/native.browser.test.ts", false],
     ] as const;
@@ -538,7 +536,6 @@ describe("scoped vitest configs", () => {
     for (const [file, included] of files) {
       expect(discovered.has(file), file).toBe(included);
     }
-    expect(testConfig.exclude).toContain("ui/src/**/*.e2e.test.ts");
     expect(testConfig.exclude).toContain("extensions/*/browser/**/*.e2e.test.ts");
   });
 });

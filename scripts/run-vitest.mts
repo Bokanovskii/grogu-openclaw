@@ -6,12 +6,7 @@ import path from "node:path";
 import { assertTestHomeSelection } from "../test/test-home-policy.mts";
 import { agentVitestProjectOwners } from "../test/vitest/vitest.agents-paths.mjs";
 import { toolingIsolatedTestFiles } from "../test/vitest/vitest.tooling-isolated-paths.mjs";
-import {
-  isPluginControlUiPath,
-  isUiBrowserTestFile,
-  isUiTestTarget,
-  uiTimingTestFiles,
-} from "../test/vitest/vitest.ui-paths.mjs";
+import { isPluginControlUiPath } from "../test/vitest/vitest.ui-paths.mjs";
 import { boundaryTestFiles } from "../test/vitest/vitest.unit-paths.mjs";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
 import { resolveExtensionTestConfig } from "./lib/extension-test-plan.mts";
@@ -86,7 +81,6 @@ type VitestOutputTarget = {
 
 const SUPPRESSED_VITEST_STDERR_PATTERNS = ["[PLUGIN_TIMINGS]"];
 const UI_VITEST_CONFIG = "test/vitest/vitest.ui.config.ts";
-const UI_BROWSER_VITEST_CONFIG = "test/vitest/vitest.ui-browser.config.ts";
 const TOOLING_DOCKER_VITEST_CONFIG = "test/vitest/vitest.tooling-docker.config.ts";
 const TOOLING_VITEST_CONFIG = "test/vitest/vitest.tooling.config.ts";
 const GATEWAY_SERVER_VITEST_CONFIG = "test/vitest/vitest.gateway-server.config.ts";
@@ -615,21 +609,11 @@ export function resolveImplicitVitestArgs(argv: string[], cwd = process.cwd()): 
   if (testTargets.length > 0 && testTargets.every(isToolingTestTarget)) {
     return withImplicitVitestConfig(argv, TOOLING_VITEST_CONFIG);
   }
-  // Glob selectors can span both browser owners; the root project matrix partitions them.
+  // Glob selectors can span multiple projects.
   if (testTargets.some((target) => /[*?[\]{}]|[@+!]\(/u.test(target))) {
     return argv;
   }
-  if (testTargets.length > 0 && testTargets.every(isUiBrowserTestFile)) {
-    return withImplicitVitestConfig(argv, UI_BROWSER_VITEST_CONFIG);
-  }
-  if (
-    testTargets.length > 0 &&
-    testTargets.every((target) => isUiTestTarget(target) && !isUiBrowserTestFile(target))
-  ) {
-    // Mixed timing/ordinary UI selection needs the root matrix to preserve groups.
-    if (testTargets.some((target) => uiTimingTestFiles.includes(target))) {
-      return argv;
-    }
+  if (testTargets.length > 0 && testTargets.every(isPluginControlUiPath)) {
     return withImplicitVitestConfig(argv, UI_VITEST_CONFIG);
   }
   return argv;

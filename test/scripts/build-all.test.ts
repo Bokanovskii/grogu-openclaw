@@ -111,45 +111,6 @@ function buildCacheFixture(cache: Partial<BuildCache> = {}, label = "cached") {
 }
 
 describe("resolveBuildAllStep", () => {
-  it("honors the package UI build entry with the selected Node absent from PATH", () => {
-    const root = tempDirs.make("package-ui-build-");
-    const receipt = path.join(root, "ui-receipt.json");
-    writeFixture(
-      root,
-      "package.json",
-      JSON.stringify({ scripts: { "ui:build": "node selected-ui.cjs" } }),
-    );
-    writeFixture(
-      root,
-      "scripts/ui.js",
-      `require("node:fs").writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({source:"legacy"}));`,
-    );
-    writeFixture(
-      root,
-      "selected-ui.cjs",
-      `require("node:fs").writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({source:"selected",node:process.execPath,commit:process.env.GIT_COMMIT}));`,
-    );
-    const env: NodeJS.ProcessEnv = { ...process.env, GIT_COMMIT: "a".repeat(40) };
-    const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-    env[pathKey] = "";
-    const invocation = resolveBuildAllStep(getBuildAllStep("ui:build"), {
-      env,
-      nodeExecPath: testNodeExecPath,
-    });
-    const result = spawnSync(invocation.command, invocation.args, {
-      ...invocation.options,
-      cwd: root,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(fs.readFileSync(receipt, "utf8"))).toEqual({
-      source: "selected",
-      node: fs.realpathSync(testNodeExecPath),
-      commit: "a".repeat(40),
-    });
-  });
-
   it("pins one generated timestamp across every child build", () => {
     const commit = "0123456789abcdef0123456789abcdef01234567";
     const buildEnv = resolveBuildAllEnvironment(
@@ -157,19 +118,19 @@ describe("resolveBuildAllStep", () => {
       () => new Date("2026-07-10T12:34:56.789Z"),
       () => commit,
     );
-    const uiInvocation = resolveBuildAllStep(getBuildAllStep("ui:build"), {
+    const runtimeInvocation = resolveBuildAllStep(getBuildAllStep("tsdown-alcove"), {
       env: buildEnv,
     });
     const buildInfoInvocation = resolveBuildAllStep(getBuildAllStep("write-build-info"), {
       env: buildEnv,
     });
-    expect(uiInvocation.options.env).toMatchObject({
+    expect(runtimeInvocation.options.env).toMatchObject({
       FOO: "bar",
       GIT_COMMIT: commit,
       OPENCLAW_BUILD_TIMESTAMP: "2026-07-10T12:34:56.789Z",
     });
     expect(buildInfoInvocation.options.env.OPENCLAW_BUILD_TIMESTAMP).toBe(
-      uiInvocation.options.env.OPENCLAW_BUILD_TIMESTAMP,
+      runtimeInvocation.options.env.OPENCLAW_BUILD_TIMESTAMP,
     );
   });
 
@@ -282,46 +243,6 @@ describe("resolveBuildAllSteps", () => {
       expect(signatures[1]).toBe(signatures[0]);
     },
   );
-
-  it.each([
-    ["full", "0"],
-    ["full", "1"],
-    ["package", "0"],
-    ["package", "1"],
-    ["ciArtifacts", "0"],
-  ])(
-    "generates native protocol models before compiling %s with skip-dts=%s",
-    async (profile, skipDts) => {
-      const runner = buildRunner();
-      const result = await runBuildAllSteps(profile, {
-        ...runner,
-        cacheEnabled: false,
-        env: { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: skipDts },
-      });
-      expect(result.exitCode).toBe(0);
-      const invocations = runner.runStep.mock.calls.map(([invocation]) => invocation);
-      const generation = invocations.findIndex(({ args }) =>
-        args.includes("scripts/prepare-native-protocol.mjs"),
-      );
-      const compilation = invocations.findIndex(({ args }) =>
-        args.includes("scripts/tsdown-build.mts"),
-      );
-      expect(generation).toBeGreaterThanOrEqual(0);
-      expect(compilation).toBeGreaterThan(generation);
-    },
-  );
-
-  it("rebuilds UI after runtime cleanup without reusing stale build metadata", () => {
-    const steps = resolveBuildAllSteps("full");
-    const labels = steps.map(({ label }) => label);
-    const ui = expectDefined(
-      steps.find(({ label }) => label === "ui:build"),
-      "UI build",
-    );
-    expect(ui.cache).toBeUndefined();
-    expect(labels.indexOf("ui:build")).toBeGreaterThan(labels.indexOf("runtime-postbuild-stamp"));
-    expect(labels.indexOf("ui:build")).toBeLessThan(labels.indexOf("write-build-info"));
-  });
 
   it("parses build-all CLI args before any build work", () => {
     expect(parseBuildAllArgs([])).toEqual({ help: false, profile: "full" });

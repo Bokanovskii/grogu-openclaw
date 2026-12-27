@@ -1,12 +1,10 @@
-import { globSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TestSpecification } from "vitest/node";
-import { createE2EVitestConfig } from "../vitest/vitest.e2e.config.ts";
 import { RepoE2eSequencer } from "../vitest/vitest.e2e.sequencer.ts";
-import { createUiE2eVitestConfig } from "../vitest/vitest.ui-e2e.config.ts";
 import { selectWeightedShard } from "../vitest/vitest.weighted-sharding.ts";
 
 const { timings } = vi.hoisted(() => ({ timings: {} as Record<string, number> }));
@@ -16,16 +14,6 @@ vi.mock("../../scripts/lib/ci-test-timings.mts", () => ({
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const directories: string[] = [];
-
-it("keeps host E2Es and browser suites in their own projects", () => {
-  const ui = createUiE2eVitestConfig({}, []).test!;
-  const gateway = createE2EVitestConfig({}).test!;
-  expect(gateway.pool).toBe("forks");
-  const browserFiles = new Set(globSync(ui.include!, { cwd: repoRoot, exclude: ui.exclude }));
-  expect(browserFiles.size).toBeGreaterThan(0);
-  const gatewayFiles = globSync(gateway.include!, { cwd: repoRoot, exclude: gateway.exclude });
-  expect(gatewayFiles.filter((file) => browserFiles.has(file))).toEqual([]);
-});
 
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -84,7 +72,7 @@ it("uses source bytes for every file when timing data is absent", async () => {
   expect(new Set(shards.flat())).toEqual(new Set([...files, added]));
 });
 
-it("keeps shared UI/Gateway partition ties deterministic without collapsing specifications", () => {
+it("keeps partition ties deterministic without collapsing specifications", () => {
   const files = testFiles([1, 1, 1]);
   const secondProject = { moduleId: files[0]!.moduleId } as TestSpecification;
   const discovered = [...files, secondProject];

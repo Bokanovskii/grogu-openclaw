@@ -1360,33 +1360,19 @@ describe("CI test timing refit", () => {
     );
   });
 
-  it.each(["uiE2e", "repoE2e"] as const)(
-    "ingests native %s reporters without losing case progress or suite hooks",
-    async (kind) => {
-      const { default: config } =
-        kind === "uiE2e"
-          ? await import("../vitest/vitest.ui-e2e.config.ts")
-          : await import("../vitest/vitest.e2e.config.ts");
-      const root = fileURLToPath(new URL("../../", import.meta.url));
-      const artifacts = path.join(root, ".artifacts");
-      fs.mkdirSync(artifacts, { recursive: true });
-      const directory = mkdtempSync(path.join(artifacts, "ci-ui-timings-"));
-      const projectNames = [
-        "ui-e2e-bundled",
-        "ui-e2e-standalone",
-        "ui-e2e-serial",
-        "ui-e2e-serial-standalone",
-      ];
-      const files = (kind === "uiE2e" ? projectNames : ["first", "second"]).map(
-        (name) => `ui/src/e2e/${name}.e2e.test.ts`,
-      );
-      const configFile = path.join(directory, "vitest.config.mjs");
-      try {
-        for (const file of files) {
-          fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
-          writeFileSync(
-            path.join(directory, file),
-            `import { setTimeout } from "node:timers/promises";
+  it("ingests native repo E2E reporters without losing case progress or suite hooks", async () => {
+    const { default: config } = await import("../vitest/vitest.e2e.config.ts");
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const artifacts = path.join(root, ".artifacts");
+    fs.mkdirSync(artifacts, { recursive: true });
+    const directory = mkdtempSync(path.join(artifacts, "ci-e2e-timings-"));
+    const files = ["first.e2e.test.ts", "second.e2e.test.ts"];
+    const configFile = path.join(directory, "vitest.config.mjs");
+    try {
+      for (const file of files) {
+        writeFileSync(
+          path.join(directory, file),
+          `import { setTimeout } from "node:timers/promises";
 import { beforeAll, afterAll, it } from "vitest";
 beforeAll(() => setTimeout(50));
 afterAll(() => setTimeout(50));
@@ -1394,55 +1380,47 @@ it("reports completed case progress", () => {});
 it.skip("retains skipped coverage", () => {});
 it.todo("retains todo coverage");
 `,
-          );
-        }
-        writeFileSync(
-          configFile,
-          `export default ${JSON.stringify({
-            root: directory,
-            test: {
-              ...(kind === "uiE2e"
-                ? {
-                    include: [],
-                    projects: files.map((file, index) => ({
-                      test: { name: projectNames[index], include: [file] },
-                    })),
-                  }
-                : { include: files }),
-              reporters: config.test?.reporters,
-              fileParallelism: false,
-            },
-          })};\n`,
         );
-        const runs = [1, 2].map((id) => {
-          const result = spawnSync(
-            process.execPath,
-            ["scripts/run-vitest.mjs", "run", "--config", configFile, "--configLoader", "runner"],
-            {
-              cwd: root,
-              encoding: "utf8",
-              timeout: 30_000,
-              env: { ...process.env, GITHUB_STEP_SUMMARY: path.join(directory, "summary.md") },
-            },
-          );
-          expect(result.status, result.stderr || result.stdout).toBe(0);
-          const text = stripVTControlCharacters(result.stdout);
-          expect(text).toContain("> reports completed case progress");
-          const nativeFileDurations = [...text.matchAll(/\.e2e\.test\.ts[^\n]*\)\s+(\d+)ms/gu)];
-          expect(nativeFileDurations, text).toHaveLength(files.length);
-          // Native file time includes both suite hooks, unlike the case-only verbose rows.
-          expect(nativeFileDurations.every((match) => Number(match[1]) >= 90)).toBe(true);
-          return timingRun(id, [{ kind, text: result.stdout }]);
-        });
-        const { timings } = refitTestTimings(runs);
-        expect(kind === "uiE2e" ? timings.uiE2e.fileSeconds : timings.repoE2eFileSeconds).toEqual(
-          Object.fromEntries(files.map((file) => [file, 1])),
-        );
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
       }
-    },
-  );
+      writeFileSync(
+        configFile,
+        `export default ${JSON.stringify({
+          root: directory,
+          test: {
+            include: files,
+            reporters: config.test?.reporters,
+            fileParallelism: false,
+          },
+        })};\n`,
+      );
+      const runs = [1, 2].map((id) => {
+        const result = spawnSync(
+          process.execPath,
+          ["scripts/run-vitest.mjs", "run", "--config", configFile, "--configLoader", "runner"],
+          {
+            cwd: root,
+            encoding: "utf8",
+            timeout: 30_000,
+            env: { ...process.env, GITHUB_STEP_SUMMARY: path.join(directory, "summary.md") },
+          },
+        );
+        expect(result.status, result.stderr || result.stdout).toBe(0);
+        const text = stripVTControlCharacters(result.stdout);
+        expect(text).toContain("> reports completed case progress");
+        const nativeFileDurations = [...text.matchAll(/\.e2e\.test\.ts[^\n]*\)\s+(\d+)ms/gu)];
+        expect(nativeFileDurations, text).toHaveLength(files.length);
+        // Native file time includes both suite hooks, unlike the case-only verbose rows.
+        expect(nativeFileDurations.every((match) => Number(match[1]) >= 90)).toBe(true);
+        return timingRun(id, [{ kind: "repoE2e", text: result.stdout }]);
+      });
+      const { timings } = refitTestTimings(runs);
+      expect(timings.repoE2eFileSeconds).toEqual(
+        Object.fromEntries(files.map((file) => [file, 1])),
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it("accepts completed passed file summaries once, excluding failed, skipped and unfinished files", () => {
     const legacyFile = "ui/src/e2e/legacy.e2e.test.ts";

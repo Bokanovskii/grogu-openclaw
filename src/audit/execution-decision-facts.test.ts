@@ -5,7 +5,6 @@ import {
   type ExecutionIdentityContextV1,
 } from "../../packages/gateway-protocol/src/index.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { activityRunInspectorSearch } from "../../ui/src/pages/activity/run-inspector-model.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -213,14 +212,6 @@ describe("execution decision facts", () => {
       `message-decision:${2_000_000_000_000 + storedEvent.sequence}`,
     );
     expect(messageDisplay?.selectorId).not.toBe(messageReceipt?.receiptId);
-    const receiptSearch = activityRunInspectorSearch(
-      { kind: "run", id: context.runId },
-      { id: messageDisplay?.selectorId ?? "" },
-    );
-    expect(new URLSearchParams(receiptSearch.slice(1)).get("receipt")).toBe(
-      messageDisplay?.selectorId,
-    );
-    expect(receiptSearch).not.toContain(encodeURIComponent(messageReceipt?.receiptId ?? ""));
   });
 
   it("projects exact-bound cron owner rows without generic facts", () => {

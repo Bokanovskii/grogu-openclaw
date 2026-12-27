@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ExecutionIdentityContextV1 } from "../../packages/gateway-protocol/src/index.js";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { activityRunInspectorSearch } from "../../ui/src/pages/activity/run-inspector-model.js";
 import { presentExecutionDecisionReceiptsInDatabase } from "../audit/execution-decision-receipts.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
@@ -389,16 +388,6 @@ describe("operator approval decision receipts", () => {
     expect(firstDisplay?.selectorId).toBe(`approval-decision:${first.nextCursor?.rowId}`);
     expect(first.entries[0]?.selectorId).toBe(firstDisplay?.selectorId);
     expect(firstDisplay?.selectorId).not.toBe(first.entries[0]?.receipt.receiptId);
-    const receiptSearch = activityRunInspectorSearch(
-      { kind: "run", id: context.runId },
-      { id: firstDisplay?.selectorId ?? "" },
-    );
-    expect(new URLSearchParams(receiptSearch.slice(1)).get("receipt")).toBe(
-      firstDisplay?.selectorId,
-    );
-    expect(receiptSearch).not.toContain(
-      encodeURIComponent(first.entries[0]?.receipt.receiptId ?? ""),
-    );
     expect(
       pageOperatorApprovalReceiptsForRunInDatabase(openOpenClawStateDatabase(database).db, {
         context,

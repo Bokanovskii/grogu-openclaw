@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -112,6 +113,9 @@ class Reader:
     def stop(self):
         self.stops += 1
         return self.stop_ok
+
+    def clear_stale(self, binding):
+        return False
 
 
 class MacReaderStopTest(unittest.TestCase):
@@ -392,6 +396,59 @@ class ReaderControlTest(unittest.TestCase):
                 self.assertEqual(self.call("admit", self.binding("messages")), {"status": "unavailable"})
                 self.assertTrue(self.manifest.exists())
                 self.assertEqual(self.reader.launches, [])
+
+    def test_expired_uncertain_messages_read_recovers_without_reusing_its_grant(self):
+        binding = self.binding("messages")
+        self.assertEqual(self.call("admit", binding)["status"], "launched")
+        self.reader.stop_ok = False
+        self.assertEqual(self.call("retire", binding)["status"], "unavailable")
+        admission = self.directory / "admission"
+        admission.mkdir(mode=0o700)
+        active = admission / "active"
+        active.touch(mode=0o600)
+        digest = hashlib.sha256(json.dumps(
+            [binding["profileId"], binding["connectionId"], binding["generation"]],
+            separators=(",", ":"),
+        ).encode()).hexdigest()
+        used = admission / f"used-{digest}"
+        used.touch(mode=0o600)
+        published = json.loads(self.manifest.read_bytes())
+        reader = control.MacReader(self.directory)
+        reader.current_login = lambda: True
+        reader.absent = lambda: False
+        self.reader = reader
+        with (
+            patch.object(control, "SERVICE_UID", os.getuid()),
+            patch.object(control.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, os.fsencode(control.SEAGLASS_BINARY), b"",
+            )) as processes,
+            patch.object(reader, "port_free", return_value=False) as port,
+        ):
+            self.assertEqual(self.status(binding)["status"], "unavailable")
+            self.clock = published["expiresAtMs"]
+            self.assertEqual(self.status(binding)["status"], "unavailable")
+            reader.absent = lambda: True
+            self.assertEqual(self.status(binding)["status"], "unavailable")
+            processes.return_value = subprocess.CompletedProcess([], 1, b"", b"unavailable")
+            self.assertEqual(self.status(binding)["status"], "unavailable")
+            processes.return_value = subprocess.CompletedProcess(
+                [], 0, f"/usr/bin/python3 -I {control.LAUNCHER}-control\n/bin/ps\n".encode(), b"",
+            )
+            self.assertEqual(self.status(binding)["status"], "unavailable")
+            port.return_value = True
+            self.manifest.write_text(json.dumps({
+                **published, "binding": {**published["binding"], "runId": str(uuid4())},
+            }))
+            self.assertEqual(self.status(binding)["status"], "unavailable")
+            self.assertTrue(active.exists())
+            self.manifest.write_text(json.dumps(published))
+            self.assertEqual(self.status(binding)["status"], "connected")
+        self.assertFalse(active.exists())
+        self.assertFalse(self.manifest.exists())
+        self.assertTrue(used.exists())
+        self.reader = Reader(self.manifest)
+        self.assertEqual(self.call("admit", binding)["status"], "unavailable")
+        self.assertEqual(self.call("admit", self.binding("messages"))["status"], "launched")
 
     def test_rejects_fields_that_could_select_native_operations(self):
         for extra in ("port", "uid", "path", "command", "calendarId", "arguments"):

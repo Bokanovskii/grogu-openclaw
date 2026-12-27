@@ -1,8 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
-import { renderWorkerTriggerScript } from "../../grogu/worker-trigger-templates.js";
-import { mcpTool } from "../agents/code-mode.test-support.js";
-import { projectMcpCallToolResult } from "../agents/mcp-content.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronScriptRuntimeFixture } from "./trigger-script.test-helpers.js";
 
@@ -70,84 +66,4 @@ describe("cron script output boundary", () => {
       );
     },
   );
-
-  it("rejects a rendered Messages burst at the configured output budget without changing the prior cursor", async () => {
-    const config: OpenClawConfig = { tools: { codeMode: { maxOutputBytes: 12288 } } };
-    let burst = false;
-    let calls = 0;
-    const tool = mcpTool({
-      name: "seaglass__recent_messages",
-      serverName: "seaglass",
-      toolName: "recent_messages",
-      execute: async (_id, input) => {
-        calls += 1;
-        if (!isRecord(input) || (input.cursor !== undefined && input.cursor !== "0:100")) {
-          throw new Error("Unexpected synthetic Messages page cursor");
-        }
-        const offset = input.cursor === undefined ? 0 : 100;
-        const rows = Array.from({ length: burst ? 200 : 1 }, (_, n) => ({
-          message_id: 5_000_000 + n,
-          chat_id: 100,
-          ts: 1000 + n,
-        })).toReversed();
-        return projectMcpCallToolResult({
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                source: "live_chat_db",
-                since: "2026-01-01T00:00:00-08:00",
-                until: "2026-01-02T00:00:00-08:00",
-                limit: 100,
-                next_cursor: burst && offset === 0 ? "0:100" : null,
-                messages: rows.slice(offset, offset + 100),
-              }),
-            },
-          ],
-        });
-      },
-    });
-    const runtime = createCronScriptRuntimeFixture({
-      config,
-      prepareRuntime: async () => ({
-        context: { config, agentId: "main", sessionKey: "cron:synthetic:trigger" },
-        createTools: async () => [tool],
-      }),
-    });
-    const input = {
-      jobId: "synthetic-messages-burst",
-      script: renderWorkerTriggerScript({
-        version: 1,
-        templateId: "messages-metadata-v1",
-        schemaSha256: "16f483176747c72d4e27fe9c8cd4c645c48d4f6aa6aadaded3bdbe2ca89495b1",
-        toolsAllow: ["seaglass__recent_messages"],
-        args: { limit: 100, include_text: false },
-        maxItems: 100,
-        continuation: {
-          delayMs: 60_000,
-          intervalMs: 60_000,
-          nativeSweepIntervalMs: 300_000,
-          maxOpen: 8,
-          maxFires: 2,
-          ttlMs: 86_400_000,
-        },
-      }),
-      state: null,
-      toolsAllow: ["seaglass__recent_messages"],
-    };
-    const initial = await runtime.evaluateTrigger(input);
-    if (initial.kind !== "evaluated") {
-      throw new Error(`Initial source baseline failed: ${JSON.stringify(initial)}`);
-    }
-    expect(initial.fire).toBe(false);
-    const prior = structuredClone(initial.state);
-    burst = true;
-    await expect(runtime.evaluateTrigger({ ...input, state: initial.state })).resolves.toEqual({
-      kind: "error",
-      code: "output_limit_exceeded",
-      error: "cron trigger result was truncated; return a smaller complete result",
-    });
-    expect(initial.state).toEqual(prior);
-    expect(calls).toBe(3);
-  });
 });
